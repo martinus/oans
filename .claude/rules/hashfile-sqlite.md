@@ -98,9 +98,12 @@ listing read transaction and any new long-lived reader:
   Never "delete rows not walked": subdir scans and shared hashfiles would lose
   out-of-scope files. Pinned by `test_prune_is_stat_based_not_scope_based`.
   - **A prune of >= half the files copies survivors out and back**
-    (`prune_by_rebuild()`, foreign keys off, search indexes dropped and
-    re-sorted). Row-by-row deletes hit random `path_hash`/digest index pages:
-    3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s. At 25% gone it is ~even,
-    at 50% 85 -> 29 s. Extent/block rows go back `order by rowid`: the
-    loaders elect by rowid (#279).
-  - Files under a directory already found gone are not `stat()`ed.
+    (`prune_by_rebuild()`, foreign keys off, search indexes dropped; the
+    caller re-sorts them). Row-by-row deletes hit random `path_hash`/digest
+    index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s. Dropping
+    only the digest indexes still left ~22 s in `path_hash`. At 25% gone it
+    is ~even, at 50% 85 -> 29 s. Extent/block rows go back `order by rowid`:
+    the loaders elect by rowid (#279). `prune_tables` must list every child
+    of `files` (unit test reads the schema).
+  - Rows below the highest gone directory found so far (adjacent rows, whole
+    subtree) are not `stat()`ed.

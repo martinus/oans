@@ -222,5 +222,6 @@ class SelfDescribingReplayDedupeTest(DuperemoveTest):
         self.assertDmOk()
         self.assertIn("3 of them were in directories that are gone too",
                       self.out)
-        self.assertIn("b/sub", self.out)
+        # The highest directory that is gone: where it would be mounted.
+        self.assertIn(f"such as {self.path('b')}. ", self.out)
 

@@ -634,6 +634,11 @@ int dbfile_create_search_indexes(struct dbhandle *db)
 "create index if not exists idx_blocks_digest on blocks(digest);"	\
 "create index if not exists idx_extents_digest_len on extents(digest, len);" \
 "create index if not exists idx_files_digest_size on files(digest, size);"
+/* Their names once more, for a bulk change that would rather re-sort. */
+#define DROP_SEARCH_INDEXES						\
+"drop index if exists idx_blocks_digest;"				\
+"drop index if exists idx_extents_digest_len;"				\
+"drop index if exists idx_files_digest_size;"
 	ret = sqlite3_exec(db->db, CREATE_SEARCH_INDEXES, NULL, NULL, NULL);
 	if (ret)
 		perror_sqlite(ret, "creating search indexes");
@@ -3235,6 +3240,9 @@ int dbfile_prune_unscanned_files(struct dbhandle *db)
  * oracle (the scan's seen-set): rows it accepts are skipped without a stat(),
  * so the common nothing-deleted case does no stat()s at all. Pass NULL to
  * stat() every row.
+ *
+ * A large prune drops the search indexes (prune_by_rebuild()); the caller
+ * builds them with dbfile_create_search_indexes(), as it does after a scan.
  */
 int64_t dbfile_prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t))
 {
@@ -3248,22 +3256,18 @@ int64_t dbfile_prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t))
  */
 #define PRUNE_REBUILD_PCT	50
 
-/* The tables holding per-file rows, children first, and their file id column. */
-static const char * const prune_tables[][2] = {
+/*
+ * The tables holding a file's rows, children first: every table with a
+ * foreign key to files (test_dbfile_prune_tables_are_every_child_of_files).
+ */
+static const struct {
+	const char *table, *fileid;
+} prune_tables[] = {
 	{ "extents", "fileid" },
 	{ "blocks", "fileid" },
 	{ "scan_checkpoints", "fileid" },
 	{ "files", "id" },
 };
-
-static int prune_exec(sqlite3 *db, const char *sql)
-{
-	int ret = sqlite3_exec(db, sql, NULL, NULL, NULL);
-
-	if (ret)
-		perror_sqlite(ret, "pruning deleted files");
-	return ret;
-}
 
 /*
  * Remove the gone files by keeping the rest: copy the surviving rows of each
@@ -3272,10 +3276,11 @@ static int prune_exec(sqlite3 *db, const char *sql)
  * and ino keys are random, so each delete lands on its own B-tree pages. A
  * NAS that lost 2.9M of its files spent minutes at 100% CPU there; emptying a
  * table frees its pages in one sweep instead, and the survivors are a
- * minority by the time this runs.
+ * minority by the time this runs. The pages freed here are what the
+ * end-of-run VACUUM (dbfile_maybe_vacuum()) compacts.
  *
- * The search indexes are dropped first and rebuilt by one sort at the end, so
- * the copy-back does not insert random digest keys one at a time either.
+ * The search indexes are dropped first, so the copy-back does not insert
+ * random digest keys one at a time either; the caller re-sorts them.
  *
  * Rows go back in rowid order. The rowids of extents and blocks change, but
  * the pass loaders only compare them (lowest rowid is the anchor, #265, #279),
@@ -3288,79 +3293,57 @@ static int prune_exec(sqlite3 *db, const char *sql)
  */
 static int prune_by_rebuild(struct dbhandle *db, const int64_t *gone, size_t n)
 {
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *ins = NULL;
 	sqlite3 *sdb = db->db;
-	sqlite3_stmt *ins = NULL;
-	char sql[256];
 	int ret;
 
 	if (!sqlite3_get_autocommit(sdb))
 		return -1;
-	ret = prune_exec(sdb, "PRAGMA foreign_keys = OFF");
+	ret = dbfile_exec(sdb, "PRAGMA foreign_keys = OFF");
 	if (ret)
 		return ret;
 	ret = dbfile_begin_trans(sdb);
 	if (ret)
 		goto out_fk;
 
-	ret = prune_exec(sdb, "create temp table prune_gone("
-			 "id integer primary key);");
-	if (ret)
-		goto out_abort;
-	ret = sqlite3_prepare_v2(sdb, "insert into temp.prune_gone values (?1);",
-				 -1, &ins, NULL);
-	for (size_t i = 0; ret == SQLITE_OK && i < n; i++) {
-		sqlite3_bind_int64(ins, 1, gone[i]);
-		ret = sqlite3_step(ins);
-		if (ret == SQLITE_DONE)
-			ret = sqlite3_reset(ins);
-	}
-	sqlite3_finalize(ins);
-	if (ret) {
-		perror_sqlite(ret, "pruning deleted files");
-		goto out_abort;
-	}
-
-	ret = prune_exec(sdb, "drop index if exists idx_blocks_digest;"
-			 "drop index if exists idx_extents_digest_len;"
-			 "drop index if exists idx_files_digest_size;");
-	if (ret)
-		goto out_abort;
-
-	for (size_t t = 0; t < ARRAY_SIZE(prune_tables); t++) {
-		const char *tbl = prune_tables[t][0], *col = prune_tables[t][1];
-
-		snprintf(sql, sizeof(sql),
-			 "create temp table prune_keep as select * from main.%s "
-			 "where %s not in (select id from temp.prune_gone) "
-			 "order by rowid;", tbl, col);
-		ret = prune_exec(sdb, sql);
+	ret = dbfile_exec(sdb, DROP_SEARCH_INDEXES
+			  "create temp table prune_gone(id integer primary key);");
+	if (!ret) {
+		ret = sqlite3_prepare_v2(sdb, "insert into temp.prune_gone values (?1);",
+					 -1, &ins, NULL);
+		for (size_t i = 0; !ret && i < n; i++) {
+			sqlite3_bind_int64(ins, 1, gone[i]);
+			ret = sqlite3_step(ins);
+			if (ret == SQLITE_DONE)
+				ret = sqlite3_reset(ins);
+		}
 		if (ret)
-			goto out_abort;
-		snprintf(sql, sizeof(sql),
-			 "delete from main.%s;"
-			 "insert into main.%s select * from temp.prune_keep "
-			 "order by rowid;"
-			 "drop table temp.prune_keep;", tbl, tbl);
-		ret = prune_exec(sdb, sql);
-		if (ret)
-			goto out_abort;
+			perror_sqlite(ret, "pruning deleted files");
 	}
 
-	ret = prune_exec(sdb, "drop table temp.prune_gone;");
+	for (size_t t = 0; !ret && t < ARRAY_SIZE(prune_tables); t++) {
+		g_autofree char *sql = g_strdup_printf(
+			"create temp table prune_keep as select * from main.%1$s "
+			"where %2$s not in (select id from temp.prune_gone) "
+			"order by rowid;"
+			"delete from main.%1$s;"
+			"insert into main.%1$s select * from temp.prune_keep "
+			"order by rowid;"
+			"drop table temp.prune_keep;",
+			prune_tables[t].table, prune_tables[t].fileid);
+
+		ret = dbfile_exec(sdb, sql);
+	}
+
 	if (!ret)
-		ret = dbfile_create_search_indexes(db);
+		ret = dbfile_exec(sdb, "drop table temp.prune_gone;");
+	if (!ret)
+		ret = dbfile_commit_trans(sdb);
 	if (ret)
-		goto out_abort;
-	ret = dbfile_commit_trans(sdb);
-	if (ret)
-		goto out_abort;
-	goto out_fk;
-
-out_abort:
-	dbfile_abort_trans(sdb);
+		dbfile_abort_trans(sdb);
 out_fk:
 	/* Back on whatever happened: every other writer relies on the cascade. */
-	prune_exec(sdb, "PRAGMA foreign_keys = ON");
+	dbfile_exec(sdb, "PRAGMA foreign_keys = ON");
 	return ret;
 }
 
@@ -3368,39 +3351,74 @@ out_fk:
 static int prune_by_delete(struct dbhandle *db, const int64_t *gone, size_t n)
 {
 	sqlite3_stmt *del = db->stmts.delete_file_by_id;
-	int ret;
+	int ret = SQLITE_DONE;
 
 	if (dbfile_begin_trans(db->db))
 		return -1;
-	for (size_t i = 0; i < n; i++) {
+	for (size_t i = 0; i < n && ret == SQLITE_DONE; i++) {
 		sqlite3_reset(del);
 		sqlite3_bind_int64(del, 1, gone[i]);
 		ret = sqlite3_step(del);
-		if (ret != SQLITE_DONE) {
-			perror_sqlite(ret, "deleting missing file");
-			sqlite3_reset(del);
-			/* Keep what went, and never leave the transaction open
-			 * (#288). */
-			if (dbfile_commit_trans(db->db))
-				dbfile_abort_trans(db->db);
-			return -1;
-		}
 	}
 	sqlite3_reset(del);
+	if (ret != SQLITE_DONE)
+		perror_sqlite(ret, "deleting missing file");
+	/* Keep what went, even after an error, and never leave the transaction
+	 * open (#288). */
 	if (dbfile_commit_trans(db->db)) {
 		dbfile_abort_trans(db->db);
 		return -1;
 	}
-	return 0;
+	return ret == SQLITE_DONE ? 0 : -1;
+}
+
+static bool path_is_gone(const char *path)
+{
+	struct stat st;
+
+	/* Only ENOENT/ENOTDIR mean "gone"; keep rows on EACCES, EIO, etc. */
+	return longpath_stat(path, &st) != 0 &&
+	       (errno == ENOENT || errno == ENOTDIR);
+}
+
+/* Whether path lies below dir (len bytes, no trailing slash). */
+static bool path_is_below(const char *path, const char *dir, size_t len)
+{
+	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
+}
+
+/*
+ * The highest directory above path that is gone, or NULL if its parent is
+ * still there. Climbing costs a stat() per level, once per deleted tree.
+ */
+static char *gone_ancestor(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	char *dir, *up;
+
+	if (!slash || slash == path)
+		return NULL;
+	dir = strndup(path, (size_t)(slash - path));
+	if (!dir || !path_is_gone(dir)) {
+		free(dir);
+		return NULL;
+	}
+	while ((up = strrchr(dir, '/')) && up != dir) {
+		*up = '\0';
+		if (!path_is_gone(dir)) {
+			*up = '/';
+			break;
+		}
+	}
+	return dir;
 }
 
 int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
 					  bool (*seen)(int64_t),
 					  struct prune_report *report)
 {
-	_cleanup_(freep) char *last_dir = NULL;
-	size_t last_dir_len = 0, last_dir_cap = 0;
-	bool last_gone = false;
+	_cleanup_(freep) char *gone_dir = NULL;
+	size_t gone_dir_len = 0;
 	sqlite3_stmt *sel = NULL;
 	int64_t *gone = NULL;
 	size_t n = 0, cap = 0, rows = 0;
@@ -3417,9 +3435,8 @@ int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
 	/* Collect the ids first, then delete: don't mutate the table mid-scan. */
 	while ((ret = sqlite3_step(sel)) == SQLITE_ROW) {
 		int64_t id = sqlite3_column_int64(sel, 0);
-		const char *fn, *slash;
-		size_t dir_len;
-		struct stat st;
+		const char *fn;
+		bool below;
 
 		rows++;
 		/* The walk already confirmed this file on disk - skip the stat. */
@@ -3429,52 +3446,31 @@ int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
 		fn = (const char *)sqlite3_column_text(sel, 1);
 		if (!fn)
 			continue;
-		/* Stored paths are absolute; the root's files keep "/". */
-		slash = strrchr(fn, '/');
-		dir_len = slash ? (size_t)(slash - fn) : 0;
-		if (slash && dir_len == 0)
-			dir_len = 1;
 
 		/*
-		 * Rows come roughly in walk order, so one directory's files are
-		 * mostly adjacent. Once a directory is known to be gone, so are
-		 * the rest of its files: no stat() for each of them.
+		 * Rows come roughly in walk order, so a deleted tree's files are
+		 * mostly adjacent. Once its top directory is known to be gone,
+		 * the rest of the tree is too: no stat() for each file.
 		 */
-		if (!(last_gone && slash && dir_len == last_dir_len &&
-		      memcmp(fn, last_dir, dir_len) == 0)) {
-			if (longpath_stat(fn, &st) == 0)
+		below = path_is_below(fn, gone_dir, gone_dir_len);
+		if (!below) {
+			char *top;
+
+			if (!path_is_gone(fn))
 				continue;
-			/* Only ENOENT/ENOTDIR mean "gone"; keep rows on EACCES,
-			 * EIO, etc. */
-			if (errno != ENOENT && errno != ENOTDIR)
-				continue;
-
-			if (slash && (!last_dir || dir_len != last_dir_len ||
-				      memcmp(fn, last_dir, dir_len) != 0)) {
-				struct stat dst;
-
-				if (dir_len + 1 > last_dir_cap) {
-					char *tmp = realloc(last_dir, dir_len + 1);
-
-					if (!tmp) {
-						eprintf("Out of memory pruning missing files.\n");
-						goto out;
-					}
-					last_dir = tmp;
-					last_dir_cap = dir_len + 1;
-				}
-				memcpy(last_dir, fn, dir_len);
-				last_dir[dir_len] = '\0';
-				last_dir_len = dir_len;
-				last_gone = longpath_stat(last_dir, &dst) != 0 &&
-					    (errno == ENOENT || errno == ENOTDIR);
+			top = gone_ancestor(fn);
+			if (top) {
+				free(gone_dir);
+				gone_dir = top;
+				gone_dir_len = strlen(top);
+				below = true;
 			}
 		}
 
-		if (report && slash && last_gone) {
+		if (report && below) {
 			report->in_gone_dirs++;
 			if (!report->gone_dir)
-				report->gone_dir = strdup(last_dir);
+				report->gone_dir = strdup(gone_dir);
 		}
 
 		if (n == cap) {
@@ -3496,15 +3492,11 @@ int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
 	sqlite3_finalize(sel);
 	sel = NULL;
 
-	if (n == 0) {
-		removed = 0;
-		goto out;
-	}
-
-	if (n * 100 >= rows * PRUNE_REBUILD_PCT &&
-	    prune_by_rebuild(db, gone, n) == 0)
-		removed = (int64_t)n;
-	else if (prune_by_delete(db, gone, n) == 0)
+	/* A failed rebuild has changed nothing; delete row by row instead. */
+	if (n == 0 ||
+	    (n * 100 >= rows * PRUNE_REBUILD_PCT &&
+	     prune_by_rebuild(db, gone, n) == 0) ||
+	    prune_by_delete(db, gone, n) == 0)
 		removed = (int64_t)n;
 out:
 	if (sel)
