@@ -169,6 +169,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for);
 	MU_RUN(test_dbfile_pruning_keeps_what_still_exists);
 	MU_RUN(test_dbfile_pruning_grows_past_its_initial_capacity);
+	MU_RUN(test_dbfile_pruning_most_files_keeps_the_survivor_whole);
+	MU_RUN(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes);
+	MU_RUN(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files);
+	MU_RUN(test_dbfile_prune_tables_are_every_child_of_files);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

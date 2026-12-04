@@ -171,12 +171,8 @@
 # would drop every file outside it. Nothing says so at the time - the next full
 # scan just rehashes everything, which reads as slow rather than as broken.
 <<<
-		fn = (const char *)sqlite3_column_text(sel, 1);
-		if (!fn || longpath_stat(fn, &st) == 0)
-			continue;
-		/* Only ENOENT/ENOTDIR mean "gone"; keep rows on EACCES, EIO, etc. */
-		if (errno != ENOENT && errno != ENOTDIR)
-			continue;
+			if (!path_is_gone(fn))
+				continue;
 ===
 >>>
 
@@ -185,9 +181,10 @@
 # then deletes the hashes for files that are still there - so the run that was
 # meant to notice the disk is failing rebuilds the cache instead.
 <<<
-		if (errno != ENOENT && errno != ENOTDIR)
-			continue;
+	return longpath_stat(path, &st) != 0 &&
+	       (errno == ENOENT || errno == ENOTDIR);
 ===
+	return longpath_stat(path, &st) != 0;
 >>>
 
 # the walk's confirmation is ignored and every row is stat'd
