@@ -879,6 +879,149 @@ MU_TEST(test_dbfile_pruning_grows_past_its_initial_capacity) {
 	mu_check(stats_of(db).num_files == 0);
 }
 
+/* A file that exists for the length of a test; the prune keeps its row. */
+static void mkpresent(char *tmpl)
+{
+	int fd = mkstemp(tmpl);
+
+	if (fd < 0)
+		abort();
+	close(fd);
+}
+
+/*
+ * Two of three files gone: past PRUNE_REBUILD_PCT, so the prune copies the
+ * survivor out and back instead of deleting the rest row by row. The survivor
+ * must come back whole - hashes, checkpoint, and its extent rows in their old
+ * order, which the loaders read as the election (#279) - while nothing of the
+ * gone files does, and the run must go on with the cascade and the search
+ * indexes in place.
+ *
+ * The survivor's extents are stored 8192 first, so their rowid order is not
+ * the (fileid, loff, len) order an index walk would give back.
+ */
+MU_TEST(test_dbfile_pruning_most_files_keeps_the_survivor_whole) {
+	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(freep) void *state = malloc(running_checksum_state_size());
+	struct scan_checkpoint cp = mkcheckpoint(state, NULL, 4096);
+	char present[] = "/tmp/oans-prune-XXXXXX";
+	struct block_csum blocks[2] = { { .loff = 0 }, { .loff = 4096 } };
+	struct extent_csum head = { .loff = 0, .poff = 8192, .len = 8192 };
+	struct extent_csum tail = { .loff = 8192, .poff = 65536, .len = 8192 };
+
+	mkpresent(present);
+	int64_t g1 = put_file(db, "/tmp/oans-prune-absent-1", 1, 1);
+	int64_t keep = put_file(db, present, 2, 1);
+	int64_t g2 = put_file(db, "/tmp/oans-prune-absent-2", 3, 1);
+
+	/* Interleaved, so the survivor's rows sit between gone ones. */
+	mu_check(dbfile_store_extent_hashes(db, g1, 1, &head) == 0);
+	mu_check(dbfile_store_extent_hashes(db, keep, 1, &tail) == 0);
+	mu_check(dbfile_store_extent_hashes(db, g2, 1, &head) == 0);
+	mu_check(dbfile_store_extent_hashes(db, keep, 1, &head) == 0);
+	mu_check(dbfile_store_block_hashes(db, g1, 2, blocks) == 0);
+	mu_check(dbfile_store_block_hashes(db, keep, 2, blocks) == 0);
+	mu_check(dbfile_store_checkpoint(db, g2, &cp) == 0);
+	mu_check(dbfile_store_checkpoint(db, keep, &cp) == 0);
+
+	mu_check(dbfile_prune_missing_files(db, NULL) == 2);
+
+	mu_check(stats_of(db).num_files == 1);
+	mu_check(dbfile_query_u64(db->db, "select ino from files") == 2);
+	mu_check(dbfile_query_u64(db->db, "select id from files") ==
+		 (uint64_t)keep);
+	mu_check(stats_of(db).num_e_hashes == 2);
+	mu_check(stats_of(db).num_b_hashes == 2);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from extents where fileid <> (select id from files)") == 0);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from blocks where fileid <> (select id from files)") == 0);
+	mu_check(dbfile_query_u64(db->db,
+		 "select fileid from scan_checkpoints") == (uint64_t)keep);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from scan_checkpoints") == 1);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from extents a, extents b "
+		 "where a.loff = 8192 and b.loff = 0 and a.rowid < b.rowid") == 1);
+
+	mu_check(dbfile_query_u64(db->db, "pragma foreign_keys") == 1);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from sqlite_master where name in "
+		 "('idx_blocks_digest', 'idx_extents_digest_len', "
+		 "'idx_files_digest_size')") == 3);
+
+	unlink(present);
+}
+
+/*
+ * One of three files gone: below PRUNE_REBUILD_PCT, so the rows go one by one
+ * and the cascade has to take the gone file's hashes with them while the
+ * others keep theirs.
+ */
+MU_TEST(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes) {
+	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	char a[] = "/tmp/oans-prune-XXXXXX", b[] = "/tmp/oans-prune-XXXXXX";
+	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
+
+	mkpresent(a);
+	mkpresent(b);
+	int64_t ka = put_file(db, a, 1, 1);
+	int64_t gone = put_file(db, "/tmp/oans-prune-absent-1", 2, 1);
+	int64_t kb = put_file(db, b, 3, 1);
+
+	mu_check(dbfile_store_extent_hashes(db, ka, 1, &ext) == 0);
+	mu_check(dbfile_store_extent_hashes(db, gone, 1, &ext) == 0);
+	mu_check(dbfile_store_extent_hashes(db, kb, 1, &ext) == 0);
+
+	mu_check(dbfile_prune_missing_files(db, NULL) == 1);
+	mu_check(stats_of(db).num_files == 2);
+	mu_check(stats_of(db).num_e_hashes == 2);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from extents where fileid not in (select id from files)") == 0);
+
+	unlink(a);
+	unlink(b);
+}
+
+/*
+ * Once a directory is known to be gone, the rest of its files are gone without
+ * a stat() each. The shortcut must not reach a directory that only looks
+ * alike: here the live one has a name of the same length, right after the gone
+ * one, holding one file that exists and one that does not.
+ */
+MU_TEST(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files) {
+	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	char gone[] = "/tmp/oans-prune-gone-XXXXXX";
+	char here[] = "/tmp/oans-prune-here-XXXXXX";
+	char name[64], present[64];
+	struct prune_report pr = {0};
+	int fd;
+
+	if (!mkdtemp(gone) || !mkdtemp(here) || rmdir(gone))
+		abort();
+	snprintf(name, sizeof(name), "%s/a", gone);
+	put_file(db, name, 1, 1);
+	snprintf(name, sizeof(name), "%s/b", gone);
+	put_file(db, name, 2, 1);
+	snprintf(present, sizeof(present), "%s/c", here);
+	fd = open(present, O_CREAT | O_WRONLY, 0600);
+	if (fd < 0)
+		abort();
+	close(fd);
+	put_file(db, present, 3, 1);
+	snprintf(name, sizeof(name), "%s/d", here);
+	put_file(db, name, 4, 1);
+
+	mu_check(dbfile_prune_missing_files_report(db, NULL, &pr) == 3);
+	mu_check(dbfile_query_u64(db->db, "select ino from files") == 3);
+	mu_check(pr.in_gone_dirs == 2);
+	mu_check(pr.gone_dir && strcmp(pr.gone_dir, gone) == 0);
+	free(pr.gone_dir);
+
+	unlink(present);
+	rmdir(here);
+}
+
 /*
  * ---------------------------------------------------------------------------
  * Property-based tests. See src/proptest.h for the harness and for why the
