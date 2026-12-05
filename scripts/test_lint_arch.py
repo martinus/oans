@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Hermetic tests for lint-arch.py: a tiny tree, compiled with $CC.
+
+A lint that cannot fail reads exactly like a clean tree, so every check gets a
+planted violation here. Each test writes a four-module fixture into a temp dir,
+plants one thing, compiles it (the link, symbol and statics checks read `nm`,
+so the objects must be real), and runs the script on it as `make lint-arch`
+does.
+
+Fixture layers: base {util, util2} <- hashfile {db} <- front {app}.
+"""
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LINT = HERE / "lint-arch.py"
+CC = shlex.split(os.environ.get("CC") or "cc")
+
+LAYERS = """\
+exclude: minunit
+layer base
+  modules: util util2
+  uses:
+layer hashfile
+  modules: db
+  uses: base
+layer front
+  modules: app
+  uses: hashfile base
+"""
+
+CLEAN = {
+    "util.h": "int util_fn(void);\n",
+    "util.c": '#include "util.h"\nint util_fn(void) { return 1; }\n',
+    "util2.h": "int util2_fn(void);\n",
+    "util2.c": '#include "util2.h"\nint util2_fn(void) { return 2; }\n',
+    "db.h": "int db_fn(void);\n",
+    "db.c": ('#include "db.h"\n#include "util.h"\n'
+             "int db_fn(void) { return util_fn(); }\n"),
+    "app.c": '#include "db.h"\nint main(void) { return db_fn(); }\n',
+    # Excluded, so no module: its upward include is no edge.
+    "minunit.h": '#include "db.h"\n',
+}
+
+
+class Fixture:
+    def __init__(self, tmp):
+        self.dir = Path(tmp)
+        self.src = self.dir / "src"
+
+    def create(self):
+        self.src.mkdir()
+        (self.dir / "layers.txt").write_text(LAYERS)
+        for name, text in CLEAN.items():
+            (self.src / name).write_text(text)
+
+    def append(self, name, text):
+        p = self.src / name
+        p.write_text((p.read_text() if p.exists() else "") + text)
+
+    def build(self):
+        """Compile what changed since its object, in one compiler run."""
+        todo = [c.name for c in sorted(self.src.glob("*.c"))
+                if not c.with_suffix(".o").exists()
+                or c.with_suffix(".o").stat().st_mtime_ns
+                <= c.stat().st_mtime_ns]
+        if todo:
+            subprocess.run(CC + ["-O0", "-c"] + todo, cwd=self.src,
+                           check=True)
+
+    def lint(self, *args, min_seen=0):
+        cmd = [sys.executable, str(LINT), "--src", str(self.src),
+               "--layers", str(self.dir / "layers.txt"),
+               "--violations", str(self.dir / "violations.txt"),
+               "--statics", str(self.dir / "statics.allow")]
+        if min_seen is not None:
+            cmd += ["--min-seen", str(min_seen)]
+        r = subprocess.run(cmd + list(args), capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def baseline(self):
+        """Build the clean tree and record its (empty) ratchet."""
+        self.build()
+        rc, out = self.lint("--update")
+        assert rc == 0, out
+
+
+class LintArchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """Build the clean fixture once; each test works on a copy."""
+        cls._clean = tempfile.TemporaryDirectory()
+        clean = Fixture(cls._clean.name)
+        clean.create()
+        clean.baseline()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._clean.cleanup()
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tree = Path(self._tmp.name) / "t"
+        shutil.copytree(self._clean.name, tree)  # copy2: mtimes survive
+        self.f = Fixture(tree)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def fails_with(self, *needles):
+        self.f.build()
+        rc, out = self.f.lint()
+        self.assertEqual(1, rc, out)
+        for n in needles:
+            self.assertIn(n, out)
+        return out
+
+    def passes(self):
+        self.f.build()
+        rc, out = self.f.lint()
+        self.assertEqual(0, rc, out)
+
+    def test_the_clean_fixture_passes_with_an_empty_ratchet(self):
+        self.passes()
+        listed = [l for l in (self.f.dir / "violations.txt").read_text()
+                  .splitlines() if l and not l.startswith("#")]
+        self.assertEqual([], listed)
+
+    def test_an_upward_include_is_flagged(self):
+        self.f.append("util.c", '#include "db.h"\n')
+        self.fails_with("new dependency util -> db (include",
+                        "base may not use hashfile",
+                        "`include util -> db`")
+
+    def test_an_upward_call_is_a_link_edge(self):
+        # No #include: the declaration is spelled locally, as a macro would.
+        self.f.append("util.c", "int db_fn(void);\n"
+                                "int util_up(void) { return db_fn(); }\n")
+        out = self.fails_with("`link util -> db`", "link: db_fn")
+        self.assertNotIn("include util -> db", out)
+
+    def test_a_cycle_inside_one_layer_is_flagged(self):
+        self.f.append("util.c", '#include "util2.h"\n'
+                                "int u1(void) { return util2_fn(); }\n")
+        self.f.append("util2.c", '#include "util.h"\n'
+                                 "int u2(void) { return util_fn(); }\n")
+        out = self.fails_with("new link cycle: util util2",
+                              "new include cycle: util util2")
+        self.assertNotIn("breaks the layering", out)
+
+    def test_sqlite_outside_the_hashfile_layer_is_flagged(self):
+        self.f.append("app.c", "extern int sqlite3_fake(void);\n"
+                               "int a(void) { return sqlite3_fake(); }\n")
+        self.fails_with("`symbol app sqlite3_* 1`")
+
+    def test_sqlite_inside_the_hashfile_layer_is_fine(self):
+        self.f.append("db.c", "extern int sqlite3_fake(void);\n"
+                              "int d(void) { return sqlite3_fake(); }\n")
+        self.passes()
+
+    def test_getenv_is_flagged_even_in_base(self):
+        self.f.append("util.c", "#include <stdlib.h>\n"
+                                'char *g(void) { return getenv("X"); }\n')
+        self.fails_with("`symbol util getenv 1`")
+
+    def test_printf_outside_base_is_flagged(self):
+        self.f.append("db.c", "#include <stdio.h>\n"
+                              'void p(int n) { printf("n=%d\\n", n); }\n')
+        self.fails_with("`symbol db stdio`")
+
+    def test_printf_in_base_is_fine(self):
+        self.f.append("util.c", "#include <stdio.h>\n"
+                                'void p(int n) { printf("n=%d\\n", n); }\n')
+        self.passes()
+
+    def test_an_options_read_outside_front_is_counted(self):
+        decl = "extern struct o { int x; } options;\n"
+        self.f.append("db.c", decl + "int o1(void) { return options.x; }\n"
+                      "/* options.x in a comment is no read */\n")
+        self.fails_with("`options db 1`")
+        self.f.append("app.c", decl + "int o2(void) { return options.x; }\n")
+        rc, out = self.f.lint()
+        self.assertNotIn("options app", out)
+
+    def test_a_new_static_is_flagged(self):
+        self.f.append("db.c", "static int counter;\n"
+                              "int bump(void) { return ++counter; }\n")
+        self.fails_with("new mutable global `counter` in db.o",
+                        "`db counter`")
+
+    def test_a_vanished_static_is_flagged(self):
+        self.f.append("db.c", "int counter;\n")
+        self.f.build()
+        self.f.lint("--update")
+        (self.f.src / "db.c").write_text(CLEAN["db.c"])
+        self.fails_with("fixed: delete this line from statics.allow: "
+                        "`db counter`")
+
+    def test_a_stale_ratchet_line_fails(self):
+        with open(self.f.dir / "violations.txt", "a") as v:
+            v.write("include util -> app\n")
+        self.fails_with("fixed: delete this line from violations.txt: "
+                        "`include util -> app`")
+
+    def test_a_count_must_be_lowered_and_may_not_grow(self):
+        self.f.append("app.c", "extern int sqlite3_a(void);\n"
+                               "extern int sqlite3_b(void);\n"
+                               "int a(void) { return sqlite3_a(); }\n")
+        keep = (self.f.src / "app.c").read_text()
+        self.f.append("app.c", "int b(void) { return sqlite3_b(); }\n")
+        self.f.build()
+        self.f.lint("--update")
+        self.passes()
+
+        (self.f.src / "app.c").write_text(keep)
+        self.fails_with("lower it to 1")
+        rc, out = self.f.lint("--update")
+        self.assertEqual(0, rc, out)
+        self.passes()
+
+        self.f.append("app.c", "int b(void) { return sqlite3_b(); }\n")
+        self.fails_with("`symbol app sqlite3_* 2`, but violations.txt "
+                        "allows 1")
+
+    def test_a_module_in_no_layer_is_an_error(self):
+        (self.f.src / "stray.c").write_text("int stray(void) { return 0; }\n")
+        self.fails_with("src/stray is in no layer")
+
+    def test_a_layer_member_without_a_file_is_an_error(self):
+        (self.f.src / "util2.c").unlink()
+        (self.f.src / "util2.h").unlink()
+        (self.f.src / "util2.o").unlink()
+        self.fails_with("lists util2, which has no src/util2.c")
+
+    def test_a_missing_object_says_run_make(self):
+        self.f.build()
+        (self.f.src / "util.o").unlink()
+        rc, out = self.f.lint()
+        self.assertEqual(1, rc, out)
+        self.assertIn("run make first", out)
+
+    def test_too_few_modules_is_checking_nothing(self):
+        rc, out = self.f.lint(min_seen=None)
+        self.assertEqual(1, rc, out)
+        self.assertIn("expected at least 20", out)
+
+
+if __name__ == "__main__":
+    # Quiet on success, like test_lint_escape.py, and a real exit status.
+    import io
+
+    buf = io.StringIO()
+    tests = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=2, stream=buf).run(tests)
+    if not result.wasSuccessful():
+        sys.stderr.write(buf.getvalue())
+        sys.exit(1)
+    print(f"lint-arch-selftest: {result.testsRun} tests, each check caught "
+          "its planted violation")

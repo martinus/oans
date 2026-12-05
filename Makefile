@@ -272,8 +272,23 @@ mutation-replay:
 			$(MUTATE_ARGS) || status=1; \
 	done; exit $$status
 
+# The architecture ratchet (.claude/rules/architecture.md): src/ against the
+# layer map in scripts/layers.txt, with today's violations listed in
+# scripts/arch-violations.txt and scripts/statics.allow. It reads the objects
+# with nm, so it needs the default build, hence `oans` and not `lint`; a
+# DEBUG, SANITIZE or TEST_HOOKS=0 build links different symbols, so `check`
+# skips it there, saying so. The self-test compiles its fixture with $(CC).
+.PHONY: lint-arch
+lint-arch: oans
+ifneq ($(DEBUG)$(SANITIZE)$(filter-out 1,$(TEST_HOOKS)),)
+	@echo "lint-arch: skipped, it checks the default build only"
+else
+	@python3 scripts/lint-arch.py
+	@CC="$(CC)" python3 scripts/test_lint_arch.py
+endif
+
 .PHONY: check
-check: lint test integration
+check: lint lint-arch test integration
 
 # Everything CI runs, in one command. Each leg rebuilds from scratch on purpose:
 # the sanitizer builds use incompatible flags, and a stale object from a previous

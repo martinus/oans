@@ -1,0 +1,63 @@
+# Architecture violations that exist today (scripts/lint-arch.py).
+# A violation not listed here fails the build, and so does a line here that no
+# longer occurs: this list only shrinks. A count may only go down, and the lint
+# says when to lower it. After a deliberate change, regenerate with
+# `scripts/lint-arch.py --update` and review the diff.
+cycle include: dbfile file_scan
+cycle include: debug progress util
+cycle include: filerec results-tree
+cycle include: rbtree rbtree_augmented
+cycle link: dbfile file_scan find_dupes oans run_dedupe
+cycle link: progress util
+include dbfile -> file_scan
+include dbfile -> filerec
+include dbfile -> hash-tree
+include dbfile -> opt
+include dbfile -> results-tree
+include file_scan -> opt
+include find_dupes -> opt
+include progress -> opt
+include run_dedupe -> opt
+include threads -> opt
+link dbfile -> filerec
+link dbfile -> hash-tree
+link dbfile -> oans
+link dbfile -> opt
+link dbfile -> results-tree
+link file_scan -> oans
+link file_scan -> opt
+link find_dupes -> oans
+link find_dupes -> opt
+link memstats -> filerec
+link memstats -> hash-tree
+link memstats -> results-tree
+link run_dedupe -> opt
+options dbfile 3
+options file_scan 24
+options find_dupes 5
+options run_dedupe 2
+symbol csum getenv 1
+symbol csum stdio
+symbol dbfile stdio
+symbol dedupe stdio
+symbol fiemap getenv 1
+symbol fiemap stdio
+symbol file_scan getenv 1
+symbol file_scan sqlite3_* 7
+symbol file_scan stdio
+symbol filerec stdio
+symbol find_dupes getenv 1
+symbol find_dupes stdio
+symbol hash-tree stdio
+symbol interrupt getenv 1
+symbol longpath stdio
+symbol memstats sqlite3_* 2
+symbol oans getenv 1
+symbol oans sqlite3_* 7
+symbol oans stdio
+symbol results-tree stdio
+symbol run_dedupe getenv 1
+symbol run_dedupe stdio
+symbol threads getenv 1
+symbol threads stdio
+symbol util getenv 1

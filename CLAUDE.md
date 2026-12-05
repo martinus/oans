@@ -44,6 +44,7 @@ and `dead-ends.md`.**
 | `io-threads.md` | `--io-threads` default from storage type |
 | `find-dupes.md` | partial-mode extent search |
 | `build-flags.md` | `WERROR=1` and `-O2`, clang + FORTIFY |
+| `architecture.md` | layer map, `make lint-arch` ratchet |
 | `test-hooks.md` | adding a `DUPEREMOVE_*` test hook |
 | `integration-tests.md` | extent layouts in integration tests (#242) |
 | `unit-suite-layout.md` | C unit suite translation units |
