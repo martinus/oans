@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include "opt.h"
 
+struct results_tree;
+
 void print_dupes_table(struct results_tree *res, bool whole_file);
 
 /*

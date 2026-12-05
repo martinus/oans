@@ -57,7 +57,7 @@
  * an append-only progressbar.
  */
 
-struct pscan_global pscan = {};
+static struct pscan_global pscan = {};
 
 /*
  * The one progress thread, and the only thing that ends it.
@@ -88,14 +88,14 @@ static void printer_stop(void)
 	printer = NULL;
 }
 
-bool tty;
+static bool tty;
 /*
  * Terminal width, refreshed from TIOCGWINSZ by the printer thread outside
  * pscan.mutex and read by whichever thread renders - the main thread whenever a
  * message is routed around the block. Atomic for the same reason spin_frame is:
  * cosmetic, not worth the critical section, but a plain int here is a race.
  */
-_Atomic unsigned int w_col;
+static _Atomic unsigned int w_col;
 /* Terminal height, refreshed and read the same way. */
 static _Atomic unsigned int w_row;
 

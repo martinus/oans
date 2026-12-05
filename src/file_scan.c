@@ -695,7 +695,7 @@ struct locked_fs {
 	unsigned int dedupe_probe_tries;
 	unsigned int dedupe_probe_unasked;	/* could not host it */
 };
-struct locked_fs locked_fs = {0,};
+static struct locked_fs locked_fs = {0,};
 
 /*
  * How many files may be asked before giving up on a filesystem oans does not
@@ -1359,7 +1359,7 @@ static bool other_fs(const char *path, bool parent_checked)
  *
  * Returns true is the file is legit, false if not (or on error)
  */
-bool check_file(struct dbhandle *db, char *path, struct statx *st, bool parent_checked)
+static bool check_file(struct dbhandle *db, char *path, struct statx *st, bool parent_checked)
 {
 	int ret;
 	struct dbfile_config cfg;

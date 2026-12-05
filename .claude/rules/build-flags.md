@@ -29,5 +29,11 @@ paths:
   The local clang build (sanitizer leg) is `-O1` without hardening.
 - `-Wformat-truncation` needs optimization; spell a deliberate truncation's
   bound in code, not a comment.
+- **`-Wmissing-prototypes -Wmissing-variable-declarations`**: a symbol no
+  header declares is `static`. Unit tests reach statics by `#include`ing the
+  source (`unit-suite-layout.md`), never by an `extern` in a `.c` file.
+  `suite.h`'s `MU_TEST` declares the test before defining it.
+- **`make check-headers` (in `lint`) compiles each `src/*.h` alone**: a header
+  includes what it uses, so a module can move without its includers' order.
 - Optimized, the suite is ~2× faster (soak 221 s → 109 s); ~0.85 s startup is
   fixed.

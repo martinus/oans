@@ -63,8 +63,10 @@
 #include "minunit.h"
 #include "proptest.h"
 
+/* Declared before it is defined, which -Wmissing-prototypes asks of every
+ * function with external linkage. */
 #undef MU_TEST
-#define MU_TEST(method_name) void method_name(void)
+#define MU_TEST(method_name) void method_name(void); void method_name(void)
 
 /*
  * Run a test that lives in another translation unit.

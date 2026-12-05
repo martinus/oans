@@ -20,6 +20,7 @@
 #define	__STORAGE_H__
 
 #include <stdbool.h>
+#include <stddef.h>
 
 /*
  * Upper bound for any auto-detected worker-thread count. On btrfs the walk

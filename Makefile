@@ -23,7 +23,8 @@ PKG_CONFIG ?= pkg-config
 cc-option = $(shell $(CC) -Werror $(1) -E -x c /dev/null >/dev/null 2>&1 && echo $(1))
 WARN_EXTRA := $(foreach w,-Wundef -Wvla -Wstrict-overflow=2 \
 	-Wduplicated-cond -Wduplicated-branches -Wlogical-op -Wjump-misses-init \
-	-Wold-style-definition -Wmissing-include-dirs,$(call cc-option,$(w)))
+	-Wold-style-definition -Wmissing-include-dirs \
+	-Wmissing-prototypes -Wmissing-variable-declarations,$(call cc-option,$(w)))
 
 # src/fiemap.c embeds a variable-sized `struct fiemap` ahead of its extent array
 # - the layout the ioctl wants, and a deliberate GNU extension under -std=gnu11.
@@ -237,8 +238,19 @@ integration-valgrind: oans
 # Plus one invariant about the tree rather than the sources: mutate_core.py is
 # vendored from unordered_dense, where its test suite lives, so a local edit
 # here would leave this repository running something nothing tests.
+# Every header compiles on its own, so what a file includes is what it uses and
+# a header can move without its includers' include order holding it up.
+# -fsyntax-only, minus the dependency-file flags, which would write a "-.d".
+.PHONY: check-headers
+check-headers:
+	@status=0; for h in src/*.h; do \
+		printf '#include "%s"\n' "$$(basename $$h)" | \
+		$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) -Werror -Isrc \
+			-fsyntax-only -x c - || { echo "$$h is not self-contained"; status=1; }; \
+	done; exit $$status
+
 .PHONY: lint
-lint:
+lint: check-headers
 	@python3 scripts/lint-longpath.py
 	@python3 scripts/lint-escape.py
 	@python3 scripts/lint-test-hooks.py
