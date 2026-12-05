@@ -15,6 +15,11 @@ CFLAGS ?= -Wall -Wextra -Wno-unused-parameter -ggdb -std=gnu11 \
 	-Werror=strict-prototypes -MMD -MP
 PKG_CONFIG ?= pkg-config
 
+# Which flag variables the caller set (a packager's CFLAGS, say), taken before
+# the `override +=`s below make every origin "override". See .build-flags-stamp.
+FLAGS_FROM_CALLER := $(foreach v,CFLAGS CPPFLAGS HARDENING,$(if $(filter-out \
+	undefined file default,$(firstword $(origin $(v)))),$(v)))
+
 # Extra warnings the tree is already clean under. Not every compiler knows every
 # flag (-Wduplicated-cond, -Wduplicated-branches, -Wlogical-op and
 # -Wjump-misses-init are GCC-only), and clang turns an unknown -W into an error
@@ -161,6 +166,20 @@ $(OBJECTS): .test-hooks-stamp
 .test-hooks-stamp: force-version
 	@printf '%s\n' '$(TEST_HOOKS)' | cmp -s - $@ 2>/dev/null || printf '%s\n' '$(TEST_HOOKS)' > $@
 
+# The flags the objects were compiled with, so that changing them rebuilds the
+# objects: leftovers of `make SANITIZE=...` used to stay, and fail the link or
+# whatever reads them. -Werror and the version string change no code and are
+# left out. The second line says whether this is the default build, the one
+# scripts/lint-arch.py's ratchet is taken from; it skips any other.
+BUILD_NOT_DEFAULT = $(strip $(if $(DEBUG),DEBUG) $(if $(SANITIZE),SANITIZE) \
+	$(if $(C),C) $(if $(filter-out 1,$(TEST_HOOKS)),TEST_HOOKS) \
+	$(FLAGS_FROM_CALLER))
+BUILD_STAMP = '$(CC) $(filter-out -Werror -DVERSTRING=%,$(CFLAGS) $(CPPFLAGS))' \
+	'$(or $(BUILD_NOT_DEFAULT),default)'
+$(OBJECTS): .build-flags-stamp
+.build-flags-stamp: force-version
+	@printf '%s\n' $(BUILD_STAMP) | cmp -s - $@ 2>/dev/null || printf '%s\n' $(BUILD_STAMP) > $@
+
 # oans is the only program: src/oans.c has main(), the rest is its library.
 oans: $(OBJECTS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(OBJECTS) -o $@ $(LIBRARY_FLAGS)
@@ -275,17 +294,15 @@ mutation-replay:
 # The architecture ratchet (.claude/rules/architecture.md): src/ against the
 # layer map in scripts/layers.txt, with today's violations listed in
 # scripts/arch-violations.txt and scripts/statics.allow. It reads the objects
-# with nm, so it needs the default build, hence `oans` and not `lint`; a
-# DEBUG, SANITIZE or TEST_HOOKS=0 build links different symbols, so `check`
-# skips it there, saying so. The self-test compiles its fixture with $(CC).
+# with nm, so it needs the default build, hence `oans` and not `lint`. Any
+# other build (DEBUG, SANITIZE, TEST_HOOKS=0, the caller's CFLAGS) links
+# different symbols, so the script skips it, saying so, as .build-flags-stamp
+# records; LINT_ARCH_REQUIRED=1 (CI, verify.sh) makes that skip a failure.
+# The self-test compiles its own fixture with $(CC).
 .PHONY: lint-arch
 lint-arch: oans
-ifneq ($(DEBUG)$(SANITIZE)$(filter-out 1,$(TEST_HOOKS)),)
-	@echo "lint-arch: skipped, it checks the default build only"
-else
 	@python3 scripts/lint-arch.py
 	@CC="$(CC)" python3 scripts/test_lint_arch.py
-endif
 
 .PHONY: check
 check: lint lint-arch test integration
@@ -386,4 +403,4 @@ tarball: clean $(DIST_SOURCES)
 	rm -fr "$$tmp"
 
 clean:
-	rm -f $(OBJECTS) $(DEPENDS) $(TEST_OBJECTS) $(TEST_DEPENDS) oans test test.d $(DIST_TARBALL) .version-stamp .test-hooks-stamp *~
+	rm -f $(OBJECTS) $(DEPENDS) $(TEST_OBJECTS) $(TEST_DEPENDS) oans test test.d $(DIST_TARBALL) .version-stamp .test-hooks-stamp .build-flags-stamp *~

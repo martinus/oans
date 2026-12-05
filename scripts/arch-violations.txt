@@ -36,28 +36,22 @@ options dbfile 3
 options file_scan 24
 options find_dupes 5
 options run_dedupe 2
-symbol csum getenv 1
 symbol csum stdio
 symbol dbfile stdio
 symbol dedupe stdio
-symbol fiemap getenv 1
 symbol fiemap stdio
 symbol file_scan getenv 1
 symbol file_scan sqlite3_* 7
 symbol file_scan stdio
 symbol filerec stdio
-symbol find_dupes getenv 1
 symbol find_dupes stdio
 symbol hash-tree stdio
-symbol interrupt getenv 1
 symbol longpath stdio
 symbol memstats sqlite3_* 2
 symbol oans getenv 1
 symbol oans sqlite3_* 7
 symbol oans stdio
 symbol results-tree stdio
-symbol run_dedupe getenv 1
 symbol run_dedupe stdio
-symbol threads getenv 1
 symbol threads stdio
 symbol util getenv 1

@@ -14,14 +14,16 @@ paths:
   {model, hashfile} ← engines ← front. Model and hashfile are peers and must
   not use each other. A module is a `src/*.c` stem, or a header-only
   `src/*.h`; `minunit.h` and `proptest.h` are excluded.
-- **`scripts/lint-arch.py` checks**: include edges, link edges (`nm`), cycles
-  (Tarjan, per graph), boundary symbols (`sqlite3_*` only in hashfile;
-  `getenv` nowhere; stdio output only in base), `options.` reads outside
-  front (per file), and mutable globals per object (nm `b d B D`).
+- **`scripts/lint-arch.py` checks**: include edges (comments stripped), link
+  edges (`nm`), cycles (Tarjan, per graph), boundary symbols (`sqlite3_*`
+  only in hashfile; `getenv` only in `test_hooks.c`; stdio output only in
+  base), `options.` reads outside front (per file), and mutable globals per
+  object (nm `b d B D`, counted per name).
 - **It is a ratchet.** Today's violations are in `scripts/arch-violations.txt`,
   today's globals in `scripts/statics.allow`. A new one fails; a listed one
   that is gone fails too ("fixed: delete this line"); a count that dropped
-  fails until you lower it. The lists only shrink.
+  fails until you lower it. The lists only shrink. A counted line without its
+  count is an error: it would ratchet nothing.
 - **Add a module**: put it in a layer in `layers.txt`. A file in no layer
   fails, and so does a listed module with no file.
 - **Fix a failure**: remove the new dependency, global or call; the message
@@ -36,19 +38,37 @@ paths:
   `results-tree.c`, and includes none of them. `blocksize`, defined in
   `oans.c`, links `dbfile`, `file_scan` and `find_dupes` up to front: the
   big link cycle.
-- **The ratchet is the default build** (`TEST_HOOKS=1`, `-O2`, FORTIFY):
-  the hook-less build drops `getenv` and ~20 globals, so the script refuses
-  a `TEST_HOOKS=0` tree (`.test-hooks-stamp`), and `make lint-arch` skips
-  under `DEBUG`, `SANITIZE` or `TEST_HOOKS=0`. CI runs it right after
-  "Build", for gcc and clang, never on the sanitizer legs.
+- **`getenv` lives in one object**: `test_hook_env()` (`test_hooks.h`, a
+  `static inline`) calls `test_hook_getenv()` in `test_hooks.c`. Inline, the
+  `getenv` landed in every caller, and every new hook failed this lint. The
+  bare `getenv()`s left (`NO_COLOR`, the two always-on `DUPEREMOVE_*`) are
+  ratchet lines.
+- **The ratchet is the default build** (`TEST_HOOKS=1`, `-O2`, FORTIFY);
+  another links different symbols (no hooks, more statics at `-O0`).
+  - `make` writes `.build-flags-stamp`: the compile flags (minus `-Werror` and
+    the version), so changing them rebuilds every object, and on line 2
+    `default` or the knobs that made it another build (`DEBUG`, `SANITIZE`,
+    `C`, `TEST_HOOKS`, or `CFLAGS`/`CPPFLAGS`/`HARDENING` from the caller,
+    read via `$(origin)` before the `override +=`s).
+  - The script skips a non-default build, saying so, so `make check` works
+    for a packager's `CFLAGS` and after `make SANITIZE=...`.
+    **`LINT_ARCH_REQUIRED=1` turns the skip into a failure**: CI's step and
+    `verify.sh` set it, so neither can pass by checking nothing.
+  - Kept in `check` rather than CI-only: the stamp makes "is this the default
+    build" a recorded fact, not a guess from the objects, and developers see
+    a new violation before CI does.
+  - Staleness is per object: each `.o` against its `.c` and every file in its
+    `.d`, so a changed header makes its includers stale ("run make first").
 - **Compiler independence** (checked: gcc 13, 14, 16; clang 18, 23):
   - Function-local statics: gcc names them `buf.0`, `_hs.4`; clang
     `prefetch_range.buf`, `print_detail_line._hs.62`. Numeric suffixes and
     everything before the last dot are dropped, so both give `buf`, `_hs`.
+    Each stays its own symbol, so the counts agree (`oans _hs 16`).
   - stdio names differ (gcc turns `printf` into `puts`/`putchar`/`fwrite`,
     clang's FORTIFY calls `__vprintf_chk`), so a `symbol <obj> stdio` line
     has no count. `sqlite3_*` and `getenv` counts are distinct names and
     agree.
-  - `.L*` assembler labels are skipped (gcc's `.LANCHOR` on s390x).
-- `scripts/test_lint_arch.py` builds a 4-module fixture with `$CC` and plants
+  - `.L*` assembler labels are skipped (gcc's `.LANCHOR` on s390x). nm type
+    `C` is not counted: common symbols need `-fcommon`.
+- `scripts/test_lint_arch.py` builds a 5-module fixture with `$CC` and plants
   each kind of violation. Add a case with every new check.

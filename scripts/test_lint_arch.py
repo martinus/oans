@@ -7,7 +7,7 @@ plants one thing, compiles it (the link, symbol and statics checks read `nm`,
 so the objects must be real), and runs the script on it as `make lint-arch`
 does.
 
-Fixture layers: base {util, util2} <- hashfile {db} <- front {app}.
+Fixture layers: base {util, util2, test_hooks} <- hashfile {db} <- front {app}.
 """
 
 import os
@@ -26,7 +26,7 @@ CC = shlex.split(os.environ.get("CC") or "cc")
 LAYERS = """\
 exclude: minunit
 layer base
-  modules: util util2
+  modules: util util2 test_hooks
   uses:
 layer hashfile
   modules: db
@@ -45,6 +45,9 @@ CLEAN = {
     "db.c": ('#include "db.h"\n#include "util.h"\n'
              "int db_fn(void) { return util_fn(); }\n"),
     "app.c": '#include "db.h"\nint main(void) { return db_fn(); }\n',
+    # The one object allowed getenv, as src/test_hooks.c is.
+    "test_hooks.c": ("#include <stdlib.h>\nconst char *test_hook_getenv"
+                     "(const char *n) { return getenv(n); }\n"),
     # Excluded, so no module: its upward include is no edge.
     "minunit.h": '#include "db.h"\n',
 }
@@ -66,23 +69,33 @@ class Fixture:
         p.write_text((p.read_text() if p.exists() else "") + text)
 
     def build(self):
-        """Compile what changed since its object, in one compiler run."""
+        """Compile what is older than its .c or any header, in one run.
+
+        -MMD writes the .d files the lint's staleness check reads, as the
+        Makefile's flags do.
+        """
+        newest_h = max(h.stat().st_mtime_ns for h in self.src.glob("*.h"))
         todo = [c.name for c in sorted(self.src.glob("*.c"))
                 if not c.with_suffix(".o").exists()
                 or c.with_suffix(".o").stat().st_mtime_ns
-                <= c.stat().st_mtime_ns]
+                <= max(c.stat().st_mtime_ns, newest_h)]
         if todo:
-            subprocess.run(CC + ["-O0", "-c"] + todo, cwd=self.src,
+            subprocess.run(CC + ["-O0", "-MMD", "-c"] + todo, cwd=self.src,
                            check=True)
 
-    def lint(self, *args, min_seen=0):
+    def lint(self, *args, min_seen=0, required=False):
         cmd = [sys.executable, str(LINT), "--src", str(self.src),
                "--layers", str(self.dir / "layers.txt"),
                "--violations", str(self.dir / "violations.txt"),
                "--statics", str(self.dir / "statics.allow")]
         if min_seen is not None:
             cmd += ["--min-seen", str(min_seen)]
-        r = subprocess.run(cmd + list(args), capture_output=True, text=True)
+        env = {k: v for k, v in os.environ.items()
+               if k != "LINT_ARCH_REQUIRED"}
+        if required:
+            env["LINT_ARCH_REQUIRED"] = "1"
+        r = subprocess.run(cmd + list(args), capture_output=True, text=True,
+                           env=env)
         return r.returncode, r.stdout + r.stderr
 
     def baseline(self):
@@ -185,15 +198,38 @@ class LintArchTest(unittest.TestCase):
         self.f.append("db.c", decl + "int o1(void) { return options.x; }\n"
                       "/* options.x in a comment is no read */\n")
         self.fails_with("`options db 1`")
+        rc, out = self.f.lint("--update")
+        self.assertEqual(0, rc, out)
+
+        # The front layer reads options freely: built, checked, and clean.
         self.f.append("app.c", decl + "int o2(void) { return options.x; }\n")
-        rc, out = self.f.lint()
-        self.assertNotIn("options app", out)
+        self.passes()
+        listed = (self.f.dir / "violations.txt").read_text()
+        self.assertIn("options db 1\n", listed)
+        self.assertNotIn("options app", listed)
 
     def test_a_new_static_is_flagged(self):
         self.f.append("db.c", "static int counter;\n"
                               "int bump(void) { return ++counter; }\n")
         self.fails_with("new mutable global `counter` in db.o",
-                        "`db counter`")
+                        "`db counter 1`")
+
+    def test_a_second_static_of_the_same_name_is_counted(self):
+        # gcc: buf.0, buf.1; clang: f1.buf, f2.buf. Both are `buf` twice.
+        one = "int f1(void) { static int buf; return ++buf; }\n"
+        self.f.append("db.c", one)
+        self.f.build()
+        self.f.lint("--update")
+        self.assertIn("db buf 1\n",
+                      (self.f.dir / "statics.allow").read_text())
+
+        self.f.append("db.c", one.replace("f1", "f2"))
+        self.fails_with("1 more mutable global(s) named `buf` in db.o "
+                        "(2, statics.allow allows 1)")
+        self.f.lint("--update")
+        (self.f.src / "db.c").write_text(CLEAN["db.c"] + one)
+        self.fails_with("`db buf` is down to 1: lower it to 1 in "
+                        "statics.allow")
 
     def test_a_vanished_static_is_flagged(self):
         self.f.append("db.c", "int counter;\n")
@@ -201,7 +237,55 @@ class LintArchTest(unittest.TestCase):
         self.f.lint("--update")
         (self.f.src / "db.c").write_text(CLEAN["db.c"])
         self.fails_with("fixed: delete this line from statics.allow: "
-                        "`db counter`")
+                        "`db counter 1`")
+
+    def test_a_counted_line_without_its_count_is_an_error(self):
+        self.f.append("db.c", "extern struct o { int x; } options;\n"
+                              "int o1(void) { return options.x; }\n")
+        with open(self.f.dir / "violations.txt", "a") as v:
+            v.write("options db\n")
+        self.fails_with("`options db` needs its count")
+        (self.f.dir / "violations.txt").write_text("options db 1\n")
+        self.passes()
+        (self.f.dir / "statics.allow").write_text("db counter\n")
+        self.fails_with("`db counter` is not `<object> <name> <count>`")
+
+    def test_getenv_in_test_hooks_is_allowed(self):
+        rc, out = self.f.lint("--update")
+        self.assertEqual(0, rc, out)
+        self.assertNotIn("getenv",
+                         (self.f.dir / "violations.txt").read_text())
+
+    def test_an_include_inside_a_comment_is_no_edge(self):
+        self.f.append("util.c", '/*\n#include "db.h"\n*/\n'
+                                '// #include "db.h"\n')
+        self.passes()
+
+    def test_a_changed_header_makes_its_includers_stale(self):
+        self.f.append("util.h", "/* touched */\n")
+        rc, out = self.f.lint()  # no build: db.c includes util.h
+        self.assertEqual(1, rc, out)
+        self.assertIn("db.o is older than util.h", out)
+        self.assertIn("run make first", out)
+        self.assertNotIn("util2.o", out)  # includes no util.h
+
+    def test_a_non_default_build_is_skipped_unless_required(self):
+        self.f.append("util.c", '#include "db.h"\n')  # a violation
+        self.f.build()
+        stamp = self.f.dir / ".build-flags-stamp"
+        stamp.write_text("cc -O1 -fsanitize=address\nSANITIZE\n")
+        rc, out = self.f.lint()
+        self.assertEqual(0, rc, out)
+        self.assertIn("skipped: objects not built with the default flags "
+                      "(set: SANITIZE)", out)
+        rc, out = self.f.lint(required=True)
+        self.assertEqual(1, rc, out)
+        self.assertIn("LINT_ARCH_REQUIRED is set: failing", out)
+        rc, out = self.f.lint("--update")
+        self.assertEqual(1, rc, out)
+
+        stamp.write_text("cc -O2\ndefault\n")
+        self.fails_with("`include util -> db`")
 
     def test_a_stale_ratchet_line_fails(self):
         with open(self.f.dir / "violations.txt", "a") as v:

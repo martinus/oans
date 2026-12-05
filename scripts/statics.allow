@@ -1,178 +1,180 @@
-# Mutable globals per object, `<object> <name>`: nm types b, d, B, D
+# Mutable globals per object, `<object> <name> <count>`: nm types b, d, B, D
 # (scripts/lint-arch.py). A name not listed here fails the build, and so does a
-# listed one that is gone. Function-local statics count, under their own name.
+# listed one that is gone. Function-local statics count under their own name,
+# once per variable: two `static char buf[]` in one object are `buf 2`, each
+# util.h human_size() expansion is one more `_hs`. A count may only go down.
 # After a deliberate change, regenerate with `scripts/lint-arch.py --update`.
-dbfile gdb
-dbfile hashfile_rebuilt
-dbfile io_mutex
-dbfile iolock_contended
-dbfile iolock_total
-dbfile iolock_wait_ns
-debug debug
-debug quiet
-debug verbose
-dedupe buf
-dedupe cached
-file_scan block_batch_max
-file_scan checkpoint_interval
-file_scan checkpoint_pause_at
-file_scan checkpoint_stop_after
-file_scan counter
-file_scan donor_cap
-file_scan donor_count
-file_scan donor_lock
-file_scan donor_slots
-file_scan donor_used
-file_scan donors_on
-file_scan excludes
-file_scan force_fs_probe
-file_scan layout_copied_bytes
-file_scan layout_copied_files
-file_scan locked_fs
-file_scan nr_roots_seeded
-file_scan nr_roots_unusable
-file_scan old_hole_digests
-file_scan position
-file_scan ro_subvol_lock
-file_scan ro_subvols
-file_scan scan_batch_lost
-file_scan scan_hash_ns
-file_scan scan_hashed_bytes
-file_scan scan_hashed_files
-file_scan scan_overhead_ns
-file_scan scan_pop_empty_waits
-file_scan scan_pop_total
-file_scan scan_read_db
-file_scan scan_read_open
-file_scan scan_read_start
-file_scan scan_root_paths
-file_scan scan_skips
-file_scan scan_trans_open
-file_scan scan_unit_open
-file_scan scan_workq
-file_scan scan_write_start
-file_scan scan_writer
-file_scan seed_fs_lock_failed
-file_scan seen_cap
-file_scan seen_count
-file_scan seen_files
-file_scan seen_files_nwords
-file_scan seen_slots
-file_scan seen_used
-file_scan seq
-file_scan sp_stmt
-file_scan subvol_cache
-file_scan verified_dev_lock
-file_scan verified_devs
-file_scan walk_abort
-file_scan walk_dir_pending
-file_scan walk_dirq
-file_scan walk_fileq
-file_scan walk_listed
-file_scan walk_nthreads
-file_scan write_fail_at
-file_scan write_fail_count
-file_scan write_fail_loses_batch
-filerec dedupe_seq
-filerec filerec_by_fileid
-filerec filerec_fd_mutex
-filerec filerec_head
-filerec max_filerec
-filerec max_filerec_token
-filerec num_filerec
-filerec num_filerec_token
-filerec num_filerecs
-find_dupes db
-find_dupes search_delay_us
-find_dupes search_pool
-hash-tree max_dupe_blocks_list
-hash-tree max_file_block
-hash-tree num_dupe_blocks_list
-hash-tree num_file_block
-interrupt caught_signal
-interrupt file_raise_done
-interrupt limit_batches
-interrupt limit_files
-interrupt reported
-interrupt test_signal
-interrupt tick_batches
-interrupt tick_files
-oans _hs
-oans blocksize
-oans dbfile_cfg
-oans g_dedupe_write_db
-oans history_only_opt
-oans json_only_opt
-oans list_only_opt
-oans load_failed_any
-oans load_failed_at
-oans long_ops
-oans n_user_excludes
-oans opt_no_color
-oans prune_blocks_opt
-oans rm_only_opt
-oans rm_status
-oans stats_only_opt
-oans stdin_filelist
-oans user_excludes
-opt options
-progress _gu
-progress _hd
-progress _hs
-progress bytes_scanned
-progress cursor_hidden
-progress drawn_lines
-progress eta_file_weight
-progress files_scanned
-progress pdd
-progress printer
-progress printer_running
-progress progress_json
-progress pscan
-progress rout
-progress search_last_pos
-progress search_processed
-progress search_total
-progress spin_frame
-progress stages
-progress tty
-progress w_col
-progress w_row
-results-tree max_dupe_extents
-results-tree max_extent
-results-tree num_dupe_extents
-results-tree num_extent
-run_dedupe _hs
-run_dedupe _str
-run_dedupe batch_complete_cb
-run_dedupe console_mutex
-run_dedupe curr_dedupe_pass
-run_dedupe dedupe_delay_us
-run_dedupe dedupe_dest_already_shared
-run_dedupe dedupe_dest_changed
-run_dedupe dedupe_dest_differs
-run_dedupe dedupe_dest_errors
-run_dedupe dedupe_pool
-run_dedupe inflight_batches
-run_dedupe inflight_count
-run_dedupe leading_spaces
-run_dedupe mutex
-run_dedupe open_batch
-run_dedupe producer_cond
-run_dedupe producer_mutex
-run_dedupe report_net_shared
-run_dedupe single_groups_skipped
-run_dedupe total_dedupe_passes
-run_dedupe watermark_frozen
-threads spawn_fail_hook
-threads warned
-util col_blue
-util col_bold
-util col_cyan
-util col_dim
-util col_green
-util col_magenta
-util col_red
-util col_reset
-util col_yellow
-util timer_start
+dbfile gdb 1
+dbfile hashfile_rebuilt 1
+dbfile io_mutex 1
+dbfile iolock_contended 1
+dbfile iolock_total 1
+dbfile iolock_wait_ns 1
+debug debug 1
+debug quiet 1
+debug verbose 1
+dedupe buf 1
+dedupe cached 1
+file_scan block_batch_max 1
+file_scan checkpoint_interval 1
+file_scan checkpoint_pause_at 1
+file_scan checkpoint_stop_after 1
+file_scan counter 1
+file_scan donor_cap 1
+file_scan donor_count 1
+file_scan donor_lock 1
+file_scan donor_slots 1
+file_scan donor_used 1
+file_scan donors_on 1
+file_scan excludes 1
+file_scan force_fs_probe 1
+file_scan layout_copied_bytes 1
+file_scan layout_copied_files 1
+file_scan locked_fs 1
+file_scan nr_roots_seeded 1
+file_scan nr_roots_unusable 1
+file_scan old_hole_digests 1
+file_scan position 1
+file_scan ro_subvol_lock 1
+file_scan ro_subvols 1
+file_scan scan_batch_lost 1
+file_scan scan_hash_ns 1
+file_scan scan_hashed_bytes 1
+file_scan scan_hashed_files 1
+file_scan scan_overhead_ns 1
+file_scan scan_pop_empty_waits 1
+file_scan scan_pop_total 1
+file_scan scan_read_db 1
+file_scan scan_read_open 1
+file_scan scan_read_start 1
+file_scan scan_root_paths 1
+file_scan scan_skips 1
+file_scan scan_trans_open 1
+file_scan scan_unit_open 1
+file_scan scan_workq 1
+file_scan scan_write_start 1
+file_scan scan_writer 1
+file_scan seed_fs_lock_failed 1
+file_scan seen_cap 1
+file_scan seen_count 1
+file_scan seen_files 1
+file_scan seen_files_nwords 1
+file_scan seen_slots 1
+file_scan seen_used 1
+file_scan seq 1
+file_scan sp_stmt 1
+file_scan subvol_cache 1
+file_scan verified_dev_lock 1
+file_scan verified_devs 1
+file_scan walk_abort 1
+file_scan walk_dir_pending 1
+file_scan walk_dirq 1
+file_scan walk_fileq 1
+file_scan walk_listed 1
+file_scan walk_nthreads 1
+file_scan write_fail_at 1
+file_scan write_fail_count 1
+file_scan write_fail_loses_batch 1
+filerec dedupe_seq 1
+filerec filerec_by_fileid 1
+filerec filerec_fd_mutex 1
+filerec filerec_head 1
+filerec max_filerec 1
+filerec max_filerec_token 1
+filerec num_filerec 1
+filerec num_filerec_token 1
+filerec num_filerecs 1
+find_dupes db 1
+find_dupes search_delay_us 1
+find_dupes search_pool 1
+hash-tree max_dupe_blocks_list 1
+hash-tree max_file_block 1
+hash-tree num_dupe_blocks_list 1
+hash-tree num_file_block 1
+interrupt caught_signal 1
+interrupt file_raise_done 1
+interrupt limit_batches 1
+interrupt limit_files 1
+interrupt reported 1
+interrupt test_signal 1
+interrupt tick_batches 1
+interrupt tick_files 1
+oans _hs 16
+oans blocksize 1
+oans dbfile_cfg 1
+oans g_dedupe_write_db 1
+oans history_only_opt 1
+oans json_only_opt 1
+oans list_only_opt 1
+oans load_failed_any 1
+oans load_failed_at 1
+oans long_ops 1
+oans n_user_excludes 1
+oans opt_no_color 1
+oans prune_blocks_opt 1
+oans rm_only_opt 1
+oans rm_status 1
+oans stats_only_opt 1
+oans stdin_filelist 1
+oans user_excludes 1
+opt options 1
+progress _gu 10
+progress _hd 1
+progress _hs 4
+progress bytes_scanned 1
+progress cursor_hidden 1
+progress drawn_lines 1
+progress eta_file_weight 1
+progress files_scanned 1
+progress pdd 1
+progress printer 1
+progress printer_running 1
+progress progress_json 1
+progress pscan 1
+progress rout 1
+progress search_last_pos 1
+progress search_processed 1
+progress search_total 1
+progress spin_frame 1
+progress stages 1
+progress tty 1
+progress w_col 1
+progress w_row 1
+results-tree max_dupe_extents 1
+results-tree max_extent 1
+results-tree num_dupe_extents 1
+results-tree num_extent 1
+run_dedupe _hs 2
+run_dedupe _str 6
+run_dedupe batch_complete_cb 1
+run_dedupe console_mutex 1
+run_dedupe curr_dedupe_pass 1
+run_dedupe dedupe_delay_us 1
+run_dedupe dedupe_dest_already_shared 1
+run_dedupe dedupe_dest_changed 1
+run_dedupe dedupe_dest_differs 1
+run_dedupe dedupe_dest_errors 1
+run_dedupe dedupe_pool 1
+run_dedupe inflight_batches 1
+run_dedupe inflight_count 1
+run_dedupe leading_spaces 1
+run_dedupe mutex 1
+run_dedupe open_batch 1
+run_dedupe producer_cond 1
+run_dedupe producer_mutex 1
+run_dedupe report_net_shared 1
+run_dedupe single_groups_skipped 1
+run_dedupe total_dedupe_passes 1
+run_dedupe watermark_frozen 1
+threads spawn_fail_hook 1
+threads warned 1
+util col_blue 1
+util col_bold 1
+util col_cyan 1
+util col_dim 1
+util col_green 1
+util col_magenta 1
+util col_red 1
+util col_reset 1
+util col_yellow 1
+util timer_start 1

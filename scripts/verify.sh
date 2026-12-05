@@ -4,7 +4,8 @@
 #
 #   1. build oans and the unit suite from scratch with WERROR=1, so a warning
 #      anywhere fails it
-#   2. lint, C unit tests and the Python integration suite (make check)
+#   2. lint, the architecture ratchet, C unit tests and the Python integration
+#      suite (make check; LINT_ARCH_REQUIRED=1, so the ratchet cannot skip)
 #   3. a valgrind scan + dedupe + bare-replay smoke that must reclaim something
 #
 # Exits non-zero on the first failure, zero when everything passes.
@@ -34,7 +35,7 @@ if echo "$out" | grep -iEq 'warning:|error:'; then
 fi
 
 step "unit + integration tests (make check)"
-make check
+LINT_ARCH_REQUIRED=1 make check
 
 step "valgrind smoke (scan + dedupe + bare replay)"
 if ! command -v valgrind >/dev/null 2>&1; then
