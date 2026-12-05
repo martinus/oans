@@ -91,14 +91,11 @@ else ifdef SANITIZE
 		UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 		LSAN_OPTIONS=suppressions=$(CURDIR)/tests/lsan.supp
 
-	# ThreadSanitizer needs two extra things (src/tsan.h explains why):
-	#   - the GLib annotations, -include'd rather than #include'd so they sit
-	#     ahead of every translation unit without touching any call site.
-	#   - LOCK_MEMSTATS: memstats.h's counters are deliberately unlocked
-	#     outside DEBUG_BUILD, a real if benign race that would bury the
-	#     reports worth reading.
+	# ThreadSanitizer needs the GLib annotations (src/tsan.h explains why),
+	# -include'd rather than #include'd so they sit ahead of every
+	# translation unit without touching any call site.
 	ifneq (,$(findstring thread,$(SANITIZE)))
-		DEBUG_FLAGS += -include $(CURDIR)/src/tsan.h -DLOCK_MEMSTATS
+		DEBUG_FLAGS += -include $(CURDIR)/src/tsan.h
 		SANITIZE_RUN += \
 			TSAN_OPTIONS=suppressions=$(CURDIR)/tests/tsan.supp:halt_on_error=0:second_deadlock_stack=1
 	endif

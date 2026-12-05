@@ -17,7 +17,9 @@
 #ifndef	__MEMSTATS_H__
 #define	__MEMSTATS_H__
 
-#include "glib.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 /*
  * Rudimentary tracking of object allocation. Use this within a c file
@@ -26,76 +28,66 @@
  * In addition, memstats.h needs to declare an extern and function
  * prototype (see below) and print_mem_stats() in memstats.c needs an
  * update.
+ *
+ * The producer allocates what dedupe workers free, so the counters are
+ * atomics. Relaxed: they are statistics and order nothing else.
  */
-#ifdef	DEBUG_BUILD
-#define	LOCK_MEMSTATS
-#endif
-static inline void increment_counters(unsigned long long *num_type,
-				      unsigned long long *max_type,
-				      unsigned long long count, GMutex *mutex [[maybe_unused]])
+static inline void increment_counters(_Atomic unsigned long long *num_type,
+				      _Atomic unsigned long long *max_type,
+				      unsigned long long count)
 {
-#ifdef	LOCK_MEMSTATS
-	g_mutex_lock(mutex);
-#endif
-	(*num_type) += count;
-	if ((*num_type) > (*max_type))
-		(*max_type) = *num_type;
-#ifdef	LOCK_MEMSTATS
-	g_mutex_unlock(mutex);
-#endif
+	unsigned long long now = atomic_fetch_add_explicit(num_type, count,
+						memory_order_relaxed) + count;
+	unsigned long long seen = atomic_load_explicit(max_type,
+						memory_order_relaxed);
+
+	while (now > seen &&
+	       !atomic_compare_exchange_weak_explicit(max_type, &seen, now,
+						memory_order_relaxed,
+						memory_order_relaxed))
+		;
 }
-static inline void decrement_counters(unsigned long long *num_type,
-				      GMutex *mutex [[maybe_unused]])
+static inline void decrement_counters(_Atomic unsigned long long *num_type)
 {
-#ifdef	LOCK_MEMSTATS
-	g_mutex_lock(mutex);
-#endif
-	(*num_type)--;
-#ifdef	LOCK_MEMSTATS
-	g_mutex_unlock(mutex);
-#endif
+	atomic_fetch_sub_explicit(num_type, 1, memory_order_relaxed);
 }
 
 #define declare_alloc_tracking(_type)					\
-static GMutex alloc_##_type##_mutex;					\
-unsigned long long num_##_type = 0;					\
-unsigned long long max_##_type = 0;					\
+_Atomic unsigned long long num_##_type = 0;				\
+_Atomic unsigned long long max_##_type = 0;				\
 [[maybe_unused]] static inline struct _type *malloc_##_type(void)	\
 {									\
 	struct _type *t = malloc(sizeof(struct _type));			\
 	if (t)								\
-		increment_counters(&num_##_type, &max_##_type, 1ULL,	\
-				   &alloc_##_type##_mutex);		\
+		increment_counters(&num_##_type, &max_##_type, 1ULL);	\
 	return t;							\
 }									\
 [[maybe_unused]] static inline struct _type *calloc_##_type(int n)	\
 {									\
 	struct _type *t = calloc(n, sizeof(struct _type));		\
 	if (t)								\
-		increment_counters(&num_##_type, &max_##_type, n,	\
-				   &alloc_##_type##_mutex);		\
+		increment_counters(&num_##_type, &max_##_type, n);	\
 	return t;							\
 }									\
 static inline void free_##_type(struct _type *t)			\
 {									\
 	if (t) {							\
-		decrement_counters(&num_##_type, &alloc_##_type##_mutex);	\
+		decrement_counters(&num_##_type);			\
 		free(t);						\
 	}								\
 }									\
 void show_allocs_##_type(void)						\
 {									\
 	long size = sizeof(struct _type);				\
-	unsigned long long total = size * num_##_type;			\
-	unsigned long long max_total = size * max_##_type;		\
+	unsigned long long num = num_##_type, max = max_##_type;	\
 	printf("struct " #_type " num: %llu sizeof: %lu total: %llu "	\
 	       "max: %llu max total: %llu\n",				\
-	       num_##_type, size, total, max_##_type, max_total);	\
+	       num, size, size * num, max, size * max);			\
 }
 
 #define declare_alloc_tracking_header(_type)				\
-extern unsigned long long num_##_type;					\
-extern unsigned long long max_##_type;					\
+extern _Atomic unsigned long long num_##_type;				\
+extern _Atomic unsigned long long max_##_type;				\
 void show_allocs_##_type(void);
 
 declare_alloc_tracking_header(file_block);
