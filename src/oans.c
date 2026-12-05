@@ -160,7 +160,11 @@ struct dup_group { uint64_t size, count, waste; char *path; };
  * (example path = the group's shortest filename: min() over a fixed-width
  * length prefix, substr() strips it) and sets *ntop. Callers wanting only the
  * totals pass top = NULL. Shared by --stats and --json.
+ *
+ * A group is what the dedupe would load (FILEDUP_MEMBER in dbfile.c): inlined
+ * files are never deduped, so they are filtered out before grouping.
  */
+_Static_assert(FILE_INLINED == 1, "the summary SQL spells FILE_INLINED as 1");
 static void compute_dup_summary(sqlite3 *sq, uint64_t *groups, uint64_t *dupfiles,
 				uint64_t *reclaim, struct dup_group *top,
 				int top_cap, int *ntop)
@@ -170,10 +174,11 @@ static void compute_dup_summary(sqlite3 *sq, uint64_t *groups, uint64_t *dupfile
 	const char *sql = top ?
 		"select size, count(*) c, (count(*)-1)*size w, "
 		"substr(min(printf('%010d', length(filename)) || filename), 11) "
-		"from files where digest is not null group by digest, size "
-		"having c > 1 order by w desc, size desc" :
+		"from files where digest is not null and not (flags & 1) "
+		"group by digest, size having c > 1 order by w desc, size desc" :
 		"select size, count(*) c, (count(*)-1)*size w from files "
-		"where digest is not null group by digest, size having c > 1";
+		"where digest is not null and not (flags & 1) "
+		"group by digest, size having c > 1";
 
 	*groups = *dupfiles = *reclaim = 0;
 	if (ntop)
