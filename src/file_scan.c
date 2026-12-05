@@ -55,6 +55,7 @@
 #include "interrupt.h"
 #include "dbfile.h"
 #include "util.h"
+#include "term.h"
 #include "opt.h"
 #include "fiemap.h"
 #include "dedupe.h"

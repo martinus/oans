@@ -21,69 +21,12 @@
 #include <stdbool.h>
 #include <stdlib.h>
 
-#include "progress.h"
-
-extern int verbose;
-extern int debug;
-extern int quiet;
+/* The print macros (dprintf, vprintf, qprintf, eprintf) and abort_on() live in
+ * log.h; this header still brings them, as every includer expects. */
+#include "log.h"
 
 #define likely(x)	__builtin_expect(!!(x), 1)
 #define unlikely(x)	__builtin_expect(!!(x), 0)
-
-/*
- * All four print around the live progress block; see progress_printf() in
- * progress.c for what that costs and why every message must go through it.
- *
- * Two of these names are also libc's. `dprintf(3)` is POSIX and `vprintf(3)`
- * is C89, and glibc turns both into macros in bits/stdio2.h *when
- * _FORTIFY_SOURCE is on* - which needs optimization, so a -O0 build never sees
- * them. clang then reports -Wmacro-redefined and -Werror stops the build; gcc
- * does not. That combination went unbuilt for as long as WERROR=1 was
- * silently dropping -O2 (see scripts/lint-build-flags.py), which is why this
- * only surfaced now.
- *
- * Undefining first is safe here rather than merely quiet: every `dprintf(` in
- * the tree is this macro - format string first - and nothing calls POSIX
- * dprintf(fd, ...) or C vprintf(fmt, ap). Shadowing two libc names is still a
- * trap for whoever wants the real ones one day; renaming them is a
- * tree-wide change and belongs in its own commit, not in a build fix.
- */
-#undef dprintf
-#undef vprintf
-
-/*
- * do { } while (0), not a bare `if`: `if (x) vprintf(...); else ...` bound the
- * `else` to the macro's own `if`, so it ran whenever -v was off.
- */
-#define dprintf(format, ...) do {					\
-		if (debug)						\
-			progress_printf(stdout, format, ##__VA_ARGS__);	\
-	} while (0)
-#define vprintf(format, ...) do {					\
-		if (verbose)						\
-			progress_printf(stdout, format, ##__VA_ARGS__);	\
-	} while (0)
-#define qprintf(format, ...) do {					\
-		if (!quiet)						\
-			progress_printf(stdout, format, ##__VA_ARGS__);	\
-	} while (0)
-#define eprintf(format, ...) progress_printf(stderr, format, ##__VA_ARGS__)
-
-void print_stack_trace(void);/* defined in util.c */
-#define	abort_lineno()	do {						\
-		printf("ERROR: %s:%d\n", __FILE__, __LINE__);		\
-		print_stack_trace();					\
-		abort();						\
-	} while (0)
-
-#define abort_on(condition) do {					\
-		if (unlikely(condition)) {				\
-			printf("ERROR: %s:%d\n", __FILE__, __LINE__);	\
-			print_stack_trace();				\
-			abort();					\
-		}							\
-	} while(0)
-
 
 /*
  * compiletime_assert and associated code taken from

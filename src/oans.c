@@ -40,6 +40,7 @@
 #include "results-tree.h"
 #include "dedupe.h"
 #include "util.h"
+#include "term.h"
 #include "btrfs-util.h"
 #include "dbfile.h"
 #include "memstats.h"
@@ -1586,7 +1587,7 @@ static int process_duplicates(struct dbhandle *db)
 	 * Start the live dedupe block first, then do the deferred post-scan prep
 	 * under it so the seconds it can take on a big hashfile animate instead of
 	 * freezing the display. With the printer running, qprintf() routes these
-	 * status lines above the block (see progress_printf). The prep:
+	 * status lines above the block (see progress_log_sink). The prep:
 	 *   - drop rows for files deleted from disk since they were scanned, so a
 	 *     stale hashfile does not grow and the dedupe phase does not load
 	 *     phantom groups (must precede the count and the per-pass loads);
@@ -1836,7 +1837,7 @@ static void report_scan_skips(const uint64_t *skips)
 	}
 
 	if (out->len)
-		progress_printf(stdout, "%s", out->str);
+		log_printf(stdout, "%s", out->str);
 	g_string_free(out, TRUE);
 }
 
@@ -2190,6 +2191,10 @@ int main(int argc, char **argv)
 
 	char stdbuf[BUFSIZ];
 	setvbuf(stdout, stdbuf, _IOLBF, BUFSIZ);
+
+	/* Before any thread starts: every message prints above the live
+	 * progress block while one is up (#179). */
+	log_set_sink(progress_log_sink);
 
 	init_filerec();
 

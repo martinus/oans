@@ -5,7 +5,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>
-#include <stdio.h>	/* FILE, for progress_printf() */
+#include <stdarg.h>	/* va_list, for progress_log_sink() */
+#include <stdio.h>	/* FILE, for progress_log_sink() */
 
 #include "glib.h"
 
@@ -145,13 +146,12 @@ void pscan_slot_idle(struct pscan_thread *slot);
 void pscan_slot_waiting(struct pscan_thread *slot, bool waiting);
 
 /*
- * Print above the live progress block, which owns the bottom of the screen -
- * the only sanctioned way to write anything while a run is in progress. Use the
- * dprintf/vprintf/qprintf/eprintf macros in debug.h rather than calling this
- * directly. One call per whole line; see progress.c for why.
+ * The log sink (log.h) that prints above the live progress block, which owns
+ * the bottom of the screen. main() installs it with log_set_sink(); everything
+ * then prints through the dprintf/vprintf/qprintf/eprintf macros, never by
+ * calling this. One call per whole line; see progress.c for why.
  */
-void progress_printf(FILE *stream, const char *fmt, ...)
-	__attribute__((format(printf, 2, 3)));
+void progress_log_sink(FILE *stream, const char *fmt, va_list args);
 
 /*
  * Dedupe-phase status. Reuses the same reserved screen area, per-thread lines

@@ -31,13 +31,11 @@ paths:
   edge) or run `scripts/lint-arch.py --update` and review the diff of both
   lists in the PR. `--verbose` prints the layer map and both graphs.
 - **Why `nm` and not only includes**: a macro hides a dependency.
-  `eprintf()` in `debug.h` expands to `progress_printf()`, so `util.c`'s
-  include edge is `util -> debug` but it links `util -> progress` (the
-  `progress util` link cycle). `memstats.c` calls the `show_allocs_*()`
-  that a `memstats.h` macro defines in `filerec.c`, `hash-tree.c` and
-  `results-tree.c`, and includes none of them. `blocksize`, defined in
-  `oans.c`, links `dbfile`, `file_scan` and `find_dupes` up to front: the
-  big link cycle.
+  `memstats.c` calls the `show_allocs_*()` that a `memstats.h` macro
+  defines in `filerec.c`, `hash-tree.c` and `results-tree.c`, and includes
+  none of them. Until step 1.1, `eprintf()` in `debug.h` expanded to
+  `progress_printf()`, so `util.c` linked `util -> progress` with no such
+  include: a `progress util` link cycle that only `nm` saw.
 - **`getenv` lives in one object**: `test_hook_env()` (`test_hooks.h`, a
   `static inline`) calls `test_hook_getenv()` in `test_hooks.c`. Inline, the
   `getenv` landed in every caller, and every new hook failed this lint. The

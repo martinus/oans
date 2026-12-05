@@ -36,6 +36,7 @@
 #include "memstats.h"
 #include "debug.h"
 #include "util.h"
+#include "term.h"
 #include "progress.h"
 #include "threads.h"
 #include "tsan.h"

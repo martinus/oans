@@ -1,15 +1,17 @@
 ---
 paths:
   - "src/progress.{c,h}"
-  - "src/debug.h"
+  - "src/log.{c,h}"
   - "tests/integration/test_progress_tty.py"
 ---
 
 # Nothing prints past the live block (#179)
 
 The redraw moves up `drawn_lines`, so **all output while a block is up goes
-through `progress_printf()`** (`dprintf`/`vprintf`/`qprintf`/`eprintf`), never
-bare `printf`. Mechanism: see the definition in `progress.c`.
+through the `log.h` macros** (`dprintf`/`vprintf`/`qprintf`/`eprintf`), never
+bare `printf`. They call `log_printf()`, which hands each message to the sink
+`main()` installs, `progress_log_sink()` (mechanism: `progress.c`). `log.c`
+knows nothing of the block; a unit test without the sink prints plainly.
 
 - **Route on `printer || block_live()`** (#179): `pscan_join(continues=true)`
   … `pdedupe_begin()` keeps a block up with no printer.
@@ -31,7 +33,7 @@ bare `printf`. Mechanism: see the definition in `progress.c`.
   into "… N more", since wrapped rows make `drawn_lines` undercount.
   `test_a_narrow_short_terminal_strands_nothing` needs both geometries.
   - **Render into `R`, never a swapped `stdout`** (unlocked writers; TSan).
-  - **`progress_printf()` preserves `errno`**: callers count by it
+  - **`log_printf()` preserves `errno`** around any sink: callers count by it
     (`filescan_count_errno_skip(errno)`), and `open_memstream()`/`free()`
     clobbered it.
 - **#286:** `main()` calls `progress_abandon()` on exit to restore the cursor a

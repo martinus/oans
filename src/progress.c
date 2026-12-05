@@ -18,6 +18,7 @@
 
 #include "debug.h"
 #include "util.h"
+#include "term.h"
 #include "progress.h"
 
 /*
@@ -142,7 +143,7 @@ static unsigned int drawn_lines;
 /*
  * Is a block on screen, with drawn_lines saying how far above the cursor it
  * starts? Everything written while that holds has to go through
- * progress_printf(), or the cursor drifts down without drawn_lines following,
+ * log_printf(), or the cursor drifts down without drawn_lines following,
  * the next progress_home() lands *inside* the block, and its erase-below both
  * strands the rows it skipped and wipes the message that caused it (#179).
  */
@@ -1440,26 +1441,14 @@ static void print_above_block(FILE *stream, const char *fmt, va_list args)
  *
  * One call is one erase/print/redraw cycle, so callers pass whole lines: a
  * message assembled from several calls would redraw the block between the
- * pieces.
+ * pieces. log_printf() saves and restores errno around this.
  */
-void progress_printf(FILE *stream, const char *fmt, ...)
+void progress_log_sink(FILE *stream, const char *fmt, va_list args)
 {
-	va_list args;
-	/*
-	 * Callers print an error and then count it by errno - `eprintf(...,
-	 * strerror(errno)); filescan_count_errno_skip(errno);` is the idiom in
-	 * two dozen places - and stdio, the redraw's buffer and free() are all
-	 * free to change errno. A permission error then counted as "unreadable".
-	 */
-	int saved_errno = errno;
-
-	va_start(args, fmt);
 	if (printer || block_live())
 		print_above_block(stream, fmt, args);
 	else
 		vfprintf(stream, fmt, args);
-	va_end(args);
-	errno = saved_errno;
 }
 
 /*

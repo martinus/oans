@@ -22,6 +22,7 @@
 #include <stdlib.h>
 
 #include "util.h"
+#include "term.h"
 #include "rbtree.h"
 #include "debug.h"
 #include "memstats.h"

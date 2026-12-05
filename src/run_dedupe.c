@@ -39,6 +39,8 @@
 #include "results-tree.h"
 #include "dedupe.h"
 #include "util.h"
+#include "term.h"
+#include "progress.h"
 #include "memstats.h"
 #include "debug.h"
 #include "dbfile.h"
