@@ -17,7 +17,7 @@ exclude: minunit proptest
 
 # Reporting, formatting, counters: what every other module prints through.
 layer base
-  modules: debug util progress memstats test_hooks tsan
+  modules: debug log term util progress memstats test_hooks tsan
   uses:
 
 # Wrappers around the kernel, libc and GLib, and generic data structures.

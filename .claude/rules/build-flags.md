@@ -3,7 +3,7 @@ paths:
   - "Makefile"
   - ".github/workflows/**"
   - "scripts/lint-build-flags.py"
-  - "src/debug.h"
+  - "src/log.h"
 ---
 
 # Build flags: WERROR must not drop -O2
@@ -21,7 +21,7 @@ paths:
   (`ifdef` matched `WERROR=0`); the lint asserts that too.
 - **Diagnose from the binary**: `readelf --debug-dump=info ./test | grep
   DW_AT_producer` shows each TU's real flags. Object sizes mislead.
-- `src/debug.h` macros `dprintf`/`vprintf` shadow libc names that glibc's
+- `src/log.h` macros `dprintf`/`vprintf` shadow libc names that glibc's
   `bits/stdio2.h` makes macros under `_FORTIFY_SOURCE`, so clang + WERROR +
   `-O2` fails on `-Wmacro-redefined`. They `#undef` first; renaming them is a
   tree-wide change for its own commit.

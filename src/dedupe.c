@@ -33,6 +33,7 @@
 #include "dedupe.h"
 #include "debug.h"
 #include "util.h"
+#include "term.h"
 
 struct dedupe_req {
 	struct filerec		*req_file;

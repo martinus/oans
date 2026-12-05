@@ -23,6 +23,7 @@
 #include "results-tree.h"
 #include "file_scan.h"
 #include "debug.h"
+#include "term.h"
 
 #include "dbfile.h"
 #include "opt.h"

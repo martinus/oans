@@ -39,7 +39,7 @@ import re
 import sys
 from pathlib import Path
 
-# The print macros in src/debug.h, plus bare printf for the report paths that
+# The print macros in src/log.h, plus bare printf for the report paths that
 # do not route through them.
 PRINT_CALLS = ("printf", "eprintf", "vprintf", "qprintf", "dprintf",
                "g_string_append_printf")
@@ -54,12 +54,12 @@ PATH_NAMES = (
     r"sc->excludes\[\w+\]",
 )
 
-# util.c defines the escapers, so it is where the raw bytes are allowed.
+# term.c defines the escapers, so it is where the raw bytes are allowed.
 #
 # The unit suite is out of scope rather than skipped: this walks src/*.c, and
 # the tests moved to tests/unit/. A path a test prints is one the test made
 # up, not one found in a walk, and this rule is about untrusted names only.
-SKIP_FILES = {"util.c"}
+SKIP_FILES = {"term.c"}
 
 WAIVER = re.compile(r"escape-ok:\s*(\S.*?)\s*$")
 WAIVER_LOOKBACK = 3

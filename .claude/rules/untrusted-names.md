@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/util.{c,h}"
+  - "src/term.{c,h}"
   - "src/progress.c"
   - "scripts/lint-escape.py"
   - "scripts/test_lint_escape.py"
@@ -10,7 +10,7 @@ paths:
 # File names are untrusted input (#202)
 
 - **Every printed path goes through `sanitize_ctrl()`/`path_for_display()`**
-  (`src/util.c`): C0, DEL, UTF-8 C1 become `\t`/`\n`/`\r`/`\xNN`. A `\r`
+  (`src/term.c`): C0, DEL, UTF-8 C1 become `\t`/`\n`/`\r`/`\xNN`. A `\r`
   rewrites the line above; `ESC[2J` clears the screen.
 - `make lint` runs `scripts/lint-escape.py` (like `lint-longpath.py`): flags a
   path-shaped identifier passed to a printf-family macro. Waive with

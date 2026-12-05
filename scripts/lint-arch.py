@@ -7,8 +7,8 @@ layer may use only the layers layers.txt lets it. Checked here:
   include  `#include "y.h"` in src/x.{c,h} is an edge x -> y.
   link     `nm` on the built objects: an undefined symbol in x.o that y.o
            defines is an edge x -> y. This is the graph that does not lie: a
-           macro hides a call from the include graph (util -> progress goes
-           through eprintf() in debug.h), the linker sees it.
+           macro hides a call from the include graph (memstats -> filerec
+           goes through a show_allocs_*() macro), the linker sees it.
   cycle    strongly connected components (Tarjan) of either graph.
   symbol   undefined symbols per object that only some layers may reference:
            sqlite3_* (hashfile only), getenv/secure_getenv (test_hooks.c
@@ -63,7 +63,7 @@ BOUNDARY = (
      True, "no new environment reads: a DUPEREMOVE_* hook goes through "
      "test_hook_env(), configuration through options"),
     ("stdio", lambda s: s in STDIO, {"base"}, False,
-     "print through debug.h's macros (eprintf, vprintf, qprintf, dprintf) "
+     "print through log.h's macros (eprintf, vprintf, qprintf, dprintf) "
      "or a base-layer function instead"),
 )
 COUNTED_GROUPS = {g for g, _m, _a, counted, _t in BOUNDARY if counted}

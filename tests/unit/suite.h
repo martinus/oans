@@ -50,6 +50,7 @@
 #include "file_scan.h"
 #include "opt.h"
 #include "util.h"
+#include "term.h"
 #include "debug.h"
 #include "btrfs-util.h"
 #include "dedupe.h"

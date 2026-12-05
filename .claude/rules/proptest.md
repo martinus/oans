@@ -32,8 +32,9 @@ One header, no dependencies, minunit-compatible.
   while U+0080 reached the terminal. It now also checks the raw bytes. Add an
   independent second phrasing wherever the obvious property is a tautology.
 - **Properties complement the tables; their lift is uneven.**
-  - `src/util.c`: 213 → 203 survivors, all in `sanitize_ctrl`'s truncation
-    boundary, which tables do not cover.
+  - `src/util.c` (the escapers are in `src/term.c` now): 213 → 203
+    survivors, all in `sanitize_ctrl`'s truncation boundary, which tables do
+    not cover.
   - `src/glob.c` (305 mutants): nothing gained.
   - Bug files: only a property catches an unsorted fiemap address set.
   - `longpath.c`: `chunk_end()` was pulled out of `open_ancestor()` as a pure
