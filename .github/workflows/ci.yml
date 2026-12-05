@@ -59,6 +59,16 @@ jobs:
       - name: Build
         run: make
 
+      # The architecture ratchet reads the objects with nm, so it runs on
+      # this default build: TEST_HOOKS=0 below links less (no getenv) and
+      # would report fixes that are not real. The script skips any build
+      # that is not the default; LINT_ARCH_REQUIRED turns that into a
+      # failure, so this step can never pass by checking nothing.
+      - name: Architecture lint
+        run: make lint-arch
+        env:
+          LINT_ARCH_REQUIRED: 1
+
       # #295: a build without the test hooks must compile under both
       # compilers, say so in --version (the suite reads it to skip), and keep
       # none of their names. Then back to the default build the steps below

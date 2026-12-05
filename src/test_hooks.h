@@ -14,8 +14,6 @@
 #ifndef __TEST_HOOKS_H__
 #define __TEST_HOOKS_H__
 
-#include <stdlib.h>
-
 /*
  * Test hooks (#295): the DUPEREMOVE_* environment variables the test suites use
  * to steer a run - interrupt it at a named point, fail a write, hold a worker
@@ -36,10 +34,16 @@
 #define OANS_TEST_HOOKS 1
 #endif
 
+/*
+ * getenv(), out of line in test_hooks.c: the one object scripts/lint-arch.py
+ * lets reference getenv for a hook. Call test_hook_env(), not this.
+ */
+const char *test_hook_getenv(const char *name);
+
 static inline const char *test_hook_env(const char *name)
 {
 #if OANS_TEST_HOOKS
-	return getenv(name);
+	return test_hook_getenv(name);
 #else
 	(void)name;
 	return NULL;

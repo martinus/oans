@@ -1,0 +1,47 @@
+# The layer map that scripts/lint-arch.py checks src/ against.
+#
+# Every module - the basename of each src/*.c, and of each header-only
+# src/*.h - sits in exactly one layer. A module may use (#include, or link
+# against) modules of its own layer and of the layers its `uses:` line names,
+# nothing else. `uses:` is not transitive: spell every layer out.
+#
+#   layer <name>          starts a layer
+#     modules: <m> ...    its members (the line may repeat)
+#     uses: <layer> ...   the layers it may use; empty for none
+#   exclude: <m> ...      files that are no module (test-only headers)
+#
+# A new src/ file that is in no layer fails the lint: decide where it goes.
+# The violations that exist today are listed in scripts/arch-violations.txt.
+
+exclude: minunit proptest
+
+# Reporting, formatting, counters: what every other module prints through.
+layer base
+  modules: debug util progress memstats test_hooks tsan
+  uses:
+
+# Wrappers around the kernel, libc and GLib, and generic data structures.
+layer platform
+  modules: csum fiemap glob longpath storage btrfs-util threads interrupt
+  modules: rbtree rbtree_augmented list kernel ioctl file_flags
+  uses: base
+
+# The in-memory model: files, block hashes, duplicate extents.
+layer model
+  modules: filerec hash-tree results-tree
+  uses: platform base
+
+# The SQLite hashfile. A peer of model: neither may use the other.
+layer hashfile
+  modules: dbfile
+  uses: platform base
+
+# The phases: scan, find duplicates, dedupe.
+layer engines
+  modules: file_scan find_dupes run_dedupe dedupe
+  uses: model hashfile platform base
+
+# main() and the command line.
+layer front
+  modules: oans opt
+  uses: engines model hashfile platform base
