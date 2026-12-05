@@ -24,8 +24,19 @@ FIXTURE_DIR = os.path.join(HERE, "fixtures", "hashfile")
 
 ROOT = "@ROOT@"
 # The filesystem a hashfile is locked to (config fs_uuid): the machine's own,
-# so neither kept in a fixture nor valid on another machine.
+# so neither kept in a fixture nor valid on another machine. One placeholder
+# for each form the dump can spell it in.
 FS_UUID = "@FS_UUID@"
+FS_UUID_HEX = "@FS_UUID_HEX@"
+
+
+def uuid_forms(value):
+    """(SQL literal, placeholder literal) for each spelling of `value`."""
+    raw = value if isinstance(value, bytes) else str(value).encode()
+    out = [(f"X'{raw.hex().upper()}'", f"X'{FS_UUID_HEX}'")]
+    if not isinstance(value, bytes):
+        out.append((f"'{value}'", f"'{FS_UUID}'"))
+    return out
 
 # name -> (seed, size). dup-a and dup-b share a seed: a whole-file pair. The
 # sizes stay well above btrfs's inline limit, so each file has a real extent.
@@ -62,6 +73,11 @@ def read_fixture(name):
         return f.read()
 
 
+def fixture_names():
+    return sorted(f[:-len(".sql")] for f in os.listdir(FIXTURE_DIR)
+                  if f.endswith(".sql"))
+
+
 def header(sql):
     """The `-- key: value` lines at the top of a fixture, as a dict."""
     out = {}
@@ -80,6 +96,8 @@ def dump(hashfile, root, header_lines):
     The pragmas iterdump() leaves out are put back by hand: the brand decides
     how oans treats the file, and an oans hashfile is in WAL mode.
     """
+    if any("\n" in line or "\r" in line for line in header_lines):
+        raise ValueError("a header line holds a line break")
     con = sqlite3.connect(hashfile)
     try:
         app_id = con.execute("pragma application_id").fetchone()[0]
@@ -90,11 +108,16 @@ def dump(hashfile, root, header_lines):
         body = "\n".join(con.iterdump())
     finally:
         con.close()
-    if ROOT in body or FS_UUID in body:
+    if ROOT in body or FS_UUID in body or FS_UUID_HEX in body:
         raise ValueError("the hashfile already holds a placeholder")
     body = body.replace(root, ROOT)
     if uuid and uuid[0]:
-        body = body.replace(f"'{uuid[0]}'", f"'{FS_UUID}'")
+        # Text in every version so far, but `keyval` is a BLOB column; the
+        # dump writes a blob as X'...'.
+        for value, placeholder in uuid_forms(uuid[0]):
+            body = body.replace(value, placeholder)
+        if FS_UUID not in body and FS_UUID_HEX not in body:
+            raise ValueError(f"fs_uuid {uuid[0]!r} not found in the dump")
     lines = [f"-- {line}" if line else "--" for line in header_lines]
     lines += [f"-- journal_mode: {journal}",
               f"PRAGMA application_id = {app_id};",
@@ -128,7 +151,10 @@ def materialise(sql, hashfile, root, reference):
 
     con = sqlite3.connect(hashfile, isolation_level=None)
     try:
-        con.executescript(sql.replace(ROOT, root).replace(FS_UUID, uuid))
+        raw = uuid if isinstance(uuid, bytes) else uuid.encode()
+        con.executescript(sql.replace(ROOT, root)
+                          .replace(FS_UUID_HEX, raw.hex().upper())
+                          .replace(FS_UUID, raw.decode()))
         cols = columns(con, "files")
         rows = con.execute("select id, filename, mtime from files").fetchall()
         con.execute("begin")

@@ -47,9 +47,10 @@ Version is `DB_FILE_MAJOR.MINOR` in `dbfile.h` (`5.0`); every hashfile gets
   against it, so a moved CREATE that changes one character fails. **Regenerate with `OANS_UPDATE_GOLDEN=1 make test`** only for a
   change you mean, after deciding the `DB_FILE_MINOR` question above; commit
   the golden file with the change.
-  - The suite finds it through `OANS_UNIT_DIR` (the Makefile passes
-    `$(CURDIR)/tests/unit`), so `./test` works from any cwd and a mutation
-    lane reads its own copy.
+  - The suite finds it at run time: `$OANS_UNIT_DIR` (`make test` sets it),
+    else `tests/unit` beside the `./test` binary, which is where a mutation
+    lane runs its own copy. Not a compile-time path: nothing rebuilt the
+    objects when the tree moved, so a copied tree wrote the original's file.
 - **`test_hashfile_compat.py` meets real old hashfiles** (`fixtures/hashfile/
   *.sql`, each header says which binary wrote it): reports leave every one
   byte for byte, a scan upgrades a branded one to exactly the golden schema

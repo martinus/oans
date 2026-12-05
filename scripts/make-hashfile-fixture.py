@@ -45,6 +45,15 @@ def main():
     args = ap.parse_args()
     if not args.scratch:
         ap.error("no --scratch and no DUPEREMOVE_TEST_DIR")
+    # Each goes on one `--` comment line; a line break would end the comment.
+    for text in [args.name, args.made_by] + args.note:
+        if "\n" in text or "\r" in text:
+            ap.error(f"a line break in {text!r}")
+    # A bare name is looked up on PATH, as a shell would.
+    binary = args.binary if "/" in args.binary else shutil.which(args.binary)
+    if not binary:
+        ap.error(f"{args.binary} not found on PATH")
+    binary = os.path.abspath(binary)
 
     work = os.path.realpath(tempfile.mkdtemp(prefix="fixture.", dir=args.scratch))
     try:
@@ -52,7 +61,7 @@ def main():
         hashfile = os.path.join(work, "hashfile.db")
         hf.write_tree(root)
         subprocess.run(["sync"], check=True)
-        cmd = [os.path.abspath(args.binary), "-r"] + (["-d"] if args.dedupe else []) + \
+        cmd = [binary, "-r"] + (["-d"] if args.dedupe else []) + \
               ["--hashfile", hashfile, root]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True)

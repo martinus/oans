@@ -20,13 +20,32 @@ fresh file gets; these pin the way there from every older format.
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import unittest
 
 import hashfile_fixtures as fx
 from harness import DuperemoveTest, REPO_DIR
 
 OANS_APP_ID = 0x6F616E73  # ascii "oans"
-FILE_SCAN_CHECKED = 0x1C  # src/file_flags.h
+
+
+def file_scan_checked():
+    """FILE_SCAN_CHECKED, read from src/file_flags.h: the OR of the FILE_*
+    flags its #define names."""
+    with open(os.path.join(REPO_DIR, "src", "file_flags.h")) as f:
+        text = f.read().replace("\\\n", " ")
+    flags = {name: int(value, 0) for name, value in
+             re.findall(r"#define\s+(FILE_\w+)\s+(0x[0-9a-fA-F]+|\d+)\s*$",
+                        text, re.M)}
+    expr = re.search(r"#define\s+FILE_SCAN_CHECKED\s+\(([^)]*)\)", text).group(1)
+    value = 0
+    for name in expr.split("|"):
+        value |= flags[name.strip()]
+    return value
+
+
+FILE_SCAN_CHECKED = file_scan_checked()
 GOLDEN = os.path.join(REPO_DIR, "tests", "unit", "golden", "hashfile-schema.txt")
 REPORTS = ("--stats", "--history", "--json", "-L")
 
@@ -343,6 +362,21 @@ class ForeignBrandTest(CompatChecks, DuperemoveTest):
     """An oans-shaped file under another program's application_id."""
     fixture = "foreign-brand"
     kind = "refuse"
+
+
+class FixtureFilesTest(unittest.TestCase):
+    def test_every_fixture_says_where_it_came_from_and_is_tested(self):
+        """A fixture's worth is its provenance: which binary wrote it, and
+        how. And one no class loads tests nothing."""
+        tested = {c.fixture for c in globals().values()
+                  if isinstance(c, type) and issubclass(c, CompatChecks)
+                  and c.fixture}
+        self.assertEqual(sorted(tested), fx.fixture_names())
+        for name in fx.fixture_names():
+            with self.subTest(fixture=name):
+                head = fx.header(fx.read_fixture(name))
+                self.assertTrue(head.get("made_by"), "no made_by line")
+                self.assertTrue(head.get("command"), "no command line")
 
 
 class FreshScanTest(DuperemoveTest):

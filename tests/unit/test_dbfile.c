@@ -2307,6 +2307,7 @@ MU_TEST(test_reads_still_answer_while_writes_are_refused) {
 	file_cleanup(&out);
 }
 
+
 /*
  * The hashfile format, pinned against a checked-in golden file
  * (tests/unit/golden/hashfile-schema.txt), so that moving code around in
@@ -2323,31 +2324,60 @@ MU_TEST(test_reads_still_answer_while_writes_are_refused) {
  * committing a changed one, read .claude/rules/hashfile-schema.md: a change an
  * older binary could misread needs a DB_FILE_MINOR bump.
  */
-#ifndef OANS_UNIT_DIR
-#define OANS_UNIT_DIR "tests/unit"	/* the Makefile passes an absolute one */
-#endif
-#define GOLDEN_SCHEMA_PATH OANS_UNIT_DIR "/golden/hashfile-schema.txt"
 
-/* Every row of `sql`, tab-separated, one line each. */
-static void golden_rows(sqlite3 *db, GString *out, const char *sql)
+/*
+ * Found at run time, so a copied tree reads and writes its own: the directory
+ * in $OANS_UNIT_DIR (`make test` sets it), else tests/unit beside the test
+ * binary - which is where a mutation lane runs it from, too.
+ */
+static char *golden_path(void)
 {
-	sqlite3_stmt *stmt;
-	int ret;
+	const char *dir = getenv("OANS_UNIT_DIR");
+	char *base, *path;
 
-	if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL))
-		abort();		/* the dump's own SQL is broken */
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		for (int i = 0; i < sqlite3_column_count(stmt); i++) {
-			const unsigned char *v = sqlite3_column_text(stmt, i);
+	if (dir && *dir)
+		return g_build_filename(dir, "golden", "hashfile-schema.txt", NULL);
+	base = g_path_get_dirname(exec_path ? exec_path : "./test");
+	path = g_build_filename(base, "tests", "unit", "golden",
+				"hashfile-schema.txt", NULL);
+	g_free(base);
+	return path;
+}
 
-			g_string_append_printf(out, "%s%s", i ? "\t" : "",
-					       v ? (const char *)v : "NULL");
+/*
+ * Every row of `sql`, tab-separated, one line each. False, with the reason in
+ * *err, when SQLite refuses the statement.
+ */
+static bool golden_rows(sqlite3 *db, GString *out, const char *sql, char **err)
+{
+	sqlite3_stmt *stmt = NULL;
+	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+
+	if (ret == SQLITE_OK) {
+		while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
+			for (int i = 0; i < sqlite3_column_count(stmt); i++) {
+				const unsigned char *v = sqlite3_column_text(stmt, i);
+
+				g_string_append_printf(out, "%s%s", i ? "\t" : "",
+						       v ? (const char *)v : "NULL");
+			}
+			g_string_append_c(out, '\n');
 		}
-		g_string_append_c(out, '\n');
+		if (ret == SQLITE_DONE)
+			ret = SQLITE_OK;
 	}
-	if (ret != SQLITE_DONE)
-		abort();
+	if (ret != SQLITE_OK)
+		*err = g_strdup_printf("%s: %s", sql, sqlite3_errmsg(db));
 	sqlite3_finalize(stmt);
+	return ret == SQLITE_OK;
+}
+
+static bool golden_exec(sqlite3 *db, const char *sql, char **err)
+{
+	if (sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK)
+		return true;
+	*err = g_strdup_printf("%s: %s", sql, sqlite3_errmsg(db));
+	return false;
 }
 
 /*
@@ -2363,7 +2393,8 @@ static void golden_rows(sqlite3 *db, GString *out, const char *sql)
 #define GOLDEN_NEW_OBJECTS "where name not in (select name from golden_seen)"
 #define GOLDEN_NEW_KEYS "where keyname not in (select keyname from golden_keys)"
 
-static char *golden_dump(const char *path)
+/* The dump of a fresh hashfile at `path`, or NULL with the reason in *err. */
+static char *golden_dump(const char *path, char **err)
 {
 	struct dbhandle *db;
 	unsigned int saved_blocksize = blocksize;
@@ -2382,60 +2413,80 @@ static char *golden_dump(const char *path)
 		"may need a\n"
 		"# DB_FILE_MINOR bump: read .claude/rules/hashfile-schema.md "
 		"first.\n");
+	bool ok;
 
 	/* Other tests move the global, and the stored block_size reads it. */
 	blocksize = DEFAULT_BLOCKSIZE;
 	db = dbfile_open_handle((char *)path);
-	if (!db)
-		abort();
+	if (!db) {
+		*err = g_strdup_printf("dbfile_open_handle(%s) failed; its own "
+				       "error is printed above", path);
+		ok = false;
+		goto out;
+	}
 
 	g_string_append(out, "\n[pragmas]\n");
-	golden_rows(db->db, out,
-		    "select 'application_id', application_id "
-		    "from pragma_application_id union all "
-		    "select 'journal_mode', journal_mode "
-		    "from pragma_journal_mode union all "
-		    "select 'user_version', user_version from pragma_user_version");
+	ok = golden_rows(db->db, out,
+			 "select 'application_id', application_id "
+			 "from pragma_application_id union all "
+			 "select 'journal_mode', journal_mode "
+			 "from pragma_journal_mode union all "
+			 "select 'user_version', user_version "
+			 "from pragma_user_version", err);
 
 	g_string_append(out, "\n[schema: dbfile_open_handle()]\n");
-	golden_rows(db->db, out, GOLDEN_SCHEMA_SQL(""));
+	ok = ok && golden_rows(db->db, out, GOLDEN_SCHEMA_SQL(""), err);
 	g_string_append(out, "\n[config: dbfile_open_handle()]\n");
-	golden_rows(db->db, out, GOLDEN_CONFIG_SQL(""));
+	ok = ok && golden_rows(db->db, out, GOLDEN_CONFIG_SQL(""), err);
 
 	/* TEMP tables live in the temp schema, not in the file. */
-	exec(db, "create temp table golden_seen as "
-		 "select name from main.sqlite_master");
-	exec(db, "create temp table golden_keys as "
-		 "select keyname from main.config");
+	ok = ok && golden_exec(db->db, "create temp table golden_seen as "
+			       "select name from main.sqlite_master", err);
+	ok = ok && golden_exec(db->db, "create temp table golden_keys as "
+			       "select keyname from main.config", err);
 
 	/* What every scanned hashfile carries as well. */
-	if (dbfile_create_search_indexes(db) ||
-	    dbfile_store_scan_config(db, &sc))
-		abort();
+	if (ok && dbfile_create_search_indexes(db)) {
+		*err = g_strdup_printf("dbfile_create_search_indexes(): %s",
+				       sqlite3_errmsg(db->db));
+		ok = false;
+	}
+	if (ok && dbfile_store_scan_config(db, &sc)) {
+		*err = g_strdup_printf("dbfile_store_scan_config(): %s",
+				       sqlite3_errmsg(db->db));
+		ok = false;
+	}
 
 	g_string_append(out,
 			"\n[schema: added by dbfile_create_search_indexes()]\n");
-	golden_rows(db->db, out, GOLDEN_SCHEMA_SQL(GOLDEN_NEW_OBJECTS));
+	ok = ok && golden_rows(db->db, out,
+			       GOLDEN_SCHEMA_SQL(GOLDEN_NEW_OBJECTS), err);
 	g_string_append(out,
 			"\n[config: added by dbfile_store_scan_config()]\n");
-	golden_rows(db->db, out, GOLDEN_CONFIG_SQL(GOLDEN_NEW_KEYS));
+	ok = ok && golden_rows(db->db, out,
+			       GOLDEN_CONFIG_SQL(GOLDEN_NEW_KEYS), err);
 
+out:
 	dbfile_close_handle(db);
 	blocksize = saved_blocksize;
-	return g_string_free(out, FALSE);
+	return g_string_free(out, !ok);
 }
 
 /*
  * A unified-style diff of two small texts: a longest-common-subsequence walk,
- * printed with three lines of context around each change.
+ * printed with three lines of context around each change. A hunk header names
+ * the line it starts at in each file.
  */
-static void golden_print_diff(const char *want, const char *got)
+static void golden_print_diff(const char *path, const char *want,
+			      const char *got)
 {
 	gchar **a = g_strsplit(want, "\n", -1), **b = g_strsplit(got, "\n", -1);
 	int n = g_strv_length(a), m = g_strv_length(b), k = 0, shown = -1;
 	int *lcs = g_new0(int, (n + 1) * (m + 1));
 	char *op = g_new(char, n + m);
 	const char **line = g_new(const char *, n + m);
+	/* The line of each file an edit stands at, 1-based. */
+	int *at_a = g_new(int, n + m), *at_b = g_new(int, n + m);
 
 #define LCS(i, j) lcs[(i) * (m + 1) + (j)]
 	for (int i = n - 1; i >= 0; i--)
@@ -2443,23 +2494,24 @@ static void golden_print_diff(const char *want, const char *got)
 			LCS(i, j) = strcmp(a[i], b[j]) ?
 				MAX(LCS(i + 1, j), LCS(i, j + 1)) :
 				LCS(i + 1, j + 1) + 1;
-	for (int i = 0, j = 0; i < n || j < m;) {
+	for (int i = 0, j = 0; i < n || j < m; k++) {
+		at_a[k] = i + 1;
+		at_b[k] = j + 1;
 		if (i < n && j < m && !strcmp(a[i], b[j])) {
 			op[k] = ' ';
-			line[k++] = a[i++];
+			line[k] = a[i++];
 			j++;
 		} else if (i < n && (j == m || LCS(i + 1, j) >= LCS(i, j + 1))) {
 			op[k] = '-';
-			line[k++] = a[i++];
+			line[k] = a[i++];
 		} else {
 			op[k] = '+';
-			line[k++] = b[j++];
+			line[k] = b[j++];
 		}
 	}
 #undef LCS
 
-	printf("\n--- %s\n+++ the format this build writes\n",
-	       GOLDEN_SCHEMA_PATH);
+	printf("\n--- %s\n+++ the format this build writes\n", path);
 	for (int x = 0; x < k; x++) {
 		bool near = false;
 
@@ -2468,13 +2520,15 @@ static void golden_print_diff(const char *want, const char *got)
 		if (!near)
 			continue;
 		if (shown != x - 1)
-			printf("@@ line %d @@\n", x + 1);
+			printf("@@ -%d +%d @@\n", at_a[x], at_b[x]);
 		printf("%c%s\n", op[x], line[x]);
 		shown = x;
 	}
 	printf("\nIf the change is intended, read .claude/rules/hashfile-schema.md"
 	       " (does it need a\nDB_FILE_MINOR bump?), then regenerate with "
 	       "OANS_UPDATE_GOLDEN=1 make test\nand commit the golden file.\n");
+	g_free(at_b);
+	g_free(at_a);
 	g_free(line);
 	g_free(op);
 	g_free(lcs);
@@ -2486,32 +2540,47 @@ MU_TEST(test_dbfile_the_format_matches_the_golden_file) {
 	static const char * const sidecars[] = { "", "-wal", "-shm" };
 	char dir[] = "/tmp/oans-golden-XXXXXX";
 	const char *update = getenv("OANS_UPDATE_GOLDEN");
-	char *path, *got, *want = NULL;
+	char *golden = golden_path(), *err = NULL, *got = NULL, *want = NULL;
+	char msg[MINUNIT_MESSAGE_LEN / 2] = "";
 
-	if (!mkdtemp(dir))
-		abort();
-	path = g_build_filename(dir, "hashfile", NULL);
-	got = golden_dump(path);
-	for (size_t i = 0; i < ARRAY_SIZE(sidecars); i++) {
-		char *p = g_strconcat(path, sidecars[i], NULL);
+	if (!mkdtemp(dir)) {
+		snprintf(msg, sizeof(msg), "mkdtemp(%s): %s", dir, strerror(errno));
+	} else {
+		char *path = g_build_filename(dir, "hashfile", NULL);
 
-		unlink(p);
-		g_free(p);
+		got = golden_dump(path, &err);
+		for (size_t i = 0; i < ARRAY_SIZE(sidecars); i++) {
+			char *p = g_strconcat(path, sidecars[i], NULL);
+
+			unlink(p);
+			g_free(p);
+		}
+		rmdir(dir);
+		g_free(path);
 	}
-	rmdir(dir);
-	g_free(path);
 
-	if (update && *update && strcmp(update, "0")) {
-		mu_assert(g_file_set_contents(GOLDEN_SCHEMA_PATH, got, -1, NULL),
-			  "cannot write " GOLDEN_SCHEMA_PATH);
-		printf("\nwrote %s\n", GOLDEN_SCHEMA_PATH);
-	} else if (!g_file_get_contents(GOLDEN_SCHEMA_PATH, &want, NULL, NULL)) {
-		mu_fail("cannot read " GOLDEN_SCHEMA_PATH
-			"; OANS_UPDATE_GOLDEN=1 make test writes it");
+	/* Every outcome is decided and everything freed before the one assert:
+	 * minunit's macros return. */
+	if (*msg) {
+		/* mkdtemp() failed */
+	} else if (!got) {
+		snprintf(msg, sizeof(msg), "dumping a fresh hashfile: %s", err);
+	} else if (update && *update && strcmp(update, "0")) {
+		if (g_file_set_contents(golden, got, -1, NULL))
+			printf("\nwrote %s\n", golden);
+		else
+			snprintf(msg, sizeof(msg), "cannot write %s", golden);
+	} else if (!g_file_get_contents(golden, &want, NULL, NULL)) {
+		snprintf(msg, sizeof(msg), "cannot read %s; OANS_UPDATE_GOLDEN=1 "
+			 "make test writes it", golden);
 	} else if (strcmp(want, got)) {
-		golden_print_diff(want, got);
-		mu_fail("the hashfile format differs from the golden file");
+		golden_print_diff(golden, want, got);
+		snprintf(msg, sizeof(msg),
+			 "the hashfile format differs from %s", golden);
 	}
 	g_free(want);
 	g_free(got);
+	g_free(err);
+	g_free(golden);
+	mu_assert(!*msg, msg);
 }

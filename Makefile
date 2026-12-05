@@ -177,14 +177,8 @@ oans: $(OBJECTS)
 # TEST_INLINED are the sources a test #includes to reach a `static` function.
 # They must not *also* be linked: every symbol in them would be defined twice.
 # Everything else the suite needs is an ordinary object, shared with the binary.
-#
-# OANS_UNIT_DIR is where the suite reads its golden files: absolute, so
-# `./test` finds them from any directory, and a mutation lane (which builds in
-# its own copy of the tree) reads its own copy. Keep the compile on one line:
-# mutate.py reads its pre-filter command from `make -n`, line by line.
-UNIT_DIR_FLAG := -DOANS_UNIT_DIR='"$(CURDIR)/tests/unit"'
 tests/unit/%.o: tests/unit/%.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests/unit $(UNIT_DIR_FLAG) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests/unit -c $< -o $@
 
 #
 # Building and running are separate targets because a harness that reads the
@@ -199,9 +193,11 @@ test-build: $(TEST_OBJECTS) $(TEST_LINKED)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(TEST_OBJECTS) $(TEST_LINKED) \
 		-o test $(LIBRARY_FLAGS)
 
+# OANS_UNIT_DIR is where the suite finds its golden files; without it, the
+# suite looks beside the binary (which is how mutate.py's lanes run it).
 .PHONY: test
 test: test-build
-	$(SANITIZE_RUN) ./test
+	$(SANITIZE_RUN) OANS_UNIT_DIR=$(CURDIR)/tests/unit ./test
 
 # End-to-end suite (Python stdlib unittest). Dedupe cases need a reflink fs;
 # override the scratch dir with DUPEREMOVE_TEST_DIR=/path.
