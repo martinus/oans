@@ -35,6 +35,7 @@ static void intr_reset(void)
 	unsetenv("DUPEREMOVE_INTERRUPT_AFTER");
 	unsetenv("DUPEREMOVE_INTERRUPT_AFTER_BATCHES");
 	unsetenv("DUPEREMOVE_INTERRUPT_SIGNAL");
+	test_hooks_load();
 	/*
 	 * And the dispositions, which nothing else here would restore: leaving
 	 * the handler installed means a SIGTERM aimed at a hung ./test is
@@ -76,6 +77,7 @@ MU_TEST(test_the_interrupt_flag_and_its_test_hooks) {
 	 */
 	intr_reset();
 	setenv("DUPEREMOVE_INTERRUPT_AFTER", "3", 1);
+	test_hooks_load();
 	interrupt_install();			/* re-reads the hooks */
 	mu_assert(limit_files == 3, "the file limit was not read from the environment");
 
@@ -132,6 +134,7 @@ MU_TEST(test_the_interrupt_flag_and_its_test_hooks) {
 	intr_reset();
 	setenv("DUPEREMOVE_INTERRUPT_AFTER_BATCHES", "2", 1);
 	setenv("DUPEREMOVE_INTERRUPT_SIGNAL", "TERM", 1);
+	test_hooks_load();
 	interrupt_install();
 	mu_assert(limit_batches == 2, "the batch limit was not read");
 	mu_assert(test_signal == SIGTERM, "TERM did not select SIGTERM");
@@ -190,6 +193,7 @@ MU_TEST(test_a_worker_past_the_limit_waits_for_the_raise) {
 
 	intr_reset();
 	setenv("DUPEREMOVE_INTERRUPT_AFTER", "1", 1);
+	test_hooks_load();
 	interrupt_install();
 	atomic_store(&tick_files, 1);		/* file 1 counted, not raised */
 

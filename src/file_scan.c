@@ -1921,7 +1921,7 @@ void filescan_walk_begin(void)
 	 * walk concurrency (deeper block-layer I/O queue) speeds the cold btrfs
 	 * metadata walk, without also inflating the hashing pool.
 	 */
-	walk_override = test_hook_env("DUPEREMOVE_WALK_THREADS");
+	walk_override = test_hook(HOOK_WALK_THREADS);
 	if (walk_override) {
 		unsigned long n = strtoul(walk_override, NULL, 10);
 		if (n >= 1)
@@ -4691,9 +4691,9 @@ void filescan_get_workq_stats(uint64_t *pops, uint64_t *empty_waits)
 }
 
 /* Set *out from a test-hook variable, if it holds a number in [1, max]. */
-static void env_uint(const char *name, unsigned long max, unsigned int *out)
+static void env_uint(enum test_hook_id id, unsigned long max, unsigned int *out)
 {
-	const char *env = test_hook_env(name);
+	const char *env = test_hook(id);
 	unsigned long v;
 
 	if (!env)
@@ -4705,17 +4705,17 @@ static void env_uint(const char *name, unsigned long max, unsigned int *out)
 
 void filescan_init(void)
 {
-	const char *ckpt_env = test_hook_env("DUPEREMOVE_CHECKPOINT_BYTES");
+	const char *ckpt_env = test_hook(HOOK_CHECKPOINT_BYTES);
 
-	force_fs_probe = test_hook_env("DUPEREMOVE_FORCE_FS_PROBE") != NULL;
-	old_hole_digests = test_hook_env("DUPEREMOVE_OLD_HOLE_DIGESTS") != NULL;
+	force_fs_probe = test_hook(HOOK_FORCE_FS_PROBE) != NULL;
+	old_hole_digests = test_hook(HOOK_OLD_HOLE_DIGESTS) != NULL;
 
-	env_uint("DUPEREMOVE_BLOCK_BATCH", BLOCK_BATCH_MAX, &block_batch_max);
+	env_uint(HOOK_BLOCK_BATCH, BLOCK_BATCH_MAX, &block_batch_max);
 #if OANS_TEST_HOOKS
-	env_uint("DUPEREMOVE_CHECKPOINT_STOP", UINT_MAX, &checkpoint_stop_after);
-	env_uint("DUPEREMOVE_CHECKPOINT_PAUSE", UINT_MAX, &checkpoint_pause_at);
-	env_uint("DUPEREMOVE_WRITE_FAIL_AT", UINT_MAX, &write_fail_at);
-	write_fail_loses_batch = test_hook_env("DUPEREMOVE_WRITE_FAIL_LOSES_BATCH");
+	env_uint(HOOK_CHECKPOINT_STOP, UINT_MAX, &checkpoint_stop_after);
+	env_uint(HOOK_CHECKPOINT_PAUSE, UINT_MAX, &checkpoint_pause_at);
+	env_uint(HOOK_WRITE_FAIL_AT, UINT_MAX, &write_fail_at);
+	write_fail_loses_batch = test_hook(HOOK_WRITE_FAIL_LOSES_BATCH);
 #endif
 
 	if (ckpt_env) {

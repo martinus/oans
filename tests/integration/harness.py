@@ -329,8 +329,9 @@ def _has_test_hooks():
 
 HAS_TEST_HOOKS = _has_test_hooks()
 
-# The variables oans reads only through test_hook_env(). Not the two it reads
-# in every build: DUPEREMOVE_SCAN_STATS and DUPEREMOVE_NO_LAYOUT_COPY.
+# OANS_TEST_HOOK_LIST in src/test_hooks.h, which scripts/lint-test-hooks.py
+# checks this against. Not the two oans reads in every build:
+# DUPEREMOVE_SCAN_STATS and DUPEREMOVE_NO_LAYOUT_COPY.
 TEST_HOOK_VARS = frozenset((
     "DUPEREMOVE_BLOCK_BATCH", "DUPEREMOVE_CHECKPOINT_BYTES",
     "DUPEREMOVE_CHECKPOINT_PAUSE", "DUPEREMOVE_CHECKPOINT_STOP",

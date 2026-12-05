@@ -1572,7 +1572,7 @@ static int process_duplicates(struct dbhandle *db)
 	unsigned int stride, passes;
 	int ret = 0;
 	/* Tests force many small passes to exercise the cross-generation path. */
-	const char *env = test_hook_env("DUPEREMOVE_FILES_PER_PASS");
+	const char *env = test_hook(HOOK_FILES_PER_PASS);
 	int env_val = env ? atoi(env) : 0;
 
 	if (env_val > 0)
@@ -2195,6 +2195,9 @@ int main(int argc, char **argv)
 	/* Before any thread starts: every message prints above the live
 	 * progress block while one is up (#179). */
 	log_set_sink(progress_log_sink);
+
+	/* Once, before any thread: from here on the hooks are only read. */
+	test_hooks_load();
 
 	init_filerec();
 

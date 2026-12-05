@@ -196,7 +196,7 @@ static struct fiemap *fiemap_map(int fd, uint64_t start, uint64_t length,
 		}
 
 		if (!fiemap_map_truncated(fd, fiemap, count, start, length) &&
-		    !test_hook_env("DUPEREMOVE_FIEMAP_UNSTABLE"))
+		    !test_hook(HOOK_FIEMAP_UNSTABLE))
 			return fiemap;
 
 		/* With no slots the kernel reported its count instead (#288). */
