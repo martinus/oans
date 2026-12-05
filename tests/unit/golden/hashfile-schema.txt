@@ -1,0 +1,50 @@
+# The hashfile format: what a fresh oans hashfile holds.
+# Written by test_dbfile_the_format_matches_the_golden_file (tests/unit/test_dbfile.c).
+# Regenerate: OANS_UPDATE_GOLDEN=1 make test. A changed line may need a
+# DB_FILE_MINOR bump: read .claude/rules/hashfile-schema.md first.
+
+[pragmas]
+application_id	1868656243
+journal_mode	wal
+user_version	0
+
+[schema: dbfile_open_handle()]
+index	idx_files_dedupeseq	files	CREATE INDEX idx_files_dedupeseq on files(dedupe_seq)
+index	sqlite_autoindex_blocks_1	blocks	NULL
+index	sqlite_autoindex_config_1	config	NULL
+index	sqlite_autoindex_extents_1	extents	NULL
+index	sqlite_autoindex_files_1	files	NULL
+index	sqlite_autoindex_files_2	files	NULL
+table	blocks	blocks	CREATE TABLE blocks(digest BLOB KEY NOT NULL, fileid INTEGER, loff INTEGER, UNIQUE(fileid, loff) FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE)
+table	config	config	CREATE TABLE config(keyname TEXT PRIMARY KEY NOT NULL, keyval BLOB, UNIQUE(keyname))
+table	extents	extents	CREATE TABLE extents(digest BLOB KEY NOT NULL, fileid INTEGER, loff INTEGER, poff INTEGER, len INTEGER, UNIQUE(fileid, loff, len) FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE)
+table	files	files	CREATE TABLE files(id INTEGER PRIMARY KEY NOT NULL, filename TEXT NOT NULL, path_hash INTEGER NOT NULL, ino INTEGER, subvol INTEGER, size INTEGER, mtime INTEGER, dedupe_seq INTEGER, digest BLOB, flags INTEGER, nr_extents INTEGER NOT NULL DEFAULT 0, UNIQUE(ino, subvol), UNIQUE(path_hash))
+table	run_history	run_history	CREATE TABLE run_history(ts INTEGER NOT NULL, duration_ms INTEGER NOT NULL, files_scanned INTEGER NOT NULL, reclaimed INTEGER NOT NULL, groups INTEGER NOT NULL, kernel_bytes INTEGER NOT NULL, deduped INTEGER NOT NULL, skip_permission INTEGER NOT NULL DEFAULT 0, skip_unreadable INTEGER NOT NULL DEFAULT 0, skip_path_too_long INTEGER NOT NULL DEFAULT 0, skip_unsupported_fs INTEGER NOT NULL DEFAULT 0, readonly_subvols INTEGER NOT NULL DEFAULT 0)
+table	scan_checkpoints	scan_checkpoints	CREATE TABLE scan_checkpoints(fileid INTEGER PRIMARY KEY NOT NULL, loff INTEGER NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, state BLOB NOT NULL, ext_loff INTEGER NOT NULL, ext_len INTEGER NOT NULL, ext_state BLOB, FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE)
+table	scan_excludes	scan_excludes	CREATE TABLE scan_excludes(pattern TEXT NOT NULL)
+table	scan_roots	scan_roots	CREATE TABLE scan_roots(path TEXT NOT NULL)
+
+[config: dbfile_open_handle()]
+block_size	131072
+dedupe_sequence	0
+fs_uuid	*
+hash_type	'XXHASH3 '
+version_major	5
+version_minor	0
+
+[schema: added by dbfile_create_search_indexes()]
+index	idx_blocks_digest	blocks	CREATE INDEX idx_blocks_digest on blocks(digest)
+index	idx_extents_digest_len	extents	CREATE INDEX idx_extents_digest_len on extents(digest, len)
+index	idx_files_digest_size	files	CREATE INDEX idx_files_digest_size on files(digest, size)
+
+[config: added by dbfile_store_scan_config()]
+opt_dedupe_same_file	0
+opt_do_block_hash	0
+opt_max_filesize	0
+opt_min_filesize	4096
+opt_only_whole_files	0
+opt_recurse	1
+opt_run_dedupe	1
+opt_skip_readonly_subvols	0
+opt_skip_zeroes	0
+scan_config	1

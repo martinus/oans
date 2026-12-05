@@ -193,9 +193,11 @@ test-build: $(TEST_OBJECTS) $(TEST_LINKED)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(TEST_OBJECTS) $(TEST_LINKED) \
 		-o test $(LIBRARY_FLAGS)
 
+# OANS_UNIT_DIR is where the suite finds its golden files; without it, the
+# suite looks beside the binary (which is how mutate.py's lanes run it).
 .PHONY: test
 test: test-build
-	$(SANITIZE_RUN) ./test
+	$(SANITIZE_RUN) OANS_UNIT_DIR=$(CURDIR)/tests/unit ./test
 
 # End-to-end suite (Python stdlib unittest). Dedupe cases need a reflink fs;
 # override the scratch dir with DUPEREMOVE_TEST_DIR=/path.

@@ -150,7 +150,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_classify_probe);
 
 	/* The hashfile, against an in-memory SQLite - the same path a run
-	 * without --hashfile takes, so none of this is a test-only seam. */
+	 * without --hashfile takes, so none of this is a test-only seam. The
+	 * golden-format test opens a private file instead, so it runs first
+	 * here only to be read beside the format it pins. */
+	MU_RUN(test_dbfile_the_format_matches_the_golden_file);
 	MU_RUN(test_dbfile_identify_touches_only_what_is_ours);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);

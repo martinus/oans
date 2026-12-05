@@ -4,6 +4,11 @@ paths:
   - "tests/integration/test_appid.py"
   - "tests/integration/test_hashfile_mode.py"
   - "tests/integration/test_readonly_reports.py"
+  - "tests/integration/test_hashfile_compat.py"
+  - "tests/integration/hashfile_fixtures.py"
+  - "tests/integration/fixtures/hashfile/**"
+  - "tests/unit/golden/**"
+  - "scripts/make-hashfile-fixture.py"
 ---
 
 # Hashfile identity & schema version
@@ -22,7 +27,7 @@ Version is `DB_FILE_MAJOR.MINOR` in `dbfile.h` (`5.0`); every hashfile gets
 - **A report writes nothing**: no `PRAGMA journal_mode = WAL`, no
   `create_tables()`, only the three `count_*` statements `dbfile_get_stats()`
   uses (others may name columns old hashfiles lack; broke `--json`). For old
-  `run_history` (no table before v1.4, two columns short before v1.7) it
+  `run_history` (no table in v1.1.x, five columns short in v1.2-v1.6) it
   creates a `TEMP VIEW run_history` reading missing columns as 0.
 - **Bump `DB_FILE_MINOR` only for changes an old binary could misread**:
   `dbfile_check()` rebuilds on a differing `minor` (full re-scan). Never for
@@ -32,3 +37,38 @@ Version is `DB_FILE_MAJOR.MINOR` in `dbfile.h` (`5.0`); every hashfile gets
 - A from-scratch build sets `hashfile_rebuilt` -> `dbfile_maybe_vacuum()`
   forces one `VACUUM` (un-vacuumed is ~15-20% larger); incremental runs only
   at >=25% free.
+
+## The format is pinned
+
+- **`tests/unit/golden/hashfile-schema.txt` is the format**: pragmas,
+  `sqlite_master` and `config` keys of a fresh file, plus what the search
+  indexes and a stored scan config add. A unit test
+  (`test_dbfile_the_format_matches_the_golden_file`) diffs a fresh file
+  against it, so a moved CREATE that changes one character fails. **Regenerate with `OANS_UPDATE_GOLDEN=1 make test`** only for a
+  change you mean, after deciding the `DB_FILE_MINOR` question above; commit
+  the golden file with the change.
+  - The suite finds it at run time: `$OANS_UNIT_DIR` (`make test` sets it),
+    else `tests/unit` beside the `./test` binary, which is where a mutation
+    lane runs its own copy. Not a compile-time path: nothing rebuilt the
+    objects when the tree moved, so a copied tree wrote the original's file.
+- **`test_hashfile_compat.py` meets real old hashfiles** (`fixtures/hashfile/
+  *.sql`, each header says which binary wrote it): reports leave every one
+  byte for byte, a scan upgrades a branded one to exactly the golden schema
+  with every row kept, rebuilds duperemove's, refuses a foreign brand, and a
+  second run changes nothing. It sees what the golden file cannot: an
+  `ALTER TABLE ... ADD COLUMN` worded unlike its `CREATE TABLE` gives an
+  upgraded file a different column than a fresh one (tried: dropping one
+  `NOT NULL` fails only the v1.6.0 fixture).
+  - Boundaries, from the tags: brand and 5.0 from v1.1.0 (v1.0.0 is
+    unbranded 4.2, upstream 4.1); `run_history`, `scan_roots`,
+    `scan_excludes` from v1.2.0; the five skip/readonly `run_history` columns
+    from v1.7.0; `scan_checkpoints` from v1.10.0; `files.nr_extents` from
+    v1.10.1; `opt_max_filesize` from v1.11.0.
+  - **An upgraded row gains `FILE_SCAN_CHECKED`** on its first run (one
+    fiemap recheck, `file_flags.h`); nothing else in it changes.
+  - **Add a fixture when the format changes**: build the last release before
+    the change from `git archive <tag>` outside the worktree, then
+    `scripts/make-hashfile-fixture.py --binary ... --name ... --made-by ...`
+    on btrfs/XFS. Paths and the filesystem UUID are stored as `@ROOT@`/
+    `@FS_UUID@`; `hashfile_fixtures.materialise()` patches inode, subvolume
+    and path hash from a scan of the test's own tree.
