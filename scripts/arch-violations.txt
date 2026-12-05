@@ -5,9 +5,7 @@
 # `scripts/lint-arch.py --update` and review the diff.
 cycle include: dbfile file_scan
 cycle include: debug progress util
-cycle include: filerec results-tree
 cycle include: rbtree rbtree_augmented
-cycle link: dbfile file_scan find_dupes oans run_dedupe
 cycle link: progress util
 include dbfile -> file_scan
 include dbfile -> filerec
@@ -15,18 +13,12 @@ include dbfile -> hash-tree
 include dbfile -> opt
 include dbfile -> results-tree
 include file_scan -> opt
-include find_dupes -> opt
-include progress -> opt
-include run_dedupe -> opt
 include threads -> opt
 link dbfile -> filerec
 link dbfile -> hash-tree
-link dbfile -> oans
 link dbfile -> opt
 link dbfile -> results-tree
-link file_scan -> oans
 link file_scan -> opt
-link find_dupes -> oans
 link find_dupes -> opt
 link memstats -> filerec
 link memstats -> hash-tree

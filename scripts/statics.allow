@@ -4,6 +4,7 @@
 # once per variable: two `static char buf[]` in one object are `buf 2`, each
 # util.h human_size() expansion is one more `_hs`. A count may only go down.
 # After a deliberate change, regenerate with `scripts/lint-arch.py --update`.
+csum blocksize 1
 dbfile gdb 1
 dbfile hashfile_rebuilt 1
 dbfile io_mutex 1
@@ -20,6 +21,7 @@ file_scan checkpoint_interval 1
 file_scan checkpoint_pause_at 1
 file_scan checkpoint_stop_after 1
 file_scan counter 1
+file_scan dedupe_seq 1
 file_scan donor_cap 1
 file_scan donor_count 1
 file_scan donor_lock 1
@@ -75,7 +77,6 @@ file_scan walk_nthreads 1
 file_scan write_fail_at 1
 file_scan write_fail_count 1
 file_scan write_fail_loses_batch 1
-filerec dedupe_seq 1
 filerec filerec_by_fileid 1
 filerec filerec_fd_mutex 1
 filerec filerec_head 1
@@ -100,7 +101,6 @@ interrupt test_signal 1
 interrupt tick_batches 1
 interrupt tick_files 1
 oans _hs 16
-oans blocksize 1
 oans dbfile_cfg 1
 oans g_dedupe_write_db 1
 oans history_only_opt 1
