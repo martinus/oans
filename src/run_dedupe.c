@@ -846,6 +846,24 @@ out:
 	return ret;
 }
 
+static int fiemap_scan_extent(struct extent *extent)
+{
+	int ret = 0;
+
+	ret = filerec_open(extent->e_file, true);
+	if (ret)
+		return ret;
+
+	/*
+	 * We only need this one extent's physical offset. On a large/fragmented
+	 * file, do_fiemap() would enumerate every extent just to fetch it.
+	 */
+	ret = fiemap_first_extent_poff(extent->e_file->fd, extent->e_loff,
+				       extent_len(extent), &extent->e_poff);
+	filerec_close(extent->e_file);
+	return ret;
+}
+
 static int extent_dedupe_worker(struct dupe_extents *dext,
 				struct group_progress *gp, bool whole_file_dedup,
 				struct results_tree *res,

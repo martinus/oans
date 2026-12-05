@@ -22,8 +22,6 @@
 
 #include "file_flags.h"
 
-extern unsigned int blocksize;
-
 struct hash_tree {
 	struct rb_root	root;
 	uint64_t	num_blocks;

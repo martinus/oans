@@ -47,7 +47,6 @@
 
 #include "csum.h"
 #include "test_hooks.h"
-#include "filerec.h"
 #include "hash-tree.h"
 #include "btrfs-util.h"
 #include "ioctl.h"
@@ -57,7 +56,6 @@
 #include "dbfile.h"
 #include "util.h"
 #include "opt.h"
-#include "threads.h"
 #include "fiemap.h"
 #include "dedupe.h"
 #include "progress.h"
@@ -76,6 +74,8 @@
  * the rest of the run.
  */
 static struct glob_set *excludes;
+
+unsigned int dedupe_seq = 0;
 
 static int __scan_file(char *path, struct dbhandle *db, struct statx *st);
 static bool fs_dedupe_probe_settled(const char *path,

@@ -3,11 +3,7 @@
 
 #include <stdbool.h>
 
-#include "opt.h"
 #include "results-tree.h"
-
-/* from oans.c */
-extern unsigned int blocksize;
 
 int find_additional_dedupe(struct results_tree *extents);
 

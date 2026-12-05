@@ -2,7 +2,6 @@
 #define	__RUN_DEDUPE_H__
 
 #include <stdbool.h>
-#include "opt.h"
 
 struct results_tree;
 
