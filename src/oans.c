@@ -53,7 +53,6 @@
 
 #include "opt.h"
 
-unsigned int blocksize = DEFAULT_BLOCKSIZE;
 
 static int stdin_filelist = 0;
 static unsigned int list_only_opt = 0;

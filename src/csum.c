@@ -28,6 +28,8 @@
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
+unsigned int blocksize = DEFAULT_BLOCKSIZE;
+
 struct xxhash_running_checksum {
         XXH3_state_t *state;
 };

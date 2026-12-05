@@ -82,7 +82,7 @@
  * nothing while looking green is the one failure this repository's tooling
  * exists to catch, so it must not be buildable by accident.
  *
- * Plain `extern`, defined once in tests/unit/main.c beside `blocksize` - the
+ * Plain `extern`, defined once in tests/unit/main.c - the
  * same shape src/memstats.h and every other shared global here already use.
  * Two definers is a duplicate symbol, none is an undefined reference: both
  * loud, with no per-TU switch to get wrong.

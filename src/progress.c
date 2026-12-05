@@ -17,7 +17,6 @@
 #include <string.h>
 
 #include "debug.h"
-#include "opt.h"
 #include "util.h"
 #include "progress.h"
 

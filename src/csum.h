@@ -22,6 +22,14 @@
 #define	DIGEST_LEN	16
 #define	HASH_TYPE	"XXHASH3 "
 
+#define MIN_BLOCKSIZE   (4U*1024)
+/* max blocksize is somewhat arbitrary. */
+#define MAX_BLOCKSIZE   (1024U*1024)
+#define DEFAULT_BLOCKSIZE       (128U*1024)
+
+/* The hash block size: -b, or the one an existing hashfile was built with. */
+extern unsigned int blocksize;
+
 /* Debug */
 void debug_print_digest_len(FILE *stream, unsigned char *digest, unsigned int len);
 static inline void debug_print_digest(FILE *stream, unsigned char *digest)

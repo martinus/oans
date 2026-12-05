@@ -20,8 +20,8 @@
 #include <time.h>
 #include <glib.h>
 #include <bsd/sys/queue.h>
+#include "list.h"
 #include "rbtree.h"
-#include "results-tree.h"
 
 /* Doubly-linked (kernel list_head) so an individual filerec can be removed in
  * O(1): the streaming dedupe phase frees filerecs per batch, in load order, not
@@ -29,7 +29,6 @@
 extern struct list_head filerec_head;
 
 extern unsigned long long num_filerecs;
-extern unsigned int dedupe_seq; /* This is incremented on every dedupe pass */
 
 struct filerec {
 	int		fd;			/* file descriptor */
@@ -99,5 +98,4 @@ void insert_filerec_token_rb(struct rb_root *root,
 void filerec_token_free(struct filerec_token *token);
 struct filerec_token *filerec_token_new(struct filerec *file);
 
-int fiemap_scan_extent(struct extent *extent);
 #endif /* __FILEREC__ */

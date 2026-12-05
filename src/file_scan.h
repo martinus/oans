@@ -9,10 +9,12 @@
 
 #include "csum.h"
 
-#define MIN_BLOCKSIZE   (4U*1024)
-/* max blocksize is somewhat arbitrary. */
-#define MAX_BLOCKSIZE   (1024U*1024)
-#define DEFAULT_BLOCKSIZE       (128U*1024)
+/*
+ * The hashfile's dedupe watermark: generations at or below it are deduped.
+ * The scan stamps new files with the generation after it; the dedupe phase
+ * advances it.
+ */
+extern unsigned int dedupe_seq;
 
 /*
  * Returns nonzero on fatal errors only

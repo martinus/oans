@@ -35,7 +35,6 @@ struct list_head filerec_head = LIST_HEAD_INIT(filerec_head);
 
 static struct rb_root filerec_by_fileid = RB_ROOT;
 unsigned long long num_filerecs = 0ULL;
-unsigned int dedupe_seq = 0;
 
 declare_alloc_tracking(filerec);
 declare_alloc_tracking(filerec_token);
@@ -349,20 +348,3 @@ void filerec_close_open_list(struct open_once *open_files)
 	}
 }
 
-int fiemap_scan_extent(struct extent *extent)
-{
-	int ret = 0;
-
-	ret = filerec_open(extent->e_file, true);
-	if (ret)
-		return ret;
-
-	/*
-	 * We only need this one extent's physical offset. On a large/fragmented
-	 * file, do_fiemap() would enumerate every extent just to fetch it.
-	 */
-	ret = fiemap_first_extent_poff(extent->e_file->fd, extent->e_loff,
-				       extent_len(extent), &extent->e_poff);
-	filerec_close(extent->e_file);
-	return ret;
-}
