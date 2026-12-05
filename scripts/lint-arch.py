@@ -70,6 +70,7 @@ COUNTED_GROUPS = {g for g, _m, _a, counted, _t in BOUNDARY if counted}
 
 # Defined global symbols (nm -P types), and the mutable-data types. No `C`:
 # common symbols need -fcommon, which neither compiler defaults to any more.
+# A `d`/`D` in .data.rel.ro is not mutable; see relro_symbols().
 DEFINED = set("ABCDGIRSTVW")
 UNDEFINED = set("Uvw")
 MUTABLE = set("bdBD")
@@ -190,6 +191,33 @@ def dependencies(c):
     return deps
 
 
+def relro_symbols(objs):
+    """{(object path, symbol)} for data in .data.rel.ro.
+
+    A `static const char *const t[]` is read-only, but its pointers need
+    relocating in a position-independent object, so the compiler puts it in
+    .data.rel.ro and nm calls it `d`, exactly like writable data. Whether it
+    lands there or in .rodata (`r`) depends on whether the compiler defaults
+    to PIE: Ubuntu's gcc does, Fedora's does not. nm cannot tell the two
+    sections apart; objdump -t names the section.
+    """
+    objdump = os.environ.get("OBJDUMP", "objdump")
+    out = subprocess.run([objdump, "-t"] + [str(o) for o in objs],
+                         capture_output=True, text=True, check=True).stdout
+    relro = set()
+    path = None
+    for line in out.splitlines():
+        m = re.match(r"^(\S+):\s+file format", line)
+        if m:
+            path = m.group(1)
+            continue
+        # <value> <7 flag columns> <section>\t<size> <name>
+        m = re.match(r"^[0-9a-f]+ .{7} (\S+)\s+[0-9a-f]+\s+(\S+)$", line)
+        if m and m.group(1).startswith(".data.rel.ro"):
+            relro.add((path, m.group(2)))
+    return relro
+
+
 def nm_symbols(objs):
     """{object path: [(type, name)]}, POSIX format, one nm run for all."""
     nm = os.environ.get("NM", "nm")
@@ -306,7 +334,9 @@ class Tree:
         defined_by = {}
         undefined = {}
         self.statics = defaultdict(Counter)
-        syms = nm_symbols([self.src / f"{o}.o" for o in self.objects])
+        objs = [self.src / f"{o}.o" for o in self.objects]
+        syms = nm_symbols(objs)
+        relro = relro_symbols(objs)
         for o in self.objects:
             undefined[o] = set()
             for typ, name in syms[str(self.src / f"{o}.o")]:
@@ -314,7 +344,8 @@ class Tree:
                     undefined[o].add(name)
                 elif typ in DEFINED:
                     defined_by.setdefault(name, o)
-                if typ in MUTABLE:
+                if typ in MUTABLE and (str(self.src / f"{o}.o"),
+                                       name) not in relro:
                     self.statics[o][normalise_static(name)] += 1
         self.undefined = undefined
 

@@ -80,8 +80,10 @@ class Fixture:
                 or c.with_suffix(".o").stat().st_mtime_ns
                 <= max(c.stat().st_mtime_ns, newest_h)]
         if todo:
-            subprocess.run(CC + ["-O0", "-MMD", "-c"] + todo, cwd=self.src,
-                           check=True)
+            # -fPIE as Ubuntu's gcc defaults to: it puts a table of const
+            # pointers in .data.rel.ro, which nm calls `d`.
+            subprocess.run(CC + ["-O0", "-fPIE", "-MMD", "-c"] + todo,
+                           cwd=self.src, check=True)
 
     def lint(self, *args, min_seen=0, required=False):
         cmd = [sys.executable, str(LINT), "--src", str(self.src),
@@ -230,6 +232,16 @@ class LintArchTest(unittest.TestCase):
         (self.f.src / "db.c").write_text(CLEAN["db.c"] + one)
         self.fails_with("`db buf` is down to 1: lower it to 1 in "
                         "statics.allow")
+
+    def test_a_const_pointer_table_is_not_a_mutable_global(self):
+        # Only the pointers' own const-ness decides: `names` below has it,
+        # `slots` does not.
+        self.f.append("db.c", 'static const char *const names[] = {"a"};\n'
+                              "const char *nm0(void) { return names[0]; }\n")
+        self.passes()
+        self.f.append("db.c", 'static const char *slots[] = {"a"};\n'
+                              "const char **sl(void) { return slots; }\n")
+        self.fails_with("new mutable global `slots` in db.o")
 
     def test_a_vanished_static_is_flagged(self):
         self.f.append("db.c", "int counter;\n")

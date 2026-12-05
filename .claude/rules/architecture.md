@@ -70,5 +70,12 @@ paths:
     agree.
   - `.L*` assembler labels are skipped (gcc's `.LANCHOR` on s390x). nm type
     `C` is not counted: common symbols need `-fcommon`.
+  - **PIE vs not** (the gcc versions above were all Fedora's, non-PIE):
+    Ubuntu's gcc defaults to `-fPIE`, which puts a `static const char *const
+    t[]` in `.data.rel.ro`, nm type `d`, where Fedora's puts it in `.rodata`
+    (`r`). CI flagged nine such tables as new globals. `relro_symbols()` asks
+    `objdump -t` for the section and skips `.data.rel.ro*`; the self-test
+    builds with `-fPIE`. Check a ratchet change with `CC="gcc -fPIE"` too:
+    `CC` does not make the build non-default.
 - `scripts/test_lint_arch.py` builds a 5-module fixture with `$CC` and plants
   each kind of violation. Add a case with every new check.
