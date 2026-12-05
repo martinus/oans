@@ -1,6 +1,7 @@
 #ifndef	__PROGRESS_H__
 #define	__PROGRESS_H__
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>

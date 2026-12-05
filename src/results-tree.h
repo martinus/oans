@@ -21,6 +21,7 @@
 
 #include "csum.h"
 #include "list.h"
+#include "rbtree.h"
 
 struct results_tree {
 	struct rb_root	root;

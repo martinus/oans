@@ -15,7 +15,10 @@
 
 #ifndef __HASH_TREE__
 #define __HASH_TREE__
+#include "csum.h"
 #include "debug.h"
+#include "list.h"
+#include "rbtree.h"
 
 #include "file_flags.h"
 

@@ -2,6 +2,7 @@
 #define _LINUX_LIST_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "kernel.h"
 
 #define LIST_POISON1  ((void *) 0x00100100)

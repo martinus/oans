@@ -80,7 +80,7 @@ static int opt_no_color = 0;
  * (the auto-added hashfile sidecar patterns are re-derived each run, not here). */
 static char **user_excludes;
 static int n_user_excludes;
-struct dbfile_config dbfile_cfg;
+static struct dbfile_config dbfile_cfg;
 
 static void print_file(char *filename, char *ino, char *subvol)
 {
