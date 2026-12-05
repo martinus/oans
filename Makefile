@@ -177,8 +177,14 @@ oans: $(OBJECTS)
 # TEST_INLINED are the sources a test #includes to reach a `static` function.
 # They must not *also* be linked: every symbol in them would be defined twice.
 # Everything else the suite needs is an ordinary object, shared with the binary.
+#
+# OANS_UNIT_DIR is where the suite reads its golden files: absolute, so
+# `./test` finds them from any directory, and a mutation lane (which builds in
+# its own copy of the tree) reads its own copy. Keep the compile on one line:
+# mutate.py reads its pre-filter command from `make -n`, line by line.
+UNIT_DIR_FLAG := -DOANS_UNIT_DIR='"$(CURDIR)/tests/unit"'
 tests/unit/%.o: tests/unit/%.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests/unit -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests/unit $(UNIT_DIR_FLAG) -c $< -o $@
 
 #
 # Building and running are separate targets because a harness that reads the

@@ -59,7 +59,8 @@ class ReadonlyReportsTest(DuperemoveTest):
 
     def test_reports_read_a_hashfile_no_scan_has_upgraded(self):
         """A read-only open does not run create_tables(), so a hashfile from
-        v1.10.0 or older has neither files.nr_extents nor scan_checkpoints.
+        v1.10.0 or older has no files.nr_extents, and one older than v1.10.0
+        no scan_checkpoints either.
         Every report used to fail preparing statements that name them, so an
         exporter polling --json broke until the next scan (#275)."""
         self._seed_hashfile()
@@ -81,9 +82,9 @@ class ReadonlyReportsTest(DuperemoveTest):
         self.assertNotIn("nr_extents", cols, "and still wrote nothing")
 
     def test_reports_read_a_run_history_from_before_its_columns(self):
-        """v1.1.0 had no run_history, and v1.4-v1.6 lacked two of its
-        columns. Branded 5.0 files, so nothing refuses them - but
-        --history and --json selected the missing columns."""
+        """v1.1.x had no run_history, and v1.2-v1.6 lacked five of its
+        columns (two dropped here). Branded 5.0 files, so nothing refuses
+        them - but --history and --json selected the missing columns."""
         self._seed_hashfile()
         con = sqlite3.connect(self.hf)
         try:
