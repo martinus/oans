@@ -54,12 +54,7 @@
 #include "file_scan.h"
 #include "interrupt.h"
 #include "dbfile.h"
-/*
- * Private to the hashfile layer: the scan writer below still drives its SQLite
- * connection itself. Moving the scan writer into the hashfile layer removes
- * this include.
- */
-#include "dbfile_int.h"
+#include "dbfile_scan.h"
 #include "util.h"
 #include "term.h"
 #include "opt.h"
@@ -249,203 +244,20 @@ static void scan_workq_start(unsigned int nworkers);
 static void scan_workq_drain(void);
 
 /*
- * Scan-phase batched writer.
- *
- * Every hashfile write is serialized behind the write lock (dbfile_lock()):
- * our sqlite connections use SQLITE_OPEN_NOMUTEX and WAL only permits a single
- * writer. Committing one transaction per file therefore dominates the scan of
- * a large tree - each commit forces its own WAL frames and fcntl locking,
- * funnelled through that single writer, and extra io-threads just pile up on
- * the lock.
- *
- * So the scan routes every write (the file-record upsert while listing and the
- * hash store while csumming) through one dedicated connection and keeps a
- * single transaction open across many files, committing once every
- * WRITE_BATCH_FILES. Reads keep using their own connections, so read
- * concurrency is unchanged.
- *
- * scan_write_{begin,end,abort}() must be called with the write lock held.
- * scan_writer_{open,close}() bracket the scan while no worker is running.
- *
- * Each begin..end/abort pair is one *unit* - one file's row, one flush of its
- * block hashes, one checkpoint - and runs inside a SAVEPOINT (#274). A failed
- * unit rolls back only itself: the transaction holds every file written in the
- * last ~10 s, and the ids of those rows are already queued for hashing, so
- * rolling the whole batch back used to leave workers writing hashes against
- * ids that were gone, or that the next insert reused for another file. The
- * write lock is held for the whole unit, so units never interleave and the
- * savepoint stack is at most one deep.
- *
- * Sometimes the batch is lost anyway: a failed COMMIT, or an error such as
- * SQLITE_FULL or SQLITE_IOERR, after which SQLite may roll back the whole
- * transaction by itself. The queued ids are then stale and nothing can make
- * them right, so the scan stops (batch_lost()) and the run fails.
+ * The scan's batched writer (dbfile_scan.h): every hashfile write of the scan
+ * is one scanw_unit() on it. Opened in filescan_init() and closed in
+ * filescan_free(), while no worker is running.
  */
-#define COMMIT_INTERVAL_SEC	10.0
-static struct dbhandle *scan_writer;
-static bool scan_trans_open;
-static bool scan_unit_open;
-static _Atomic bool scan_batch_lost;
-static double scan_write_start;
+static struct scan_writer *scan_writer;
+/* Whether the closed writer lost its batch: filescan_batch_lost() outlives it. */
+static bool scan_batch_lost;
 static struct dbhandle *scan_read_db;	/* listing handle whose reads we batch */
 static bool scan_read_open;
 static double scan_read_start;
 
-static int scan_writer_open(void)
-{
-	scan_writer = dbfile_open_handle(options.hashfile);
-	return scan_writer ? 0 : -1;
-}
-
-/*
- * The open batch is gone. Stop the walk, the listing and the hashing: every
- * file they hold was handed an id from that batch. Write lock held.
- */
-static void batch_lost(void)
-{
-	if (sqlite3_get_autocommit(scan_writer->db) == 0)
-		dbfile_abort_trans(scan_writer->db);
-	scan_trans_open = false;
-	scan_unit_open = false;
-
-	if (atomic_exchange_explicit(&scan_batch_lost, true,
-				     memory_order_relaxed))
-		return;
-	eprintf("Error: a write to the hashfile failed and took the files "
-		"hashed in the last %.0f seconds with it. Stopping the scan; "
-		"the next run hashes them again.\n", COMMIT_INTERVAL_SEC);
-}
-
 bool filescan_batch_lost(void)
 {
-	return atomic_load_explicit(&scan_batch_lost, memory_order_relaxed);
-}
-
-/*
- * The unit statements, prepared once per writer. Every file runs two units, so
- * sqlite3_exec() parsing four statement texts per file - under the write lock -
- * cost the scan 8% wall and 18% CPU on a 96k-file tree, all of #274's price.
- */
-enum { SP_BEGIN, SP_RELEASE, SP_ROLLBACK, SP_COUNT };
-static const char *const sp_sql[SP_COUNT] = {
-	"savepoint scan_unit", "release scan_unit", "rollback to scan_unit",
-};
-static sqlite3_stmt *sp_stmt[SP_COUNT];
-
-static int scan_exec(unsigned int which)
-{
-	int ret;
-
-	if (!sp_stmt[which]) {
-		ret = sqlite3_prepare_v2(scan_writer->db, sp_sql[which], -1,
-					 &sp_stmt[which], NULL);
-		if (ret)
-			return dbfile_exec(scan_writer->db, sp_sql[which]);
-	}
-	ret = sqlite3_step(sp_stmt[which]);
-	sqlite3_reset(sp_stmt[which]);
-	if (ret == SQLITE_DONE)
-		return 0;
-	eprintf("Database error %d while running \"%s\": %s\n", ret,
-		sp_sql[which], sqlite3_errstr(ret));
-	return ret;
-}
-
-static void scan_exec_free(void)
-{
-	for (unsigned int i = 0; i < SP_COUNT; i++) {
-		sqlite3_finalize(sp_stmt[i]);
-		sp_stmt[i] = NULL;
-	}
-}
-
-/*
- * Open a write unit, and the batch transaction under it if none is open. Call
- * with the write lock held, and end it with scan_write_end(),
- * scan_write_flush() or scan_write_abort().
- */
-static int scan_write_begin(void)
-{
-	int ret;
-
-	if (filescan_batch_lost())
-		return -1;
-	abort_on(scan_unit_open);
-
-	if (!scan_trans_open) {
-		ret = dbfile_begin_trans(scan_writer->db);
-		if (ret)
-			return ret;
-		scan_trans_open = true;
-		scan_write_start = elapsed_seconds();
-	}
-
-	ret = scan_exec(SP_BEGIN);
-	if (ret)
-		return ret;
-	scan_unit_open = true;
-	return 0;
-}
-
-/* Keep the open unit's writes. Write lock held. */
-static int scan_unit_release(void)
-{
-	int ret;
-
-	if (!scan_unit_open)
-		return 0;
-	scan_unit_open = false;
-	ret = scan_exec(SP_RELEASE);
-	if (ret)
-		batch_lost();
-	return ret;
-}
-
-/* Close the open unit and commit the batch. Call with the write lock held. */
-static int scan_write_flush(void)
-{
-	int ret = scan_unit_release();
-
-	if (ret || !scan_trans_open)
-		return ret;
-
-	ret = dbfile_commit_trans(scan_writer->db);
-	scan_trans_open = false;
-	if (ret)
-		batch_lost();
-	return ret;
-}
-
-/*
- * Close the open unit, and commit the batch once it has been open
- * COMMIT_INTERVAL_SEC. Call with the write lock held.
- */
-static int scan_write_end(void)
-{
-	int ret = scan_unit_release();
-
-	if (ret)
-		return ret;
-	if (scan_trans_open && elapsed_seconds() - scan_write_start >= COMMIT_INTERVAL_SEC)
-		return scan_write_flush();
-	return 0;
-}
-
-/*
- * Drop the open unit's writes and keep the rest of the batch. If SQLite has
- * rolled the whole transaction back by itself, the batch is lost. Call with
- * the write lock held.
- */
-static void scan_write_abort(void)
-{
-	if (!scan_unit_open)
-		return;
-	scan_unit_open = false;
-
-	if (scan_exec(SP_ROLLBACK) ||
-	    scan_exec(SP_RELEASE) ||
-	    sqlite3_get_autocommit(scan_writer->db))
-		batch_lost();
+	return scan_writer ? scanw_batch_lost(scan_writer) : scan_batch_lost;
 }
 
 /*
@@ -462,13 +274,10 @@ static void scan_read_flush(void)
 {
 	if (!scan_read_open)
 		return;
-	dbfile_commit_trans(scan_read_db->db);
+	dbfile_snapshot_end(scan_read_db);
 	scan_read_open = false;
 
-	dbfile_lock();
-	scan_write_flush();
-	dbfile_checkpoint(scan_writer->db);
-	dbfile_unlock();
+	scanw_checkpoint(scan_writer);
 }
 
 /* Seconds until the listing read transaction is due for a refresh. */
@@ -490,7 +299,7 @@ static void scan_read_tick(struct dbhandle *db)
 	scan_read_db = db;
 	if (scan_read_left(now) <= 0)
 		scan_read_flush();
-	if (!scan_read_open && dbfile_begin_trans(db->db) == 0) {
+	if (!scan_read_open && dbfile_snapshot_begin(db) == 0) {
 		scan_read_open = true;
 		scan_read_start = now;
 	}
@@ -501,13 +310,7 @@ static void scan_writer_close(void)
 {
 	if (!scan_writer)
 		return;
-
-	dbfile_lock();
-	scan_write_flush();
-	dbfile_unlock();
-
-	scan_exec_free();	/* before the close, or it fails as busy */
-	dbfile_close_handle(scan_writer);
+	scan_batch_lost = scanw_close(scan_writer);
 	scan_writer = NULL;
 }
 
@@ -619,30 +422,6 @@ enum { checkpoint_stop_after = 0, checkpoint_pause_at = 0 };
  */
 static bool old_hole_digests;
 
-/*
- * DUPEREMOVE_WRITE_FAIL_AT=N fails the final write of the Nth file to finish
- * hashing, as a full disk or an I/O error would (#274). With
- * DUPEREMOVE_WRITE_FAIL_LOSES_BATCH set, the failure also rolls back the whole
- * transaction, which is what SQLite may do by itself on SQLITE_FULL or
- * SQLITE_IOERR. Counted under the write lock.
- */
-#if OANS_TEST_HOOKS
-static unsigned int write_fail_at;
-static bool write_fail_loses_batch;
-#else
-enum { write_fail_at = 0, write_fail_loses_batch = 0 };
-#endif
-static unsigned int write_fail_count;
-
-static int write_fault(struct dbhandle *db)
-{
-	if (!write_fail_at || ++write_fail_count != write_fail_at)
-		return 0;
-	if (write_fail_loses_batch)
-		sqlite3_exec(db->db, "rollback", NULL, NULL, NULL);
-	eprintf("test hook: failing a hashfile write\n");
-	return SQLITE_FULL;
-}
 static atomic_bool walk_listed;	/* set once the consumer is done listing */
 
 struct hashes {
@@ -660,8 +439,6 @@ struct hashes {
 	 * apply to the same file.
 	 */
 	uint64_t blocks_flushed;
-	/* Where an early flush writes to; NULL until csum_whole_file sets it. */
-	struct dbhandle *db;
 	int64_t fileid;
 };
 
@@ -2062,27 +1839,21 @@ void scan_resume_drop(struct scan_resume *resume)
 	resume->csum = resume->ext_csum = NULL;
 }
 
-/*
- * Write the file's row for a scan that starts at the beginning: drop whatever a
- * previous run recorded about it and upsert the record the hashing will fill
- * in. Returns its id, or 0 if the row could not be written.
- */
-static int64_t store_file_row(struct file *dbfile, char *path, bool file_renamed)
+struct file_row_unit {
+	struct file *dbfile;
+	char *path;
+	bool file_renamed;
+	int64_t fileid;		/* out */
+};
+
+static int file_row_work(struct dbhandle *wdb, void *arg)
 {
-	struct dbhandle *wdb = scan_writer;
-	int64_t fileid;
+	struct file_row_unit *u = arg;
+	struct file *dbfile = u->dbfile;
 
-	dbfile_lock();
-	if (scan_write_begin()) {
-		dbfile_unlock();
-		return 0;
-	}
-
-	if (file_renamed && dbfile_rename_file(wdb, dbfile->id, path)) {
+	if (u->file_renamed && dbfile_rename_file(wdb, dbfile->id, u->path)) {
 		vprintf("dbfile_rename_file failed\n");
-		scan_write_abort();
-		dbfile_unlock();
-		return 0;
+		return -1;
 	}
 
 	if (dbfile->mtime != 0 || dbfile->size != 0) {
@@ -2094,14 +1865,27 @@ static int64_t store_file_row(struct file *dbfile, char *path, bool file_renamed
 	}
 
 	/* Upsert the file record */
-	fileid = dbfile_store_file_info(wdb, dbfile);
-	if (!fileid)
-		scan_write_abort();
-	else
-		scan_write_end();
-	dbfile_unlock();
+	u->fileid = dbfile_store_file_info(wdb, dbfile);
+	return u->fileid ? 0 : -1;
+}
 
-	return fileid;
+/*
+ * Write the file's row for a scan that starts at the beginning: drop whatever a
+ * previous run recorded about it and upsert the record the hashing will fill
+ * in. Returns its id, or 0 if the row could not be written.
+ */
+static int64_t store_file_row(struct file *dbfile, char *path, bool file_renamed)
+{
+	static const struct scanw_ops ops = { .work = file_row_work };
+	struct file_row_unit u = { .dbfile = dbfile, .path = path,
+				   .file_renamed = file_renamed };
+
+	/*
+	 * The id even if keeping the unit failed: that loses the batch, which
+	 * stops the scan before the id is used.
+	 */
+	scanw_unit(scan_writer, &ops, &u);
+	return u.fileid;
 }
 
 /*
@@ -2123,6 +1907,27 @@ static unsigned int scan_next_seq(void)
 		counter = 0;
 	}
 	return seq;
+}
+
+struct resume_unit {
+	int64_t fileid;
+	bool usable;
+	uint64_t loff;
+	bool ran;		/* out: the unit opened */
+};
+
+/* Keep the rows a usable checkpoint covers, or drop it. Errors don't matter:
+ * the file is hashed either way. */
+static int resume_work(struct dbhandle *wdb, void *arg)
+{
+	struct resume_unit *u = arg;
+
+	u->ran = true;
+	if (u->usable)
+		dbfile_remove_hashes_from(wdb, u->fileid, u->loff);
+	else
+		dbfile_remove_checkpoint(wdb, u->fileid);
+	return 0;
 }
 
 /*
@@ -2151,6 +1956,7 @@ static bool resume_scan(struct dbhandle *db, int64_t fileid, uint64_t size,
 	_cleanup_(freep) void *ext_state = malloc(cap);
 	struct scan_checkpoint cp = { .file_state = file_state,
 				      .ext_state = ext_state };
+	static const struct scanw_ops ops = { .work = resume_work };
 	bool usable = false;
 
 	if (!file_state || !ext_state)
@@ -2175,18 +1981,14 @@ static bool resume_scan(struct dbhandle *db, int64_t fileid, uint64_t size,
 			scan_resume_drop(resume);
 	}
 
-	dbfile_lock();
-	if (scan_write_begin() != 0) {
-		dbfile_unlock();
+	struct resume_unit u = { .fileid = fileid, .usable = usable,
+				 .loff = cp.loff };
+
+	scanw_unit(scan_writer, &ops, &u);
+	if (!u.ran) {
 		scan_resume_drop(resume);
 		return false;
 	}
-	if (usable)
-		dbfile_remove_hashes_from(scan_writer, fileid, cp.loff);
-	else
-		dbfile_remove_checkpoint(scan_writer, fileid);
-	scan_write_end();
-	dbfile_unlock();
 
 	if (!usable) {
 		if (verbose) {
@@ -2542,6 +2344,14 @@ static bool hole_read_before(const struct fiemap *fiemap, unsigned int i)
 	       (prev_skip || prev_end % blocksize || e->fe_logical % blocksize);
 }
 
+/* Mark a row this binary has checked; a failure costs one more fiemap. */
+static int mark_checked_work(struct dbhandle *wdb, void *arg)
+{
+	dbfile_add_file_flags(wdb, *(int64_t *)arg, FILE_SCAN_CHECKED);
+	return 0;
+}
+static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work };
+
 /*
  * Whether an up-to-date row can stand, for a row an older binary hashed. An
  * unchanged file is never hashed again, so whatever such a binary got wrong
@@ -2593,14 +2403,24 @@ static bool scan_row_ok(const char *path, int64_t fileid, uint64_t size,
 		}
 	}
 
-	dbfile_lock();
-	if (scan_write_begin() == 0) {
-		dbfile_add_file_flags(scan_writer, fileid, FILE_SCAN_CHECKED);
-		scan_write_end();
-	}
-	dbfile_unlock();
+	scanw_unit(scan_writer, &mark_checked_ops, &fileid);
 	return true;
 }
+
+struct seq_unit {
+	int64_t fileid;
+	unsigned int seq;
+};
+
+/* Move a resumed file's row into this run's generation (see below). */
+static int seq_work(struct dbhandle *wdb, void *arg)
+{
+	struct seq_unit *u = arg;
+
+	dbfile_update_dedupe_seq(wdb, u->fileid, u->seq);
+	return 0;
+}
+static const struct scanw_ops seq_ops = { .work = seq_work };
 
 /*
  * Returns nonzero on fatal errors only
@@ -2732,13 +2552,10 @@ static int __scan_file(char *path, struct dbhandle *db, struct statx *st)
 	 * at or below that watermark is one dedupe never looks at.
 	 */
 	if (resumed) {
+		struct seq_unit u = { .fileid = dbfile.id, .seq = seq };
+
 		fileid = dbfile.id;
-		dbfile_lock();
-		if (scan_write_begin() == 0) {
-			dbfile_update_dedupe_seq(scan_writer, fileid, seq);
-			scan_write_end();
-		}
-		dbfile_unlock();
+		scanw_unit(scan_writer, &seq_ops, &u);
 	} else {
 		fileid = store_file_row(&dbfile, path, file_renamed);
 	}
@@ -2884,14 +2701,14 @@ static int ensure_hash_capacity(void **arr, unsigned int *count,
  * bracket as everything else on the scan path, so the rows join the current
  * transaction rather than forcing a commit of their own.
  */
-static int store_block_batch(struct hashes *hashes)
+static int store_block_batch(struct hashes *hashes, struct dbhandle *db)
 {
 	int ret;
 
 	if (!hashes->blocks_index)
 		return 0;
 
-	ret = dbfile_store_block_hashes(hashes->db, hashes->fileid,
+	ret = dbfile_store_block_hashes(db, hashes->fileid,
 					hashes->blocks_index, hashes->blocks);
 	if (ret)
 		return ret;
@@ -2902,14 +2719,14 @@ static int store_block_batch(struct hashes *hashes)
 }
 
 /* The same, for the extent digests staged so far. */
-static int store_extent_batch(struct hashes *hashes)
+static int store_extent_batch(struct hashes *hashes, struct dbhandle *db)
 {
 	int ret;
 
 	if (!hashes->extents_index)
 		return 0;
 
-	ret = dbfile_store_extent_hashes(hashes->db, hashes->fileid,
+	ret = dbfile_store_extent_hashes(db, hashes->fileid,
 					 hashes->extents_index, hashes->extents);
 	if (ret)
 		return ret;
@@ -2918,27 +2735,35 @@ static int store_extent_batch(struct hashes *hashes)
 	return 0;
 }
 
+static int block_batch_work(struct dbhandle *wdb, void *arg)
+{
+	return store_block_batch(arg, wdb);
+}
+
 static int flush_block_hashes(struct hashes *hashes)
 {
-	int ret;
+	static const struct scanw_ops ops = { .work = block_batch_work };
 
 	if (!hashes->blocks_index)
 		return 0;
+	return scanw_unit(scan_writer, &ops, hashes);
+}
 
-	dbfile_lock();
-	ret = scan_write_begin();
-	if (ret) {
-		dbfile_unlock();
-		return ret;
-	}
+struct checkpoint_unit {
+	struct hashes *hashes;
+	const struct scan_checkpoint *cp;
+};
 
-	ret = store_block_batch(hashes);
-	if (ret)
-		scan_write_abort();
-	else
-		ret = scan_write_end();
-	dbfile_unlock();
+static int checkpoint_work(struct dbhandle *wdb, void *arg)
+{
+	struct checkpoint_unit *u = arg;
+	int ret;
 
+	ret = store_extent_batch(u->hashes, wdb);
+	if (!ret)
+		ret = store_block_batch(u->hashes, wdb);
+	if (!ret)
+		ret = dbfile_store_checkpoint(wdb, u->hashes->fileid, u->cp);
 	return ret;
 }
 
@@ -2958,6 +2783,8 @@ static int flush_block_hashes(struct hashes *hashes)
 static int write_checkpoint(struct hashes *hashes, struct scan_ctxt *ctxt,
 			    uint64_t mtime)
 {
+	static const struct scanw_ops ops = { .work = checkpoint_work,
+					      .commit = true };
 	int ret;
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) void *file_state = malloc(len);
@@ -2998,25 +2825,8 @@ static int write_checkpoint(struct hashes *hashes, struct scan_ctxt *ctxt,
 		cp.has_ext_state = true;
 	}
 
-	dbfile_lock();
-	ret = scan_write_begin();
-	if (ret) {
-		dbfile_unlock();
-		return ret;
-	}
-
-	ret = store_extent_batch(hashes);
-	if (!ret)
-		ret = store_block_batch(hashes);
-	if (!ret)
-		ret = dbfile_store_checkpoint(hashes->db, hashes->fileid, &cp);
-	if (ret)
-		scan_write_abort();
-	else
-		ret = scan_write_flush();
-	dbfile_unlock();
-
-	return ret;
+	return scanw_unit(scan_writer, &ops,
+			  &(struct checkpoint_unit){ hashes, &cp });
 }
 
 /*
@@ -3054,10 +2864,19 @@ static void free_file_to_scan(struct file_to_scan **filep)
  * the context is still the from-scratch one. Everything stored for the file
  * goes, though, including the checkpoint itself.
  */
-static bool decline_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
-			   struct pscan_thread *tprogress, struct dbhandle *db,
-			   const char *why)
+static int decline_resume_work(struct dbhandle *wdb, void *arg)
 {
+	int64_t fileid = *(int64_t *)arg;
+
+	dbfile_remove_hashes(wdb, fileid);
+	dbfile_remove_checkpoint(wdb, fileid);
+	return 0;
+}
+
+static bool decline_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
+			   struct pscan_thread *tprogress, const char *why)
+{
+	static const struct scanw_ops ops = { .work = decline_resume_work };
 	struct scan_resume *r = file->resume;
 
 	if (verbose) {
@@ -3076,18 +2895,12 @@ static bool decline_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
 	pscan_set_progress(0, r->off);
 	r->off = 0;
 
-	dbfile_lock();
-	if (scan_write_begin() == 0) {
-		dbfile_remove_hashes(db, file->fileid);
-		dbfile_remove_checkpoint(db, file->fileid);
-		scan_write_end();
-	}
-	dbfile_unlock();
+	scanw_unit(scan_writer, &ops, &file->fileid);
 	return false;
 }
 
 static bool adopt_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
-			 struct pscan_thread *tprogress, struct dbhandle *db)
+			 struct pscan_thread *tprogress)
 {
 	struct scan_resume *r = file->resume;
 	struct fiemap_extent *e = get_extent(ctxt->fiemap, r->off,
@@ -3112,7 +2925,7 @@ static bool adopt_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
 				break;
 			if (!(x->fe_flags & FIEMAP_SKIP_FLAGS) &&
 			    hole_read_before(ctxt->fiemap, i))
-				return decline_resume(ctxt, file, tprogress, db,
+				return decline_resume(ctxt, file, tprogress,
 					"an older binary's checkpoint follows a hole it may have hashed");
 		}
 	}
@@ -3120,7 +2933,7 @@ static bool adopt_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
 	if (r->ext_csum) {
 		if (!e || e->fe_logical != r->ext_loff ||
 		    e->fe_length != r->ext_len)
-			return decline_resume(ctxt, file, tprogress, db,
+			return decline_resume(ctxt, file, tprogress,
 				"extent layout changed since the checkpoint");
 		/*
 		 * An extent digest in progress has hashed part of its extent,
@@ -3129,7 +2942,7 @@ static bool adopt_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
 		 * binary, and holds that hole's zeroes.
 		 */
 		if (e->fe_logical >= r->off)
-			return decline_resume(ctxt, file, tprogress, db,
+			return decline_resume(ctxt, file, tprogress,
 				"the checkpoint's extent state covers a hole");
 	} else if (!options.only_whole_files && e &&
 		   e->fe_logical < r->off &&
@@ -3141,7 +2954,7 @@ static bool adopt_resume(struct scan_ctxt *ctxt, struct file_to_scan *file,
 		 * would cover only the part from here on - wrong for good, and
 		 * silently, since a digest cannot be checked.
 		 */
-		return decline_resume(ctxt, file, tprogress, db,
+		return decline_resume(ctxt, file, tprogress,
 			"the checkpoint carries no extent state");
 	}
 
@@ -3766,49 +3579,56 @@ void filescan_get_layout_copies(uint64_t *files, uint64_t *bytes)
  * miss path costs one key over the record array and one hash-table probe -
  * no extra ioctl, no extra I/O.
  */
+struct layout_copy_unit {
+	struct scan_ctxt *ctxt;
+	struct pscan_thread *tprogress;
+	int64_t fileid;
+	int64_t donor;
+	unsigned int flags;
+};
+
+/*
+ * The re-check and the copy share the writer connection *and* the open
+ * transaction, so a donor hashed seconds ago is visible even though nothing
+ * has been committed yet - and the two cannot see different states of the
+ * donor's rows.
+ */
+static int layout_copy_check(struct dbhandle *wdb, void *arg)
+{
+	struct layout_copy_unit *u = arg;
+
+	u->tprogress->status = thread_committing;
+	return dbfile_layout_matches(wdb, u->donor, u->ctxt->fiemap) > 0 ? 0 : 1;
+}
+
+static int layout_copy_work(struct dbhandle *wdb, void *arg)
+{
+	struct layout_copy_unit *u = arg;
+
+	return dbfile_copy_scanned_file(wdb, u->fileid, u->donor, u->flags);
+}
+
 static bool try_layout_copy(struct scan_ctxt *ctxt, struct file_to_scan *file,
-			    struct pscan_thread *tprogress, struct dbhandle *db,
+			    struct pscan_thread *tprogress,
 			    const unsigned char *key)
 {
-	int64_t donor = layout_donor_find(key);
-	unsigned int flags;
-	int ret;
+	static const struct scanw_ops ops = { .locked = layout_copy_check,
+					      .work = layout_copy_work };
+	struct layout_copy_unit u = { .ctxt = ctxt, .tprogress = tprogress,
+				      .fileid = file->fileid,
+				      .donor = layout_donor_find(key) };
 
-	if (!donor || donor == file->fileid)
+	if (!u.donor || u.donor == file->fileid)
 		return false;
 
 	/* Where the file lives is this file's business, not the donor's. */
-	flags = FILE_SCAN_CHECKED |
+	u.flags = FILE_SCAN_CHECKED |
 		(filescan_fd_is_readonly_subvol(ctxt->fd) ? FILE_RO_SUBVOL : 0);
 
 	tprogress->status = thread_waiting_lock;
-	dbfile_lock();
-	tprogress->status = thread_committing;
-
-	/*
-	 * The re-check and the copy share the writer connection *and* the open
-	 * transaction, so a donor hashed seconds ago is visible even though
-	 * nothing has been committed yet - and the two cannot see different
-	 * states of the donor's rows.
-	 */
-	ret = dbfile_layout_matches(db, donor, ctxt->fiemap);
-	if (ret <= 0)
-		goto decline;
-
-	ret = scan_write_begin();
-	if (ret)
-		goto decline;
-
-	ret = dbfile_copy_scanned_file(db, file->fileid, donor, flags);
-	if (ret) {
-		scan_write_abort();
-		goto decline;
-	}
-
-	ret = scan_write_end();
-	dbfile_unlock();
-	if (ret)
-		return false;		/* the batch is gone; hash it instead */
+	/* Declined, or the batch is gone: hash it instead. */
+	if (scanw_unit(scan_writer, &ops, &u))
+		return false;
 
 	/*
 	 * Credit the whole file: nothing was read, so pscan_finish_file() would
@@ -3820,10 +3640,6 @@ static bool try_layout_copy(struct scan_ctxt *ctxt, struct file_to_scan *file,
 	/* Not counted as hashed: it took no hash time, and the rate
 	 * DUPEREMOVE_SCAN_STATS derives would be skewed (#288). */
 	return true;
-
-decline:
-	dbfile_unlock();
-	return false;
 }
 
 static inline bool is_inlined(struct scan_ctxt *ctxt)
@@ -3969,6 +3785,72 @@ static void scan_workq_drain(void)
 	/* All buckets are empty now (workers drained them); nothing to free. */
 }
 
+/* A hashed file's final write: its digest, and every hash still staged. */
+struct file_done_unit {
+	struct pscan_thread *tprogress;
+	struct hashes *hashes;
+	unsigned char *digest;
+	unsigned int flags;
+	unsigned int nr_extents;
+	bool inlined;
+	bool retire_checkpoint;
+};
+
+static int file_done_locked(struct dbhandle *wdb, void *arg)
+{
+	struct file_done_unit *u = arg;
+
+	(void)wdb;
+	u->tprogress->status = thread_committing;
+	return 0;
+}
+
+static int file_done_work(struct dbhandle *wdb, void *arg)
+{
+	struct file_done_unit *u = arg;
+	int64_t fileid = u->hashes->fileid;
+	int ret;
+
+	/*
+	 * Do not store the blocks if the file is inlined.
+	 *
+	 * An inlined extent is at most a page, so such a file can never have
+	 * reached block_batch_max and flushed early - if it had, this check
+	 * would be skipping only the tail while earlier batches were already
+	 * committed. Assert the invariant rather than trust the arithmetic.
+	 */
+	abort_on(u->inlined && u->hashes->blocks_flushed != 0);
+
+	ret = u->inlined ? 0 : store_block_batch(u->hashes, wdb);
+	if (!ret)
+		ret = store_extent_batch(u->hashes, wdb);
+	if (!ret)
+		ret = scanw_fault_point(scan_writer);
+	if (ret)
+		return ret;
+
+	/* Flag the file if its last extent is INLINED.
+	 * Attempt to deduplicate those will never succeed and will produce a lot
+	 * of needless work: https://github.com/markfasheh/duperemove/issues/316
+	 */
+	ret = dbfile_update_scanned_file(wdb, fileid, u->digest, u->flags,
+					 u->nr_extents);
+	if (ret)
+		return ret;
+
+	/*
+	 * The file is hashed, so there is nothing left to resume: retire the
+	 * checkpoint alongside the digest that supersedes it (#159). Same
+	 * transaction, so the pair a later run reads can never disagree.
+	 */
+	if (u->retire_checkpoint)
+		return dbfile_remove_checkpoint(wdb, fileid);
+	return 0;
+}
+
+static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
+						.work = file_done_work };
+
 static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 			    struct pscan_thread *tprogress)
 {
@@ -3978,12 +3860,6 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 	_cleanup_(free_hashes) struct hashes hashes = {0,};
 	_cleanup_(free_scan_ctxt) struct scan_ctxt ctxt = {0,};
 	unsigned char file_digest[DIGEST_LEN];
-
-	/*
-	 * All writes go through the single shared scan writer connection,
-	 * serialized (and batched) behind the write lock.
-	 */
-	struct dbhandle *db = scan_writer;
 
 	/*
 	 * The worker owns tprogress across files; roll its per-file accounting
@@ -4035,8 +3911,6 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 	/* Prevent close on fd 0 if, somehow, an error occurs before we open */
 	ctxt.fd = -1;
 
-	/* Where an over-full block batch drains to, mid-file (#161). */
-	hashes.db = db;
 	hashes.fileid = file->fileid;
 
 	/* Computed once from the fiemap below, then reused to register this
@@ -4059,7 +3933,11 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 		buffer->dl_len = 0;
 	}
 
-	if (!db) {
+	/*
+	 * All writes go through the single shared scan writer connection,
+	 * serialized (and batched) behind the write lock.
+	 */
+	if (!scan_writer) {
 		eprintf("csum_whole_file: unable to connect to the database\n");
 		return;
 	}
@@ -4103,7 +3981,7 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 
 	/* Take over the interrupted run's state, if the layout still backs it. */
 	if (file->resume &&
-	    !adopt_resume(&ctxt, file, tprogress, db))
+	    !adopt_resume(&ctxt, file, tprogress))
 		last_checkpoint = 0;	/* declined, and the row is already gone */
 
 	/*
@@ -4115,7 +3993,7 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 	has_layout_key = layout_copy_wanted(ctxt.filesize) &&
 			 fiemap_layout_key(ctxt.fiemap, ctxt.filesize, layout_key);
 	if (has_layout_key && !file->resume &&
-	    try_layout_copy(&ctxt, file, tprogress, db, layout_key))
+	    try_layout_copy(&ctxt, file, tprogress, layout_key))
 		return;
 
 	if (!allocate_hashes(&hashes, &ctxt)) {
@@ -4331,71 +4209,19 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 	bool rdonly_subvol = filescan_fd_is_readonly_subvol(ctxt.fd);
 
 	tprogress->status = thread_waiting_lock;
-	dbfile_lock();
-	tprogress->status = thread_committing;
-	ret = scan_write_begin();
-	if (ret) {
-		dbfile_unlock();
+	if (scanw_unit(scan_writer, &file_done_ops,
+		       &(struct file_done_unit){
+				.tprogress = tprogress,
+				.hashes = &hashes,
+				.digest = file_digest,
+				.flags = FILE_SCAN_CHECKED |
+					 (inlined ? FILE_INLINED : 0) |
+					 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
+				.nr_extents = ctxt.fiemap->fm_mapped_extents,
+				.inlined = inlined,
+				.retire_checkpoint = last_checkpoint != 0,
+		       }))
 		return;
-	}
-
-	/*
-	 * Do not store the blocks if the file is inlined.
-	 *
-	 * An inlined extent is at most a page, so such a file can never have
-	 * reached block_batch_max and flushed early - if it had, this check
-	 * would be skipping only the tail while earlier batches were already
-	 * committed. Assert the invariant rather than trust the arithmetic.
-	 */
-	abort_on(inlined && hashes.blocks_flushed != 0);
-
-	ret = inlined ? 0 : store_block_batch(&hashes);
-	if (!ret)
-		ret = store_extent_batch(&hashes);
-	if (!ret)
-		ret = write_fault(db);
-	if (ret) {
-		scan_write_abort();
-		dbfile_unlock();
-		return;
-	}
-
-	/* Flag the file if its last extent is INLINED.
-	 * Attempt to deduplicate those will never succeed and will produce a lot
-	 * of needless work: https://github.com/markfasheh/duperemove/issues/316
-	 */
-	ret = dbfile_update_scanned_file(db, file->fileid, file_digest,
-			FILE_SCAN_CHECKED |
-			(inlined ? FILE_INLINED : 0) |
-			(rdonly_subvol ? FILE_RO_SUBVOL : 0),
-			ctxt.fiemap->fm_mapped_extents);
-	if (ret) {
-		scan_write_abort();
-		dbfile_unlock();
-		return;
-	}
-
-	/*
-	 * The file is hashed, so there is nothing left to resume: retire the
-	 * checkpoint alongside the digest that supersedes it (#159). Same
-	 * transaction, so the pair a later run reads can never disagree.
-	 */
-	if (last_checkpoint) {
-		ret = dbfile_remove_checkpoint(db, file->fileid);
-		if (ret) {
-			scan_write_abort();
-			dbfile_unlock();
-			return;
-		}
-	}
-
-	ret = scan_write_end();
-	if (ret) {
-		dbfile_unlock();
-		return;
-	}
-
-	dbfile_unlock();
 
 	/*
 	 * Offer this file to the rest of the run. After the rows are written,
@@ -4720,8 +4546,6 @@ void filescan_init(void)
 #if OANS_TEST_HOOKS
 	env_uint(HOOK_CHECKPOINT_STOP, UINT_MAX, &checkpoint_stop_after);
 	env_uint(HOOK_CHECKPOINT_PAUSE, UINT_MAX, &checkpoint_pause_at);
-	env_uint(HOOK_WRITE_FAIL_AT, UINT_MAX, &write_fail_at);
-	write_fail_loses_batch = test_hook(HOOK_WRITE_FAIL_LOSES_BATCH);
 #endif
 
 	if (ckpt_env) {
@@ -4732,7 +4556,25 @@ void filescan_init(void)
 	}
 
 	abort_on(scan_workq.workers);
-	abort_on(scan_writer_open());
+	scan_writer = scanw_open(options.hashfile);
+	abort_on(!scan_writer);
+#if OANS_TEST_HOOKS
+	{
+		/*
+		 * DUPEREMOVE_WRITE_FAIL_AT=N fails the final write of the Nth
+		 * file to finish hashing, as a full disk or an I/O error would
+		 * (#274). With DUPEREMOVE_WRITE_FAIL_LOSES_BATCH set, the
+		 * failure also rolls back the whole transaction, which is what
+		 * SQLite may do by itself on SQLITE_FULL or SQLITE_IOERR.
+		 */
+		struct scanw_fault f = { .step = SCANW_WRITE };
+
+		env_uint(HOOK_WRITE_FAIL_AT, UINT_MAX, &f.nth);
+		f.loses_batch = test_hook(HOOK_WRITE_FAIL_LOSES_BATCH);
+		if (f.nth)
+			scanw_set_fault(scan_writer, &f);
+	}
+#endif
 	seen_inodes_init();
 
 	/*

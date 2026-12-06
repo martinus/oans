@@ -2,8 +2,10 @@
 paths:
   - "src/dbfile.{c,h}"
   - "src/dbfile_report.c"
+  - "src/dbfile_scan.c"
   - "tests/unit/test_dbfile.c"
   - "tests/unit/test_dbfile_report.c"
+  - "tests/unit/test_dbfile_scan.c"
   - "tests/unit/tu_dbfile.c"
 ---
 
@@ -41,6 +43,12 @@ without `--hashfile` ships with, so `dbfile.c` needs no filesystem or scan.
   (the `n < files` bound guards the buffer; a report runs beside a writer),
   fewer a median of 0. Sweep residue (6): `-1` -> `-2` nByte, `>`/`>=` on
   the largest, the `_Static_assert`, the leak of a deleted `free(sizes)`.
+
+- **Scan writer tests (`test_dbfile_scan.c`) read only after
+  `scanw_close()`, through a reader opened before the writer.** The memdb
+  dies with its last handle; while a batch is open, shared cache answers
+  other connections `SQLITE_LOCKED`, which `dbfile_query_u64()` reads as 0,
+  so "the row is gone" would pass vacuously.
 
 ## The dedupe-phase loaders
 

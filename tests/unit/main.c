@@ -184,6 +184,16 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_report_identity_reads_the_header);
 	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_twenty_newest_first);
 	MU_RUN(test_dbfile_report_remove_file_checked_tells_none_from_one);
+	/* The scan writer (dbfile_scan.c). Each holds a reader open across its
+	 * writer and closes both, so it leaves the file empty too. */
+	MU_RUN(test_scanw_a_unit_inside_a_unit_aborts);
+	MU_RUN(test_scanw_a_failed_unit_keeps_the_batch);
+	MU_RUN(test_scanw_autocommit_after_an_error_loses_the_batch);
+	MU_RUN(test_scanw_the_fault_point_fails_the_nth_write);
+	MU_RUN(test_scanw_a_commit_unit_commits_and_a_failed_commit_loses_the_batch);
+	MU_RUN(test_scanw_a_unit_that_cannot_open_runs_nothing);
+	MU_RUN(test_scanw_a_failed_release_loses_the_batch);
+	MU_RUN(test_scanw_locked_can_decline_the_unit);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

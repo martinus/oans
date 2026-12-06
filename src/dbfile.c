@@ -1582,6 +1582,16 @@ int dbfile_group_commit(struct dbhandle *db)
 	return dbfile_commit_trans(db->db);
 }
 
+int dbfile_snapshot_begin(struct dbhandle *db)
+{
+	return dbfile_begin_trans(db->db);
+}
+
+int dbfile_snapshot_end(struct dbhandle *db)
+{
+	return dbfile_commit_trans(db->db);
+}
+
 void dbfile_memory_usage(uint64_t *used, uint64_t *highwater)
 {
 	*highwater = sqlite3_memory_highwater(0);

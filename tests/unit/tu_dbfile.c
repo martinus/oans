@@ -15,9 +15,11 @@
 
 #include "dbfile.c"
 #include "dbfile_report.c"
+#include "dbfile_scan.c"
 #include "hash-tree.c"
 #include "results-tree.c"
 
 #include "test_hash_tree.c"
 #include "test_dbfile.c"
 #include "test_dbfile_report.c"
+#include "test_dbfile_scan.c"

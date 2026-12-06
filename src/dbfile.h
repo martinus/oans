@@ -315,6 +315,12 @@ int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
  */
 int dbfile_group_begin(struct dbhandle *db);
 int dbfile_group_commit(struct dbhandle *db);
+/*
+ * One read snapshot across many lookups, instead of one implicit transaction
+ * (and its file locking) each. A long one pins the WAL (#261).
+ */
+int dbfile_snapshot_begin(struct dbhandle *db);
+int dbfile_snapshot_end(struct dbhandle *db);
 int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 				uint64_t loff, uint64_t poff);
 

@@ -6,11 +6,6 @@
  * `struct dbhandle`, and the helpers that take a raw `sqlite3 *`. Only
  * src/dbfile*.c include it, so nothing outside the hashfile layer reaches
  * SQLite.
- *
- * One exception, for now: src/file_scan.c's scan writer still drives its
- * connection directly (savepoints, autocommit checks, the WAL checkpoint), so it
- * includes this header too. Moving the scan writer into the hashfile layer
- * removes that include.
  */
 
 #include <stdint.h>
