@@ -71,3 +71,25 @@
 	dbfile_lock();
 	dbfile_unlock();
 >>>
+
+# a gone member's removal returns with the write lock held
+# The next writer - the next group's commit, the producer's watermark -
+# blocks forever: the run hangs on its first vanished file. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction, which asks
+# from a second thread whether the lock is free after each call.
+<<<
+	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_unlock();
+===
+	dbfile_remove_file(dbfile_get_handle(), filename);
+>>>
+
+# the group's loop reads one row past n
+# A read past the worker's array; the test hands it a real row there, so
+# applying it shows in that file's rows. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
+<<<
+	for (unsigned int i = 0; i < g->n; i++) {
+===
+	for (unsigned int i = 0; i <= g->n; i++) {
+>>>

@@ -272,6 +272,31 @@
 	}
 >>>
 
+# the rows carry the target's poff, not each member's rescanned one
+# Right for every member the kernel moved onto the target's storage, wrong for
+# one it refused: that member keeps its own storage, and the row would claim
+# it shares the target's, which the next run's cull then believes. Caught by
+# test_dedupe_sink_reports_each_members_own_offsets.
+<<<
+			.poff	= extent->e_poff,
+===
+			.poff	= list_first_entry(&dext->de_extents,
+						   struct extent,
+						   e_list)->e_poff,
+>>>
+
+# the rows carry the target's offset, not each member's
+# The poff lands on the wrong extent row (or none) of every member whose
+# duplicate extent starts elsewhere in its file. Caught by
+# test_dedupe_sink_reports_each_members_own_offsets.
+<<<
+			.loff	= extent->e_loff,
+===
+			.loff	= list_first_entry(&dext->de_extents,
+						   struct extent,
+						   e_list)->e_loff,
+>>>
+
 # an extent group is reported as a whole-file one
 # The sink then drops the members' extent hashes instead of updating their
 # poff: every extent group would be forgotten after its dedupe. Caught by
