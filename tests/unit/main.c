@@ -15,6 +15,7 @@
  * before anything has stored a row.
  */
 #include "suite.h"
+#include "tsan.h"
 
 /*
  * The state minunit and proptest declare `extern`, defined here because this is
@@ -290,6 +291,7 @@ MU_TEST_SUITE(test_suite) {
 int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
+	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();
 	return MU_EXIT_CODE;

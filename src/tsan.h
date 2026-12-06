@@ -187,6 +187,22 @@ static inline void oans_tsan_pool_free(GThreadPool *pool, gboolean immediate,
 		__tsan_acquire(pool);
 }
 
+/*
+ * Keep no idle pool threads. GLib parks a finished pool's threads on its own
+ * unused-thread queue and hands one to the next pool through it; the creating
+ * thread allocates that hand-off and the parked thread frees it inside GLib,
+ * an edge TSAN cannot see. Fedora's glib frees it through g_free_sized, which
+ * tests/tsan.supp matches, but Ubuntu's frees it from an unsymbolized frame,
+ * so a second pool in one process (the unit suite's find_dupes pool, then the
+ * dedupe pool) failed the TSAN leg there. With none kept, every pool starts
+ * its own threads, created through pthread_create, which TSAN does see.
+ * Called once from main(), before any pool exists.
+ */
+static inline void oans_tsan_init(void)
+{
+	g_thread_pool_set_max_unused_threads(0);
+}
+
 #define g_mutex_lock(m)			oans_tsan_mutex_lock(m)
 #define g_mutex_trylock(m)		oans_tsan_mutex_trylock(m)
 #define g_mutex_unlock(m)		oans_tsan_mutex_unlock(m)
@@ -202,6 +218,7 @@ static inline void oans_tsan_pool_free(GThreadPool *pool, gboolean immediate,
 
 #else	/* not a TSAN build: nothing to annotate */
 
+static inline void oans_tsan_init(void) { }
 static inline void oans_tsan_work_acquire(void *item) { (void)item; }
 static inline void oans_tsan_work_done(void *token) { (void)token; }
 static inline void oans_tsan_work_collect(void *token) { (void)token; }

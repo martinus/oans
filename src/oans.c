@@ -60,6 +60,7 @@
 #include "run_dedupe.h"
 #include "dedupe_report.h"
 #include "storage.h"
+#include "tsan.h"
 
 #include "opt.h"
 
@@ -2125,6 +2126,7 @@ int main(int argc, char **argv)
 
 	/* Once, before any thread: from here on the hooks are only read. */
 	test_hooks_load();
+	oans_tsan_init();	/* TSAN builds only; see tsan.h */
 
 	init_filerec();
 
