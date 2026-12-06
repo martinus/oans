@@ -2,6 +2,10 @@
 paths:
   - "src/file_scan.{c,h}"
   - "src/threads.{c,h}"
+  - "src/subvol_cache.{c,h}"
+  - "src/u128set.{c,h}"
+  - "tests/unit/test_u128set.c"
+  - "scripts/mutate/bugs/u128set.txt"
 ---
 
 # Scan parallelism (the walk)
@@ -11,6 +15,13 @@ paths:
   state onto walkers**: batched writer, `dedupe_seq`, `seen_inodes`, read txn,
   `subvol_cache` are lock-free because only the consumer touches them. Walkers
   read only `locked_fs` (set before spawn) and mutex-guarded `verified_devs`.
+- **`seen_inodes` and the layout-copy donor table are each a `u128set`**
+  (`src/u128set.c`): open addressing, 128-bit keys inline (16 B/slot, 24 with
+  a value, vs ~50 B per `GHashTable` entry), occupancy in a bitmap, so no key
+  is a sentinel (`(0, 0)` and an all-zero digest are members). First value
+  wins; grows at 70%. Not locked: the seen set is consumer-only, the donor
+  table takes `donor_lock`. Sweep residue: `u128_hash` mixing (correct with
+  any hash) and the grow-OOM branch (needs fault injection).
 - `DUPEREMOVE_SCAN_STATS=1`: end-of-scan stderr line with csum-queue
   `pops`/`empty-waits` and write-lock `acquisitions`/`contended`/`lock-wait`;
   tells producer starvation from lock contention. Normal: ~3 `dbfile_lock()`

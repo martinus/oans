@@ -10,3 +10,7 @@
 
 #include "test_btrfs_util.c"
 #include "test_dedupe.c"
+
+/* exclude.c and scan_stats.c are linked: their public API only. */
+#include "test_exclude.c"
+#include "test_scan_stats.c"

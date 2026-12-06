@@ -32,8 +32,8 @@ Files with the same fiemap records (`fe_logical`, `fe_physical`, `fe_length`,
 - **`LAYOUT_COPY_MIN_SIZE = READ_BUF_LEN` (1 MiB), checked before building the
   key**: map RSS on huge trees (#208), and a post-key gate made small files and
   kill-switch runs pay for a useless hash.
-- Donor table is open-addressed with inline slots, like `seen_inodes`
-  (`GHashTable` ~50 B/entry vs 24).
+- Donor table is a `u128set` (layout key -> file id), like `seen_inodes`
+  (`scan-walk.md`).
 - Not gated on `--hashfile` (in-memory database works the same). A hit needs a
   *finished* donor; tests use `--io-threads=1`.
 - `DUPEREMOVE_NO_LAYOUT_COPY=1` is the kill switch. **The test gate is

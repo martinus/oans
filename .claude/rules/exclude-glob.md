@@ -1,6 +1,8 @@
 ---
 paths:
   - "src/glob.{c,h}"
+  - "src/exclude.{c,h}"
+  - "tests/unit/test_exclude.c"
   - "tests/unit/test_glob.c"
   - "tests/integration/test_exclude.py"
 ---
@@ -21,8 +23,9 @@ paths:
   names a byte is a character. Both use `DOTALL` (`**` stopped at `\n`) and
   `DOLLAR_ENDONLY` (`foo` excluded `foo\n`). A class never matches `/`; POSIX
   classes (`[[:digit:]]`) pass through. Property generator draws `\n`, `\xe9`.
-- **Compile once in `filescan_init()`** on the main thread before walkers
-  exist; read-only afterwards, so no lock. Never lazy or later.
+- **Compile once (`exclude_compile()` in `filescan_init()`)** on the main
+  thread before walkers exist; read-only afterwards, so no lock. Never lazy or
+  later.
 - Hashfile and `-wal`/`-shm` go in via `add_exclude_path()` (literal), never as
   globs: `*` or `[` in that path must not be a wildcard.
 - Per-pattern match counts back the "matched nothing" warning;

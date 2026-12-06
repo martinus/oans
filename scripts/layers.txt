@@ -23,7 +23,7 @@ layer base
 # Wrappers around the kernel, libc and GLib, and generic data structures.
 layer platform
   modules: csum fiemap glob longpath storage btrfs-util threads interrupt
-  modules: rbtree rbtree_augmented list kernel ioctl file_flags
+  modules: rbtree rbtree_augmented list kernel ioctl file_flags u128set
   uses: base
 
 # The in-memory model: files, block hashes, duplicate extents.
@@ -40,6 +40,7 @@ layer hashfile
 # The phases: scan, find duplicates, dedupe.
 layer engines
   modules: file_scan find_dupes run_dedupe dedupe dedupe_load prune
+  modules: scan_stats subvol_cache exclude
   uses: model hashfile platform base
 
 # main() and the command line.

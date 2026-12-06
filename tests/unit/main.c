@@ -204,6 +204,18 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_a_unit_that_cannot_open_runs_nothing);
 	MU_RUN(test_scanw_a_failed_release_loses_the_batch);
 	MU_RUN(test_scanw_locked_can_decline_the_unit);
+	/* The scan's helpers: the 128-bit key set behind the seen-inode set
+	 * and the donor table, the --exclude set, the skip counters. */
+	MU_RUN(test_u128set_finds_what_was_added_and_nothing_else);
+	MU_RUN(test_u128set_an_uninitialised_set_holds_nothing);
+	MU_RUN(test_u128set_keeps_the_first_value);
+	MU_RUN(test_u128set_survives_growing_with_colliding_keys);
+	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
+	MU_RUN(test_exclude_matches_the_added_patterns);
+	MU_RUN(test_exclude_a_bad_pattern_is_refused);
+	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
+	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
+	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

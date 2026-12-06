@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/file_scan.c"
+  - "src/subvol_cache.{c,h}"
   - "src/btrfs-util.{c,h}"
   - "tests/integration/test_readonly_*.py"
 ---

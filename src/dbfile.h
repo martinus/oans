@@ -208,8 +208,8 @@ struct run_record {
 	int		deduped;	/* 1 if -d, 0 for a scan-only run */
 	/*
 	 * Scan-phase skips that indicate a problem (#145). Named rather than
-	 * indexed by enum scan_skip_bucket: file_scan.h already includes this
-	 * header, so the dependency cannot run the other way. The
+	 * indexed by enum scan_skip_bucket: that enum is in the engines layer
+	 * (scan_stats.h), which the hashfile layer must not include. The
 	 * config-driven buckets (excluded / too_small / not_regular) are a
 	 * property of the run's arguments, not of its health, and are reported
 	 * live rather than persisted.
