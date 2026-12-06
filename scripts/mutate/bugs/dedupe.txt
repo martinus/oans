@@ -7,7 +7,9 @@
 #
 # The tests drive the real workers (run_dedupe.c) against the in-memory
 # filesystem in tests/unit/test_run_dedupe.c, which logs every FIDEDUPERANGE it
-# is asked; the workers' own bugs are in run_dedupe.txt.
+# is asked, and since step 4.4 the round iterator (dedupe_round_next() and
+# dedupe_round_done()) on its own, with the kernel's answers written by the
+# test. The workers' own bugs are in run_dedupe.txt.
 #
 # A snapshot against the code as it was: a block that stops applying means that
 # part has been rewritten and the question wants re-deriving rather than
@@ -40,13 +42,17 @@
 # an EINVAL on a request that already is whole blocks is asked again
 # Aligning cannot change such a request, so the EINVAL is about something else
 # and the retry is one more doomed ioctl. Caught by
-# test_dedupe_io_does_not_retry_einval_on_whole_blocks.
+# test_dedupe_io_does_not_retry_einval_on_whole_blocks and
+# test_dedupe_round_next_retries_einval_in_whole_blocks.
 <<<
-			if (ctxt->same->src_length != asked)
-				goto retry;
+		if (same->src_length != asked) {
+			ctxt->retry = true;
+			return;
+		}
 ===
-			(void)asked;
-			goto retry;
+		(void)asked;
+		ctxt->retry = true;
+		return;
 >>>
 
 # a destination failing in a later round loses the earlier rounds' credit
@@ -70,11 +76,11 @@
 <<<
 		if (ret) {
 			fail_in_flight(ctxt, errno);
-			break;
+			return ret;
 		}
 ===
 		if (ret)
-			break;
+			return ret;
 >>>
 
 # ---------------------------------------------------------------- block size

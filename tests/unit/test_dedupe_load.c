@@ -20,7 +20,7 @@ static const char *target_of(struct dupe_extents *d)
  *
  * That zero is not incidental. GET_DUPLICATE_FILES has no fiemap to draw on,
  * so whole-file members carry no physical offset - which is exactly why they
- * skip clean_deduped() and why `--dedupe-options=only_whole_files` converged
+ * skip the poff cull (plan_cull_by_poff()) and why `--dedupe-options=only_whole_files` converged
  * while the extent path did not (#186). A loader that invented a poff here
  * would put them back on the path that failed to converge.
  */

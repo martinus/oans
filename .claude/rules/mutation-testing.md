@@ -64,6 +64,10 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 - **`bugs/*.txt` are real oans bugs put back** (#147, #159, #186, #187, #191,
   #202, #218, #280, #317), one block each. Add a block with every fix. A block that stops
   applying means the code was rewritten: re-derive it, don't repair it.
+  - Re-derived means the same bug as the new code would spell it, still
+    caught by a named test. When a rewrite makes the old spelling impossible,
+    spell the nearest one: after step 4.4 every batch closes what it opened,
+    so #218 became "the close belongs to the call, not the batch".
   - The first line names the target (`# file: src/util.c`), never the
     filename (`escape.txt` needed a CI special case). `make mutation-replay`
     runs every file; `make lint` refuses a missing `# file:` line or one

@@ -325,7 +325,8 @@ static void add_shared_extents_post(struct dupe_extents *dext, uint64_t *shared)
 	}
 }
 
-static int disk_extent_grew(struct dupe_extents *dext, struct extent *extent)
+static int disk_extent_grew(const struct dupe_extents *dext,
+			    const struct extent *extent)
 {
 	/*
 	 * Check length of the virtual extent versus that of the 1st
@@ -346,10 +347,10 @@ static int disk_extent_grew(struct dupe_extents *dext, struct extent *extent)
 }
 
 /*
- * Drop the members that already share `target`'s storage: deduping them would
- * be a no-op. Cheap pre-filter over the poffs the scan already stored, so it
- * saves the exact fiemap_maps_share() call the loop would otherwise make
- * per destination.
+ * Whether the cull drops `member` before any I/O: by the physical offsets the
+ * scan stored, it already sits on `target`'s storage, so deduping it would be
+ * a no-op. A cheap pre-filter that saves the exact fiemap_maps_share() call
+ * plan_member() would otherwise make for it.
  *
  * The two tiers only coexist safely under one rule: **this must never cull
  * anything fiemap_maps_share() would not also skip.** Both are therefore
@@ -357,29 +358,41 @@ static int disk_extent_grew(struct dupe_extents *dext, struct extent *extent)
  * poff - is what broke that and made dedupe non-convergent; see
  * .claude/rules/dedupe-convergence.md for why (#186).
  *
- * Whole-file groups load with poff 0 (GET_DUPLICATE_FILES has no fiemap to draw
- * on), so they bail below and lean entirely on the exact check.
+ * A target poff of 0 means fiemap failed or was never run, so we cannot tell
+ * what is shared: whole-file groups load that way (GET_DUPLICATE_FILES has no
+ * fiemap to draw on) and lean entirely on the exact check. disk_extent_grew()
+ * means a physical extent is shorter than the duplicate range. Either way,
+ * the member stays.
  */
-static void clean_deduped(struct dupe_extents **ret_dext,
-			  struct results_tree *res, struct extent *target)
+static bool plan_cull_by_poff(const struct dupe_extents *dext,
+			      const struct extent *target,
+			      const struct extent *member)
 {
-	struct dupe_extents *dext = *ret_dext;
-	struct extent *extent, *tmp;
 	uint64_t tgt_poff = extent_poff(target);
 
-	/*
-	 * A poff of 0 means fiemap failed or was never run, so we cannot tell
-	 * what is shared; disk_extent_grew() means the target's physical extent
-	 * is shorter than the duplicate range. Either way, keep everything.
-	 */
 	if (tgt_poff == 0 || disk_extent_grew(dext, target))
-		return;
+		return false;
+	return member != target && extent_poff(member) == tgt_poff &&
+	       !disk_extent_grew(dext, member);
+}
+
+/*
+ * Remove the members plan_cull_by_poff() drops, against the group's first
+ * member, from the group and its results tree. Once fewer than two remain the
+ * group is freed, and *ret_dext is NULL.
+ */
+static void cull_by_poff(struct dupe_extents **ret_dext,
+			 struct results_tree *res)
+{
+	struct dupe_extents *dext = *ret_dext;
+	struct extent *target = list_first_entry(&dext->de_extents,
+						 struct extent, e_list);
+	struct extent *extent, *tmp;
 
 	list_for_each_entry_safe(extent, tmp, &dext->de_extents, e_list) {
 		unsigned int left;
 
-		if (extent == target || extent_poff(extent) != tgt_poff ||
-		    disk_extent_grew(dext, extent))
+		if (!plan_cull_by_poff(dext, target, extent))
 			continue;
 
 		if (debug) {
@@ -403,16 +416,16 @@ static void clean_deduped(struct dupe_extents **ret_dext,
 
 /*
  * The dedupe target - the source the kernel reads, and what every other member
- * is pointed at - is the group's *first* member, here and in the dedupe loop
- * below.
+ * is pointed at - is the group's *first* member: the cull culls against it, and
+ * elect_target() takes it unless it cannot be used at all.
  *
- * Nothing in this file picks it. GET_DUPLICATE_FILES does, ranking each group
- * with row_number() over (partition by digest, size order by (flags & 2) desc,
- * nr_extents, id) and sorting that member first: read-only first, because the
- * kernel will not write into one (#172), then least-fragmented, then lowest id
- * to break the tie. Every column is fixed at scan time, so every window elects
- * the same target and the copies converge on one physical extent instead of one
- * cluster per pass (#197).
+ * Nothing in this file ranks the members. GET_DUPLICATE_FILES does, ranking
+ * each group with row_number() over (partition by digest, size order by
+ * (flags & 2) desc, nr_extents, id) and sorting that member first: read-only
+ * first, because the kernel will not write into one (#172), then
+ * least-fragmented, then lowest id to break the tie. Every column is fixed at
+ * scan time, so every window elects the same target and the copies converge on
+ * one physical extent instead of one cluster per pass (#197).
  *
  * Why it matters that it is the least fragmented: deduping every copy against a
  * fragmented target makes each copy inherit that fragmentation - one extent-tree
@@ -435,7 +448,7 @@ static void slot_show_group(struct pscan_thread *slot, struct dupe_extents *dext
  * the already-shared skip - goes through group_tick(), which moves the per-thread
  * status line, records how much this group has credited so far (`ticked`), and
  * feeds the global byte bar. dedupe_worker() then settles up any shortfall
- * against W0 for the paths that never reach the kernel (clean_deduped, changed
+ * against W0 for the paths that never reach the kernel (the poff cull, changed
  * since scan, ENOENT, ...), so each group credits exactly W0 by the time it ends.
  */
 struct group_progress {
@@ -452,7 +465,399 @@ static void group_tick(void *arg, uint64_t bytes)
 	pdedupe_add_work_done(bytes);		/* the main bar */
 }
 
+/* What plan_member() decided for one member. */
+enum member_fate {
+	MEMBER_READY,		/* the target, or a destination to queue */
+	MEMBER_GONE,		/* ENOENT: deleted since the scan */
+	MEMBER_UNOPENABLE,	/* any other open error: EACCES, EIO, ... */
+	MEMBER_CHANGED,		/* its size changed since the scan */
+	MEMBER_SHARED,		/* already on the target's storage */
+};
+
+struct member_plan {
+	enum member_fate	fate;
+	/* A READY destination's bytes not yet on storage the group accounted
+	 * for: what add_extent_to_dedupe() credits it with (#187, #191). */
+	uint64_t		unshared;
+	/* CHANGED: its size now. */
+	uint64_t		size;
+};
+
+/* One group's plan: what plan_member() is given and keeps across members. */
+struct group_plan {
+	const struct dedupe_io_ops	*io;
+	/* Every member opened, until its batch closes them all. */
+	struct open_once		*open_files;
+	uint64_t			len;		/* the group's de_len */
+	bool				whole_file;
+	/* NULL until elect_target() picks one; from then on plan_member()
+	 * also asks whether a member already shares the target's storage. */
+	struct extent			*target;
+	/*
+	 * The target's extent map, fetched for the first destination asked,
+	 * once the target is open; tgt_mapped says the attempt was made, so a
+	 * target we cannot fiemap is not retried for every remaining member.
+	 * cmp_len is what the check compares: all of `len` the kernel would
+	 * dedupe.
+	 */
+	struct fiemap			*tgt_map;
+	bool				tgt_mapped;
+	uint64_t			cmp_len;
+	/*
+	 * Storage this group has already accounted for: the target's, plus
+	 * each destination's as it is measured, so two destinations that
+	 * already share an extent are not both credited for it (#191). Seeded
+	 * on first real use: a run over an already-shared tree never needs it.
+	 */
+	struct fiemap_phys_set		seen;
+	bool				seen_built;
+};
+
+static void group_plan_release(struct group_plan *plan)
+{
+	fiemap_phys_set_free(&plan->seen);
+	free(plan->tgt_map);
+}
+
+/*
+ * Decide one member's fate, issuing no FIDEDUPERANGE: open it (once open, it
+ * stays on plan->open_files whatever the verdict, until its batch closes),
+ * check that it has not changed since the scan, and - once a target is
+ * elected - whether it already shares the target's storage, measuring what it
+ * does not share. Counts nothing; the caller accounts a member it does not
+ * queue (account_skip()). Prints the -v "Add extent" line, and filerec_open()
+ * prints an open error other than ENOENT ("Error N ... while opening") at any
+ * verbosity.
+ */
+static struct member_plan plan_member(struct group_plan *plan,
+				      struct extent *member)
+{
+	struct member_plan p = { .fate = MEMBER_READY };
+	struct filerec *file = member->e_file;
+	struct fiemap *dest_map;
+	struct stat st;
+	int err;
+
+	err = filerec_open_once(file, plan->open_files);
+	if (err) {
+		p.fate = err == ENOENT ? MEMBER_GONE : MEMBER_UNOPENABLE;
+		return p;
+	}
+
+	/*
+	 * The file may have been rewritten since it was scanned. A range past
+	 * the current EOF makes the kernel fail the whole destination with
+	 * EINVAL, as does an unaligned length that no longer ends exactly at
+	 * EOF (whole-file dedupe of odd-sized files relies on that). Either way
+	 * the content changed - skip the member and let the next scan re-hash
+	 * it, and count it with the "changed since scan" results.
+	 *
+	 * Whole-file groups carry the exact scanned size, so any size change
+	 * disqualifies. Extent lengths come from fiemap and are rounded up to
+	 * the next block, so a final extent legitimately overshoots EOF by up
+	 * to a block (clamped before the ioctl) - only a shortfall of a whole
+	 * block or more means the file really shrank.
+	 */
+	if (plan->io->fstat(file->fd, &st) == 0 &&
+	    (plan->whole_file ?
+	     (uint64_t)st.st_size != plan->len :
+	     (uint64_t)st.st_size + dedupe_blocksize(plan->io, file->fd) - 1 <
+	     member->e_loff + plan->len)) {
+		p.fate = MEMBER_CHANGED;
+		p.size = (uint64_t)st.st_size;
+		return p;
+	}
+
+	if (verbose) {
+		declare_display_path(disp, file->filename);
+
+		vprintf("[%p] Add extent for file \"%s\" at offset %s (%d)\n",
+			g_thread_self(), disp, pretty_size(member->e_loff),
+			file->fd);
+	}
+
+	/* The target has nothing to be compared with. */
+	if (!plan->target)
+		return p;
+
+	/*
+	 * One map of this destination answers both questions: is it already
+	 * on the target's extents, so deduping it would be a byte-for-byte
+	 * no-op the kernel would still read and compare in full (upstream
+	 * #331), and if not, how much of it is genuinely duplicated - which is
+	 * all the run may claim it freed (#187).
+	 */
+	if (!plan->tgt_mapped) {
+		plan->tgt_mapped = true;
+		/* Compare only what a dedupe would actually share, or the
+		 * trailing partial block of an unaligned file - which the
+		 * kernel never shares - makes the check unsatisfiable and every
+		 * such file is resubmitted on every run. */
+		plan->cmp_len = dedupe_shareable_len(plan->io,
+						     plan->target->e_file->fd,
+						     plan->len);
+		plan->tgt_map = do_fiemap_range(plan->io,
+						plan->target->e_file->fd,
+						plan->target->e_loff,
+						plan->cmp_len);
+	}
+	/* Nothing to measure against: credit the whole range, as the figure
+	 * did before it could measure at all. */
+	p.unshared = plan->cmp_len;
+	if (!plan->tgt_map)
+		return p;
+
+	dest_map = do_fiemap_range(plan->io, file->fd, member->e_loff,
+				   plan->cmp_len);
+	if (fiemap_maps_share(plan->tgt_map, plan->target->e_loff, dest_map,
+			      member->e_loff, plan->cmp_len)) {
+		p.fate = MEMBER_SHARED;
+	} else {
+		if (!plan->seen_built) {
+			plan->seen_built = true;
+			fiemap_phys_set_init(&plan->seen, plan->tgt_map);
+		}
+		p.unshared = fiemap_unshared_bytes(&plan->seen, dest_map,
+						   member->e_loff,
+						   plan->cmp_len);
+	}
+	free(dest_map);
+	return p;
+}
+
+/*
+ * Count and report a member plan_member() did not find READY. A changed or
+ * already-shared one was opened and stays open with the rest of its batch; a
+ * gone or unopenable one never was.
+ */
+static void account_skip(const struct member_plan *p, struct extent *member,
+			 struct group_progress *gp, uint64_t len)
+{
+	struct filerec *file = member->e_file;
+
+	switch (p->fate) {
+	case MEMBER_READY:
+		break;
+	case MEMBER_GONE:
+	case MEMBER_UNOPENABLE:
+		if (p->fate == MEMBER_GONE) {
+			/*
+			 * File were deleted. Maybe it was scanned
+			 * a long time ago. Let's clean the db.
+			 */
+			dbfile_lock();
+			dbfile_remove_file(dbfile_get_handle(), file->filename);
+			dbfile_unlock();
+		} else {
+			/* Still there, and not deduped: a failure the
+			 * summary has to name (EACCES, EIO, ...). */
+			atomic_fetch_add(&phase.dedupe_dest_errors, 1);
+		}
+		/*
+		 * Verbose-only: worker threads run while the in-place
+		 * dedupe status bar is redrawing, and an eprintf here
+		 * lands in the middle of that line. This matches the
+		 * other per-file dedupe notices (vprintf), and the bar
+		 * is disabled under -v anyway, so it prints cleanly.
+		 */
+		if (verbose) {
+			declare_display_path(disp, file->filename);
+
+			vprintf("%s: Skipping dedupe.\n", disp);
+		}
+		break;
+	case MEMBER_CHANGED:
+		atomic_fetch_add(&phase.dedupe_dest_changed, 1);
+		if (verbose) {
+			declare_display_path(disp, file->filename);
+
+			vprintf("%s: size changed since the scan (now %llu "
+				"bytes, needs at least %llu). Skipped - the "
+				"next scan will re-hash it.\n", disp,
+				(unsigned long long)p->size,
+				(unsigned long long)(member->e_loff + len));
+		}
+		break;
+	case MEMBER_SHARED:
+		atomic_fetch_add(&phase.dedupe_dest_already_shared, 1);
+		group_tick(gp, len); /* skipped, but credit its work */
+		if (verbose) {
+			declare_display_path(disp, file->filename);
+
+			vprintf("[%p] %s already shares the target's extents; "
+				"skipping.\n", g_thread_self(), disp);
+		}
+		break;
+	}
+}
+
+static struct extent *next_member(struct dupe_extents *dext,
+				  struct extent *member)
+{
+	return list_is_last(&member->e_list, &dext->de_extents) ? NULL :
+	       list_next_entry(member, e_list);
+}
+
+/*
+ * The member iterator: plan members from *next on until one is READY and
+ * return it, accounting each one that is not; NULL once the group runs out.
+ * *next moves past every member planned. `unshared`, if given, gets the READY
+ * member's plan.unshared.
+ */
+static struct extent *next_ready(struct group_plan *plan,
+				 struct dupe_extents *dext,
+				 struct extent **next,
+				 struct group_progress *gp, uint64_t *unshared)
+{
+	while (*next) {
+		struct extent *member = *next;
+		struct member_plan p = plan_member(plan, member);
+
+		*next = next_member(dext, member);
+		if (p.fate == MEMBER_READY) {
+			if (unshared)
+				*unshared = p.unshared;
+			return member;
+		}
+		account_skip(&p, member, gp, plan->len);
+	}
+	return NULL;
+}
+
+/*
+ * Elect the target: the first member that can be used - the group's first,
+ * unless it is gone, unopenable or changed since the scan - provided another
+ * member follows it to dedupe against it. Without one, close everything opened
+ * and return NULL: there is nothing to dedupe.
+ */
+static struct extent *elect_target(struct group_plan *plan,
+				   struct dupe_extents *dext,
+				   struct extent **next,
+				   struct group_progress *gp)
+{
+	struct extent *target = next_ready(plan, dext, next, gp, NULL);
+
+	if (target && *next)
+		return target;
+	filerec_close_open_list(plan->open_files);
+	return NULL;
+}
+
+/* An empty request against the target, its rounds ticking the progress. */
+static struct dedupe_ctxt *new_batch(const struct group_plan *plan,
+				     unsigned int members,
+				     struct group_progress *gp)
+{
+	struct dedupe_ctxt *ctxt = new_dedupe_ctxt(members,
+						   plan->target->e_loff,
+						   plan->len,
+						   plan->target->e_file,
+						   plan->io);
+
+	if (ctxt) {
+		ctxt->progress_fn = group_tick;
+		ctxt->progress_arg = gp;
+	}
+	return ctxt;
+}
+
+/*
+ * Queue READY members from *next on until `ctxt` holds as many destinations as
+ * one call takes (MAX_DEDUPES_PER_IOCTL - 1: add_extent_to_dedupe() says when)
+ * or the group runs out; *next is then where the next batch starts, or NULL.
+ * ENOMEM when a destination could not be queued.
+ */
+static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
+		      struct dupe_extents *dext, struct extent **next,
+		      struct group_progress *gp)
+{
+	struct extent *member;
+	uint64_t unshared;
+
+	while ((member = next_ready(plan, dext, next, gp, &unshared))) {
+		int rc = add_extent_to_dedupe(ctxt, member->e_loff,
+					      member->e_file, unshared);
+
+		if (rc < 0) {
+			/* This can only be ENOMEM. */
+			declare_display_path(disp, member->e_file->filename);
+
+			eprintf("%s: Request not queued.\n", disp);
+			return ENOMEM;
+		}
+		if (rc == 0)
+			break;	/* full */
+	}
+	return 0;
+}
+
+/*
+ * Issue a batch: every round of its request (dedupe_extents() drives the round
+ * iterator), then its results. A batch whose members were all skipped has
+ * nothing queued and asks nothing.
+ */
+static void run_batch(struct dedupe_ctxt *ctxt, struct dupe_extents *dext,
+		      uint64_t *freed_bytes)
+{
+	if (!ctxt->num_queued)
+		return;
+
+	if (verbose) {
+		declare_display_path(disp, ctxt->ioctl_file->filename);
+		char id[DIGEST_SHORT_HEX];
+
+		digest_to_hex(id, dext->de_hash, DIGEST_SHORT_LEN);
+		log_printf(stdout, "[%p] Dedupe %u extents (id: %s) with "
+			   "target: (%s, %s), \"%s\"\n",
+			   g_thread_self(), ctxt->num_queued, id,
+			   pretty_size(ctxt->orig_file_off),
+			   pretty_size(ctxt->orig_len), disp);
+	}
+
+	if (dedupe_extents(ctxt)) {
+		int err = errno;
+
+		eprintf("FAILURE: Dedupe ioctl returns %d: %s\n", err,
+			strerror(err));
+	}
+	/* Earlier rounds may have shared part of it (#280). */
+	process_dedupe_results(ctxt, freed_bytes);
+}
+
+/*
+ * Re-open the target for the batch starting at `next`: closing the last batch
+ * closed it. If it cannot be, nothing from `next` on is deduped, so those
+ * members are counted as failed (#317) and this returns false.
+ */
+static bool reopen_target(struct group_plan *plan, struct dupe_extents *dext,
+			  struct extent *next)
+{
+	struct extent *rest;
+	uint64_t dropped = 0;
+	int err = filerec_open_once(plan->target->e_file, plan->open_files);
+
+	if (!err)
+		return true;
+
+	declare_display_path(disp, plan->target->e_file->filename);
+
+	for (rest = next; rest; rest = next_member(dext, rest))
+		dropped++;
+	atomic_fetch_add(&phase.dedupe_dest_errors, dropped);
+	eprintf("%s: Could not re-open as target: %s; %"PRIu64" remaining "
+		"duplicates not deduped.\n", disp, strerror(err), dropped);
+	return false;
+}
+
 #define	DEDUPE_EXTENTS_CLEANED	(-1)
+/*
+ * Dedupe one group: cull the members already on the target's storage
+ * (plan_cull_by_poff()), elect the target, then one batch at a time - plan
+ * members into a request until it holds one call's worth of destinations
+ * (plan_member()), issue its rounds, close every member it opened, re-open the
+ * target for the next. Returns 0, ENOMEM (the only error worth bubbling up), or
+ * DEDUPE_EXTENTS_CLEANED when the cull freed the group.
+ */
 static int dedupe_extent_list(struct dupe_extents *dext,
 			      struct group_progress *gp, bool whole_file_dedup,
 			      struct results_tree *res,
@@ -460,28 +865,17 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			      unsigned long long passno)
 {
 	int ret = 0;
-	int last = 0;
-	int rc;
-	uint64_t shared_prev, shared_post;
-	struct extent *extent;
-	struct dedupe_ctxt *ctxt = NULL;
+	uint64_t shared_prev = 0, shared_post = 0;
 	struct pscan_thread *slot = gp->slot;
-	uint64_t len = dext->de_len;
-	/* Target's extent map, used to skip already-shared destinations (see the
-	 * shared-check below). Fetched on the first destination, once the target
-	 * is open; tgt_mapped says the attempt was made, so a target we cannot
-	 * fiemap is not retried for every remaining member. */
-	_cleanup_(freep) struct fiemap *tgt_map = NULL;
-	/* Storage this group has already accounted for: the target's, plus each
-	 * destination's as it is measured, so two destinations that already
-	 * share an extent are not both credited for it. */
-	_cleanup_(fiemap_phys_set_free) struct fiemap_phys_set seen = {0};
-	bool seen_built = false;
-	bool tgt_mapped = false;
-	/* What that check compares: all of `len` the kernel would dedupe. */
-	uint64_t cmp_len = 0;
+	struct dedupe_ctxt *ctxt = NULL;
+	struct extent *next;
 	OPEN_ONCE(open_files, phase.io);
-	struct extent *tgt_extent = NULL;
+	_cleanup_(group_plan_release) struct group_plan plan = {
+		.io		= phase.io,
+		.open_files	= &open_files,
+		.len		= dext->de_len,
+		.whole_file	= whole_file_dedup,
+	};
 
 	abort_on(dext->de_num_dupes < 2);
 
@@ -502,26 +896,19 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			   id);
 	}
 
-	shared_prev = shared_post = 0ULL;
-
 	/*
 	 * The target is the head of the list, and everything below is relative
-	 * to it - clean_deduped() culls against it, so nothing may reorder the
-	 * list from here on.
+	 * to it, so nothing may reorder the list from here on.
 	 *
 	 * Whole-file groups get their target elected by the loader, from data
 	 * fixed at scan time, so that every generation window picks the same
 	 * one; electing it here from a live fiemap made windows disagree and
 	 * strand a cluster (#197). See GET_DUPLICATE_FILES.
+	 *
+	 * The cull frees dext once fewer than two members are left; the caller
+	 * is then told not to reference it any more.
 	 */
-	/*
-	 * Remove any extents which have already been deduped. This
-	 * will free dext for us if the number of available extents
-	 * goes below 2. If that happens, we return a special value so
-	 * the caller knows not to reference dext any more.
-	 */
-	clean_deduped(&dext, res,
-		      list_first_entry(&dext->de_extents, struct extent, e_list));
+	cull_by_poff(&dext, res);
 	if (!dext) {
 		vprintf("[%p] Skipping - extents are already deduped.\n",
 		       g_thread_self());
@@ -529,322 +916,54 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 	}
 
 	/*
-	 * Do this after clean_deduped as we may have removed some extents.
+	 * Do this after the cull as it may have removed some extents.
 	 * Skipped unless we'll actually report net_shared (see report_net_shared).
 	 */
 	if (phase.report_net_shared)
 		add_shared_extents(dext, &shared_prev);
 
-	/* clean_deduped/target selection may have changed the group; show the
-	 * real target and remaining work on this thread's status line. */
+	/* The cull may have changed the group; show the real target and
+	 * remaining work on this thread's status line. */
 	slot_show_group(slot, dext);
 
-	list_for_each_entry(extent, &dext->de_extents, e_list) {
-		/* Declared before the gotos below jump forward past it. */
-		uint64_t unshared;
+	next = list_first_entry(&dext->de_extents, struct extent, e_list);
+	plan.target = elect_target(&plan, dext, &next, gp);
 
-		if (list_is_last(&extent->e_list, &dext->de_extents))
-			last = 1;
-
-		ret = filerec_open_once(extent->e_file, &open_files);
-		if (ret) {
-			if (ret == ENOENT) {
-				/*
-				 * File were deleted. Maybe it was scanned
-				 * a long time ago. Let's clean the db.
-				 */
-				dbfile_lock();
-				dbfile_remove_file(dbfile_get_handle(), extent->e_file->filename);
-				dbfile_unlock();
-			} else {
-				/* Still there, and not deduped: a failure the
-				 * summary has to name (EACCES, EIO, ...). */
-				atomic_fetch_add(&phase.dedupe_dest_errors, 1);
-			}
-			/*
-			 * Verbose-only: worker threads run while the in-place
-			 * dedupe status bar is redrawing, and an eprintf here
-			 * lands in the middle of that line. This matches the
-			 * other per-file dedupe notices (vprintf), and the bar
-			 * is disabled under -v anyway, so it prints cleanly.
-			 */
-			if (verbose) {
-				declare_display_path(disp,
-						     extent->e_file->filename);
-
-				vprintf("%s: Skipping dedupe.\n", disp);
-			}
-			/*
-			 * If this was our last duplicate extent in
-			 * the list, and we added dupes from a
-			 * previous iteration of the loop we need to
-			 * run dedupe before exiting.
-			 */
-			if (ctxt && last)
-				goto run_dedupe;
-			continue;
-		}
-
-		/*
-		 * The file may have been rewritten since it was scanned. A
-		 * range past the current EOF makes the kernel fail the whole
-		 * destination with EINVAL, as does an unaligned length that no
-		 * longer ends exactly at EOF (whole-file dedupe of odd-sized
-		 * files relies on that). Either way the content changed - skip
-		 * the member and let the next scan re-hash it, and count it
-		 * with the "changed since scan" results.
-		 *
-		 * Whole-file groups carry the exact scanned size, so any size
-		 * change disqualifies. Extent lengths come from fiemap and are
-		 * rounded up to the next block, so a final extent legitimately
-		 * overshoots EOF by up to a block (clamped before the ioctl) -
-		 * only a shortfall of a whole block or more means the file
-		 * really shrank.
-		 */
-		{
-			struct stat st;
-
-			if (phase.io->fstat(extent->e_file->fd, &st) == 0 &&
-			    (whole_file_dedup ?
-			     (uint64_t)st.st_size != len :
-			     (uint64_t)st.st_size +
-			     dedupe_blocksize(phase.io,
-					      extent->e_file->fd) - 1 <
-			     extent->e_loff + len)) {
-				atomic_fetch_add(&phase.dedupe_dest_changed, 1);
-				if (verbose) {
-					declare_display_path(disp,
-						extent->e_file->filename);
-
-					vprintf("%s: size changed since the "
-						"scan (now %llu bytes, needs at "
-						"least %llu). Skipped - the next "
-						"scan will re-hash it.\n", disp,
-						(unsigned long long)st.st_size,
-						(unsigned long long)
-						(extent->e_loff + len));
-				}
-				/* stays on open_files; closed with the group */
-				if (ctxt && last)
-					goto run_dedupe;
-				continue;
-			}
-		}
-
-		if (verbose) {
-			declare_display_path(disp, extent->e_file->filename);
-
-			vprintf("[%p] Add extent for file \"%s\" at offset %s (%d)\n",
-				g_thread_self(),
-				disp,
-				pretty_size(extent->e_loff),
-				extent->e_file->fd);
-		}
-
+	while (plan.target && next) {
+		ctxt = new_batch(&plan, dext->de_num_dupes, gp);
 		if (ctxt == NULL) {
-			if (tgt_extent == NULL) {
-				/*
-				 * We had some errors adding files
-				 * previously and are down to the last
-				 * dedupe candidate. Proceed only if
-				 * we can guarantee two extents for
-				 * dedupe (target, and this file).
-				 */
-				if (last)
-					goto close_files;
-
-				tgt_extent = extent;
-			}
-			ctxt = new_dedupe_ctxt(dext->de_num_dupes,
-					       tgt_extent->e_loff, len,
-					       tgt_extent->e_file, phase.io);
-			if (ctxt == NULL) {
-				eprintf("Out of memory while "
-					"allocating dedupe context.\n");
-				ret = ENOMEM;
-				goto out;
-			}
-			/* Tick the status line + global byte bar as ioctl
-			 * rounds complete. */
-			ctxt->progress_fn = group_tick;
-			ctxt->progress_arg = gp;
-
-			/*
-			 * If we just picked the target, it got added
-			 * with the new context. Otherwise fall
-			 * through to let other extents onto the
-			 * dedupe ctxt.
-			 */
-			if (tgt_extent == extent)
-				continue;
+			eprintf("Out of memory while "
+				"allocating dedupe context.\n");
+			ret = ENOMEM;
+			goto out;
 		}
+		ret = fill_batch(&plan, ctxt, dext, &next, gp);
+		if (ret)
+			goto out;
 
-		/*
-		 * One map of this destination answers both questions: is it
-		 * already on the target's extents, so deduping it would be a
-		 * byte-for-byte no-op the kernel would still read and compare in
-		 * full (upstream #331), and if not, how much of it is genuinely
-		 * duplicated - which is all the run may claim it freed (#187).
-		 */
-		if (!tgt_mapped) {
-			tgt_mapped = true;
-			/* Compare only what a dedupe would actually share, or
-			 * the trailing partial block of an unaligned file - which
-			 * the kernel never shares - makes the check unsatisfiable
-			 * and every such file is resubmitted on every run. */
-			cmp_len = dedupe_shareable_len(phase.io,
-						       tgt_extent->e_file->fd,
-						       len);
-			tgt_map = do_fiemap_range(phase.io,
-						  tgt_extent->e_file->fd,
-						  tgt_extent->e_loff, cmp_len);
-		}
-		/* Nothing to measure against: credit the whole range, as the
-		 * figure did before it could measure at all. */
-		unshared = cmp_len;
-		if (tgt_map) {
-			/* Measure while the map is in hand, free it once, then
-			 * act on the verdict. */
-			struct fiemap *dest_map =
-				do_fiemap_range(phase.io, extent->e_file->fd,
-						extent->e_loff, cmp_len);
-			bool shared = fiemap_maps_share(tgt_map,
-							tgt_extent->e_loff,
-							dest_map,
-							extent->e_loff, cmp_len);
+		run_batch(ctxt, dext, freed_bytes);
 
-			if (!shared) {
-				/* Seeded on first real use: a run over an
-				 * already-shared tree never needs it. */
-				if (!seen_built) {
-					seen_built = true;
-					fiemap_phys_set_init(&seen, tgt_map);
-				}
-				unshared = fiemap_unshared_bytes(&seen,
-								 dest_map,
-								 extent->e_loff,
-								 cmp_len);
-			}
-			free(dest_map);
-			if (shared) {
-				atomic_fetch_add(&phase.dedupe_dest_already_shared, 1);
-				group_tick(gp, len); /* skipped, but credit its work */
-				if (verbose) {
-					declare_display_path(disp,
-						extent->e_file->filename);
-
-					vprintf("[%p] %s already shares the "
-						"target's extents; skipping.\n",
-						g_thread_self(), disp);
-				}
-				if (ctxt && last)
-					goto run_dedupe;
-				continue;
-			}
-		}
-
-		rc = add_extent_to_dedupe(ctxt, extent->e_loff, extent->e_file,
-					  unshared);
-		if (rc) {
-			if (rc < 0) {
-				/* This can only be ENOMEM. */
-				declare_display_path(disp,
-						     extent->e_file->filename);
-
-				eprintf("%s: Request not queued.\n", disp);
-				ret = ENOMEM;
-				goto out;
-			}
-
-			if (!last)
-				continue;
-		}
-
-run_dedupe:
-		/*
-		 * We can get here with only the target extent (0
-		 * queued) for many reasons. Skip the dedupe in that
-		 * case but always do cleanup.
-		 */
-		if (ctxt->num_queued) {
-			if (verbose) {
-				declare_display_path(disp, ctxt->ioctl_file->filename);
-				char id[DIGEST_SHORT_HEX];
-
-				digest_to_hex(id, dext->de_hash,
-					      DIGEST_SHORT_LEN);
-				log_printf(stdout, "[%p] Dedupe %u extents (id: "
-					   "%s) with target: (%s, %s), "
-					   "\"%s\"\n",
-					   g_thread_self(), ctxt->num_queued,
-					   id,
-					   pretty_size(ctxt->orig_file_off),
-					   pretty_size(ctxt->orig_len),
-					   disp);
-			}
-
-			ret = dedupe_extents(ctxt);
-			if (ret) {
-				ret = errno;
-				eprintf("FAILURE: Dedupe ioctl returns %d: %s\n",
-					ret, strerror(ret));
-			}
-			/* Earlier rounds may have shared part of it (#280). */
-			process_dedupe_results(ctxt, freed_bytes);
-		}
-close_files:
+		/* Every member the batch opened, skipped ones and the target
+		 * included. */
 		filerec_close_open_list(&open_files);
 		free_dedupe_ctxt(ctxt);
 		ctxt = NULL;
 
-		if (!last) {
-			/* reopen target file as it got closed above */
-			ret = filerec_open_once(tgt_extent->e_file,
-						&open_files);
-			if (ret) {
-				struct extent *rest = extent;
-				uint64_t dropped = 0;
-				declare_display_path(disp,
-						     tgt_extent->e_file->filename);
-
-				/* No target, so the members not yet reached
-				 * are not deduped: count them as failed. */
-				list_for_each_entry_continue(rest,
-							     &dext->de_extents,
-							     e_list)
-					dropped++;
-				atomic_fetch_add(&phase.dedupe_dest_errors, dropped);
-				eprintf("%s: Could not re-open as target: %s; "
-					"%"PRIu64" remaining duplicates not "
-					"deduped.\n", disp, strerror(ret),
-					dropped);
-				break;
-			}
-		}
+		if (next && !reopen_target(&plan, dext, next))
+			break;
 	}
 
 	/*
-	 * The loop can reach here with files still open, so close them before
-	 * asserting the list is empty (upstream #392, which aborted a whole run
-	 * on a large tree).
-	 *
-	 * close_files above reopens the target for the round that would follow,
-	 * and the member that round starts with may be both the last one and
-	 * one that gets skipped - it cannot be opened, it changed since the
-	 * scan, or it already shares the target's extents. Each of those paths
-	 * takes `if (ctxt && last) goto run_dedupe`, but a round that has only
-	 * just begun has no ctxt yet, so they fall out of the loop instead,
-	 * leaving the target behind (and the skipped member too, if it opened).
-	 *
-	 * A group therefore has to be big enough to fill an ioctl batch before
-	 * any of this is reachable: max_queable is one below
-	 * MAX_DEDUPES_PER_IOCTL, so the rounds restart at members 120, 239, ...
-	 * Snapshot and backup trees are exactly that shape - hundreds of
-	 * identical copies, some of which are routinely skipped.
+	 * Every batch closes what it opened, and elect_target() what it opened
+	 * when it found no target, so nothing is open here. It used to be
+	 * (upstream #392, #218, which aborted a whole run on a large tree):
+	 * the round after a full batch begins with the re-opened target, and
+	 * when its only member was skipped the loop left with the target still
+	 * open. A group has to fill an ioctl batch before that is reachable -
+	 * the rounds restart at members 120, 239, ... - and snapshot and backup
+	 * trees are exactly that shape: hundreds of identical copies, some of
+	 * which are routinely skipped.
 	 */
-	filerec_close_open_list(&open_files);
-
-	abort_on(ctxt != NULL);
 	abort_on(!RB_EMPTY_ROOT(&open_files.root));
 
 	if (phase.report_net_shared)
@@ -858,19 +977,9 @@ close_files:
 	if (shared_prev  < shared_post)
 		*fiemap_bytes += shared_post - shared_prev;
 
-	/* The only error we want to bubble up is ENOMEM */
-	ret = 0;
 out:
-	/*
-	 * ENOMEM error during context allocation may have caused open
-	 * files to stay in our list.
-	 */
+	/* ENOMEM leaves members open and a request allocated. */
 	filerec_close_open_list(&open_files);
-	/*
-	 * We might have allocated a context above but not
-	 * filled it with any extents, make sure to free it
-	 * here.
-	 */
 	free_dedupe_ctxt(ctxt);
 
 	abort_on(!RB_EMPTY_ROOT(&open_files.root));
@@ -1041,7 +1150,7 @@ static void dedupe_worker_body(void *priv)
 
 	/*
 	 * Settle up the byte bar: credit whatever work never reached the kernel
-	 * (clean_deduped removals, changed-since-scan, ENOENT/EINVAL failures,
+	 * (poff-cull removals, changed-since-scan, ENOENT/EINVAL failures,
 	 * the DEDUPE_EXTENTS_CLEANED early return) in one lump, so every group
 	 * credits exactly W0. Over-ticking (ioctl retries, clamped lengths) is
 	 * possible and harmless - the 99% cap, monotone clamp and exact upfront

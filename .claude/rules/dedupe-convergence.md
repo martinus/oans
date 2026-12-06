@@ -15,7 +15,7 @@ paths:
 reports `bytes_deduped` for already-shared ranges, so the summary hides it
 (`oans -dr ~/` once claimed 6.6 GiB per run, freed 0). Check by rerunning.
 
-- **`clean_deduped()` culls against the target, not pairwise**; one survivor
+- **`plan_cull_by_poff()` culls against the target, not pairwise**; one survivor
   per physical offset moved one copy per run. Whole-file groups (`poff = 0`,
   `GET_DUPLICATE_FILES`) skip it: if `--dedupe-options=only_whole_files`
   converges and the default does not, suspect the extent path.
@@ -33,8 +33,8 @@ reports `bytes_deduped` for already-shared ranges, so the summary hides it
     per request (`dedupe_ctxt.aligned`), skipped if already whole blocks. A
     process-wide static let one EINVAL (NODATASUM, `chattr +C` copy) trim all
     later requests, which the check then called done forever.
-  - "Changed since scan" allows `dedupe_blocksize() - 1` of fiemap overshoot,
-    not 4095 (16K/64K blocks).
+  - "Changed since scan" (`plan_member()`) allows `dedupe_blocksize() - 1`
+    of fiemap overshoot, not 4095 (16K/64K blocks).
   - A destination failing in a later 32 MiB round keeps earlier rounds'
     credit; an ioctl failing outright still reports them (`fail_in_flight()`).
 
@@ -43,9 +43,10 @@ does not means the group grew.
 
 Pinned by `tests/integration/test_dedupe_idempotent.py`,
 `test_extent_dedupe.py::test_group_on_two_physical_extents_converges_in_one_run`,
-unit `test_fiemap_maps_share` (prefer synthetic fiemap records) and the
-fake-filesystem `test_dedupe_io_*` (#186 cull, #280 rounds and retries;
-`dedupe-pipeline.md`).
+unit `test_fiemap_maps_share` (prefer synthetic fiemap records), the
+fake-filesystem `test_dedupe_io_*` and the planner's pieces on their own,
+`test_plan_*` and `test_dedupe_round_next_*` (#186 cull, #280 rounds and
+retries; `dedupe-pipeline.md`).
 
 Vacuous-test traps: coreutils `cp` and `cat` reflink via `copy_file_range()`
 (even `cp --reflink=never`), so use `dd` or python. Files under btrfs

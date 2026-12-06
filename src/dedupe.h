@@ -56,6 +56,12 @@ struct dedupe_ctxt {
 	bool			aligned;
 
 	/*
+	 * The last call came back EINVAL and is asked again in whole blocks:
+	 * the round iterator (dedupe.c) hands out the same call once more.
+	 */
+	bool			retry;
+
+	/*
 	 * request tracking.
 	 *	queued: request is awaiting dedupe
 	 *	in_progress: currently undergoing dedupe operations

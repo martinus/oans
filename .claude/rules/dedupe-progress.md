@@ -14,7 +14,7 @@ paths:
   (`test_progress_bytes.py::…_stable_across_passes`).
 - **Each group credits exactly `W0` to `work_done_bytes`** by worker return:
   ticks per ≤32 MiB round (`ctxt->progress_fn`) plus one settle-up lump in
-  `dedupe_worker()` for skips (clean_deduped, already-shared, changed,
+  `dedupe_worker()` for skips (the poff cull, already-shared, changed,
   ENOENT/EINVAL, `DEDUPE_EXTENTS_CLEANED`). **Don't credit skip paths
   individually**; capture `w0` first (worker may free `dext`). Over-ticking is
   absorbed (99% cap, monotone clamp).

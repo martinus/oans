@@ -62,7 +62,7 @@ tests (`dedupe_load_*`) are in `test_dedupe_load.c`; they need `memdb()` and
 - `GET_DUPLICATE_FILES` elects the target read-only first (#172: the kernel
   will not write into one), then fewest extents, then lowest id, from
   scan-time columns so **every window elects the same target** (#197).
-  Members load at `poff = 0` and skip `clean_deduped()` (#186).
+  Members load at `poff = 0` and skip `plan_cull_by_poff()` (#186).
 - **The winner must be one only the real ranking picks.** A lowest-id,
   tidiest, oldest winner also passes a pre-#197 `min(id)` election; in the
   tie-break case, names, inos and ids ascending together pass a comparator

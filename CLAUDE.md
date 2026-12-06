@@ -36,7 +36,7 @@ and `dead-ends.md`.**
 | `hashfile-schema.md` | `dbfile_identify()`, when to bump `DB_FILE_MINOR` |
 | `hashfile-config-history.md` | replay, `run_history`, report modes, systemd |
 | `dedupe-seq.md` | generations, target election across windows |
-| `dedupe-pipeline.md` | streaming dedupe phase, filerec lifetimes |
+| `dedupe-pipeline.md` | streaming dedupe phase, filerec lifetimes, one group's plan and rounds |
 | `dedupe-convergence.md` | a second run must reclaim 0 (#186, #280) |
 | `correctness-invariants.md` | Ctrl+C safety, "reclaimed" (#187, #191) |
 | `dedupe-progress.md` | byte-weighted dedupe progress |
