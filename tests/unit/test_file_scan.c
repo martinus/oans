@@ -296,7 +296,7 @@ MU_TEST(test_seen_inode) {
 	 * distinct inode as "seen" would silently drop a real file.
 	 */
 	seen_inodes_init();
-	mu_check(seen_slots != NULL);
+	mu_check(seen_inodes.keys != NULL);
 
 	mu_check(seen_inode(42, 7) == false);
 	mark_inode_seen(42, 7);

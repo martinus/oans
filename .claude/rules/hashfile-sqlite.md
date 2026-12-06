@@ -54,7 +54,8 @@ paths:
 - **`cache_size = -65536` (64 MB) on every connection** (listing, writer, one
   per walker) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3%
   slower: 64 MB is the floor; don't raise it without a measurement. Per-handle
-  cache and `seen_inodes` (~50 B/file) memory work is unexplored.
+  cache and `seen_inodes` (16 B/slot, `scan-walk.md`) memory work is
+  unexplored.
 - **One batched read transaction, refreshed ~10 s, not one per file** (`F_SETLK`
   ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader
   and writer are **separate connections** (`db` vs `wdb`/`scan_writer`).

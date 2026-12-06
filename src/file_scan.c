@@ -63,20 +63,15 @@
 #include "dedupe.h"
 #include "progress.h"
 #include "longpath.h"
-#include "glob.h"
+#include "u128set.h"
+#include "scan_stats.h"
+#include "subvol_cache.h"
+#include "exclude.h"
 
 /* This is not in linux/magic.h */
 #ifndef	XFS_SB_MAGIC
 #define	XFS_SB_MAGIC		0x58465342	/* 'XFSB' */
 #endif
-
-/*
- * --exclude patterns, gitignore-style (see glob.h). Built up by
- * add_exclude_pattern() during option parsing and hashfile replay, compiled
- * once in filescan_init() before any walker thread exists, then read-only for
- * the rest of the run.
- */
-static struct glob_set *excludes;
 
 unsigned int dedupe_seq = 0;
 
@@ -166,79 +161,6 @@ static struct scan_workq scan_workq;
  * they are kept busy and any stalls are elsewhere (e.g. the write lock).
  */
 static _Atomic uint64_t scan_pop_total, scan_pop_empty_waits;
-
-/*
- * Per-file overhead vs byte-proportional hash time (DUPEREMOVE_SCAN_STATS).
- * Their ratio is the ideal ETA file weight B = (overhead/file)/(hash/byte),
- * for checking the fixed weight against real storage (see report_scan_stats).
- */
-static _Atomic uint64_t scan_overhead_ns, scan_hash_ns, scan_hashed_files,
-			scan_hashed_bytes;
-
-void filescan_get_eta_calibration(uint64_t *overhead_ns, uint64_t *hash_ns,
-				  uint64_t *files, uint64_t *bytes)
-{
-	*overhead_ns = atomic_load(&scan_overhead_ns);
-	*hash_ns = atomic_load(&scan_hash_ns);
-	*files = atomic_load(&scan_hashed_files);
-	*bytes = atomic_load(&scan_hashed_bytes);
-}
-
-/*
- * Scan-phase skip accounting (#145). Relaxed ordering is fine: the walkers only
- * ever increment, and the totals are read once, after the walk has joined.
- */
-static _Atomic uint64_t scan_skips[SCAN_SKIP__COUNT];
-
-static const struct {
-	const char *key;
-	const char *desc;
-	bool is_error;
-} skip_info[SCAN_SKIP__COUNT] = {
-	[SCAN_SKIP_PERMISSION]	  = { "permission",	"permission denied",	true  },
-	[SCAN_SKIP_UNREADABLE]	  = { "unreadable",	"unreadable",		true  },
-	[SCAN_SKIP_PATH_TOO_LONG] = { "path_too_long",	"path too long",	true  },
-	[SCAN_SKIP_UNSUPPORTED_FS]= { "unsupported_fs",	"unsupported filesystem", true },
-	[SCAN_SKIP_EXCLUDED]	  = { "excluded",	"excluded",		false },
-	[SCAN_SKIP_TOO_SMALL]	  = { "too_small",	"below --min-filesize",	false },
-	[SCAN_SKIP_TOO_LARGE]	  = { "too_large",	"above --max-filesize",	false },
-	[SCAN_SKIP_NOT_REGULAR]	  = { "not_regular",	"not a regular file",	false },
-	[SCAN_SKIP_READONLY_SUBVOL] = { "readonly_subvol",
-					"read-only subvolume",		false },
-	[SCAN_SKIP_CHANGED]	  = { "changed",	"changed while hashing", false },
-};
-
-bool scan_skip_is_error(enum scan_skip_bucket b)
-{
-	return skip_info[b].is_error;
-}
-
-const char *scan_skip_key(enum scan_skip_bucket b)
-{
-	return skip_info[b].key;
-}
-
-const char *scan_skip_desc(enum scan_skip_bucket b)
-{
-	return skip_info[b].desc;
-}
-
-void filescan_count_skip(enum scan_skip_bucket b)
-{
-	atomic_fetch_add_explicit(&scan_skips[b], 1, memory_order_relaxed);
-}
-
-void filescan_count_errno_skip(int err)
-{
-	filescan_count_skip((err == EACCES || err == EPERM)
-			    ? SCAN_SKIP_PERMISSION : SCAN_SKIP_UNREADABLE);
-}
-
-void filescan_get_skips(uint64_t out[SCAN_SKIP__COUNT])
-{
-	for (unsigned int i = 0; i < SCAN_SKIP__COUNT; i++)
-		out[i] = atomic_load_explicit(&scan_skips[i], memory_order_relaxed);
-}
 
 static void scan_workq_push(struct file_to_scan *file);
 static void scan_workq_start(unsigned int nworkers);
@@ -686,21 +608,6 @@ static void free_scan_ctxt(struct scan_ctxt *ctxt)
 		finish_running_checksum(ctxt->extent_csum, NULL);
 }
 
-static int is_excluded(const char *name, bool is_dir)
-{
-	const char *which = NULL;
-
-	if (!excludes || !glob_set_match(excludes, name, is_dir, &which))
-		return 0;
-
-	if (verbose) {
-		declare_display_path(disp, name);
-
-		vprintf("Excluding: %s (matches %s)\n", disp, which);
-	}
-	return 1;
-}
-
 static inline void mnt_unref_table_cleanup(struct libmnt_table **tb)
 {
 	if (tb && *tb)
@@ -710,47 +617,6 @@ static inline void mnt_unref_table_cleanup(struct libmnt_table **tb)
 static inline dev_t stx_to_dev(struct statx *stx)
 {
 	return makedev(stx->stx_dev_major, stx->stx_dev_minor);
-}
-
-/*
- * Cache of btrfs subvolume ids, keyed by device.
- *
- * btrfs assigns a distinct anonymous st_dev to every subvolume, and
- * lookup_btrfs_subvol() returns the same tree id for every file within a
- * subvolume. So rather than open()+ioctl() on each individual file just to
- * learn its subvolume, we do it once per subvolume and reuse the result for
- * every later file on the same device.
- *
- * Touched only from the single __scan_file() consumer (not the walker threads),
- * so no locking is needed.
- */
-static GHashTable *subvol_cache;	/* dev_t -> subvol id */
-
-static bool subvol_cache_get(dev_t dev, uint64_t *subvol)
-{
-	gpointer val;
-
-	if (!subvol_cache ||
-	    !g_hash_table_lookup_extended(subvol_cache,
-					  GSIZE_TO_POINTER((gsize)dev),
-					  NULL, &val))
-		return false;
-
-	*subvol = GPOINTER_TO_SIZE(val);
-	return true;
-}
-
-static void subvol_cache_put(dev_t dev, uint64_t subvol)
-{
-	if (!subvol_cache)
-		subvol_cache = g_hash_table_new(g_direct_hash, g_direct_equal);
-	g_hash_table_insert(subvol_cache, GSIZE_TO_POINTER((gsize)dev),
-			    GSIZE_TO_POINTER((gsize)subvol));
-}
-
-static void subvol_cache_free(void)
-{
-	g_clear_pointer(&subvol_cache, g_hash_table_destroy);
 }
 
 /*
@@ -794,86 +660,14 @@ static void verified_dev_free(void)
 }
 
 /*
- * Read-only-subvolume cache (#156).
- *
- * btrfs gives every subvolume its own anonymous st_dev, so read-only-ness is a
- * per-device fact and one ioctl answers it for every file below. Like
- * verified_devs (and unlike subvol_cache, which is consumer-thread only) this
- * is read from check_file() on the walker threads, so it is mutex-guarded.
- *
- * Detected by property rather than by directory name: a name list would be
- * silent, would fire on a real directory that merely happens to be called
- * .snapshots, and -- being an implicit default -- would never reach
- * scan_excludes, so a replay's scope would depend on the binary version.
- */
-static GHashTable *ro_subvols;		/* dev_t -> (gpointer)(bool) read-only */
-static GMutex ro_subvol_lock;
-
-/*
- * Deliberately NOT called from filescan_free(): the dedupe phase queries this
- * cache long after the walk is over (see filescan_fd_is_readonly_subvol), so
- * freeing it there would empty it exactly when the second consumer starts and
- * silently re-probe every device.
+ * Deliberately NOT called from filescan_free(): the dedupe phase queries the
+ * read-only-subvolume cache long after the walk is over (see
+ * filescan_fd_is_readonly_subvol), so freeing it there would empty it exactly
+ * when the second consumer starts and silently re-probe every device.
  */
 void filescan_free_late(void)
 {
-	g_clear_pointer(&ro_subvols, g_hash_table_destroy);
-}
-
-/* The cached answer for `dev`, if it has one. */
-static bool ro_subvol_cached(dev_t dev, bool *rdonly)
-{
-	gpointer key = GSIZE_TO_POINTER((gsize)dev), val;
-	bool found;
-
-	g_mutex_lock(&ro_subvol_lock);
-	found = ro_subvols &&
-		g_hash_table_lookup_extended(ro_subvols, key, NULL, &val);
-	if (found)
-		*rdonly = GPOINTER_TO_INT(val);
-	g_mutex_unlock(&ro_subvol_lock);
-	return found;
-}
-
-/*
- * Core lookup: is `fd`'s subvolume read-only? `fd` must be open on a file or
- * directory inside it, and `dev` is its device, used as the cache key.
- *
- * count_skip belongs to the walk: it reports "N read-only subvolumes skipped",
- * which must be counted once per subvolume rather than once per query, so only
- * the call that actually resolves the device counts. The dedupe phase asks the
- * same question about the same devices and must not inflate that number.
- */
-static bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip)
-{
-	gpointer key = GSIZE_TO_POINTER((gsize)dev), val;
-	bool rdonly = false;
-
-	if (ro_subvol_cached(dev, &rdonly))
-		return rdonly;
-
-	/*
-	 * Probe outside the lock: the ioctl is the slow part, and a duplicate
-	 * probe from a second thread is harmless (same answer, idempotent
-	 * insert) where holding the lock across it would serialise the walk.
-	 */
-	if (btrfs_subvol_is_readonly(fd, &rdonly))
-		rdonly = false;	/* not a subvolume, or an old kernel */
-
-	g_mutex_lock(&ro_subvol_lock);
-	if (!ro_subvols)
-		ro_subvols = g_hash_table_new(g_direct_hash, g_direct_equal);
-	if (g_hash_table_lookup_extended(ro_subvols, key, NULL, &val)) {
-		rdonly = GPOINTER_TO_INT(val);	/* lost the race; agree */
-	} else {
-		g_hash_table_insert(ro_subvols, key,
-				    GINT_TO_POINTER((int)rdonly));
-		if (rdonly && count_skip)
-			filescan_count_skip(SCAN_SKIP_READONLY_SUBVOL);
-	}
-	g_mutex_unlock(&ro_subvol_lock);
-
-	return rdonly;
+	ro_subvol_cache_free();
 }
 
 bool filescan_fd_is_readonly_subvol(int fd)
@@ -893,30 +687,6 @@ bool filescan_fd_is_readonly_subvol(int fd)
 		return false;
 
 	return ro_subvol_lookup(fd, st.st_dev, false);
-}
-
-/*
- * True when `path` (on device `dev`) lives in a read-only btrfs subvolume.
- * One ioctl per device; the answer is cached for every later path on it, and
- * for the dedupe phase (see filescan_fd_is_readonly_subvol).
- */
-static bool dev_is_readonly_subvol(dev_t dev, const char *path)
-{
-	bool rdonly;
-	int fd;
-
-	/* Every entry comes through here: open only for a device not yet asked. */
-	if (ro_subvol_cached(dev, &rdonly))
-		return rdonly;
-
-	/* O_NONBLOCK for a FIFO (#281); O_NOFOLLOW, as the walk's statx. */
-	fd = longpath_open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
-	if (fd == -1)
-		return false;	/* unreadable is someone else's error to report */
-	rdonly = ro_subvol_lookup(fd, dev, true);
-	close(fd);
-
-	return rdonly;
 }
 
 static char *extract_first_device(const char *fs_source)
@@ -3404,86 +3174,33 @@ static int fill_buffer(struct scan_ctxt *ctxt, struct buffer *buffer)
  */
 #define LAYOUT_COPY_MIN_SIZE	READ_BUF_LEN
 
-struct layout_donor {
-	unsigned char	key[DIGEST_LEN];
-	int64_t		fileid;
-};
-
 /*
- * Open-addressed, slots inline, occupancy in a bitmap - the same shape as
- * seen_inodes below, and for the same reason: a GHashTable node plus a malloc
- * per entry is ~50 B where the entry itself is 24, and there is one entry per
- * large file in the tree. Guarded by a mutex because the csum workers share it,
- * unlike seen_inodes, which the single consumer owns.
+ * Layout key -> file id, a u128set: one entry per large file in the tree, so
+ * inline slots rather than a GHashTable, like seen_inodes below. Guarded by a
+ * mutex because the csum workers share it, unlike seen_inodes, which the
+ * single consumer owns.
  */
-static struct layout_donor	*donor_slots;
-static uint64_t			*donor_used;	/* 1 bit per slot */
-static size_t			donor_cap;	/* power of two, 0 == off */
+static struct u128set		donors;
 /*
  * Whether the table is in use, for layout_copy_wanted() on the csum workers.
- * Set before any worker starts and cleared after they stop, where donor_cap
- * is rewritten under donor_lock by donor_grow() - reading it unlocked was a
- * race (#288).
+ * Set before any worker starts and cleared after they stop, where the table's
+ * capacity is rewritten under donor_lock when it grows - reading that unlocked
+ * was a race (#288).
  */
 static bool			donors_on;
-static size_t			donor_count;
 static GMutex			donor_lock;
 static _Atomic uint64_t		layout_copied_files;
 static _Atomic uint64_t		layout_copied_bytes;
 
-static inline bool donor_slot_used(size_t i)
+_Static_assert(DIGEST_LEN == sizeof(struct u128),
+	       "a layout key is one u128set key");
+
+static inline struct u128 donor_key(const unsigned char *key)
 {
-	return (donor_used[i >> 6] >> (i & 63)) & 1;
-}
+	struct u128 k;
 
-/* The key is already a digest; take a machine word of it as the index. */
-static inline size_t donor_hash(const unsigned char *key)
-{
-	uint64_t h;
-
-	memcpy(&h, key, sizeof(h));
-	return (size_t)h;
-}
-
-/* Insert into a table known to have a free slot (caller ensures capacity). */
-static void donor_insert(const unsigned char *key, int64_t fileid)
-{
-	size_t mask = donor_cap - 1;
-	size_t i;
-
-	for (i = donor_hash(key) & mask; donor_slot_used(i); i = (i + 1) & mask)
-		if (memcmp(donor_slots[i].key, key, DIGEST_LEN) == 0)
-			return;			/* first donor wins */
-	memcpy(donor_slots[i].key, key, DIGEST_LEN);
-	donor_slots[i].fileid = fileid;
-	donor_used[i >> 6] |= (uint64_t)1 << (i & 63);
-	donor_count++;
-}
-
-/* Double the table, rehashing; returns false (old table intact) on OOM. */
-static bool donor_grow(void)
-{
-	struct layout_donor *old = donor_slots;
-	uint64_t *oldused = donor_used;
-	size_t oldcap = donor_cap, newcap = donor_cap * 2, i;
-	struct layout_donor *ns = calloc(newcap, sizeof(*ns));
-	uint64_t *nu = calloc((newcap + 63) / 64, sizeof(*nu));
-
-	if (!ns || !nu) {
-		free(ns);
-		free(nu);
-		return false;
-	}
-	donor_slots = ns;
-	donor_used = nu;
-	donor_cap = newcap;
-	donor_count = 0;
-	for (i = 0; i < oldcap; i++)
-		if ((oldused[i >> 6] >> (i & 63)) & 1)
-			donor_insert(old[i].key, old[i].fileid);
-	free(old);
-	free(oldused);
-	return true;
+	memcpy(&k, key, sizeof(k));
+	return k;
 }
 
 static void layout_donors_init(void)
@@ -3498,29 +3215,14 @@ static void layout_donors_init(void)
 	if (getenv("DUPEREMOVE_NO_LAYOUT_COPY"))
 		return;
 
-	donor_cap = 1024;
-	donor_count = 0;
-	donor_slots = calloc(donor_cap, sizeof(*donor_slots));
-	donor_used = calloc((donor_cap + 63) / 64, sizeof(*donor_used));
-	if (!donor_slots || !donor_used) {
-		free(donor_slots);
-		free(donor_used);
-		donor_slots = NULL;
-		donor_used = NULL;
-		donor_cap = 0;		/* an optimisation, not state: run on */
-	}
-	donors_on = donor_cap != 0;
+	/* An optimisation, not state: on OOM, run on without it. */
+	donors_on = u128set_init(&donors, 1024, true);
 }
 
 static void layout_donors_free(void)
 {
 	donors_on = false;
-	free(donor_slots);
-	donor_slots = NULL;
-	free(donor_used);
-	donor_used = NULL;
-	donor_cap = 0;
-	donor_count = 0;
+	u128set_free(&donors);
 }
 
 /*
@@ -3538,28 +3240,19 @@ static inline bool layout_copy_wanted(uint64_t filesize)
 static void layout_donor_add(const unsigned char *key, int64_t fileid)
 {
 	g_mutex_lock(&donor_lock);
-	/* Grow at ~70% load to keep probes short; on OOM just stop taking
-	 * donors, which costs hashing and nothing else. */
-	if ((donor_count + 1) * 10 >= donor_cap * 7 && !donor_grow())
-		goto out;
-	donor_insert(key, fileid);
-out:
+	/* The first donor wins. If the table cannot grow it stops taking
+	 * donors once full, which costs hashing and nothing else. */
+	u128set_add(&donors, donor_key(key), fileid);
 	g_mutex_unlock(&donor_lock);
 }
 
 /* The file id registered for `key`, or 0 if none. */
 static int64_t layout_donor_find(const unsigned char *key)
 {
-	size_t mask, i;
 	int64_t found = 0;
 
 	g_mutex_lock(&donor_lock);
-	mask = donor_cap - 1;
-	for (i = donor_hash(key) & mask; donor_slot_used(i); i = (i + 1) & mask)
-		if (memcmp(donor_slots[i].key, key, DIGEST_LEN) == 0) {
-			found = donor_slots[i].fileid;
-			break;
-		}
+	u128set_find(&donors, donor_key(key), &found);
 	g_mutex_unlock(&donor_lock);
 	return found;
 }
@@ -4235,79 +3928,15 @@ static void csum_whole_file(struct file_to_scan *file, struct buffer *buffer,
 
 	/* Calibration: overhead is everything but the byte-proportional read+hash
 	 * loop (setup + finalize + DB write). */
-	atomic_fetch_add(&scan_overhead_ns,
-			 (t_hash - t_start) + (mono_ns() - t_done));
-	atomic_fetch_add(&scan_hash_ns, t_done - t_hash);
-	atomic_fetch_add(&scan_hashed_files, 1);
-	/* The bytes this run read: a resumed file's head was hashed before. */
-	atomic_fetch_add(&scan_hashed_bytes, ctxt.off - hashed_from);
+	scan_stats_add_hashed((t_hash - t_start) + (mono_ns() - t_done),
+			      t_done - t_hash,
+			      /* The bytes this run read: a resumed file's
+			       * head was hashed before. */
+			      ctxt.off - hashed_from);
 
 	/* Test hook, last: this file's rows are in the batch now, so an
 	 * interrupt raised here is one the flush is meant to save. */
 	interrupt_test_file_tick();
-}
-
-static struct glob_set *excludes_get(void)
-{
-	if (!excludes)
-		excludes = glob_set_new();
-	return excludes;
-}
-
-/*
- * A pattern is only ever matched against a path string -- never handed to a
- * syscall -- so nothing here is bounded by PATH_MAX; a pattern may name a
- * subtree deeper than that (#117).
- *
- * Patterns are NOT resolved against the cwd. A relative pattern matches at any
- * depth, which is the whole point of the gitignore syntax: `--exclude @eaDir`
- * means "any directory called @eaDir", not "$PWD/@eaDir".
- */
-int add_exclude_pattern(const char *pattern)
-{
-	char *err = NULL;
-
-	if (glob_set_add(excludes_get(), pattern, &err)) {
-		eprintf("Error: %s\n", err);
-		g_free(err);
-		return 1;
-	}
-
-	vprintf("Adding exclude pattern: %s\n", pattern);
-	return 0;
-}
-
-/*
- * A path oans excludes on the user's behalf (the hashfile and its WAL
- * sidecars). Matched literally, so a '*' or '[' in the hashfile's own path
- * cannot turn into a wildcard and silently drop unrelated files.
- */
-void add_exclude_path(const char *path)
-{
-	glob_set_add_literal(excludes_get(), path);
-}
-
-/*
- * Warn about patterns that matched nothing -- almost always a typo or the wrong
- * syntax, and silent until now (#147). Called by the caller once the walk has
- * finished, not from filescan_free(): after a walk that failed outright every
- * pattern would trivially have matched nothing, and saying so would bury the
- * real error.
- */
-void filescan_report_excludes(void)
-{
-	const char *pattern;
-	bool matched;
-
-	if (!excludes)
-		return;
-
-	for (unsigned int i = 0; glob_set_stat(excludes, i, &pattern, &matched); i++) {
-		if (matched)
-			continue;
-		eprintf("WARNING: --exclude pattern \"%s\" matched nothing.\n",
-			pattern);
-	}
 }
 
 /*
@@ -4328,25 +3957,13 @@ void filescan_report_excludes(void)
  * so track the inodes written this scan and skip any further hardlink to one we
  * have already handled. Touched only from the single __scan_file() consumer
  * (not the walker threads), so it needs no locking.
+ *
+ * A u128set (inline keys, no per-entry node or malloc, roughly half a
+ * GHashTable's ~50 B/file). Probes compare the full 128-bit key, so there are
+ * no false positives - a hash-only key could report a distinct inode as "seen"
+ * and silently drop a real file.
  */
-/*
- * Set of (ino, subvol) pairs already written this scan; a further hardlink to an
- * inode is skipped so the batched writer never re-stores a pending filerec. A
- * compact open-addressing set rather than a GHashTable: keys are stored inline
- * (no per-entry node or malloc), roughly halving the ~50 B/file overhead. Probes
- * compare the full 128-bit key, so there are no false positives - a hash-only
- * key could report a distinct inode as "seen" and silently drop a real file.
- * Single __scan_file() consumer, so no locking.
- */
-struct ino_key {
-	uint64_t	ino;
-	uint64_t	subvol;
-};
-
-static struct ino_key	*seen_slots;	/* seen_cap entries; occupancy in seen_used */
-static uint64_t		*seen_used;	/* occupied bitmap, 1 bit per slot */
-static size_t		seen_cap;	/* power of two, 0 == uninitialised */
-static size_t		seen_count;
+static struct u128set seen_inodes;
 
 /*
  * Bitset of file ids (rowids) confirmed to exist on disk during this walk, so
@@ -4413,106 +4030,27 @@ int64_t filescan_prune_deleted(struct dbhandle *db,
 	return pruned;
 }
 
-static inline size_t ino_hash(uint64_t ino, uint64_t subvol)
-{
-	/* splitmix64-style mix of both fields into a slot index */
-	uint64_t x = (ino * 0x9E3779B97F4A7C15ULL) ^ (subvol + 0x9E3779B97F4A7C15ULL);
-
-	x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL;
-	x ^= x >> 27; x *= 0x94D049BB133111EBULL;
-	return (size_t)(x ^ (x >> 31));
-}
-
-static inline bool seen_slot_used(size_t i)
-{
-	return (seen_used[i >> 6] >> (i & 63)) & 1;
-}
-
 static bool seen_inode(uint64_t ino, uint64_t subvol)
 {
-	size_t mask, i;
-
-	if (!seen_cap)
-		return false;
-	mask = seen_cap - 1;
-	for (i = ino_hash(ino, subvol) & mask; seen_slot_used(i); i = (i + 1) & mask)
-		if (seen_slots[i].ino == ino && seen_slots[i].subvol == subvol)
-			return true;
-	return false;
+	return u128set_find(&seen_inodes,
+			    (struct u128){ .lo = ino, .hi = subvol }, NULL);
 }
 
-/* Insert into a table known to have a free slot (caller ensures capacity). */
-static void seen_insert(uint64_t ino, uint64_t subvol)
-{
-	size_t mask = seen_cap - 1;
-	size_t i;
-
-	for (i = ino_hash(ino, subvol) & mask; seen_slot_used(i); i = (i + 1) & mask)
-		if (seen_slots[i].ino == ino && seen_slots[i].subvol == subvol)
-			return;			/* already present */
-	seen_slots[i].ino = ino;
-	seen_slots[i].subvol = subvol;
-	seen_used[i >> 6] |= (uint64_t)1 << (i & 63);
-	seen_count++;
-}
-
-/* Double the table, rehashing; returns false (old table intact) on OOM. */
-static bool seen_grow(void)
-{
-	struct ino_key *oldslots = seen_slots;
-	uint64_t *oldused = seen_used;
-	size_t oldcap = seen_cap, newcap = seen_cap * 2, i;
-	struct ino_key *ns = calloc(newcap, sizeof(*ns));
-	uint64_t *nu = calloc((newcap + 63) / 64, sizeof(*nu));
-
-	if (!ns || !nu) {
-		free(ns);
-		free(nu);
-		return false;
-	}
-	seen_slots = ns;
-	seen_used = nu;
-	seen_cap = newcap;
-	seen_count = 0;
-	for (i = 0; i < oldcap; i++)
-		if ((oldused[i >> 6] >> (i & 63)) & 1)
-			seen_insert(oldslots[i].ino, oldslots[i].subvol);
-	free(oldslots);
-	free(oldused);
-	return true;
-}
-
+/* If the set is uninitialised, or growth OOMs and the set is full, the inode
+ * goes unrecorded: the worst case is the pre-fix behavior. */
 static void mark_inode_seen(uint64_t ino, uint64_t subvol)
 {
-	if (!seen_cap)
-		return;
-	/* Grow at ~70% load to keep probes short. If growth OOMs and the table
-	 * would otherwise fill completely, skip the insert (worst case is the
-	 * pre-fix behavior) rather than risk a full-table probe loop. */
-	if ((seen_count + 1) * 10 >= seen_cap * 7) {
-		if (!seen_grow() && seen_count + 1 >= seen_cap)
-			return;
-	}
-	seen_insert(ino, subvol);
+	u128set_add(&seen_inodes, (struct u128){ .lo = ino, .hi = subvol }, 0);
 }
 
 static void seen_inodes_init(void)
 {
-	seen_cap = 1024;
-	seen_count = 0;
-	seen_slots = calloc(seen_cap, sizeof(*seen_slots));
-	seen_used = calloc((seen_cap + 63) / 64, sizeof(*seen_used));
-	abort_on(!seen_slots || !seen_used);
+	abort_on(!u128set_init(&seen_inodes, 1024, false));
 }
 
 static void seen_inodes_free(void)
 {
-	free(seen_slots);
-	seen_slots = NULL;
-	free(seen_used);
-	seen_used = NULL;
-	seen_cap = 0;
-	seen_count = 0;
+	u128set_free(&seen_inodes);
 }
 
 void filescan_get_workq_stats(uint64_t *pops, uint64_t *empty_waits)
@@ -4583,15 +4121,7 @@ void filescan_init(void)
 	 * (option parsing, then hashfile replay) has already run. After this
 	 * the set is read-only, so the walkers need no lock.
 	 */
-	if (excludes) {
-		char *err = NULL;
-
-		if (glob_set_compile(excludes, &err)) {
-			eprintf("Error: %s\n", err);
-			g_free(err);
-			abort_on(1);
-		}
-	}
+	exclude_compile();
 
 	layout_donors_init();
 	scan_workq_start(options.io_threads);
@@ -4606,5 +4136,5 @@ void filescan_free(void)
 	seen_inodes_free();
 	layout_donors_free();
 
-	g_clear_pointer(&excludes, glob_set_free);
+	exclude_free();
 }

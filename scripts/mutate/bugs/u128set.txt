@@ -1,0 +1,128 @@
+# file: src/u128set.c
+#
+# The set behind the scan's seen-inode set and its layout-copy donor table,
+# broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/u128set.txt
+#
+# Both failures are silent in a run. A seen set that loses a member lets a
+# hardlink re-store a pending filerec, whose REPLACE cascade aborts the whole
+# write batch; one that answers "seen" for a stranger drops a real file. A
+# donor table that hands out the wrong file id is caught by the re-check, so
+# it costs a rehash, but one that loses donors costs every copy it would have
+# made. The tests (test_u128set.c) drive the set directly.
+
+# growing forgets the last slot
+# The colliding keys all want the last slot, so the one that sits there is
+# lost on the next rehash.
+<<<
+	for (i = 0; i < old.cap; i++)
+		if (slot_used(old.used, i))
+===
+	for (i = 0; i < old.cap - 1; i++)
+		if (slot_used(old.used, i))
+>>>
+
+# a lookup stops at the home slot
+# A key that was pushed along by a collision is then never found again.
+<<<
+	for (i = u128_hash(key) & mask; slot_used(s->used, i); i = (i + 1) & mask)
+		if (u128_eq(s->keys[i], key)) {
+			if (val && s->vals)
+				*val = s->vals[i];
+			return true;
+		}
+	return false;
+===
+	i = u128_hash(key) & mask;
+	if (slot_used(s->used, i) && u128_eq(s->keys[i], key)) {
+		if (val && s->vals)
+			*val = s->vals[i];
+		return true;
+	}
+	return false;
+>>>
+
+# a probe does not wrap at the end of the table
+# Keys whose home is the last slot run off the end instead of wrapping to 0.
+<<<
+	for (i = u128_hash(key) & mask; slot_used(s->used, i); i = (i + 1) & mask)
+		if (u128_eq(s->keys[i], key))
+			return;			/* already present: first wins */
+===
+	for (i = u128_hash(key) & mask; slot_used(s->used, i) && i < mask; i++)
+		if (u128_eq(s->keys[i], key))
+			return;			/* already present: first wins */
+>>>
+
+# a lookup keeps the old table's mask after growing
+# Keys whose home is in the new top half are never looked for there. (The
+# same bug in insert hangs instead: half the table fills past 100%.)
+<<<
+	if (!s->cap)
+		return false;
+	mask = s->cap - 1;
+===
+	if (!s->cap)
+		return false;
+	mask = s->cap / 2 - 1;
+>>>
+
+# the zero key is taken for an empty slot
+# The shape a sentinel key gives: (ino 0, subvol 0), or a layout digest that
+# happens to be all zeroes, can never be a member.
+<<<
+	if (!s->cap)
+		return false;
+	mask = s->cap - 1;
+===
+	if (!s->cap || (key.lo == 0 && key.hi == 0))
+		return false;
+	mask = s->cap - 1;
+>>>
+
+# growing drops the values
+# The donor table survives its first grow with every layout key, each now
+# pointing at file id 0, which reads as "no donor".
+<<<
+			insert(s, old.keys[i], old.vals ? old.vals[i] : 0);
+===
+			insert(s, old.keys[i], 0);
+>>>
+
+# a later add overwrites the first value
+# The donor table's "first donor wins" turns into "last donor wins".
+<<<
+		if (u128_eq(s->keys[i], key))
+			return;			/* already present: first wins */
+	s->keys[i] = key;
+===
+		if (u128_eq(s->keys[i], key)) {
+			if (s->vals)
+				s->vals[i] = val;
+			return;
+		}
+	s->keys[i] = key;
+>>>
+
+# the table grows only once it is full
+# Every probe then walks long clusters, and a lookup for a missing key walks
+# nearly the whole table.
+<<<
+	if ((s->count + 1) * 10 >= s->cap * 7) {
+===
+	if (s->count + 1 >= s->cap) {
+>>>
+
+# a duplicate add counts as a new member
+# count then overstates the load, so the table grows early and a hardlinked
+# tree's seen set is bigger than its files.
+<<<
+		if (u128_eq(s->keys[i], key))
+			return;			/* already present: first wins */
+===
+		if (u128_eq(s->keys[i], key)) {
+			s->count++;
+			return;
+		}
+>>>
