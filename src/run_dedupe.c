@@ -520,12 +520,14 @@ static void group_plan_release(struct group_plan *plan)
 }
 
 /*
- * Decide one member's fate, issuing no FIDEDUPERANGE: open it (it stays on
- * plan->open_files whatever the verdict, until its batch closes), check that
- * it has not changed since the scan, and - once a target is elected - whether
- * it already shares the target's storage, measuring what it does not share.
- * Counts nothing and prints only the -v "Add extent" line; the caller accounts
- * a member it does not queue (account_skip()).
+ * Decide one member's fate, issuing no FIDEDUPERANGE: open it (once open, it
+ * stays on plan->open_files whatever the verdict, until its batch closes),
+ * check that it has not changed since the scan, and - once a target is
+ * elected - whether it already shares the target's storage, measuring what it
+ * does not share. Counts nothing; the caller accounts a member it does not
+ * queue (account_skip()). Prints the -v "Add extent" line, and filerec_open()
+ * prints an open error other than ENOENT ("Error N ... while opening") at any
+ * verbosity.
  */
 static struct member_plan plan_member(struct group_plan *plan,
 				      struct extent *member)
@@ -624,8 +626,9 @@ static struct member_plan plan_member(struct group_plan *plan,
 }
 
 /*
- * Count and report a member plan_member() did not find READY. It stays open
- * with the rest of its batch.
+ * Count and report a member plan_member() did not find READY. A changed or
+ * already-shared one was opened and stays open with the rest of its batch; a
+ * gone or unopenable one never was.
  */
 static void account_skip(const struct member_plan *p, struct extent *member,
 			 struct group_progress *gp, uint64_t len)

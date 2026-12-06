@@ -175,7 +175,9 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
  *     the Nth call on, the whole call at the Nth, a NODATASUM mismatch
  *     (-EINVAL whatever is asked).
  *   - fstat (st_size), fstatfs (4 KiB), pread (a count, no bytes: only the
- *     prefetch reads, and it discards them).
+ *     prefetch reads, and it discards them; each file adds up the bytes it
+ *     was asked for, so a test sees what was prefetched).
+ *   - A file whose FIEMAP fails (EOPNOTSUPP), as on a filesystem without it.
  *
  * Every FIDEDUPERANGE is logged (source, offset, length, destinations), so a
  * test asserts the exact requests. The workers run on the phase's pool, one
@@ -206,6 +208,8 @@ struct fk_file {
 	unsigned int	fail_call;	/* as a destination, from this call on */
 	int		fail_errno;
 	bool		nodatasum;	/* -EINVAL whatever is asked */
+	bool		fiemap_fails;	/* FS_IOC_FIEMAP: EOPNOTSUPP */
+	uint64_t	read_bytes;	/* what pread() returned, summed */
 };
 
 struct fk_call {
@@ -381,9 +385,11 @@ static ssize_t fk_pread(int fd, void *buf [[maybe_unused]], size_t count,
 
 	g_mutex_lock(&fk.lock);
 	f = fk_fd(fd);
-	if (f)
+	if (f) {
 		ret = (uint64_t)off >= f->size ? 0 :
 		      (ssize_t)MIN((uint64_t)count, f->size - (uint64_t)off);
+		f->read_bytes += (uint64_t)ret;
+	}
 	g_mutex_unlock(&fk.lock);
 	return ret;
 }
@@ -514,7 +520,9 @@ static int fk_ioctl(int fd, unsigned long request, void *arg)
 	f = fk_fd(fd);
 	if (!f)
 		;
-	else if (request == FS_IOC_FIEMAP) {
+	else if (request == FS_IOC_FIEMAP && f->fiemap_fails) {
+		errno = EOPNOTSUPP;
+	} else if (request == FS_IOC_FIEMAP) {
 		fk_fiemap(f, arg);
 		ret = 0;
 	} else if (request == FIDEDUPERANGE) {
@@ -1707,4 +1715,179 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	filerec_put(t);
 	filerec_get(d);
 	filerec_put(d);
+}
+
+/*
+ * The poff cull runs inside the phase, before any member is opened: a member
+ * the scan stored on the target's extent is dropped there, not opened, mapped
+ * and counted as already shared by the exact check. A group the cull leaves
+ * with one member is skipped whole. A dedupe that went through prints no
+ * FAILURE line.
+ */
+MU_TEST(test_dedupe_io_culls_members_on_the_targets_extent_unopened) {
+	const uint64_t len = 16 * FK_BS;
+	int idx[3];
+	int saved_verbose = verbose;
+	struct dedupe_report r;
+
+	fk_reset();
+	idx[0] = fk_add(len, 1);
+	idx[1] = fk_add(len, 1);
+	fk_reflink(idx[1], idx[0]);
+	idx[2] = fk_add(len, 1);
+	r = fk_dedupe_group(false, idx, 3, len);
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 2, 1));
+	mu_check(r.dest_already_shared == 0);
+	mu_assert_int_eq(0, fk.files[idx[1]].attempts);
+	mu_check(r.reclaimed == len);
+	mu_check(strstr(rd_log, "FAILURE") == NULL);
+	mu_check(fk_all_closed());
+
+	fk_reset();
+	idx[0] = fk_add(len, 1);
+	idx[1] = fk_add(len, 1);
+	fk_reflink(idx[1], idx[0]);
+	verbose = 1;
+	r = fk_dedupe_group(false, idx, 2, len);
+	verbose = saved_verbose;
+	mu_assert_int_eq(0, fk.ncalls);
+	mu_check(r.dest_already_shared == 0);
+	mu_assert_int_eq(0, fk.files[idx[0]].attempts);
+	mu_assert_int_eq(0, fk.files[idx[1]].attempts);
+	mu_check(strstr(rd_log, "Skipping - extents are already deduped") !=
+		 NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * #280: the whole-block retry asks again for what the first try already read
+ * into the page cache, so only the first try is prefetched - each file's
+ * range once, at the length first asked.
+ */
+MU_TEST(test_dedupe_io_does_not_prefetch_a_retry_again) {
+	const uint64_t len = 2 * FK_BS + 1808;	/* 10000 */
+	int idx[2];
+	struct dedupe_report r;
+
+	fk_copies(idx, 2, len);
+	fk.files[idx[1]].nodatasum = true;
+	r = fk_dedupe_group(true, idx, 2, len);
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(1, idx[0], 0, 2 * FK_BS, idx + 1, 1));
+	mu_check(r.dest_errors == 1);
+	mu_check(fk.files[idx[0]].read_bytes == len);
+	mu_check(fk.files[idx[1]].read_bytes == len);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A target that cannot be mapped (no FIEMAP) leaves nothing to measure a
+ * destination against: it is queued whatever it shares, credited with all
+ * the kernel would share (whole blocks), and the map is not asked again for
+ * the next one.
+ */
+MU_TEST(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped) {
+	const uint64_t len = 4 * FK_BS + 1000;
+	int idx[3];
+	struct pl_group g;
+	struct member_plan p;
+	struct group_plan plan;
+	OPEN_ONCE(open_files, &fk_io);
+
+	fk_reset();
+	idx[0] = fk_add(len, 1);
+	idx[1] = fk_add(len, 1);
+	fk_reflink(idx[1], idx[0]);	/* shares it, but nothing can tell */
+	idx[2] = fk_add(len, 1);
+	fk.files[idx[0]].fiemap_fails = true;
+	pl_fk_group(&g, true, idx, 3, len);
+	plan = pl_plan(&open_files, true, len);
+
+	mu_check(plan_member(&plan, pl_member(&g, 0)).fate == MEMBER_READY);
+	plan.target = pl_member(&g, 0);
+	p = plan_member(&plan, pl_member(&g, 1));
+	mu_check(p.fate == MEMBER_READY);
+	mu_check(p.unshared == 4 * FK_BS);
+	p = plan_member(&plan, pl_member(&g, 2));
+	mu_check(p.fate == MEMBER_READY);
+	mu_check(p.unshared == 4 * FK_BS);
+	mu_check(plan.tgt_mapped && plan.tgt_map == NULL);
+
+	pl_plan_end(&plan);
+	mu_check(fk_all_closed());
+	pl_free(&g);
+}
+
+/*
+ * #191: the accounted-for storage starts with the target's own. A destination
+ * whose first half already sits on the target's extent frees only its second
+ * half; measured against an empty set it would claim all of it.
+ */
+MU_TEST(test_plan_member_seeds_the_accounted_storage_from_the_target) {
+	const uint64_t len = 16 * FK_BS;
+	int idx[2];
+	struct pl_group g;
+	struct member_plan p;
+	struct group_plan plan;
+	OPEN_ONCE(open_files, &fk_io);
+
+	fk_reset();
+	idx[0] = fk_add(len, 1);
+	idx[1] = fk_add(len, 1);
+	for (uint64_t b = 0; b < 8; b++)
+		fk.files[idx[1]].phys[b] = fk.files[idx[0]].phys[b];
+	pl_fk_group(&g, false, idx, 2, len);
+	plan = pl_plan(&open_files, false, len);
+
+	mu_check(plan_member(&plan, pl_member(&g, 0)).fate == MEMBER_READY);
+	plan.target = pl_member(&g, 0);
+	p = plan_member(&plan, pl_member(&g, 1));
+	mu_check(p.fate == MEMBER_READY);
+	mu_check(p.unshared == 8 * FK_BS);
+
+	pl_plan_end(&plan);
+	mu_check(fk_all_closed());
+	pl_free(&g);
+}
+
+/*
+ * Under -v each skip says why, naming the member and, for a changed one, its
+ * size now and what the range needs; the call names the group. A member that
+ * changed since the scan is "changed" even when it still shares the target's
+ * storage: the size check decides before any map is read.
+ */
+MU_TEST(test_dedupe_io_reports_each_skip_under_verbose) {
+	const uint64_t len = 4 * FK_BS;
+	int saved_verbose = verbose;
+	int t, denied, changed, shared, good;
+	struct dedupe_report r;
+
+	fk_reset();
+	t = fk_add(len, 1);
+	denied = fk_add(len, 1);
+	changed = fk_add(len + FK_BS, 1);
+	fk_reflink(changed, t);
+	shared = fk_add(len, 1);
+	fk_reflink(shared, t);
+	good = fk_add(len, 1);
+	fk.files[denied].open_fail_from = 1;
+	fk.files[denied].open_errno = EACCES;
+	verbose = 1;
+	r = fk_dedupe_group(true, (int[]){ t, denied, changed, shared, good },
+			    5, len);
+	verbose = saved_verbose;
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, t, 0, len, (int[]){ good }, 1));
+	mu_check(r.dest_errors == 1);
+	mu_check(r.dest_changed == 1);
+	mu_check(r.dest_already_shared == 1);
+	mu_check(strstr(rd_log, "/fk/1: Skipping dedupe.\n") != NULL);
+	mu_check(strstr(rd_log, "/fk/2: size changed since the scan (now 20480 "
+			"bytes, needs at least 16384). Skipped") != NULL);
+	mu_check(strstr(rd_log, " /fk/3 already shares the target's extents; "
+			"skipping.\n") != NULL);
+	mu_check(strstr(rd_log, "Dedupe 1 extents (id: 0100") != NULL);
+	mu_check(fk_all_closed());
 }

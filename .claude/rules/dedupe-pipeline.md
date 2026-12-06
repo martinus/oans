@@ -134,7 +134,9 @@ function a unit test calls on its own.
   the target); `cull_by_poff()` does the removing.
 - **`plan_member()`** decides one member's `enum member_fate` (ready, gone,
   unopenable, changed, shared) and a ready destination's `unshared`, with no
-  `FIDEDUPERANGE`. It counts nothing; `account_skip()` counts and prints.
+  `FIDEDUPERANGE`. It counts nothing; `account_skip()` counts and prints the
+  skip notices. It does print the `-v` "Add extent" line, and an open error
+  other than ENOENT reaches stderr from `filerec_open()` at any verbosity.
   What it keeps across members (the target's map, the #191 `seen` set) is
   `struct group_plan`. `next_ready()` walks to the next ready member;
   `elect_target()` and `fill_batch()` are built on it.

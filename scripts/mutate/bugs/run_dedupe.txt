@@ -4,10 +4,10 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/run_dedupe.txt
 #
-# Every block is a shipped bug. The tests run the real workers against the
-# in-memory filesystem in tests/unit/test_run_dedupe.c (struct dedupe_io_ops),
-# which is what makes these reachable from the unit suite at all: before step
-# 4.3 the worker path was integration-only. The request-building half (the
+# Every block but one is a shipped bug; the other says so. The tests run the
+# real workers against the in-memory filesystem in tests/unit/test_run_dedupe.c
+# (struct dedupe_io_ops), which is what makes these reachable from the unit
+# suite at all: before step 4.3 the worker path was integration-only. The request-building half (the
 # #280 rounds and retries, the round iterator) lives in dedupe.c, so its blocks
 # are in dedupe.txt.
 #
@@ -65,6 +65,19 @@
 	}
 	return member != target && dup && extent_poff(member) != 0 &&
 	       !disk_extent_grew(dext, member);
+>>>
+
+# the cull is never run on the group
+# Not a shipped bug: the call a review's diff sweep found unguarded. Without it
+# the exact check still skips each member on the target's extent, but only
+# after opening and mapping it, and counts it "already shared"; a group the
+# cull would empty is no longer skipped whole. Caught by
+# test_dedupe_io_culls_members_on_the_targets_extent_unopened.
+<<<
+	cull_by_poff(&dext, res);
+	if (!dext) {
+===
+	if (!dext) {
 >>>
 
 # ---------------------------------------------------------------- #191
