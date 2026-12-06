@@ -1,0 +1,154 @@
+# file: src/hash_core.c
+#
+# Real bugs in the hashing core, put back one at a time, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/hash_core.txt
+#
+# tests/unit/test_hash_core.c drives the core on a synthetic fiemap and an
+# in-memory file, with every expected digest computed by the test itself.
+# The integration side (a real fallocate(), a real resume) is
+# test_prealloc.py, test_hole_extent.py and test_hash_resume.py.
+
+# ---------------------------------------------------------------- #87
+
+# a skipped hole leaves no trace in the file digest
+# The descriptor is what keeps two files with the same data but different
+# sparse layouts apart, now that the hole's zeroes are never read.
+<<<
+			uint64_t desc[2] = { hc->off, hole_length };
+			add_to_running_checksum(hc->file_csum,
+						(unsigned char *)desc, sizeof(desc));
+===
+			uint64_t desc[2] = { hc->off, hole_length };
+			(void)desc;
+>>>
+
+# ---------------------------------------------------------------- #134
+
+# is_area_ignored() rescans the extent array from index 0 on every call
+# Quadratic in the extent count: ~49% of the scan's CPU on a fragmented file.
+# Only the cursor written back shows it.
+<<<
+		struct fiemap_extent *e = get_extent(fiemap, start, &cur);
+===
+		struct fiemap_extent *e = get_extent(fiemap, start, NULL);
+>>>
+
+# ---------------------------------------------------------------- #152
+
+# a trailing hole is floored to the block size
+# The final partial block maps no data, so nothing reads it: the file never
+# reaches its size and is reported as changed on every run.
+<<<
+	if (!e)
+		return hc->filesize - hc->off;
+===
+	if (!e)
+		return (hc->filesize - hc->off) / bsize * bsize;
+>>>
+
+# ---------------------------------------------------------------- #273
+
+# a buffer that reaches a preallocated extent is faked whole, data and all
+# The upstream shape: data extents are walked past, and the first preallocated
+# one decides for the whole buffer. Two files with different data before the
+# same preallocated tail then get one digest.
+<<<
+		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS))
+			return false;
+===
+		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+			start = e->fe_logical + e->fe_length;
+			continue;
+		}
+>>>
+
+# on a hole, an extent past the end of the area decides for it
+# get_extent() answers the *next* extent for an offset in a hole, which can
+# start megabytes after the buffer ends.
+<<<
+		if (!e || e->fe_logical >= end)
+===
+		if (!e)
+>>>
+
+# a gap after a preallocated extent is taken for one the scan skipped
+# The scan skips a hole only when it reaches it from a data extent or from the
+# start of the file; after a preallocated one it reads it, so an older binary
+# hashed it in. Missed here, that row and that checkpoint are kept.
+<<<
+	       (prev_skip || prev_end % bsize || e->fe_logical % bsize);
+===
+	       (prev_end % bsize || e->fe_logical % bsize);
+>>>
+
+# ---------------------------------------------------------------- #314
+
+# the EOF extent's overshoot is keyed on FIEMAP_EXTENT_LAST
+# A preallocated extent past EOF (fallocate -n) follows the data extent that
+# holds EOF, so that one is not LAST: its row was never stored.
+<<<
+		if (ext_end_off > hc->filesize)
+			dummy = ext_end_off - hc->filesize;
+===
+		if (extent->fe_flags & FIEMAP_EXTENT_LAST)
+			dummy = ext_end_off - hc->filesize;
+>>>
+
+# the EOF overshoot is taken for every extent
+# An extent that ends before the size (a file with a trailing hole) underflows
+# it, the store never fires, and the extent is lost.
+<<<
+		if (ext_end_off > hc->filesize)
+			dummy = ext_end_off - hc->filesize;
+===
+		dummy = ext_end_off - hc->filesize;
+>>>
+
+# ---------------------------------------------------------------- #315
+
+# the hole before an extent is hashed into its digest again
+# get_extent() answers the next extent for an offset in a hole, and the
+# buffer holds the hole as zeroes. Hashed in, one extent behind holes of
+# different sizes got a different digest each time.
+<<<
+		if (file_off < extent->fe_logical && !hc->p.old_hole_digests) {
+===
+		if (0) {
+>>>
+
+# ---------------------------------------------------------------- #290, -b 96K
+
+# a faked buffer advances by the buffer size, not by whole blocks
+# -b need not divide the 1 MiB buffer. With 96K, every block after a faked
+# preallocated run is hashed at an offset off the grid a plain read uses, so
+# it matches no other file's blocks.
+<<<
+	size_t fake = buffer->size - buffer->size % hc->p.blocksize;
+===
+	size_t fake = buffer->size;
+>>>
+
+# ---------------------------------------------------------------- #161
+
+# the block rows are never handed out in batches
+# The staging array then grows with the file: hundreds of MB of block records
+# for a large file, all held until it is done.
+<<<
+	if (rows->blocks_index >= hc->p.block_batch_max) {
+===
+	if (0) {
+>>>
+
+# ---------------------------------------------------------------- #159
+
+# a checkpoint inside an extent drops the extent's running digest
+# The resumed run then starts that extent's digest at the checkpoint, and the
+# stored row describes only its tail.
+<<<
+	if (hc->extent_csum) {
+		struct fiemap_extent *e = get_extent(hc->fiemap, hc->off,
+===
+	if (0) {
+		struct fiemap_extent *e = get_extent(hc->fiemap, hc->off,
+>>>

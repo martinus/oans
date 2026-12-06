@@ -16,23 +16,6 @@
 struct dbfile_config;
 
 /*
- * The hash rows a scan stores: one per block (--dedupe-options=partial) and one
- * per extent, as dbfile_store_block_hashes() and dbfile_store_extent_hashes()
- * write them.
- */
-struct block_csum {
-	uint64_t	loff;
-	unsigned char	digest[DIGEST_LEN];
-};
-
-struct extent_csum {
-	uint64_t	loff;
-	uint64_t	poff;
-	uint64_t	len;
-	unsigned char	digest[DIGEST_LEN];
-};
-
-/*
  * oans's own hashfile format generation. Forked from upstream duperemove's 4.1;
  * bumped to 5.0 as a deliberate clean break so oans and duperemove never share
  * a version number.
@@ -372,9 +355,9 @@ struct dbhandle *dbfile_get_handle(void);
 
 int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile);
 int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,
-				uint64_t nb_hash, struct block_csum *hashes);
+				uint64_t nb_hash, const struct block_csum *hashes);
 int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,
-				uint64_t nb_hash, struct extent_csum *hashes);
+				uint64_t nb_hash, const struct extent_csum *hashes);
 int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
 				unsigned char *digest, unsigned int flags,
 				unsigned int nr_extents);

@@ -1,6 +1,7 @@
 ---
 paths:
-  - "src/file_scan.c"
+  - "src/layout_copy.{c,h}"
+  - "src/scan_hash.c"
   - "src/fiemap.{c,h}"
   - "src/dbfile_store.c"
   - "tests/integration/test_layout_copy.py"

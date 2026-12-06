@@ -4,6 +4,7 @@ paths:
   - "src/dedupe.c"
   - "src/fiemap.c"
   - "src/file_scan.c"
+  - "src/scan_hash.c"
   - "src/oans.c"
   - "tests/integration/test_convergence.py"
 ---

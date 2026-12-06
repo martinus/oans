@@ -14,6 +14,8 @@
 #ifndef __TEST_HOOKS_H__
 #define __TEST_HOOKS_H__
 
+#include <stdlib.h>
+
 /*
  * Test hooks (#295): the DUPEREMOVE_* environment variables the test suites use
  * to steer a run - interrupt it at a named point, fail a write, hold a worker
@@ -86,6 +88,24 @@ static inline const char *test_hook(enum test_hook_id id)
 	(void)id;
 	return NULL;
 #endif
+}
+
+/*
+ * Set *out from a hook that holds a number in [1, max]; leave it otherwise. A
+ * hook written through a pointer like this also needs an `#if OANS_TEST_HOOKS`
+ * constant for the code behind it to be provably dead without hooks.
+ */
+static inline void test_hook_uint(enum test_hook_id id, unsigned long max,
+				  unsigned int *out)
+{
+	const char *env = test_hook(id);
+	unsigned long v;
+
+	if (!env)
+		return;
+	v = strtoul(env, NULL, 10);
+	if (v > 0 && v <= max)
+		*out = (unsigned int)v;
 }
 
 #endif	/* __TEST_HOOKS_H__ */

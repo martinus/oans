@@ -16,7 +16,7 @@ manifests that `#include` the sources they need plus their `test_*.c`.
   `Makefile`'s `TEST_INLINED` so it is not also linked; a mistake fails the
   link with `multiple definition`.
 - **A source goes into exactly one TU**, so tests reaching each other's
-  statics share one: progress and search tests (`file_scan`'s work queue,
+  statics share one: progress and search tests (`scan_hash`'s work queue,
   `progress.c`'s counters) are `tu_scan`; dbfile loader tests (via
   `find_dupe_extents()`, static in `results-tree.c`) are `tu_dbfile`. Tests
   needing no static go in `tu_plain`, which includes no source.

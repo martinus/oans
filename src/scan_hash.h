@@ -1,0 +1,130 @@
+#ifndef	__SCAN_HASH_H__
+#define	__SCAN_HASH_H__
+
+/*
+ * The scan's hashing side: the size-bucketed work queue, the csum worker
+ * threads, and per file the driver around the hashing core (hash_core.c) -
+ * open, fiemap, resume from a checkpoint or copy a layout, hash, checkpoint,
+ * store.
+ *
+ * The listing consumer (file_scan.c) decides what to hash and queues it with
+ * scan_hash_queue(); everything a worker writes goes through the scan's
+ * batched writer, handed over in scan_hash_start(). Nothing here calls back
+ * into file_scan.c: what the workers need from it is in scan_hash_cfg.
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "hash_core.h"
+
+struct dbhandle;
+struct scan_writer;
+
+/*
+ * Where an earlier, interrupted run got to, and the running checksums as they
+ * stood there (#159). All zero for the normal case of hashing a file from the
+ * beginning: `csum` NULL means "there is nothing to resume".
+ *
+ * The checksums are restored on the listing thread, so a state this binary
+ * cannot read is spotted while the decision to rescan from scratch is still
+ * cheap to make. `ext_csum` is the digest of the extent that was mid-flight,
+ * with ext_loff/ext_len naming it so the worker can confirm the layout has not
+ * been rewritten since; NULL when the offset fell on an extent boundary.
+ */
+struct scan_resume {
+	uint64_t off;
+	struct running_checksum *csum;
+	struct running_checksum *ext_csum;
+	uint64_t ext_loff;
+	uint64_t ext_len;
+	bool v1;		/* saved by a binary that hashed holes into extents */
+};
+
+/* Release checksums nothing has taken ownership of yet. */
+void scan_resume_drop(struct scan_resume *resume);
+
+struct file_to_scan {
+	char *path;
+	int64_t fileid;
+	size_t filesize;
+	uint64_t mtime;		/* stamped into any checkpoint this file writes */
+
+	/*
+	 * NULL for the ordinary case of hashing from the start, which is every
+	 * file in almost every run - hence a pointer rather than the struct
+	 * inline. A scan queues one of these per listed file and the walk runs
+	 * far ahead of the hashing, so this is 32 bytes per *listed* file of
+	 * resident memory, ~17 MB on a half-million-file tree.
+	 *
+	 * Owned by whoever holds this file_to_scan, until the worker adopts the
+	 * checksums into its scan context.
+	 */
+	struct scan_resume *resume;
+
+	/*
+	 * Used to record the current file position in the scan queue,
+	 * to print the progress bar
+	 */
+	unsigned long long file_position;
+
+	/* Intrusive FIFO link, owned by the scan work queue (scan_hash.c). */
+	struct file_to_scan *next;
+};
+
+/* What the workers need, for the whole scan. */
+struct scan_hash_cfg {
+	struct scan_writer	*writer;	/* the scan's batched writer */
+	unsigned int		nworkers;	/* --io-threads; at least 1 runs */
+	/*
+	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
+	 * hooks' block_batch_max and old_hole_digests are scan_hash_start()'s.
+	 */
+	struct hash_params	hash;
+	/* A hashfile outlives the run, so checkpoints are worth taking (#159). */
+	bool			checkpoints;
+	/* Dedupe follows: leave each hashed file in the page cache for it. */
+	bool			keep_cached;
+	/* Whether an open file is in a read-only btrfs subvolume (#197). */
+	bool			(*readonly_subvol)(int fd);
+};
+
+/*
+ * Read the hashing hooks and start cfg->nworkers csum workers on an empty
+ * queue. Once, before the first scan_hash_queue() or scan_hash_resume().
+ */
+void scan_hash_start(const struct scan_hash_cfg *cfg);
+
+/* Signal end-of-input and wait for every queued file to finish hashing. */
+void scan_hash_drain(void);
+
+/*
+ * Take up hashing a file where an interrupted run left off (#159): true with
+ * `resume` filled when there is a checkpoint that describes the file as it is
+ * now (`size`, `mtime`) and this binary can read. Otherwise the checkpoint is
+ * dropped and the file is hashed from the start. Listing thread only.
+ */
+bool scan_hash_resume(struct dbhandle *db, int64_t fileid, uint64_t size,
+		      uint64_t mtime, const char *name,
+		      struct scan_resume *resume);
+
+/*
+ * Hand a file to the hashing pool. Takes over `resume` (zeroed for the ordinary
+ * case of hashing from the start); the worker frees the request when done.
+ * Listing thread only.
+ */
+void scan_hash_queue(const char *path, int64_t fileid, uint64_t filesize,
+		     uint64_t mtime, struct scan_resume *resume);
+
+/* The listing is over: DUPEREMOVE_CHECKPOINT_PAUSE may stop the run now. */
+void scan_hash_listing_done(void);
+
+/*
+ * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): files dequeued by
+ * workers and how many of those dequeues had to block on an empty queue
+ * (workers starved by the single-threaded producer).
+ */
+void scan_hash_get_workq_stats(uint64_t *pops, uint64_t *empty_waits);
+
+#endif	/* __SCAN_HASH_H__ */

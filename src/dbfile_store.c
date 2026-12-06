@@ -158,7 +158,7 @@ int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid)
 }
 
 int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,
-				uint64_t nb_hash, struct block_csum *hashes)
+				uint64_t nb_hash, const struct block_csum *hashes)
 {
 	int ret;
 	uint64_t i;
@@ -412,7 +412,7 @@ int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 }
 
 int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,
-				uint64_t nb_hash, struct extent_csum *hashes)
+				uint64_t nb_hash, const struct extent_csum *hashes)
 {
 	int ret;
 	uint64_t i;

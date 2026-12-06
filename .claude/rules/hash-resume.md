@@ -1,6 +1,8 @@
 ---
 paths:
   - "src/file_scan.c"
+  - "src/scan_hash.c"
+  - "src/hash_core.{c,h}"
   - "src/csum.{c,h}"
   - "tests/integration/test_hash_resume.py"
   - "tests/integration/test_interrupt_resume.py"
@@ -8,7 +10,7 @@ paths:
 
 # Hash resume for very large files (#159)
 
-- `csum_whole_file()` checkpoints every `CHECKPOINT_INTERVAL_BYTES` (1 GiB);
+- `csum_whole_file()` (`scan_hash.c`) checkpoints every `CHECKPOINT_INTERVAL_BYTES` (1 GiB);
   the next run resumes there.
 - **The file digest must not change meaning.** A hash of extent digests (#158)
   was rejected: it makes fragmentation part of file identity. The running

@@ -101,4 +101,14 @@ void scan_walk_abort(void);
  */
 void scan_walk_finish(void);
 
+/*
+ * Open a file the walk listed as regular, for reading: never blocks on a FIFO
+ * swapped in since, never follows a symlink (#278), refuses what is no longer
+ * a regular file (*not_regular, no errno). The descriptor, or -1. Use it, never
+ * a bare open(), on every listed name: the consumer, the probe and the csum
+ * workers. open_listed() takes the access mode, for the probe's O_RDWR.
+ */
+int open_listed(const char *path, int mode, bool *not_regular);
+int open_listed_file(const char *path, bool *not_regular);
+
 #endif	/* __SCAN_WALK_H__ */

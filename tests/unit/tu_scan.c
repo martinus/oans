@@ -9,6 +9,7 @@
 #include "suite.h"
 
 #include "file_scan.c"
+#include "scan_hash.c"
 #include "progress.c"
 #include "find_dupes.c"
 
@@ -17,5 +18,6 @@
  * through that file's fixtures, and C wants them declared first.
  */
 #include "test_file_scan.c"
+#include "test_scan_hash.c"
 #include "test_find_dupes.c"
 #include "test_progress.c"

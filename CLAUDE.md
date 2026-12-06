@@ -29,7 +29,7 @@ and `dead-ends.md`.**
 | `readonly-subvols.md` | read-only subvolumes scanned by default (#182) |
 | `untrusted-names.md` | printing file names, `path_for_display()` (#202) |
 | `hash-resume.md` | checkpoints for very large files (#159) |
-| `prealloc-holes.md` | preallocated extents, holes in digests (#273) |
+| `prealloc-holes.md` | hashing core (`hash_core.c`), preallocated extents, holes in digests (#273) |
 | `layout-copy.md` | snapshot-aware scan, copying hashes (#206, #287) |
 | `interrupt.md` | SIGINT/SIGTERM flush the batch (#201) |
 | `hashfile-sqlite.md` | WAL, scan writer, temp B-trees, pass-loader SQL |
