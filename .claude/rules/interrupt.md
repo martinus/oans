@@ -2,6 +2,7 @@
 paths:
   - "src/interrupt.{c,h}"
   - "src/file_scan.c"
+  - "src/scan_walk.c"
   - "src/csum.c"
   - "src/run_dedupe.c"
   - "tests/unit/test_interrupt.c"
@@ -17,11 +18,11 @@ paths:
   (cross-thread readers; TSan). `static_assert` on `ATOMIC_INT_LOCK_FREE`;
   relaxed ordering. `sigaction` with **`SA_RESTART`** (no EINTR handling) and
   **`SA_RESETHAND`** (second Ctrl-C kills).
-- **Four checkpoints:** walkers still call `dirq_finished()` per skipped
-  directory (else `walk_dir_pending` never reaches zero, `WALK_STOP` is never
-  pushed, the consumer hangs); the consumer stops calling `__scan_file`; csum
-  workers *drop* queued files; `csum_whole_file` abandons its file after an
-  off-interval checkpoint.
+- **Four checkpoints:** walkers (`scan_walk.c`) still call `dirq_finished()`
+  per skipped directory (else `dir_pending` never reaches zero, `WALK_STOP` is
+  never pushed, the consumer hangs; `test_walk_interrupt_stops_the_walkers`);
+  the consumer stops calling `__scan_file`; csum workers *drop* queued files;
+  `csum_whole_file` abandons its file after an off-interval checkpoint.
   - Check `interrupted()` on every pass, not below the checkpoint-interval test
     (#281; that was once per GiB, never without a hashfile, and the
     off-interval checkpoint dead since #212). A lost batch (#274) stops the

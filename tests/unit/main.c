@@ -229,6 +229,15 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fs_lock_an_unsettled_filesystem_is_reported_by_what_was_tried);
 	MU_RUN(test_fs_lock_a_walker_never_counts_a_root);
 	MU_RUN(test_fs_lock_only_btrfs_and_xfs_are_known_by_name);
+	MU_RUN(test_walk_lists_every_file_once);
+	MU_RUN(test_walk_without_recurse_lists_only_the_root);
+	MU_RUN(test_walk_of_nothing_ends);
+	MU_RUN(test_walk_hands_files_over_in_order);
+	MU_RUN(test_walk_abort_stops_the_walkers);
+	MU_RUN(test_walk_interrupt_stops_the_walkers);
+	MU_RUN(test_walk_the_callers_stop_stops_the_walkers);
+	MU_RUN(test_walk_a_timed_wait_is_not_the_end);
+	MU_RUN(test_walk_after_an_aborted_walk_lists_everything);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

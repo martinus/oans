@@ -40,7 +40,7 @@ layer hashfile
 # The phases: scan, find duplicates, dedupe.
 layer engines
   modules: file_scan find_dupes run_dedupe dedupe dedupe_load prune
-  modules: scan_stats subvol_cache exclude fs_lock
+  modules: scan_stats subvol_cache exclude fs_lock scan_walk
   uses: model hashfile platform base
 
 # main() and the command line.

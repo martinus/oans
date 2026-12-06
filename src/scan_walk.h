@@ -1,0 +1,104 @@
+#ifndef	__SCAN_WALK_H__
+#define	__SCAN_WALK_H__
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/stat.h>
+
+/*
+ * The parallel directory walk: a pool of walker threads that list the tree
+ * (opendir/readdir/statx) and hand every regular file to one consumer.
+ *
+ * The walkers open no hashfile connection and keep no per-file state: what
+ * a file means to the scan is the consumer's business (file_scan.c), which is
+ * single-threaded so that its write batch, seen-inode set and read
+ * transaction need no lock. The walk only asks the caller, through
+ * scan_walk_ops, whether to take an entry.
+ *
+ * The protocol, all of it on one thread except where noted:
+ *
+ *   scan_walk_begin()       set up the queues; nothing runs yet
+ *   scan_walk_push_dir()    seed the roots: directories for the walkers,
+ *   scan_walk_push_file()   regular files straight to the consumer, in the
+ *                           order the consumer will see them
+ *   scan_walk_start()       spawn the walkers
+ *   scan_walk_next()        consume until it returns NULL (end of the walk)
+ *   scan_walk_finish()      join the walkers, free the queues
+ *
+ * The walk ends once every queued directory has been listed: the consumer
+ * then gets every file the walkers found, and NULL after the last one. A
+ * stopped walk (scan_walk_abort(), interrupted(), ops->stopped) still ends
+ * this way: the walkers pass over the directories still queued instead of
+ * listing them, so a stop is never a hang.
+ *
+ * One walk at a time, finished before the next begins; scan_walk_begin()
+ * clears the last one's abort, so a process may walk more than once.
+ */
+
+/* A regular file the walk found, for the consumer. free() it. */
+struct scan_item {
+	struct statx	st;
+	char		path[];		/* NUL-terminated */
+};
+
+struct scan_walk_ops {
+	/*
+	 * Whether to take an entry met below a root: a directory it takes is
+	 * listed in turn, a regular file is handed to the consumer. Called on
+	 * the walker threads, once per regular file or directory, with the
+	 * entry's absolute path and its own statx (never d_type, #278).
+	 */
+	bool (*admit)(const char *path, const struct statx *st);
+	/*
+	 * Whether the caller wants the walk stopped, beside interrupted() and
+	 * scan_walk_abort(). Polled on the walker threads before each
+	 * directory. May be NULL.
+	 */
+	bool (*stopped)(void);
+};
+
+/*
+ * Set up a walk of `nthreads` walkers (at least 1). Without `recurse` only the
+ * seeded directories are listed, not the directories found in them. `ops` must
+ * outlive the walk.
+ */
+void scan_walk_begin(const struct scan_walk_ops *ops, unsigned int nthreads,
+		     bool recurse);
+
+/*
+ * Queue a directory to be listed. Takes ownership of `path`, which may be
+ * NULL (a failed strdup()): that is counted as an unreadable directory and
+ * skipped (#288).
+ */
+void scan_walk_push_dir(char *path);
+
+/* Hand a regular file to the consumer, behind every file queued before it. */
+void scan_walk_push_file(const char *path, const struct statx *st);
+
+/* Spawn the walkers. Call once, after seeding. */
+void scan_walk_start(void);
+
+/* The next file the walk found, waiting for it; NULL once the walk is over. */
+struct scan_item *scan_walk_next(void);
+
+/*
+ * Like scan_walk_next(), but wait at most `usec`: false if nothing came in
+ * time, true with `*it` set otherwise (NULL once the walk is over).
+ */
+bool scan_walk_next_within(uint64_t usec, struct scan_item **it);
+
+/*
+ * Stop the walk: the walkers finish the directories they are listing and pass
+ * over every one still queued. The consumer still drains scan_walk_next()
+ * to its NULL. Any thread.
+ */
+void scan_walk_abort(void);
+
+/*
+ * Join the walkers and free the queues, with any file the consumer did not
+ * take. Blocks until the walk is over: to leave early, scan_walk_abort()
+ * first.
+ */
+void scan_walk_finish(void);
+
+#endif	/* __SCAN_WALK_H__ */
