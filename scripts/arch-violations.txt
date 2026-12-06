@@ -32,9 +32,7 @@ symbol file_scan sqlite3_* 7
 symbol file_scan stdio
 symbol filerec stdio
 symbol hash-tree stdio
-symbol memstats sqlite3_* 2
 symbol oans getenv 1
-symbol oans sqlite3_* 7
 symbol oans stdio
 symbol results-tree stdio
 symbol run_dedupe stdio

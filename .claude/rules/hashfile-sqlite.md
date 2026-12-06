@@ -1,6 +1,8 @@
 ---
 paths:
   - "src/dbfile.{c,h}"
+  - "src/dbfile_int.h"
+  - "src/dbfile_report.{c,h}"
   - "src/file_scan.c"
   - "src/tsan.h"
   - "scripts/bench-queries.py"
@@ -10,6 +12,20 @@ paths:
 ---
 
 # Hashfile / SQLite gotchas
+
+## The layer boundary
+
+- **Only `src/dbfile*.c` speak SQL.** `struct dbhandle` is opaque in
+  `dbfile.h`; its `sqlite3 *`, `struct stmts` and the raw-handle helpers
+  (`dbfile_query_u64`, `dbfile_begin_trans`, `sqlite3_stmt_cleanup`) are in
+  `dbfile_int.h`. Callers get functions on `struct dbhandle *`
+  (`dbfile_get_config`, `dbfile_group_begin`/`_commit`,
+  `dbfile_memory_usage`); report queries are in `dbfile_report.c`, which
+  returns plain data and never prints.
+  - **One exception: `file_scan.c`'s scan writer** includes `dbfile_int.h`
+    (savepoints, `sqlite3_get_autocommit()`, the checkpoint) until it moves
+    into the hashfile layer; `lint-arch` counts its `sqlite3_*` symbols.
+  - The unit suite's `suite.h` includes `dbfile_int.h`: fixtures run raw SQL.
 
 ## Connections
 

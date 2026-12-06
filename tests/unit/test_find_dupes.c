@@ -454,7 +454,7 @@ static void search_file(struct search_fixture *s, struct dbhandle *db,
 }
 
 MU_TEST(test_the_extent_search_driven_by_its_pool) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(search_end) struct search_fixture s = {0};
 	static const unsigned int blocks[] = { 11, 12, 13 };
 	struct dupe_extents *d;

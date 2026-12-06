@@ -177,7 +177,7 @@ MU_TEST(test_running_checksum_rejects_foreign_state) {
  * Nothing is cleared, because there is nothing to clear: a shared-cache
  * in-memory database exists only while a connection is open, so the moment the
  * last handle closes SQLite frees it, tables and all. Every caller below takes
- * its handle with `_cleanup_(sqlite3_close_cleanup)`, which is what makes that
+ * its handle with `_cleanup_(dbfile_close_cleanup)`, which is what makes that
  * true even when an assertion fails partway - `mu_check()` expands to a bare
  * `return`, so a hand-written close is skipped exactly when a test goes red.
  * Isolation by construction rather than by a hand-maintained `delete from`

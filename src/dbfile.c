@@ -26,6 +26,7 @@
 #include "term.h"
 
 #include "dbfile.h"
+#include "dbfile_int.h"
 #include "opt.h"
 #include "longpath.h"
 
@@ -33,6 +34,7 @@ static struct dbhandle *gdb = NULL;
 
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 				     bool readonly);
+static int read_config(sqlite3 *db, struct dbfile_config *cfg);
 
 int file_set_filename(struct file *f, const char *name)
 {
@@ -737,7 +739,7 @@ static int dbfile_prepare(sqlite3 **db_p, bool readonly)
 	 * for the WAL write lock (and never clobber a foreign file).
 	 */
 	if (readonly) {
-		if (dbfile_get_config(db, &cfg))
+		if (read_config(db, &cfg))
 			return -1;
 		return dbfile_check(db, &cfg);
 	}
@@ -768,7 +770,7 @@ static int dbfile_prepare(sqlite3 **db_p, bool readonly)
 		hashfile_rebuilt = true;
 	}
 
-	ret = dbfile_get_config(db, &cfg);
+	ret = read_config(db, &cfg);
 	if (ret) {
 		perror_sqlite(ret, "reading initial db config");
 		return ret;
@@ -1570,6 +1572,22 @@ int dbfile_abort_trans(sqlite3 *db)
 	return ret;
 }
 
+int dbfile_group_begin(struct dbhandle *db)
+{
+	return dbfile_begin_trans(db->db);
+}
+
+int dbfile_group_commit(struct dbhandle *db)
+{
+	return dbfile_commit_trans(db->db);
+}
+
+void dbfile_memory_usage(uint64_t *used, uint64_t *highwater)
+{
+	*highwater = sqlite3_memory_highwater(0);
+	*used = sqlite3_memory_used();
+}
+
 static int sync_config_text(sqlite3_stmt *stmt, const char *key, char *val,
 			    int len)
 {
@@ -2203,10 +2221,15 @@ out:
 	return ret;
 }
 
-int dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
+static int read_config(sqlite3 *db, struct dbfile_config *cfg)
 {
 	dbfile_config_defaults(cfg);
 	return __dbfile_get_config(db, cfg);
+}
+
+int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg)
+{
+	return read_config(db->db, cfg);
 }
 
 /* Returns 0 on error, and the inserted rowid on success */

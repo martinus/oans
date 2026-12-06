@@ -175,6 +175,15 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes);
 	MU_RUN(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files);
 	MU_RUN(test_dbfile_prune_tables_are_every_child_of_files);
+	/* The report modes' queries (dbfile_report.c). Each stores its own rows
+	 * and closes its handle, so they come after every test that needs the
+	 * file empty. */
+	MU_RUN(test_dbfile_report_dup_summary_counts_what_the_dedupe_would_load);
+	MU_RUN(test_dbfile_report_size_summary_reads_every_size);
+	MU_RUN(test_dbfile_report_size_summary_reads_no_more_than_it_counted);
+	MU_RUN(test_dbfile_report_identity_reads_the_header);
+	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_twenty_newest_first);
+	MU_RUN(test_dbfile_report_remove_file_checked_tells_none_from_one);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

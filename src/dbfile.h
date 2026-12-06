@@ -3,7 +3,6 @@
 
 #include <stdlib.h>
 #include <stdint.h>
-#include <sqlite3.h>
 #include <stdbool.h>
 #include <sys/types.h>
 #include <uuid/uuid.h>
@@ -36,43 +35,11 @@ struct dbfile_config;
  */
 #define OANS_APP_ID	0x6f616e73
 
-struct stmts {
-	sqlite3_stmt *insert_block;
-	sqlite3_stmt *insert_extent;
-	sqlite3_stmt *update_scanned_file;
-	sqlite3_stmt *update_extent_poff;
-	sqlite3_stmt *write_file;
-	sqlite3_stmt *remove_block_hashes;
-	sqlite3_stmt *remove_extent_hashes;
-	sqlite3_stmt *load_filerec;
-	sqlite3_stmt *get_duplicate_blocks;
-	sqlite3_stmt *get_duplicate_extents;
-	sqlite3_stmt *get_duplicate_files;
-	sqlite3_stmt *get_nondupe_extents;
-	sqlite3_stmt *delete_file;
-	sqlite3_stmt *delete_file_by_id;
-	sqlite3_stmt *select_file_changes;
-	sqlite3_stmt *count_b_hashes;
-	sqlite3_stmt *count_e_hashes;
-	sqlite3_stmt *count_files;
-	sqlite3_stmt *get_max_dedupe_seq;
-	sqlite3_stmt *delete_unscanned_files;
-	sqlite3_stmt *rename_file;
-	sqlite3_stmt *write_checkpoint;
-	sqlite3_stmt *select_checkpoint;
-	sqlite3_stmt *delete_checkpoint;
-	sqlite3_stmt *update_dedupe_seq;
-	sqlite3_stmt *add_file_flags;
-	sqlite3_stmt *select_layout;
-	sqlite3_stmt *copy_extent_hashes;
-	sqlite3_stmt *copy_block_hashes;
-	sqlite3_stmt *copy_scanned_file;
-};
-
-struct dbhandle {
-	sqlite3 *db;
-	struct stmts stmts;
-};
+/*
+ * An open hashfile connection. Opaque outside the hashfile layer: its SQLite
+ * handle and prepared statements live in dbfile_int.h.
+ */
+struct dbhandle;
 
 struct file {
 	int64_t		id;
@@ -179,8 +146,7 @@ struct dbfile_config {
 	unsigned int	dedupe_seq;
 	uuid_t		fs_uuid;
 };
-int dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg);
-int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
+int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg);
 
 /*
@@ -273,9 +239,6 @@ struct dbfile_stats {
 };
 int dbfile_get_stats(struct dbhandle *db, struct dbfile_stats *stats);
 
-/* Run a query returning one integer and return its value; 0 on error/no row. */
-uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
-
 /* VACUUM the hashfile, but only when enough of it is free to be worth it. */
 void dbfile_maybe_vacuum(struct dbhandle *db);
 
@@ -346,11 +309,12 @@ int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,
 int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
 				unsigned char *digest, unsigned int flags,
 				unsigned int nr_extents);
-int dbfile_begin_trans(sqlite3 *db);
-int dbfile_exec(sqlite3 *db, const char *sql);
-int dbfile_commit_trans(sqlite3 *db);
-void dbfile_checkpoint(sqlite3 *db);
-int dbfile_abort_trans(sqlite3 *db);
+/*
+ * One transaction around a dedupe group's row updates, so they cost one commit
+ * instead of one implicit transaction each. The caller holds dbfile_lock().
+ */
+int dbfile_group_begin(struct dbhandle *db);
+int dbfile_group_commit(struct dbhandle *db);
 int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 				uint64_t loff, uint64_t poff);
 
@@ -377,20 +341,14 @@ int dbfile_load_same_files(struct dbhandle *db, struct results_tree *res,
 
 int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path);
 
-static inline void sqlite3_stmt_cleanup(void *p)
-{
-	sqlite3_finalize(*(sqlite3_stmt**) p);
-}
-
-static inline void sqlite3_close_cleanup(struct dbhandle **db)
+/* A _cleanup_ handler for a `struct dbhandle *` that may be NULL. */
+static inline void dbfile_close_cleanup(struct dbhandle **db)
 {
 	dbfile_close_handle(*db);
 }
 
-static inline void sqlite3_reset_stmt(sqlite3_stmt **stmt)
-{
-	sqlite3_reset(*stmt);
-}
+/* SQLite's own heap: bytes in use now, and the most ever in use. */
+void dbfile_memory_usage(uint64_t *used, uint64_t *highwater);
 
 void dbfile_set_gdb(struct dbhandle *db);
 int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid);

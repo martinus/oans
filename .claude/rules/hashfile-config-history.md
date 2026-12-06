@@ -3,6 +3,7 @@ paths:
   - "src/oans.c"
   - "src/opt.{c,h}"
   - "src/dbfile.c"
+  - "src/dbfile_report.{c,h}"
   - "systemd/**"
   - "tests/integration/test_self_describing.py"
   - "tests/integration/test_history_metrics.py"
@@ -32,6 +33,8 @@ paths:
   `files_examined` (every visited file). Pinned by `test_history_metrics.py`.
 - **Report modes** `-L`/`-R`/`--stats`/`--history`/`--json` are mutually
   exclusive (`report_count` in `parse_options`); all but `-R` are read-only.
+  Their SQL is in `dbfile_report.c` (word for word from `oans.c`: old
+  hashfiles lack columns); `oans.c` formats and prints what it returns.
 - **Scheduling:** `systemd/oans@.{service,timer}` (`make install-systemd`, not
   `make install`) run `oans --hashfile=/var/cache/oans/%i.hash`. Guide:
   `docs/nas-quickstart.md`.
