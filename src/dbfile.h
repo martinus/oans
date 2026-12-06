@@ -487,21 +487,38 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 			    bool whole_file_only, uint64_t *groups,
 			    uint64_t *bytes);
 int dbfile_prune_unscanned_files(struct dbhandle *db);
-int64_t dbfile_prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t));
 
 /*
- * What a prune removed whose directory is gone as well (#288): the shape an
- * unmounted filesystem leaves in a hashfile shared between trees. Its rows go
- * like any deleted file's, which costs a rehash once it is back, so the run
- * says so. `gone_dir` is one such directory; free it.
+ * One row of the files table as the prune (prune.c) reads it. `filename` is
+ * valid only during the call, and NULL if SQLite could not hand it over.
  */
-struct prune_report {
-	int64_t	in_gone_dirs;
-	char	*gone_dir;
+struct dbfile_path_row {
+	int64_t		fileid;
+	const char	*filename;
 };
-int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
-					  bool (*seen)(int64_t),
-					  struct prune_report *report);
+typedef int (*dbfile_path_row_fn)(const struct dbfile_path_row *row,
+				  void *priv);
+
+/*
+ * Every row of the files table, in table order (roughly walk order, so a
+ * deleted tree's rows are mostly adjacent). A row whose id skip() accepts is
+ * passed over before its name is read: with nothing deleted from a 420k-file
+ * hashfile, reading every name made the prune's check 15% more instructions.
+ * skip may be NULL. A nonzero return from fn stops the walk and
+ * comes back as is; a failed query returns its SQLite code. The query is
+ * finished before this returns, so fn may collect ids to hand to
+ * dbfile_remove_file_ids() afterwards, never during.
+ */
+int dbfile_each_file_path(struct dbhandle *db, bool (*skip)(int64_t id),
+			  dbfile_path_row_fn fn, void *priv);
+
+/*
+ * Remove the files with these ids and every row that belongs to them. Past
+ * a share of the table, the survivors are copied out and back instead, and
+ * the search indexes rebuilt (dbfile_maint.c). Returns n, or -1 on error.
+ */
+int64_t dbfile_remove_file_ids(struct dbhandle *db, const int64_t *ids,
+			       size_t n);
 
 /* Build the find-dupes-phase indexes, after the scan (dbfile_maint.c). */
 int dbfile_create_search_indexes(struct dbhandle *db);

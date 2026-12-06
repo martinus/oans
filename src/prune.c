@@ -1,0 +1,147 @@
+/*
+ * The prune after a scan (prune.h): which hashfile rows name files that are
+ * gone. The hashfile hands over its rows (dbfile_each_file_path()) and removes
+ * the ids collected here (dbfile_remove_file_ids()); the stat()s are this
+ * module's, so the hashfile layer does no filesystem I/O.
+ */
+
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "debug.h"
+#include "longpath.h"
+#include "dbfile.h"
+#include "prune.h"
+
+/* stat(), or a test's stand-in that sets errno without a filesystem. */
+typedef int (*prune_stat_fn)(const char *path, struct stat *st);
+
+struct prune_walk {
+	prune_stat_fn		stat_fn;
+	struct prune_report	*report;
+	/* The highest directory found gone so far, without a trailing slash. */
+	char			*gone_dir;
+	size_t			gone_dir_len;
+	int64_t			*gone;
+	size_t			n, cap;
+};
+
+static bool path_is_gone(prune_stat_fn stat_fn, const char *path)
+{
+	struct stat st;
+
+	/* Only ENOENT/ENOTDIR mean "gone"; keep rows on EACCES, EIO, etc. */
+	return stat_fn(path, &st) != 0 &&
+	       (errno == ENOENT || errno == ENOTDIR);
+}
+
+/* Whether path lies below dir (len bytes, no trailing slash). */
+static bool path_is_below(const char *path, const char *dir, size_t len)
+{
+	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
+}
+
+/*
+ * The highest directory above path that is gone, or NULL if its parent is
+ * still there. Climbing costs a stat() per level, once per deleted tree.
+ */
+static char *gone_ancestor(prune_stat_fn stat_fn, const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	char *dir, *up;
+
+	if (!slash || slash == path)
+		return NULL;
+	dir = strndup(path, (size_t)(slash - path));
+	if (!dir || !path_is_gone(stat_fn, dir)) {
+		free(dir);
+		return NULL;
+	}
+	while ((up = strrchr(dir, '/')) && up != dir) {
+		*up = '\0';
+		if (!path_is_gone(stat_fn, dir)) {
+			*up = '/';
+			break;
+		}
+	}
+	return dir;
+}
+
+/* One files row: collect its id if the file is gone. */
+static int prune_row(const struct dbfile_path_row *row, void *priv)
+{
+	struct prune_walk *w = priv;
+	const char *fn = row->filename;
+	bool below;
+
+	if (!fn)
+		return 0;
+
+	/*
+	 * Rows come roughly in walk order, so a deleted tree's files are
+	 * mostly adjacent. Once its top directory is known to be gone, the
+	 * rest of the tree is too: no stat() for each file.
+	 */
+	below = path_is_below(fn, w->gone_dir, w->gone_dir_len);
+	if (!below) {
+		char *top;
+
+		if (!path_is_gone(w->stat_fn, fn))
+			return 0;
+		top = gone_ancestor(w->stat_fn, fn);
+		if (top) {
+			free(w->gone_dir);
+			w->gone_dir = top;
+			w->gone_dir_len = strlen(top);
+			below = true;
+		}
+	}
+
+	if (w->report && below) {
+		w->report->in_gone_dirs++;
+		if (!w->report->gone_dir)
+			w->report->gone_dir = strdup(w->gone_dir);
+	}
+
+	if (w->n == w->cap) {
+		size_t ncap = w->cap ? w->cap * 2 : 512;
+		int64_t *tmp = realloc(w->gone, ncap * sizeof(*w->gone));
+
+		if (!tmp) {
+			eprintf("Out of memory pruning missing files.\n");
+			return -1;
+		}
+		w->gone = tmp;
+		w->cap = ncap;
+	}
+	w->gone[w->n++] = row->fileid;
+	return 0;
+}
+
+/* prune_missing_files() with the stat() to ask; tests pass their own. */
+static int64_t prune_missing(struct dbhandle *db, bool (*seen)(int64_t),
+			     prune_stat_fn stat_fn,
+			     struct prune_report *report)
+{
+	struct prune_walk w = { .stat_fn = stat_fn, .report = report };
+	int64_t removed = -1;
+
+	/* Collect the ids first, then delete: don't mutate the table
+	 * mid-scan. A row the walk already confirmed on disk is passed over
+	 * before its name is even read - no stat(). */
+	if (dbfile_each_file_path(db, seen, prune_row, &w) == 0)
+		removed = dbfile_remove_file_ids(db, w.gone, w.n);
+	free(w.gone_dir);
+	free(w.gone);
+	return removed;
+}
+
+int64_t prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t),
+			    struct prune_report *report)
+{
+	return prune_missing(db, seen, longpath_stat, report);
+}

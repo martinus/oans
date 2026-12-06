@@ -13,36 +13,61 @@
 # These run against an in-memory SQLite - `dbfile_open_handle(NULL)`, the same
 # path a run without --hashfile takes - so they need no filesystem and no btrfs.
 
-# ---------------------------------------------------------------- the prune
+# ------------------------------------------------------- removing files
+#
+# Which files are gone is prune.c's question (bugs/prune.txt); removing them
+# is this file's.
 
-# the prune becomes scope-based instead of stat-based
-# "delete the rows this run did not walk" is the obvious implementation and the
-# wrong one: one hashfile may cover several trees, so scanning a subdirectory
-# would drop every file outside it. Nothing says so at the time - the next full
-# scan just rehashes everything, which reads as slow rather than as broken.
+# the file walk ignores its skip oracle
+# The prune passes the scan's seen-set as skip(), so a large hashfile with
+# nothing deleted costs no stat() at all. Ignored, every row is stat'd: not
+# wrong, only one extra stat per file on a tree the walk just finished.
 <<<
-			if (!path_is_gone(fn))
-				continue;
-===
->>>
-
-# a stat that failed for any other reason counts as "gone"
-# EACCES on a directory whose permissions changed, or EIO on a disk going bad,
-# then deletes the hashes for files that are still there - so the run that was
-# meant to notice the disk is failing rebuilds the cache instead.
-<<<
-	return longpath_stat(path, &st) != 0 &&
-	       (errno == ENOENT || errno == ENOTDIR);
-===
-	return longpath_stat(path, &st) != 0;
->>>
-
-# the walk's confirmation is ignored and every row is stat'd
-# Not wrong, only slow - one extra stat per file on a tree the walk just
-# finished. It is here because it is the shape a refactor reaches for, and
-# because a test that never passes a `seen` oracle cannot tell the difference.
-<<<
-		if (seen && seen(id))
+		if (skip && skip(row.fileid))
 			continue;
+===
+>>>
+
+# the removal always deletes row by row (#334)
+# Not wrong, only slow: a NAS that lost 2.9M files spent minutes at 100% CPU
+# deleting each row's random index keys. The rebuild shows in the rowids it
+# compacts. n never exceeds the row count, so this never rebuilds.
+<<<
+	if (rows > 0 && n * 100 >= rows * PRUNE_REBUILD_PCT &&
+	    prune_by_rebuild(db, ids, n) == 0) {
+===
+	if (rows > 0 && n * 100 >= rows * 101 &&
+	    prune_by_rebuild(db, ids, n) == 0) {
+>>>
+
+# exactly half the files no longer counts as "most"
+# PRUNE_REBUILD_PCT is inclusive. Nothing else pinned the boundary, so `>`
+# for `>=` survived every test until one removed exactly half.
+<<<
+	if (rows > 0 && n * 100 >= rows * PRUNE_REBUILD_PCT &&
+===
+	if (rows > 0 && n * 100 > rows * PRUNE_REBUILD_PCT &&
+>>>
+
+# a rebuild leaves the search indexes dropped
+# The removal's own caller then has to know to build them again; one that
+# does not runs every dedupe-phase lookup as a full scan.
+<<<
+		(void)dbfile_create_search_indexes(db);
+===
+>>>
+
+# a rebuild leaves foreign keys off
+# Every other writer relies on the cascade: a file deleted or replaced later
+# leaves its hashes behind, matching nothing and never collected.
+<<<
+	dbfile_exec(sdb, "PRAGMA foreign_keys = ON");
+===
+>>>
+
+# a child table of files is missing from the rebuild's list
+# With foreign keys off, nothing else removes a gone file's rows from it.
+<<<
+	{ "scan_checkpoints", "fileid" },
 ===
 >>>

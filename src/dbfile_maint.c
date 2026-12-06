@@ -1,23 +1,20 @@
 /*
- * Keeping the hashfile in shape: the search indexes, the prunes of rows whose
- * files are gone (stat-based; a large one copies the survivors out and back),
- * and VACUUM.
+ * Keeping the hashfile in shape: the search indexes, removing the rows of
+ * files that are gone (a large removal copies the survivors out and back),
+ * and VACUUM. Which files are gone is the scan side's question (prune.c):
+ * nothing here looks at the filesystem.
  */
 
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
-#include <string.h>
-#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
-#include <sys/stat.h>
 #include <sqlite3.h>
 #include <glib.h>
 
 #include "util.h"
 #include "debug.h"
-#include "longpath.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
 
@@ -135,9 +132,8 @@ void dbfile_maybe_vacuum(struct dbhandle *db)
  * whose digest is still NULL. This happens when a previous run was interrupted
  * (e.g. ctrl^C) after inserting a file record but before storing its hashes.
  *
- * Files deleted from disk are handled separately by
- * dbfile_prune_missing_files() (they keep a valid digest, so they are not
- * caught here).
+ * Files deleted from disk are handled separately by the prune after a scan
+ * (prune.c; they keep a valid digest, so they are not caught here).
  */
 int dbfile_prune_unscanned_files(struct dbhandle *db)
 {
@@ -154,31 +150,44 @@ int dbfile_prune_unscanned_files(struct dbhandle *db)
 }
 
 /*
- * Drop rows for files that no longer exist on disk (deleted since they were
- * scanned). Runs automatically after a scan. It is stat-based, not
- * "delete everything not walked this run": a row is removed only when its path
- * genuinely resolves to ENOENT, so scanning a subset of the tree (or sharing
- * one hashfile across several trees) never prunes files that still exist but
- * were simply out of scope this run. Extent/block hashes cascade away via the
- * ON DELETE CASCADE foreign key. Returns the number of files pruned, or -1 on
- * error.
- *
- * seen(id) is an optional "this row's file was confirmed on disk this run"
- * oracle (the scan's seen-set): rows it accepts are skipped without a stat(),
- * so the common nothing-deleted case does no stat()s at all. Pass NULL to
- * stat() every row.
- *
- * A large prune drops the search indexes (prune_by_rebuild()); the caller
- * builds them with dbfile_create_search_indexes(), as it does after a scan.
+ * The files table for the prune (prune.c), which decides from each path
+ * whether the file is gone. Reads with its own statement, finished before
+ * returning, so the caller can delete what it collected afterwards.
  */
-int64_t dbfile_prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t))
+int dbfile_each_file_path(struct dbhandle *db, bool (*skip)(int64_t id),
+			  dbfile_path_row_fn fn, void *priv)
 {
-	return dbfile_prune_missing_files_report(db, seen, NULL);
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *sel = NULL;
+	struct dbfile_path_row row;
+	int ret;
+
+	ret = sqlite3_prepare_v2(db->db, "select id, filename from files;",
+				 -1, &sel, NULL);
+	if (ret) {
+		perror_sqlite(ret, "preparing prune-missing query");
+		return ret;
+	}
+
+	while ((ret = sqlite3_step(sel)) == SQLITE_ROW) {
+		row.fileid = sqlite3_column_int64(sel, 0);
+		if (skip && skip(row.fileid))
+			continue;
+		row.filename = (const char *)sqlite3_column_text(sel, 1);
+
+		ret = fn(&row, priv);
+		if (ret)
+			return ret;
+	}
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "scanning files to prune");
+		return ret;
+	}
+	return 0;
 }
 
 /*
- * A prune that removes at least this share of the files table copies the
- * survivors out and back instead of deleting the gone rows one by one; see
+ * A removal of at least this share of the files table copies the survivors
+ * out and back instead of deleting the gone rows one by one; see
  * prune_by_rebuild().
  */
 #define PRUNE_REBUILD_PCT	50
@@ -207,7 +216,8 @@ static const struct {
  * end-of-run VACUUM (dbfile_maybe_vacuum()) compacts.
  *
  * The search indexes are dropped first, so the copy-back does not insert
- * random digest keys one at a time either; the caller re-sorts them.
+ * random digest keys one at a time either; dbfile_remove_file_ids() re-sorts
+ * them once this has committed.
  *
  * Rows go back in rowid order. The rowids of extents and blocks change, but
  * the pass loaders only compare them (lowest rowid is the anchor, #265, #279),
@@ -299,135 +309,29 @@ static int prune_by_delete(struct dbhandle *db, const int64_t *gone, size_t n)
 	return ret == SQLITE_DONE ? 0 : -1;
 }
 
-static bool path_is_gone(const char *path)
+int64_t dbfile_remove_file_ids(struct dbhandle *db, const int64_t *ids,
+			       size_t n)
 {
-	struct stat st;
+	uint64_t rows;
 
-	/* Only ENOENT/ENOTDIR mean "gone"; keep rows on EACCES, EIO, etc. */
-	return longpath_stat(path, &st) != 0 &&
-	       (errno == ENOENT || errno == ENOTDIR);
-}
+	if (n == 0)
+		return 0;
 
-/* Whether path lies below dir (len bytes, no trailing slash). */
-static bool path_is_below(const char *path, const char *dir, size_t len)
-{
-	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
-}
-
-/*
- * The highest directory above path that is gone, or NULL if its parent is
- * still there. Climbing costs a stat() per level, once per deleted tree.
- */
-static char *gone_ancestor(const char *path)
-{
-	const char *slash = strrchr(path, '/');
-	char *dir, *up;
-
-	if (!slash || slash == path)
-		return NULL;
-	dir = strndup(path, (size_t)(slash - path));
-	if (!dir || !path_is_gone(dir)) {
-		free(dir);
-		return NULL;
+	/*
+	 * A failed rebuild has changed nothing; delete row by row instead. So
+	 * does a failed count, which reads 0: that would otherwise copy the
+	 * whole table out and back to drop one row.
+	 */
+	rows = dbfile_query_u64(db->db, "select count(*) from files");
+	if (rows > 0 && n * 100 >= rows * PRUNE_REBUILD_PCT &&
+	    prune_by_rebuild(db, ids, n) == 0) {
+		/* Put back the search indexes the rebuild dropped, in one sort
+		 * each. A failure is reported there and leaves the rows gone:
+		 * the indexes are rebuilt by the next caller that wants them. */
+		(void)dbfile_create_search_indexes(db);
+		return (int64_t)n;
 	}
-	while ((up = strrchr(dir, '/')) && up != dir) {
-		*up = '\0';
-		if (!path_is_gone(dir)) {
-			*up = '/';
-			break;
-		}
-	}
-	return dir;
-}
-
-int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
-					  bool (*seen)(int64_t),
-					  struct prune_report *report)
-{
-	_cleanup_(freep) char *gone_dir = NULL;
-	size_t gone_dir_len = 0;
-	sqlite3_stmt *sel = NULL;
-	int64_t *gone = NULL;
-	size_t n = 0, cap = 0, rows = 0;
-	int64_t removed = -1;
-	int ret;
-
-	ret = sqlite3_prepare_v2(db->db, "select id, filename from files;",
-				 -1, &sel, NULL);
-	if (ret) {
-		perror_sqlite(ret, "preparing prune-missing query");
-		return -1;
-	}
-
-	/* Collect the ids first, then delete: don't mutate the table mid-scan. */
-	while ((ret = sqlite3_step(sel)) == SQLITE_ROW) {
-		int64_t id = sqlite3_column_int64(sel, 0);
-		const char *fn;
-		bool below;
-
-		rows++;
-		/* The walk already confirmed this file on disk - skip the stat. */
-		if (seen && seen(id))
-			continue;
-
-		fn = (const char *)sqlite3_column_text(sel, 1);
-		if (!fn)
-			continue;
-
-		/*
-		 * Rows come roughly in walk order, so a deleted tree's files are
-		 * mostly adjacent. Once its top directory is known to be gone,
-		 * the rest of the tree is too: no stat() for each file.
-		 */
-		below = path_is_below(fn, gone_dir, gone_dir_len);
-		if (!below) {
-			char *top;
-
-			if (!path_is_gone(fn))
-				continue;
-			top = gone_ancestor(fn);
-			if (top) {
-				free(gone_dir);
-				gone_dir = top;
-				gone_dir_len = strlen(top);
-				below = true;
-			}
-		}
-
-		if (report && below) {
-			report->in_gone_dirs++;
-			if (!report->gone_dir)
-				report->gone_dir = strdup(gone_dir);
-		}
-
-		if (n == cap) {
-			size_t ncap = cap ? cap * 2 : 512;
-			int64_t *tmp = realloc(gone, ncap * sizeof(*gone));
-			if (!tmp) {
-				eprintf("Out of memory pruning missing files.\n");
-				goto out;
-			}
-			gone = tmp;
-			cap = ncap;
-		}
-		gone[n++] = id;
-	}
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "scanning files to prune");
-		goto out;
-	}
-	sqlite3_finalize(sel);
-	sel = NULL;
-
-	/* A failed rebuild has changed nothing; delete row by row instead. */
-	if (n == 0 ||
-	    (n * 100 >= rows * PRUNE_REBUILD_PCT &&
-	     prune_by_rebuild(db, gone, n) == 0) ||
-	    prune_by_delete(db, gone, n) == 0)
-		removed = (int64_t)n;
-out:
-	if (sel)
-		sqlite3_finalize(sel);
-	free(gone);
-	return removed;
+	if (prune_by_delete(db, ids, n) == 0)
+		return (int64_t)n;
+	return -1;
 }

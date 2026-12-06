@@ -36,6 +36,7 @@ int filescan_walk_run(struct dbhandle *db);
  * files it already confirmed, so call this after scan_files() returns. Returns
  * the number of rows pruned, or -1 on error.
  */
+struct prune_report;
 int64_t filescan_prune_deleted(struct dbhandle *db,
 			       struct prune_report *report);
 

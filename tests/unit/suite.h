@@ -54,6 +54,7 @@
 #include "results-tree.h"
 #include "fiemap.h"
 #include "file_scan.h"
+#include "prune.h"
 #include "opt.h"
 #include "util.h"
 #include "term.h"

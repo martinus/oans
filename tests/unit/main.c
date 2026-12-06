@@ -159,7 +159,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_identify_touches_only_what_is_ours);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
-	MU_RUN(test_dbfile_pruning_a_deleted_file_takes_its_hashes);
+	MU_RUN(test_dbfile_removing_a_file_takes_its_hashes);
 	MU_RUN(test_dbfile_advancing_the_generation_keeps_hashes_and_checkpoint);
 	MU_RUN(test_dbfile_pruning_unscanned_files_spares_checkpointed_ones);
 	MU_RUN(test_dbfile_scan_config_round_trips_and_coerces_the_old_auto);
@@ -172,12 +172,19 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_reads_still_answer_while_writes_are_refused);
 	MU_RUN(test_dbfile_hashes_round_trip_their_offsets);
 	MU_RUN(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for);
-	MU_RUN(test_dbfile_pruning_keeps_what_still_exists);
-	MU_RUN(test_dbfile_pruning_grows_past_its_initial_capacity);
-	MU_RUN(test_dbfile_pruning_most_files_keeps_the_survivor_whole);
-	MU_RUN(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes);
-	MU_RUN(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files);
+	MU_RUN(test_dbfile_each_file_path_hands_every_row_in_table_order);
+	MU_RUN(test_dbfile_removing_most_files_keeps_the_survivor_whole);
+	MU_RUN(test_dbfile_removing_exactly_half_rebuilds);
+	MU_RUN(test_dbfile_removing_under_half_deletes_row_by_row);
+	MU_RUN(test_dbfile_removing_a_few_files_deletes_them_with_their_hashes);
 	MU_RUN(test_dbfile_prune_tables_are_every_child_of_files);
+	/* The prune after a scan (prune.c), on the same in-memory hashfile;
+	 * each closes its handle, so it leaves the file empty. */
+	MU_RUN(test_prune_keeps_what_still_exists);
+	MU_RUN(test_prune_only_enoent_and_enotdir_mean_gone);
+	MU_RUN(test_prune_asks_no_stat_for_what_the_walk_saw);
+	MU_RUN(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file);
+	MU_RUN(test_prune_grows_past_its_initial_capacity);
 	/* The report modes' queries (dbfile_report.c). Each stores its own rows
 	 * and closes its handle, so they come after every test that needs the
 	 * file empty. */

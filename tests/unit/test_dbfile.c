@@ -145,18 +145,17 @@ MU_TEST(test_dbfile_files_are_unique_on_the_inode_pair) {
 }
 
 /*
- * A file's hashes belong to it: dropping the row takes them with it, via the
- * ON DELETE CASCADE. If that FK is ever lost, pruning a deleted file leaves
- * orphan hashes that match nothing and are never collected.
+ * A file's hashes belong to it: dropping the row takes them with it. If they
+ * stayed, pruning a deleted file would leave orphan hashes that match nothing
+ * and are never collected.
  *
- * Driven through dbfile_prune_missing_files() rather than dbfile_remove_file(),
- * so it exercises the caller the comment is about. That needs no filesystem:
- * the rule is stat-based, and "/tree/a" genuinely does not exist, which is
- * exactly the ENOENT the prune looks for. It is stat-based rather than
- * "delete what this run did not walk" precisely so that scanning a subdirectory
- * cannot wipe rows that are merely out of scope.
+ * Driven through dbfile_remove_file_ids() rather than dbfile_remove_file(),
+ * so it exercises what the prune after a scan (prune.c) calls. One of one is
+ * past PRUNE_REBUILD_PCT, so this is the rebuild (prune_tables); the ON
+ * DELETE CASCADE of the row-by-row delete is
+ * test_dbfile_removing_a_few_files_deletes_them_with_their_hashes.
  */
-MU_TEST(test_dbfile_pruning_a_deleted_file_takes_its_hashes) {
+MU_TEST(test_dbfile_removing_a_file_takes_its_hashes) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t id = put_file(db, "/tree/a", 1, 1);
 	struct block_csum blocks[2] = { { .loff = 0 }, { .loff = 4096 } };
@@ -167,7 +166,7 @@ MU_TEST(test_dbfile_pruning_a_deleted_file_takes_its_hashes) {
 	mu_check(stats_of(db).num_b_hashes == 2);
 	mu_check(stats_of(db).num_e_hashes == 1);
 
-	mu_check(dbfile_prune_missing_files(db, NULL) == 1);
+	mu_check(dbfile_remove_file_ids(db, &id, 1) == 1);
 	mu_check(stats_of(db).num_files == 0);
 	mu_check(stats_of(db).num_b_hashes == 0);	/* cascaded */
 	mu_check(stats_of(db).num_e_hashes == 0);
@@ -766,148 +765,87 @@ MU_TEST(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for) {
 }
 
 /* Which id the seen-oracle below claims the walk confirmed on disk. */
-static int64_t seen_oracle_id;
-
-static bool claims_seen(int64_t id)
+/* The rows dbfile_each_file_path() hands over, as "id:name;" pairs. */
+static int log_path_row(const struct dbfile_path_row *row, void *priv)
 {
-	return id == seen_oracle_id;
+	GString *log = priv;
+
+	g_string_append_printf(log, "%lld:%s;", (long long)row->fileid,
+			       row->filename);
+	return 0;
 }
 
-/* A file that exists for the length of a test; the prune keeps its row. */
-static void mkpresent(char *tmpl)
+static bool skip_odd_ids(int64_t id)
 {
-	int fd = mkstemp(tmpl);
+	return id % 2;
+}
 
-	if (fd < 0)
-		abort();
-	close(fd);
+static int stop_at_second_row(const struct dbfile_path_row *row, void *priv)
+{
+	int *calls = priv;
+
+	(void)row;
+	return ++*calls == 2 ? 7 : 0;
 }
 
 /*
- * The prune's actual contract, which the first cut only tested from one side:
- * it removes rows whose path is *gone* and keeps everything else. Testing only
- * the removal half leaves "delete what this run did not walk" passing, and that
- * is the mistake the rule exists to prevent - it would wipe a shared hashfile
- * the moment anyone scanned a subdirectory.
- *
- * Needs a real file, but any filesystem will do: the rule is a stat(), not a
- * dedupe.
+ * The prune (prune.c) reads the files table through dbfile_each_file_path():
+ * every row it does not skip, with its own id and name, in table order - the
+ * order its gone-directory shortcut counts on to find a deleted tree's rows
+ * adjacent.
+ * Ids and names do not rise together, so a name-ordered walk shows.
  */
-MU_TEST(test_dbfile_pruning_keeps_what_still_exists) {
+MU_TEST(test_dbfile_each_file_path_hands_every_row_in_table_order) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	char present[] = "/tmp/oans-prune-XXXXXX";
+	g_autoptr(GString) log = g_string_new("");
+	int calls = 0;
+	int64_t z = put_file(db, "/tree/z", 1, 1);
+	int64_t a = put_file(db, "/tree/a", 2, 1);
+	int64_t m = put_file(db, "/tree/m", 3, 1);
+	g_autofree char *want = g_strdup_printf("%lld:/tree/z;%lld:/tree/a;"
+						"%lld:/tree/m;", (long long)z,
+						(long long)a, (long long)m);
 
-	mkpresent(present);
-	put_file(db, present, 1, 1);
-	put_file(db, "/tmp/oans-prune-definitely-not-here", 2, 1);
-	mu_check(stats_of(db).num_files == 2);
+	mu_check(dbfile_each_file_path(db, NULL, log_path_row, log) == 0);
+	mu_assert_string_eq(want, log->str);
 
-	/* One gone, one still there. */
-	mu_check(dbfile_prune_missing_files(db, NULL) == 1);
-	mu_check(stats_of(db).num_files == 1);
-	mu_check(dbfile_query_u64(db->db, "select ino from files") == 1);
+	/* A row skip() accepts is not handed over: the prune's seen-oracle. */
+	g_free(want);
+	want = g_strdup_printf("%lld:/tree/a;", (long long)a);
+	mu_check(z % 2 == 1 && a % 2 == 0 && m % 2 == 1);
+	g_string_truncate(log, 0);
+	mu_check(dbfile_each_file_path(db, skip_odd_ids, log_path_row, log) == 0);
+	mu_assert_string_eq(want, log->str);
 
-	/*
-	 * The seen-oracle is the scan's "I confirmed this one on disk" answer,
-	 * and it must short-circuit the stat entirely - that is the whole point
-	 * of it, since the common case is that nothing was deleted. Claim the
-	 * missing file was seen and it survives.
-	 */
-	int64_t ghost = put_file(db, "/tmp/oans-prune-also-not-here", 3, 1);
-
-	seen_oracle_id = ghost;
-	mu_check(dbfile_prune_missing_files(db, claims_seen) == 0);
-	mu_check(stats_of(db).num_files == 2);
-
-	/* Withdraw the claim and it goes. */
-	seen_oracle_id = 0;
-	mu_check(dbfile_prune_missing_files(db, claims_seen) == 1);
-	mu_check(stats_of(db).num_files == 1);
-
-	/*
-	 * ENOTDIR, the other way a path stops naming a file: a component of it
-	 * is now a regular file rather than a directory. It is a separate
-	 * errno from ENOENT and the check names both, so a test that only
-	 * deletes files leaves half of that condition free.
-	 */
-	char under[sizeof(present) + 8];
-
-	snprintf(under, sizeof(under), "%s/child", present);
-	put_file(db, under, 4, 1);
-	mu_check(stats_of(db).num_files == 2);
-	mu_check(dbfile_prune_missing_files(db, NULL) == 1);
-	mu_check(dbfile_query_u64(db->db, "select ino from files") == 1);
-
-	/*
-	 * A stat that failed for any *other* reason is not "gone", and the row
-	 * has to survive: EACCES on a directory whose permissions changed, or
-	 * EIO on a disk going bad, would otherwise delete the hashes for files
-	 * that are still there - so the run that was meant to notice the disk
-	 * is failing rebuilds the cache instead. A symlink loop stands in for
-	 * that class, because it is the only one of them a test can produce
-	 * without being root or breaking hardware.
-	 */
-	char loop[] = "/tmp/oans-prune-loop-XXXXXX";
-
-	if (!mkdtemp(loop))
-		abort();
-	rmdir(loop);
-	if (symlink(loop, loop))
-		abort();
-	put_file(db, loop, 5, 1);
-	mu_check(stats_of(db).num_files == 2);
-	mu_check(dbfile_prune_missing_files(db, NULL) == 0);
-	mu_check(stats_of(db).num_files == 2);
-	unlink(loop);
-
-	unlink(present);
+	/* A nonzero return stops the walk and comes back as is. */
+	mu_check(dbfile_each_file_path(db, NULL, stop_at_second_row,
+				       &calls) == 7);
+	mu_check(calls == 2);
 }
 
 /*
- * More missing files than the collector's initial capacity, so the array has to
- * grow. 512 is where it starts; a growth that loses or duplicates ids deletes
- * the wrong rows, and at 8 files nothing would ever notice.
- */
-MU_TEST(test_dbfile_pruning_grows_past_its_initial_capacity) {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	const unsigned int n = 600;
-	char name[64];
-
-	mu_check(dbfile_begin_trans(db->db) == 0);
-	for (unsigned int i = 0; i < n; i++) {
-		snprintf(name, sizeof(name), "/tmp/oans-absent-%u", i);
-		put_file(db, name, 1000 + i, 1);
-	}
-	mu_check(dbfile_commit_trans(db->db) == 0);
-	mu_check(stats_of(db).num_files == n);
-
-	mu_check(dbfile_prune_missing_files(db, NULL) == (int64_t)n);
-	mu_check(stats_of(db).num_files == 0);
-}
-
-/*
- * Two of three files gone: past PRUNE_REBUILD_PCT, so the prune copies the
+ * Two of three files gone: past PRUNE_REBUILD_PCT, so the removal copies the
  * survivor out and back instead of deleting the rest row by row. The survivor
  * must come back whole - hashes, checkpoint, and its extent rows in their old
  * order, which the loaders read as the election (#279) - while nothing of the
- * gone files does, and the run must go on with the cascade back on.
+ * gone files does, and the run must go on with the cascade back on and the
+ * search indexes the rebuild dropped put back.
  *
  * The survivor's extents are stored 8192 first, so their rowid order is not
  * the (fileid, loff, len) order an index walk would give back.
  */
-MU_TEST(test_dbfile_pruning_most_files_keeps_the_survivor_whole) {
+MU_TEST(test_dbfile_removing_most_files_keeps_the_survivor_whole) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) void *state = malloc(running_checksum_state_size());
 	struct scan_checkpoint cp = mkcheckpoint(state, NULL, 4096);
-	char present[] = "/tmp/oans-prune-XXXXXX";
 	struct block_csum blocks[2] = { { .loff = 0 }, { .loff = 4096 } };
 	struct extent_csum head = { .loff = 0, .poff = 8192, .len = 8192 };
 	struct extent_csum tail = { .loff = 8192, .poff = 65536, .len = 8192 };
 
-	mkpresent(present);
-	int64_t g1 = put_file(db, "/tmp/oans-prune-absent-1", 1, 1);
-	int64_t keep = put_file(db, present, 2, 1);
-	int64_t g2 = put_file(db, "/tmp/oans-prune-absent-2", 3, 1);
+	int64_t g1 = put_file(db, "/tree/absent-1", 1, 1);
+	int64_t keep = put_file(db, "/tree/present", 2, 1);
+	int64_t g2 = put_file(db, "/tree/absent-2", 3, 1);
+	int64_t gone[] = { g1, g2 };
 
 	/* Interleaved, so the survivor's rows sit between gone ones. */
 	mu_check(dbfile_store_extent_hashes(db, g1, 1, &head) == 0);
@@ -918,8 +856,9 @@ MU_TEST(test_dbfile_pruning_most_files_keeps_the_survivor_whole) {
 	mu_check(dbfile_store_block_hashes(db, keep, 2, blocks) == 0);
 	mu_check(dbfile_store_checkpoint(db, g2, &cp) == 0);
 	mu_check(dbfile_store_checkpoint(db, keep, &cp) == 0);
+	mu_check(dbfile_create_search_indexes(db) == 0);
 
-	mu_check(dbfile_prune_missing_files(db, NULL) == 2);
+	mu_check(dbfile_remove_file_ids(db, gone, 2) == 2);
 
 	mu_check(stats_of(db).num_files == 1);
 	mu_check(dbfile_query_u64(db->db, "select ino from files") == 2);
@@ -938,78 +877,97 @@ MU_TEST(test_dbfile_pruning_most_files_keeps_the_survivor_whole) {
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from extents a, extents b "
 		 "where a.loff = 8192 and b.loff = 0 and a.rowid < b.rowid") == 1);
+	/* Copied back, not deleted around: the survivor's extents are the
+	 * table's first rows now (a row-by-row delete leaves rowid 2 and 4). */
+	mu_check(dbfile_query_u64(db->db, "select max(rowid) from extents") == 2);
 
 	mu_check(dbfile_query_u64(db->db, "pragma foreign_keys") == 1);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from sqlite_master where type = 'index' and "
+		 "name in ('idx_blocks_digest', 'idx_extents_digest_len', "
+		 "'idx_files_digest_size')") == 3);
+}
 
-	unlink(present);
+/*
+ * PRUNE_REBUILD_PCT is inclusive: exactly half the files goes by rebuild, which
+ * compacts rowids, and fewer goes row by row, which leaves the gaps. One
+ * extent per file, so the extents' max(rowid) tells the two apart.
+ */
+static int64_t prune_half_put(struct dbhandle *db, const char *name,
+			      uint64_t ino)
+{
+	struct extent_csum e = { .loff = 0, .poff = 4096 * ino, .len = 4096 };
+	int64_t id = put_file(db, name, ino, 1);
+
+	if (dbfile_store_extent_hashes(db, id, 1, &e))
+		abort();
+	return id;
+}
+
+MU_TEST(test_dbfile_removing_exactly_half_rebuilds) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t a = prune_half_put(db, "/half/a", 11);
+	int64_t c;
+	int64_t gone[2];
+
+	(void)prune_half_put(db, "/half/b", 12);
+	c = prune_half_put(db, "/half/c", 13);
+	(void)prune_half_put(db, "/half/d", 14);
+	gone[0] = a;
+	gone[1] = c;
+	mu_check(dbfile_remove_file_ids(db, gone, 2) == 2);
+	mu_check(stats_of(db).num_files == 2);
+	mu_check(dbfile_query_u64(db->db, "select max(rowid) from extents") == 2);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from files where filename = '/half/b'") == 1);
+}
+
+MU_TEST(test_dbfile_removing_under_half_deletes_row_by_row) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t a = prune_half_put(db, "/half/a", 21);
+	int64_t c;
+	int64_t gone[2];
+
+	(void)prune_half_put(db, "/half/b", 22);
+	c = prune_half_put(db, "/half/c", 23);
+	(void)prune_half_put(db, "/half/d", 24);
+	(void)prune_half_put(db, "/half/e", 25);
+	gone[0] = a;
+	gone[1] = c;
+	mu_check(dbfile_remove_file_ids(db, gone, 2) == 2);
+	mu_check(stats_of(db).num_files == 3);
+	/* 2 of 5: deleted in place, so the last extent keeps rowid 5. */
+	mu_check(dbfile_query_u64(db->db, "select max(rowid) from extents") == 5);
 }
 
 /*
  * One of three files gone: below PRUNE_REBUILD_PCT, so the rows go one by one
  * and the cascade has to take the gone file's hashes with them while the
- * others keep theirs.
+ * others keep theirs - and the others' rows stay where they were.
  */
-MU_TEST(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes) {
+MU_TEST(test_dbfile_removing_a_few_files_deletes_them_with_their_hashes) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	char a[] = "/tmp/oans-prune-XXXXXX", b[] = "/tmp/oans-prune-XXXXXX";
 	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
 
-	mkpresent(a);
-	mkpresent(b);
-	int64_t ka = put_file(db, a, 1, 1);
-	int64_t gone = put_file(db, "/tmp/oans-prune-absent-1", 2, 1);
-	int64_t kb = put_file(db, b, 3, 1);
+	int64_t ka = put_file(db, "/tree/a", 1, 1);
+	int64_t gone = put_file(db, "/tree/absent-1", 2, 1);
+	int64_t kb = put_file(db, "/tree/b", 3, 1);
 
 	mu_check(dbfile_store_extent_hashes(db, ka, 1, &ext) == 0);
 	mu_check(dbfile_store_extent_hashes(db, gone, 1, &ext) == 0);
 	mu_check(dbfile_store_extent_hashes(db, kb, 1, &ext) == 0);
 
-	mu_check(dbfile_prune_missing_files(db, NULL) == 1);
+	mu_check(dbfile_remove_file_ids(db, &gone, 1) == 1);
 	mu_check(stats_of(db).num_files == 2);
 	mu_check(stats_of(db).num_e_hashes == 2);
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from extents where fileid not in (select id from files)") == 0);
+	/* Deleted in place: kb's extent keeps rowid 3 (a rebuild makes it 2). */
+	mu_check(dbfile_query_u64(db->db, "select max(rowid) from extents") == 3);
 
-	unlink(a);
-	unlink(b);
-}
-
-/*
- * Once a directory is known to be gone, the rest of its tree is gone without
- * a stat() each. The shortcut must not reach a directory that only looks
- * alike: here the live one's name starts with the gone one's, and it comes
- * right after, holding one file that exists and one that does not.
- */
-MU_TEST(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files) {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	char gone[] = "/tmp/oans-prune-gone-XXXXXX";
-	char here[sizeof(gone) + 8], name[sizeof(here) + 16];
-	char present[sizeof(here) + 16];
-	struct prune_report pr = {0};
-
-	if (!mkdtemp(gone))
-		abort();
-	snprintf(here, sizeof(here), "%s-here", gone);
-	if (mkdir(here, 0700) || rmdir(gone))
-		abort();
-	snprintf(name, sizeof(name), "%s/a", gone);
-	put_file(db, name, 1, 1);
-	snprintf(name, sizeof(name), "%s/sub/b", gone);
-	put_file(db, name, 2, 1);
-	snprintf(present, sizeof(present), "%s/cXXXXXX", here);
-	mkpresent(present);
-	put_file(db, present, 3, 1);
-	snprintf(name, sizeof(name), "%s/d", here);
-	put_file(db, name, 4, 1);
-
-	mu_check(dbfile_prune_missing_files_report(db, NULL, &pr) == 3);
-	mu_check(dbfile_query_u64(db->db, "select ino from files") == 3);
-	mu_check(pr.in_gone_dirs == 2);
-	mu_check(pr.gone_dir && strcmp(pr.gone_dir, gone) == 0);
-	free(pr.gone_dir);
-
-	unlink(present);
-	rmdir(here);
+	/* Nothing to remove is no work and no error. */
+	mu_check(dbfile_remove_file_ids(db, NULL, 0) == 0);
+	mu_check(stats_of(db).num_files == 2);
 }
 
 /*

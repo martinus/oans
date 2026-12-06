@@ -49,6 +49,7 @@
 #include "debug.h"
 #include "progress.h"
 #include "file_scan.h"
+#include "prune.h"
 #include "interrupt.h"
 #include "find_dupes.h"
 #include "run_dedupe.h"
