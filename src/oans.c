@@ -43,6 +43,7 @@
 #include "term.h"
 #include "btrfs-util.h"
 #include "dbfile.h"
+#include "dbfile_report.h"
 #include "memstats.h"
 #include "debug.h"
 #include "progress.h"
@@ -151,57 +152,13 @@ static char *scan_config_options_str(const struct scan_config *sc)
 	return g_string_free(s, FALSE);		/* hand the buffer to the caller */
 }
 
-struct dup_group { uint64_t size, count, waste; char *path; };
-
-/*
- * One pass over the files table grouped by (digest, size): the whole-file
- * duplicate totals - groups, files in them, and reclaimable logical bytes.
- * When top != NULL it also fills the top `top_cap` groups by reclaimable bytes
- * (example path = the group's shortest filename: min() over a fixed-width
- * length prefix, substr() strips it) and sets *ntop. Callers wanting only the
- * totals pass top = NULL. Shared by --stats and --json.
- *
- * A group is what the dedupe would load (FILEDUP_MEMBER in dbfile.c): inlined
- * files are never deduped, so they are filtered out before grouping.
- */
-_Static_assert(FILE_INLINED == 1, "the summary SQL spells FILE_INLINED as 1");
-static void compute_dup_summary(sqlite3 *sq, uint64_t *groups, uint64_t *dupfiles,
-				uint64_t *reclaim, struct dup_group *top,
-				int top_cap, int *ntop)
+/* print_mem_stats() with SQLite's heap figures, which base cannot ask for. */
+static void show_mem_stats(void)
 {
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *s = NULL;
-	/* The example-path column and ordering are only needed for the top-N. */
-	const char *sql = top ?
-		"select size, count(*) c, (count(*)-1)*size w, "
-		"substr(min(printf('%010d', length(filename)) || filename), 11) "
-		"from files where digest is not null and not (flags & 1) "
-		"group by digest, size having c > 1 order by w desc, size desc" :
-		"select size, count(*) c, (count(*)-1)*size w from files "
-		"where digest is not null and not (flags & 1) "
-		"group by digest, size having c > 1";
+	uint64_t sq_used, sq_highwater;
 
-	*groups = *dupfiles = *reclaim = 0;
-	if (ntop)
-		*ntop = 0;
-	if (sqlite3_prepare_v2(sq, sql, -1, &s, NULL) != SQLITE_OK)
-		return;
-	while (sqlite3_step(s) == SQLITE_ROW) {
-		uint64_t c = sqlite3_column_int64(s, 1);
-		uint64_t w = sqlite3_column_int64(s, 2);
-
-		(*groups)++;
-		*dupfiles += c;
-		*reclaim += w;
-		if (top && *ntop < top_cap) {
-			const char *fn = (const char *)sqlite3_column_text(s, 3);
-
-			top[*ntop].size = sqlite3_column_int64(s, 0);
-			top[*ntop].count = c;
-			top[*ntop].waste = w;
-			top[*ntop].path = fn ? strdup(fn) : NULL;
-			(*ntop)++;
-		}
-	}
+	dbfile_memory_usage(&sq_used, &sq_highwater);
+	print_mem_stats(sq_used, sq_highwater);
 }
 
 /* Format a unix timestamp as local time with strftime(3). */
@@ -216,19 +173,19 @@ static void fmt_localtime(int64_t ts, const char *fmt, char *buf, size_t n)
 
 static int print_hashfile_stats(char *filename)
 {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct dbfile_config cfg;
 	struct dbfile_stats st = {0};
+	struct dbfile_identity id;
+	struct dbfile_size_summary sz;
 	struct stat sb;
-	struct dup_group top[10];
+	struct dbfile_dup_group top[10];
 	char uuid_str[37] = "";
 	char htype[9] = "", b1[16], b2[16];
 	int k, ntop = 0, i;
-	uint64_t files = 0, hashed = 0, unhashed, logical = 0, app_id, largest = 0, median;
+	uint64_t files, hashed, unhashed, logical;
 	uint64_t groups = 0, dupfiles = 0, reclaim = 0;
-	uint64_t page_size, page_count, freelist;
 	double t0, t_load, t_analysis;
-	sqlite3 *sq;
 
 	db = dbfile_open_handle_ro(filename);
 	if (!db) {
@@ -236,8 +193,7 @@ static int print_hashfile_stats(char *filename)
 		eprintf("Error: Could not open \"%s\"\n", filename);
 		return -1;
 	}
-	sq = db->db;
-	if (dbfile_get_config(sq, &cfg))
+	if (dbfile_get_config(db, &cfg))
 		return -1;
 
 	/*
@@ -249,10 +205,7 @@ static int print_hashfile_stats(char *filename)
 	memcpy(htype, cfg.hash_type, 8);
 	for (k = 7; k >= 0 && (htype[k] == ' ' || htype[k] == '\0'); k--)
 		htype[k] = '\0';
-	app_id = dbfile_query_u64(sq, "PRAGMA application_id");
-	page_size = dbfile_query_u64(sq, "PRAGMA page_size");
-	page_count = dbfile_query_u64(sq, "PRAGMA page_count");
-	freelist = dbfile_query_u64(sq, "PRAGMA freelist_count");
+	dbfile_get_identity(db, &id);
 
 	/* escape-ok: oans's own --hashfile argument. */
 	printf("%s%soans hashfile%s  %s", col_bold, col_blue, col_reset, filename);
@@ -261,14 +214,14 @@ static int print_hashfile_stats(char *filename)
 		printf("  %s(%s on disk)%s", col_dim, human_size(sb.st_size), col_reset);
 	printf("\n");
 	printf("  %sformat%s          %d.%d%s\n", col_dim, col_reset, cfg.major,
-	       cfg.minor, app_id == OANS_APP_ID ? "  (oans)" : "");
+	       cfg.minor, id.app_id == OANS_APP_ID ? "  (oans)" : "");
 	printf("  %shashing%s         %s, %s blocks\n", col_dim, col_reset,
 	       htype, human_size(cfg.blocksize));
 	printf("  %sfilesystem%s      %s\n", col_dim, col_reset, uuid_str);
-	if (page_count > 0)
+	if (id.page_count > 0)
 		printf("  %sfree space%s      %s   %s(%.1f%% of the file, reclaimed by a VACUUM)%s\n",
-		       col_dim, col_reset, human_size(freelist * page_size),
-		       col_dim, 100.0 * freelist / page_count, col_reset);
+		       col_dim, col_reset, human_size(id.freelist * id.page_size),
+		       col_dim, 100.0 * id.freelist / id.page_count, col_reset);
 	fflush(stdout);
 
 	/* --- stored scan config (self-describing hashfile), if any --- */
@@ -307,46 +260,13 @@ static int print_hashfile_stats(char *filename)
 		}
 	}
 
-	/*
-	 * files: one scan reads every size into an array, from which we get
-	 * count/hashed/logical/largest and (after a fast C sort) the median. An
-	 * in-memory qsort beats a second SQLite "order by size" over millions of
-	 * rows, which is otherwise the most expensive query in the report.
-	 */
+	/* files: count/hashed/logical/largest/median, one scan of the sizes. */
 	t0 = g_get_monotonic_time() / 1e6;
 	dbfile_get_stats(db, &st);
-	median = 0;
 	files = st.num_files;
-	{
-		uint64_t *sizes = files ? malloc(files * sizeof(*sizes)) : NULL;
-		_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *s = NULL;
-		size_t n = 0;
-
-		if (sizes && sqlite3_prepare_v2(sq,
-			"select size, digest is not null from files",
-			-1, &s, NULL) == SQLITE_OK) {
-			while (n < files && sqlite3_step(s) == SQLITE_ROW) {
-				uint64_t sz = sqlite3_column_int64(s, 0);
-
-				sizes[n++] = sz;
-				logical += sz;
-				if (sz > largest)
-					largest = sz;
-				if (sqlite3_column_int(s, 1))
-					hashed++;
-			}
-			qsort(sizes, n, sizeof(*sizes), cmp_u64);
-			median = n ? sizes[n / 2] : 0;
-		} else {
-			/* OOM: fall back to per-figure queries (median sorts in SQL). */
-			hashed  = dbfile_query_u64(sq, "select count(*) from files where digest is not null");
-			logical = dbfile_query_u64(sq, "select ifnull(sum(size),0) from files");
-			largest = dbfile_query_u64(sq, "select ifnull(max(size),0) from files");
-			median  = dbfile_query_u64(sq, "select size from files order by size "
-				"limit 1 offset (select (count(*)-1)/2 from files)");
-		}
-		free(sizes);
-	}
+	dbfile_get_size_summary(db, files, &sz);
+	hashed = sz.hashed;
+	logical = sz.logical;
 	unhashed = files - hashed;
 	t_load = g_get_monotonic_time() / 1e6 - t0;
 
@@ -382,13 +302,13 @@ static int print_hashfile_stats(char *filename)
 	printf("  %slogical data%s    %s\n", col_dim, col_reset, human_size(logical));
 	printf("  %sfile sizes%s      avg %s", col_dim, col_reset,
 	       human_size(files ? logical / files : 0));
-	printf(" %s·%s median %s", col_dim, col_reset, human_size(median));
-	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(largest));
+	printf(" %s·%s median %s", col_dim, col_reset, human_size(sz.median));
+	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(sz.largest));
 	fflush(stdout);
 
 	/* --- whole-file duplicates: ONE group-by feeds every figure below --- */
 	t0 = g_get_monotonic_time() / 1e6;
-	compute_dup_summary(sq, &groups, &dupfiles, &reclaim, top, 10, &ntop);
+	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 10, &ntop);
 	t_analysis = g_get_monotonic_time() / 1e6 - t0;
 
 	printf("\n%s%swhole-file duplicates%s\n", col_bold, col_blue, col_reset);
@@ -460,10 +380,30 @@ static void print_json_str(const char *s)
 	putchar('"');
 }
 
+/* One --history timeline row. */
+static void print_history_row(const struct dbfile_run_row *row,
+			      void *arg [[maybe_unused]])
+{
+	char when[32];
+
+	fmt_localtime(row->ts, "%Y-%m-%d %H:%M", when, sizeof(when));
+	printf("    %s  %10s  %7.1fs  %9"PRIu64"  %s", when,
+	       human_size(row->reclaimed), row->duration_ms / 1000.0,
+	       row->files_scanned, row->deduped ? "dedupe" : "scan");
+	/*
+	 * A degraded run must be visible in the timeline, not only in --json:
+	 * "0 B reclaimed" looks identical to a healthy run on a clean tree
+	 * (#145).
+	 */
+	if (row->skipped)
+		printf("  %s(%"PRId64" skipped)%s",
+		       col_yellow, row->skipped, col_reset);
+	printf("\n");
+}
+
 static int print_hashfile_history(char *filename)
 {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = NULL;
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct run_summary sum;
 	char since[32];
 
@@ -493,46 +433,19 @@ static int print_hashfile_history(char *filename)
 
 	printf("\n  %srecent%s   %sdate · reclaimed · elapsed · files · mode%s\n",
 	       col_dim, col_reset, col_dim, col_reset);
-	if (sqlite3_prepare_v2(db->db,
-		"select ts, reclaimed, duration_ms, files_scanned, deduped, "
-		"skip_permission + skip_unreadable + skip_path_too_long "
-		"+ skip_unsupported_fs "
-		"from run_history order by rowid desc limit 20", -1, &stmt, NULL) == SQLITE_OK) {
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			char when[32];
-			int64_t skipped = sqlite3_column_int64(stmt, 5);
-
-			fmt_localtime(sqlite3_column_int64(stmt, 0), "%Y-%m-%d %H:%M",
-				      when, sizeof(when));
-			printf("    %s  %10s  %7.1fs  %9"PRIu64"  %s", when,
-			       human_size(sqlite3_column_int64(stmt, 1)),
-			       sqlite3_column_int64(stmt, 2) / 1000.0,
-			       (uint64_t)sqlite3_column_int64(stmt, 3),
-			       sqlite3_column_int(stmt, 4) ? "dedupe" : "scan");
-			/*
-			 * A degraded run must be visible in the timeline, not
-			 * only in --json: "0 B reclaimed" looks identical to a
-			 * healthy run on a clean tree (#145).
-			 */
-			if (skipped)
-				printf("  %s(%"PRId64" skipped)%s",
-				       col_yellow, skipped, col_reset);
-			printf("\n");
-		}
-	}
+	dbfile_iter_recent_runs(db, print_history_row, NULL);
 	return 0;
 }
 
 static int print_metrics_json(char *filename)
 {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct dbfile_config cfg;
 	struct dbfile_stats st = {0};
 	struct run_summary sum;
 	struct scan_config sc = {0};
 	uint64_t logical, hashed, groups, dupfiles, reclaimable;
 	int have_sc;
-	sqlite3 *sq;
 
 	db = dbfile_open_handle_ro(filename);
 	if (!db) {
@@ -540,8 +453,7 @@ static int print_metrics_json(char *filename)
 		eprintf("Error: Could not open \"%s\"\n", filename);
 		return -1;
 	}
-	sq = db->db;
-	if (dbfile_get_config(sq, &cfg) || dbfile_get_run_summary(db, &sum))
+	if (dbfile_get_config(db, &cfg) || dbfile_get_run_summary(db, &sum))
 		return -1;
 	/* Before the first byte of output, so a failure leaves no half object. */
 	have_sc = dbfile_load_scan_config(db, &sc);
@@ -549,9 +461,8 @@ static int print_metrics_json(char *filename)
 		return -1;
 	dbfile_get_stats(db, &st);
 
-	logical = dbfile_query_u64(sq, "select ifnull(sum(size),0) from files");
-	hashed = dbfile_query_u64(sq, "select count(*) from files where digest is not null");
-	compute_dup_summary(sq, &groups, &dupfiles, &reclaimable, NULL, 0, NULL);
+	dbfile_get_file_totals(db, &logical, &hashed);
+	dbfile_dup_summary(db, &groups, &dupfiles, &reclaimable, NULL, 0, NULL);
 
 	printf("{\n  \"hashfile\": ");
 	print_json_str(filename);
@@ -633,7 +544,7 @@ static bool hashfile_exists(const char *what)
  */
 static int prune_block_hashes(char *filename)
 {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct stat sb;
 	uint64_t before_bytes = 0, after_bytes = 0;
 	int64_t dropped;
@@ -702,7 +613,7 @@ static int list_db_files(char *filename)
 {
 	int ret;
 
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = dbfile_open_handle_ro(filename);
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = dbfile_open_handle_ro(filename);
 	if (!db) {
 		/* escape-ok: oans's own --hashfile argument. */
 		eprintf("Error: Could not open \"%s\"\n", filename);
@@ -750,9 +661,11 @@ static int rm_one(struct dbhandle *db, const char *name)
 	_cleanup_(freep) char *abs = absolute_path(name);
 	declare_display_path(disp, abs);
 
-	if (dbfile_remove_file(db, abs))
+	int removed = dbfile_remove_file_checked(db, abs);
+
+	if (removed < 0)
 		return -1;
-	if (sqlite3_changes(db->db) == 0) {
+	if (removed == 0) {
 		eprintf("\"%s\" is not in the hashfile\n", disp);
 		return 1;
 	}
@@ -774,7 +687,7 @@ static int rm_one_path(char *path, void *db)
 static int rm_db_files(int numfiles, char **files)
 {
 	int i, ret = 0;
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
 	if (!hashfile_exists("nothing to remove"))
 		return -1;
@@ -2187,7 +2100,7 @@ int main(int argc, char **argv)
 	int roots_dropped = 0;	/* replayed roots that no longer exist (#146) */
 	bool incomplete = false, signalled = false;
 	struct scan_config replay = {0};
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
 	char stdbuf[BUFSIZ];
 	setvbuf(stdout, stdbuf, _IOLBF, BUFSIZ);
@@ -2281,7 +2194,7 @@ int main(int argc, char **argv)
 
 	dbfile_set_gdb(db);
 
-	ret = dbfile_get_config(db->db, &dbfile_cfg);
+	ret = dbfile_get_config(db, &dbfile_cfg);
 	if (ret)
 		goto out;
 
@@ -2447,10 +2360,10 @@ out:
 	filescan_free_late();
 
 #ifdef DEBUG_BUILD
-	print_mem_stats();
+	show_mem_stats();
 #else
 	if (ret == ENOMEM || debug)
-		print_mem_stats();
+		show_mem_stats();
 #endif
 
 	/*

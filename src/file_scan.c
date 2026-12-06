@@ -54,6 +54,12 @@
 #include "file_scan.h"
 #include "interrupt.h"
 #include "dbfile.h"
+/*
+ * Private to the hashfile layer: the scan writer below still drives its SQLite
+ * connection itself. Moving the scan writer into the hashfile layer removes
+ * this include.
+ */
+#include "dbfile_int.h"
 #include "util.h"
 #include "term.h"
 #include "opt.h"
@@ -1453,7 +1459,7 @@ static bool check_file(struct dbhandle *db, char *path, struct statx *st, bool p
 	/* First, try to get uuid from the hashfile */
 	if (uuid_is_null(locked_fs.uuid)) {
 		dprintf("Looking our fs uuid from the hashfile\n");
-		ret = dbfile_get_config(db->db, &cfg);
+		ret = dbfile_get_config(db, &cfg);
 		if (ret)
 			return seed_reject(parent_checked);
 

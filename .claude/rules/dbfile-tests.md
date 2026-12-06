@@ -1,7 +1,9 @@
 ---
 paths:
   - "src/dbfile.{c,h}"
+  - "src/dbfile_report.c"
   - "tests/unit/test_dbfile.c"
+  - "tests/unit/test_dbfile_report.c"
   - "tests/unit/tu_dbfile.c"
 ---
 
@@ -33,6 +35,12 @@ without `--hashfile` ships with, so `dbfile.c` needs no filesystem or scan.
   and an `x && ...` guard after `mu_check(x != NULL)` is dead. Fixture-broken
   helpers `abort()` (`gs_hit()`, `exec()`). `mu_assert_string_eq` prints the
   actual value.
+- **`dbfile_report.c`'s size summary has two paths** (sizes buffer, or one
+  query per figure) that agree on an odd row count, so only a stale `files`
+  count tells them apart: more rows than counted must read `files` of them
+  (the `n < files` bound guards the buffer; a report runs beside a writer),
+  fewer a median of 0. Sweep residue (6): `-1` -> `-2` nByte, `>`/`>=` on
+  the largest, the `_Static_assert`, the leak of a deleted `free(sizes)`.
 
 ## The dedupe-phase loaders
 

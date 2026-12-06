@@ -645,7 +645,7 @@ static void rows_of(const struct fm_rec *recs, unsigned int n,
  */
 MU_TEST(test_prop_a_layout_matches_only_itself) {
 	declare_prop(p, 300);
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 
 	while (prop_next(&p)) {
 		struct fm_rec recs[PROP_MAX_RECS], probe[PROP_MAX_RECS];
@@ -692,7 +692,7 @@ MU_TEST(test_prop_a_layout_matches_only_itself) {
  */
 MU_TEST(test_prop_a_split_record_is_not_the_layout_it_covers) {
 	declare_prop(p, 300);
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 
 	while (prop_next(&p)) {
 		struct fm_rec recs[PROP_MAX_RECS], probe[PROP_MAX_RECS + 1];

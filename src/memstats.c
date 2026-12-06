@@ -20,14 +20,11 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <inttypes.h>
-#include <sqlite3.h>
 
 #include "memstats.h"
 
-void print_mem_stats(void)
+void print_mem_stats(uint64_t sqlite_used, uint64_t sqlite_highwater)
 {
-	uint64_t sqlite3_highwater, sqlite3_memused;
-
 	printf("oans memory usage statistics:\n");
 	show_allocs_file_block();
 	show_allocs_dupe_blocks_list();
@@ -35,8 +32,6 @@ void print_mem_stats(void)
 	show_allocs_extent();
 	show_allocs_filerec();
 	show_allocs_filerec_token();
-	sqlite3_highwater = sqlite3_memory_highwater(0);
-	sqlite3_memused = sqlite3_memory_used();
 	printf("Sqlite3 used: %"PRIu64"  highwater: %"PRIu64"\n",
-	       sqlite3_memused, sqlite3_highwater);
+	       sqlite_used, sqlite_highwater);
 }

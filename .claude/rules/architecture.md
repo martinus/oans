@@ -27,7 +27,9 @@ paths:
 - **Add a module**: put it in a layer in `layers.txt`. A file in no layer
   fails, and so does a listed module with no file.
 - **Fix a failure**: remove the new dependency, global or call; the message
-  says how. If the change is intended, edit `layers.txt` (a new allowed
+  says how. A lower layer that needs a figure from a higher one takes it as
+  an argument: `print_mem_stats()` (base) gets SQLite's heap figures from
+  its callers via `dbfile_memory_usage()`, not by calling up. If the change is intended, edit `layers.txt` (a new allowed
   edge) or run `scripts/lint-arch.py --update` and review the diff of both
   lists in the PR. `--verbose` prints the layer map and both graphs.
 - **Why `nm` and not only includes**: a macro hides a dependency.

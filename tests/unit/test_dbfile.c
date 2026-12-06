@@ -83,7 +83,7 @@ static enum hashfile_kind identify(const char *sql, int64_t *app_id)
  * end of the value. It comes back zero-padded now, and a NULL as all zeros.
  */
 MU_TEST(test_dbfile_a_short_config_value_is_not_overread) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct dbfile_config cfg;
 	static const char want[8] = { 'a', 'b' };
 	static const char none[8] = { 0 };
@@ -91,11 +91,11 @@ MU_TEST(test_dbfile_a_short_config_value_is_not_overread) {
 	exec(db, "create temp table saved as select * from config "
 		 "where keyname = 'hash_type'");
 	exec(db, "update config set keyval = 'ab' where keyname = 'hash_type'");
-	mu_check(dbfile_get_config(db->db, &cfg) == 0);
+	mu_check(dbfile_get_config(db, &cfg) == 0);
 	mu_check(memcmp(cfg.hash_type, want, 8) == 0);
 
 	exec(db, "update config set keyval = NULL where keyname = 'hash_type'");
-	mu_check(dbfile_get_config(db->db, &cfg) == 0);
+	mu_check(dbfile_get_config(db, &cfg) == 0);
 	mu_check(memcmp(cfg.hash_type, none, 8) == 0);
 
 	exec(db, "update config set keyval = (select keyval from saved) "
@@ -129,7 +129,7 @@ MU_TEST(test_dbfile_identify_touches_only_what_is_ours) {
 }
 
 MU_TEST(test_dbfile_files_are_unique_on_the_inode_pair) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 
 	put_file(db, "/tree/a", 42, 1);
 	mu_check(stats_of(db).num_files == 1);
@@ -157,7 +157,7 @@ MU_TEST(test_dbfile_files_are_unique_on_the_inode_pair) {
  * cannot wipe rows that are merely out of scope.
  */
 MU_TEST(test_dbfile_pruning_a_deleted_file_takes_its_hashes) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t id = put_file(db, "/tree/a", 1, 1);
 	struct block_csum blocks[2] = { { .loff = 0 }, { .loff = 4096 } };
 	struct extent_csum extents[1] = { { .loff = 0, .poff = 8192, .len = 8192 } };
@@ -183,7 +183,7 @@ MU_TEST(test_dbfile_pruning_a_deleted_file_takes_its_hashes) {
  * the 1 TiB file this feature exists for is hours.
  */
 MU_TEST(test_dbfile_advancing_the_generation_keeps_hashes_and_checkpoint) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t id = put_file(db, "/tree/big", 1, 1);
 	struct block_csum blocks[1] = { { .loff = 0 } };
 	size_t len = running_checksum_state_size();
@@ -229,7 +229,7 @@ MU_TEST(test_dbfile_advancing_the_generation_keeps_hashes_and_checkpoint) {
  * exactly what kept a resumable file from surviving to be resumed.
  */
 MU_TEST(test_dbfile_pruning_unscanned_files_spares_checkpointed_ones) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) void *state = malloc(running_checksum_state_size());
 	/* No ext_state: a checkpoint that happened to land on an extent
 	 * boundary, which is the other half of what dbfile_load_checkpoint
@@ -267,7 +267,7 @@ MU_TEST(test_dbfile_pruning_unscanned_files_spares_checkpointed_ones) {
  * silently skips every snapshot on a scheduled run.
  */
 MU_TEST(test_dbfile_scan_config_round_trips_and_coerces_the_old_auto) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	char *roots[] = { (char *)"/data", (char *)"/srv" };
 	char *excludes[] = { (char *)"*.iso" };
 	struct scan_config out = {
@@ -362,7 +362,7 @@ MU_TEST(test_dbfile_scan_config_round_trips_and_coerces_the_old_auto) {
  * excludes, scanning and deduplicating what the job was set up to skip.
  */
 MU_TEST(test_dbfile_a_failed_scan_config_load_is_an_error_not_a_config) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	char *roots[] = { (char *)"/data" };
 	char *excludes[] = { (char *)"*.iso" };
 	struct scan_config out = {
@@ -412,7 +412,7 @@ MU_TEST(test_dbfile_a_failed_scan_config_load_is_an_error_not_a_config) {
  * forever.
  */
 MU_TEST(test_dbfile_run_history_totals_accumulate_but_skips_are_the_last_run) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct run_record first = {
 		.ts = 1000, .duration_ms = 500, .files_scanned = 10,
 		.reclaimed = 4096, .groups = 2, .deduped = 1,
@@ -510,7 +510,7 @@ MU_TEST(test_dbfile_run_history_totals_accumulate_but_skips_are_the_last_run) {
  * downstream could tell that from a file with no duplicate.
  */
 MU_TEST(test_dbfile_layout_matches_compares_every_record) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t donor = put_file(db, "/snap/a", 1, 1);
 	struct extent_csum stored[2] = {
 		{ .loff = 0,    .poff = 4096,  .len = 8192 },
@@ -559,7 +559,7 @@ MU_TEST(test_dbfile_layout_matches_compares_every_record) {
  * against nothing.
  */
 MU_TEST(test_dbfile_copying_a_donor_brings_all_three) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t donor = put_file(db, "/snap/a", 1, 1);
 	int64_t dst;
 	struct block_csum blocks[2] = { { .loff = 0 }, { .loff = 4096 } };
@@ -591,7 +591,7 @@ MU_TEST(test_dbfile_copying_a_donor_brings_all_three) {
  * a swapped pair cannot look correct.
  */
 MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(file_cleanup) struct file f = {0};
 	_cleanup_(file_cleanup) struct file got = {0};
 	unsigned char digest[DIGEST_LEN];
@@ -651,7 +651,7 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
  * counts as one row, and dedupe then compares the wrong parts of two files.
  */
 MU_TEST(test_dbfile_hashes_round_trip_their_offsets) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t id = put_unscanned_file(db, "/tree/a", 1, 1);
 	struct block_csum blocks[2] = { { .loff = 4096 }, { .loff = 8192 } };
 	struct extent_csum extents[2] = {
@@ -720,7 +720,7 @@ MU_TEST(test_dbfile_hashes_round_trip_their_offsets) {
  * out describes bytes no file ever held.
  */
 MU_TEST(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t id = put_unscanned_file(db, "/tree/big", 1, 1);
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) void *state = malloc(len);
@@ -794,7 +794,7 @@ static void mkpresent(char *tmpl)
  * dedupe.
  */
 MU_TEST(test_dbfile_pruning_keeps_what_still_exists) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	char present[] = "/tmp/oans-prune-XXXXXX";
 
 	mkpresent(present);
@@ -869,7 +869,7 @@ MU_TEST(test_dbfile_pruning_keeps_what_still_exists) {
  * the wrong rows, and at 8 files nothing would ever notice.
  */
 MU_TEST(test_dbfile_pruning_grows_past_its_initial_capacity) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	const unsigned int n = 600;
 	char name[64];
 
@@ -896,7 +896,7 @@ MU_TEST(test_dbfile_pruning_grows_past_its_initial_capacity) {
  * the (fileid, loff, len) order an index walk would give back.
  */
 MU_TEST(test_dbfile_pruning_most_files_keeps_the_survivor_whole) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) void *state = malloc(running_checksum_state_size());
 	struct scan_checkpoint cp = mkcheckpoint(state, NULL, 4096);
 	char present[] = "/tmp/oans-prune-XXXXXX";
@@ -950,7 +950,7 @@ MU_TEST(test_dbfile_pruning_most_files_keeps_the_survivor_whole) {
  * others keep theirs.
  */
 MU_TEST(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	char a[] = "/tmp/oans-prune-XXXXXX", b[] = "/tmp/oans-prune-XXXXXX";
 	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
 
@@ -981,7 +981,7 @@ MU_TEST(test_dbfile_pruning_a_few_files_deletes_them_with_their_hashes) {
  * right after, holding one file that exists and one that does not.
  */
 MU_TEST(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	char gone[] = "/tmp/oans-prune-gone-XXXXXX";
 	char here[sizeof(gone) + 8], name[sizeof(here) + 16];
 	char present[sizeof(here) + 16];
@@ -1019,7 +1019,7 @@ MU_TEST(test_dbfile_pruning_a_gone_directory_takes_only_its_own_files) {
  * list to it.
  */
 MU_TEST(test_dbfile_prune_tables_are_every_child_of_files) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t children = dbfile_query_u64(db->db,
 		"select count(*) from sqlite_master m, "
 		"pragma_foreign_key_list(m.name) k "
@@ -1061,7 +1061,7 @@ MU_TEST(test_dbfile_prune_tables_are_every_child_of_files) {
  */
 MU_TEST(test_prop_stored_extents_come_back_where_they_were_put) {
 	declare_prop(p, 300);
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 
 	while (prop_next(&p)) {
 		struct extent_csum ext[6];
@@ -1136,7 +1136,7 @@ static const char *target_of(struct dupe_extents *d)
  * would put them back on the path that failed to converge.
  */
 MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct results_tree res;
 	struct dupe_extents *d;
 	struct extent *e;
@@ -1182,7 +1182,7 @@ static const char *elected_target(const char *const names[3],
 				  const unsigned int flags[3],
 				  const unsigned int nr_extents[3])
 {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	static char winner[64];
 	struct results_tree res;
 
@@ -1254,7 +1254,7 @@ MU_TEST(test_the_whole_file_target_prefers_readonly_then_fewest_extents) {
  * against all three, which is what the first draft of this test did.
  */
 MU_TEST(test_every_window_elects_the_same_whole_file_target) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct results_tree first, second;
 	const char *t1, *t2;
 
@@ -1300,7 +1300,7 @@ MU_TEST(test_every_window_elects_the_same_whole_file_target) {
  * deduplicate it, so a group formed around one is work that can only fail.
  */
 MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct results_tree res;
 	struct dupe_extents *d;
 	struct extent *e;
@@ -1354,7 +1354,7 @@ MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
  * somebody deleted mid-run.
  */
 MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct filerec *f = NULL;
 	int64_t id;
 
@@ -1386,7 +1386,7 @@ MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
  * genuinely arrive jumbled, and the offset-keyed tree is what orders them.
  */
 MU_TEST(test_block_hashes_load_into_the_tree_in_offset_order) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct hash_tree tree;
 	unsigned char dg[DIGEST_LEN];
 	struct block_csum blocks[3];
@@ -1456,7 +1456,7 @@ MU_TEST(test_block_hashes_load_into_the_tree_in_offset_order) {
  * that the worker can only throw away.
  */
 MU_TEST(test_extent_hashes_load_as_groups_carrying_their_offsets) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct results_tree res;
 	struct dupe_extents *d;
 	struct extent *e;
@@ -1549,7 +1549,7 @@ static void span_cleanup(struct dbhandle *db)
 }
 
 MU_TEST(test_block_groups_spanning_passes_load_with_their_older_member) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct hash_tree tree;
 	unsigned char span[DIGEST_LEN], later[DIGEST_LEN];
 	struct block_csum blk;
@@ -1643,7 +1643,7 @@ static uint64_t t272_work(struct dbhandle *db, unsigned int phase)
 }
 
 MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 
 	/* Fewer extents: c arrives in one piece, a and b were fragmented. */
 	{
@@ -1780,7 +1780,7 @@ static void t279_extent(struct dbhandle *db, int64_t id,
 }
 
 MU_TEST(test_every_window_takes_the_same_extent_target) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	unsigned char dg[DIGEST_LEN];
 	int64_t x, y, z;
 
@@ -1828,7 +1828,7 @@ MU_TEST(test_every_window_takes_the_same_extent_target) {
  * would make `later` a group of two.
  */
 MU_TEST(test_extent_groups_spanning_passes_load_with_their_older_member) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct results_tree res;
 	unsigned char span[DIGEST_LEN], later[DIGEST_LEN];
 	struct extent_csum ext, whole[2];
@@ -1968,7 +1968,7 @@ static void work_cleanup(struct dbhandle *db)
 }
 
 MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t groups, bytes;
 
 	work_put(db);
@@ -1994,7 +1994,7 @@ MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
  * its digests are its own, so it forms no group with them.
  */
 MU_TEST(test_the_first_scan_work_estimate_counts_every_group) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t fg0, fb0, g0, b0, fg1, fb1, g1, b1;
 
 	dbfile_count_dupe_work(db, 0, true, &fg0, &fb0);
@@ -2026,7 +2026,7 @@ MU_TEST(test_the_first_scan_work_estimate_counts_every_group) {
  * is not a candidate.
  */
 MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	struct filerec *f;
 	unsigned char uniq[DIGEST_LEN], shared[DIGEST_LEN];
@@ -2077,7 +2077,7 @@ MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
  * doublings.
  */
 MU_TEST(test_nondupe_extents_grow_past_the_initial_capacity) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	struct filerec *f;
 	struct extent_csum ext[40];
@@ -2130,7 +2130,7 @@ MU_TEST(test_nondupe_extents_grow_past_the_initial_capacity) {
  * publishes the same NULL and zero the fixed one does.
  */
 MU_TEST(test_an_interrupted_load_publishes_nothing) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct file_extent *got = (struct file_extent *)0x1;
 	struct filerec *f;
 	struct extent_csum ext[64];
@@ -2169,7 +2169,7 @@ MU_TEST(test_an_interrupted_load_publishes_nothing) {
  * find_dupes tests `!num_extents` before it looks at the array.
  */
 MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	struct filerec *f;
 	unsigned char dg[DIGEST_LEN];
@@ -2232,7 +2232,7 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
  * in it. Every one of these asserts the first and would fail on the second.
  */
 MU_TEST(test_a_refused_write_is_reported_rather_than_swallowed) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t fileid;
 	struct file f;
 	unsigned char digest[DIGEST_LEN];
@@ -2291,7 +2291,7 @@ MU_TEST(test_a_refused_write_is_reported_rather_than_swallowed) {
  * "the write was refused" a different statement from "nothing works".
  */
 MU_TEST(test_reads_still_answer_while_writes_are_refused) {
-	_cleanup_(sqlite3_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t fileid = put_file(db, "/still-readable", 4010, 1);
 	struct file out;
 

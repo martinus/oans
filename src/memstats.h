@@ -18,6 +18,7 @@
 #define	__MEMSTATS_H__
 
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -96,7 +97,11 @@ declare_alloc_tracking_header(dupe_extents);
 declare_alloc_tracking_header(extent);
 declare_alloc_tracking_header(filerec);
 declare_alloc_tracking_header(filerec_token);
-/* Can be called anywhere we want to dump the above statistics */
-void print_mem_stats(void);
+/*
+ * Can be called anywhere we want to dump the above statistics. SQLite's heap
+ * figures come from the caller (dbfile_memory_usage()), so this base module
+ * needs no link to the hashfile layer.
+ */
+void print_mem_stats(uint64_t sqlite_used, uint64_t sqlite_highwater);
 
 #endif	/* __MEMSTATS_H__ */

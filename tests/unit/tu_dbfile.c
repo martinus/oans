@@ -14,8 +14,10 @@
 #include "suite.h"
 
 #include "dbfile.c"
+#include "dbfile_report.c"
 #include "hash-tree.c"
 #include "results-tree.c"
 
 #include "test_hash_tree.c"
 #include "test_dbfile.c"
+#include "test_dbfile_report.c"

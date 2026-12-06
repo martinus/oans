@@ -16,4 +16,5 @@ paths:
   (`src/util.c`): `realpath()`, else resolved directory plus last component
   (`-R` of a deleted file), else lexical. Otherwise a relative `--hashfile`
   exclude never matches and it and its `-wal`/`-shm` get hashed.
-- `-R` checks `sqlite3_changes()` and exits 1 when a path removed nothing.
+- `-R` exits 1 when a path removed nothing: `dbfile_remove_file_checked()`
+  answers 0 from `sqlite3_changes()`.

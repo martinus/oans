@@ -915,7 +915,7 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 	 * transaction, forcing a WAL commit per extent - which dominates the
 	 * dedupe phase for groups with many duplicates.
 	 */
-	dbfile_begin_trans(db->db);
+	dbfile_group_begin(db);
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
 		if (whole_file_dedup) {
 			/* If we are deduping a whole file, then the extents may be remapped
@@ -931,7 +931,7 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 			dbfile_update_extent_poff(db, extent->e_file->fileid, extent->e_loff, extent->e_poff);
 		}
 	}
-	dbfile_commit_trans(db->db);
+	dbfile_group_commit(db);
 	dbfile_unlock();
 	g_free(rescanned);
 

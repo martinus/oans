@@ -93,9 +93,12 @@ static void record_match(struct results_tree *res, unsigned char *digest,
 
 	ret = insert_result(res, digest, recs, soff, eoff);
 	if (ret) {
+		uint64_t sq_used, sq_highwater;
+
 		abort_on(ret != ENOMEM); /* Only error possible here. */
 		eprintf("Out of memory while processing results\n");
-		print_mem_stats();
+		dbfile_memory_usage(&sq_used, &sq_highwater);
+		print_mem_stats(sq_used, sq_highwater);
 		exit(ENOMEM);
 	}
 
