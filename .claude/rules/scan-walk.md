@@ -2,6 +2,7 @@
 paths:
   - "src/file_scan.{c,h}"
   - "src/threads.{c,h}"
+  - "src/fs_lock.{c,h}"
   - "src/subvol_cache.{c,h}"
   - "src/u128set.{c,h}"
   - "tests/unit/test_u128set.c"
@@ -14,7 +15,8 @@ paths:
   one consumer, the main thread in `__scan_file()`. **Never move per-file DB
   state onto walkers**: batched writer, `dedupe_seq`, `seen_inodes`, read txn,
   `subvol_cache` are lock-free because only the consumer touches them. Walkers
-  read only `locked_fs` (set before spawn) and mutex-guarded `verified_devs`.
+  only read the fs lock (`fs_lock.c`, set by seeding before spawn) and its
+  mutex-guarded `verified_devs`, and open no hashfile connection.
 - **`seen_inodes` and the layout-copy donor table are each a `u128set`**
   (`src/u128set.c`): open addressing, 128-bit keys inline (16 B/slot, 24 with
   a value, vs ~50 B per `GHashTable` entry), occupancy in a bitmap, so no key

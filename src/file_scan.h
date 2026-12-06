@@ -3,7 +3,6 @@
 
 #include <sys/types.h>
 #include <stdbool.h>
-#include <uuid/uuid.h>
 
 #include "dbfile.h"
 
@@ -40,35 +39,11 @@ struct prune_report;
 int64_t filescan_prune_deleted(struct dbhandle *db,
 			       struct prune_report *report);
 
-void fs_get_locked_uuid(uuid_t *uuid);
-
-/*
- * True after filescan_walk_run() when no root could be seeded because none
- * could be locked onto a supported filesystem (e.g. XFS whose UUID could not
- * be read without root on an old kernel). Lets the caller fail loudly instead
- * of reporting a silent, successful no-op.
- */
-bool filescan_seed_failed(void);
-/*
- * Say, once the walk has ended, that it never established this filesystem can
- * be deduplicated; true when it said so (see #224). file_scan owns the verdict
- * and the wording, the way filescan_report_excludes() does.
- */
-bool filescan_report_fs_unusable(void);
 /*
  * True once a failed hashfile write has cost the scan its open batch (#274).
  * The scan stops, and the run must fail: the next run rehashes those files.
  */
 bool filescan_batch_lost(void);
-
-/*
- * How many scan roots named on the command line (or in a "-" stdin list) could
- * not be resolved or stat()ed (#146). A typo, an unmounted path, a renamed
- * share or an accidentally-quoted glob all land here, and each means the run
- * covered less than it was asked to - so the caller reports it in the exit
- * status instead of exiting 0. Config-driven skips are deliberately excluded.
- */
-unsigned int filescan_roots_unusable(void);
 
 /*
  * True when the already-open `fd` lives in a read-only btrfs subvolume. One

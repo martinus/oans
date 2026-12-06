@@ -23,7 +23,7 @@ paths:
   `declare_alloc_tracking()`). Not a statement expression: `({ ... })` frees
   the string before `printf`. Not a thread-local buffer like `pretty_size()`:
   paths exceed `PATH_MAX` (#117), and truncated names another file.
-- **Hot path: escape inside the printing branch.** `check_file()` and
+- **Hot path: escape inside the printing branch.** `scan_filter()` and
   `is_excluded()` escape their `-v` messages inside `if (verbose)`
   (`vprintf`'s guard is too late); `probe_fs()` escapes once at the top.
 - `ctrl_seq_len()` alone defines dangerous bytes; `sanitize_ctrl()` renders

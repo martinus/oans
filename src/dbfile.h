@@ -130,7 +130,6 @@ void file_cleanup(struct file *f);
  */
 #define DB_CACHE_KB_DEFAULT	65536	/* loader / reader / writer: the heavy joins */
 #define DB_CACHE_KB_SEARCH	32768	/* find_dupes search pool (x cpu_threads) */
-#define DB_CACHE_KB_WALKER	 2048	/* walkers only read the fs-uuid config, if that */
 
 void dbfile_set_cache_kb(struct dbhandle *db, unsigned int kb);
 

@@ -216,6 +216,19 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);
+	/* The filesystem lock: each test resets it before and after. */
+	MU_RUN(test_fs_lock_the_first_root_locks_its_filesystem);
+	MU_RUN(test_fs_lock_off_btrfs_the_device_decides);
+	MU_RUN(test_fs_lock_a_btrfs_subvolume_is_verified_by_uuid_once);
+	MU_RUN(test_fs_lock_a_btrfs_root_on_another_filesystem_is_refused);
+	MU_RUN(test_fs_lock_the_hashfile_uuid_pins_the_filesystem);
+	MU_RUN(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing);
+	MU_RUN(test_fs_lock_a_files_answer_settles_the_filesystem);
+	MU_RUN(test_fs_lock_inconclusive_answers_stop_at_the_cap);
+	MU_RUN(test_fs_lock_unaskable_files_stop_at_their_own_cap);
+	MU_RUN(test_fs_lock_an_unsettled_filesystem_is_reported_by_what_was_tried);
+	MU_RUN(test_fs_lock_a_walker_never_counts_a_root);
+	MU_RUN(test_fs_lock_only_btrfs_and_xfs_are_known_by_name);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

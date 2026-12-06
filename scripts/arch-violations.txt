@@ -18,13 +18,13 @@ link memstats -> results-tree
 link run_dedupe -> opt
 options dbfile_schema 1
 options dbfile_store 2
-options file_scan 24
+options file_scan 23
 options find_dupes 5
 options run_dedupe 2
 symbol csum stdio
 symbol file_scan getenv 1
-symbol file_scan stdio
 symbol filerec stdio
+symbol fs_lock stdio
 symbol hash-tree stdio
 symbol oans getenv 1
 symbol oans stdio

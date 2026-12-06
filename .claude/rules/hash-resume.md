@@ -52,22 +52,26 @@ paths:
 - `seed_checkpointed_files()` (from `filescan_walk_run()`) hands checkpointed
   files to the pool before the walk (resume in 0.02 s instead of 0.73 s on
   120k files). Each constraint has a test:
-  - **Only under this run's roots and only if `check_file()` accepts it** (one
+  - **Only under this run's roots and only if `check_child()` accepts it** (one
     hashfile may cover several trees). `scan_root_paths` exists for this;
     prefix match guards `/data` vs `/database`.
   - **Only if the walk would reach it (#281)**: `walk_would_reach()` walks down
     from the root (`-r` below it, each directory stat'ed without following
-    symlinks and put through `check_file()`). A bare prefix match seeded files
+    symlinks and put through `check_child()`). A bare prefix match seeded files
     under `--exclude`d directories, without `-r`, or behind a symlink.
   - **`adopt_resume()` refuses a checkpoint without extent state past the start
     of a data extent (#281)**: an `only_whole_files` checkpoint resumed by a
     default run stored a partial extent digest.
   - **Mark it seen (`mark_inode_seen` + `mark_file_seen`)** or two workers hash
     it. Pinned via `run_history.files_scanned` (2 instead of 1).
-  - **Seed after the walker handles are open, before the consume loop, and
-    force-flush**: the csum pool already runs, so a later
-    `dbfile_open_handle()` (`CREATE TABLE IF NOT EXISTS`) cannot get the write
-    lock and aborts on `!wdb`.
+  - **Seed after the roots, before the walkers and the consume loop.**
+    `scan_file()` seeds every root first, and `check_root()` locks the
+    filesystem there, so `walk_would_reach()`'s `fs_lock_same_fs()` has a
+    lock to check against (it aborts on none). Queued then, the files come
+    ahead of all the walkers find (only regular-file roots precede them).
+    The walkers start next and open no hashfile connection: they never read
+    it. Open no handle once the csum pool runs: `dbfile_open_handle()`
+    (`CREATE TABLE IF NOT EXISTS`) then cannot get the write lock and aborts.
 - **Kills more often than `COMMIT_INTERVAL_SEC` (10 s) loop forever at zero
   progress**: nothing is durable before the batched writer commits (a
   checkpoint force-commits the shared batch). SIGINT/SIGTERM flush the open

@@ -56,6 +56,7 @@
 #include "file_scan.h"
 #include "scan_stats.h"
 #include "exclude.h"
+#include "fs_lock.h"
 #include "u128set.h"
 #include "prune.h"
 #include "opt.h"

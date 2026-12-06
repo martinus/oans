@@ -1,6 +1,8 @@
 ---
 paths:
   - "src/file_scan.c"
+  - "src/fs_lock.{c,h}"
+  - "tests/unit/test_fs_lock.c"
   - "src/util.c"
   - "src/oans.c"
   - "tests/integration/test_scan_scope.py"
@@ -8,10 +10,11 @@ paths:
 
 # One run, one filesystem; paths as the walk spells them (#282)
 
-- **A root on another filesystem is an uncovered root**: `other_fs()` warns
-  and counts it in `nr_roots_unusable`, so the run exits 2 like a missing
-  root. `check_file()` used to drop it silently and exit 0, on every replay. A
-  filesystem mounted below a root stays out, `-v` message only.
+- **A root on another filesystem is an uncovered root**: `other_fs()`
+  (`fs_lock.c`) warns and counts it in `nr_roots_unusable`, so the run exits
+  2 like a missing root. It used to be dropped silently with exit 0, on every
+  replay. A filesystem mounted below a root stays out, `-v` message only:
+  `fs_lock_same_fs()` (the walkers') never counts a root.
 - **Any path compared with stored ones goes through `absolute_path()`**
   (`src/util.c`): `realpath()`, else resolved directory plus last component
   (`-R` of a deleted file), else lexical. Otherwise a relative `--hashfile`
