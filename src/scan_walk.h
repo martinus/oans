@@ -31,7 +31,8 @@
  * this way: the walkers pass over the directories still queued instead of
  * listing them, so a stop is never a hang.
  *
- * One walk at a time; scan_walk_begin() resets the state of the last one.
+ * One walk at a time, finished before the next begins; scan_walk_begin()
+ * clears the last one's abort, so a process may walk more than once.
  */
 
 /* A regular file the walk found, for the consumer. free() it. */
