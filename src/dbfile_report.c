@@ -3,7 +3,8 @@
  * oans.c so only the hashfile layer speaks SQL; oans.c prints what these
  * return. The SQL is unchanged from there: the report modes meet old hashfiles
  * (tests/integration/test_hashfile_compat.py), so a reworded query can name a
- * column one of them lacks.
+ * column one of them lacks. The row counts (dbfile_get_stats()) and the -L
+ * listing (dbfile_iter_files()) came here from dbfile.c.
  */
 
 #include <stdlib.h>
@@ -76,7 +77,7 @@ void dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
  * The example path is min() over a fixed-width length prefix; substr() strips
  * it.
  *
- * A group is what the dedupe would load (FILEDUP_MEMBER in dbfile.c): inlined
+ * A group is what the dedupe would load (FILEDUP_MEMBER in dbfile_int.h): inlined
  * files are never deduped, so they are filtered out before grouping.
  */
 _Static_assert(FILE_INLINED == 1, "the summary SQL spells FILE_INLINED as 1");
@@ -158,4 +159,61 @@ int dbfile_remove_file_checked(struct dbhandle *db, const char *filename)
 	if (dbfile_remove_file(db, filename))
 		return -1;
 	return sqlite3_changes(db->db) != 0;
+}
+
+static int __dbfile_count_rows(sqlite3_stmt *s, uint64_t *num)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = s;
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "retrieving count from table (step)");
+		return ret;
+	}
+
+	*num = sqlite3_column_int64(stmt, 0);
+	return 0;
+}
+
+int dbfile_get_stats(struct dbhandle *db, struct dbfile_stats *stats)
+{
+	int ret = 0;
+	ret = __dbfile_count_rows(db->stmts.count_b_hashes, &(stats->num_b_hashes));
+	if (ret)
+		return ret;
+
+	ret = __dbfile_count_rows(db->stmts.count_e_hashes, &(stats->num_e_hashes));
+	if (ret)
+		return ret;
+
+	ret = __dbfile_count_rows(db->stmts.count_files, &(stats->num_files));
+	if (ret)
+		return ret;
+
+	return ret;
+}
+
+static int iter_cb(void *priv, int argc, char **argv,
+		char **column [[maybe_unused]])
+{
+	iter_files_func func = priv;
+
+	abort_on(argc != 3);
+	func(argv[0], argv[1], argv[2]);
+	return 0;
+}
+
+int dbfile_iter_files(struct dbhandle *db, iter_files_func func)
+{
+	int ret;
+
+#define	LIST_FILES	"select filename, ino, subvol from files;"
+	ret = sqlite3_exec(db->db, LIST_FILES, iter_cb, func, NULL);
+	if (ret) {
+		perror_sqlite(ret, "Running sql to list files.");
+		return ret;
+	}
+
+	return 0;
 }

@@ -1,9 +1,6 @@
 ---
 paths:
-  - "src/dbfile.{c,h}"
-  - "src/dbfile_int.h"
-  - "src/dbfile_report.{c,h}"
-  - "src/dbfile_scan.{c,h}"
+  - "src/dbfile*.{c,h}"
   - "src/dedupe_load.{c,h}"
   - "src/file_scan.c"
   - "src/tsan.h"
@@ -25,12 +22,26 @@ paths:
   `dbfile_memory_usage`); report queries are in `dbfile_report.c`, which
   returns plain data and never prints; the scan writer is `dbfile_scan.c`.
   - The unit suite's `suite.h` includes `dbfile_int.h`: fixtures run raw SQL.
+- **One file per subject, `dbfile_core.c` at the bottom.** `_core`: global
+  handle, write lock, transactions, `dbfile_query_u64`, close; it calls no
+  other `dbfile_*.c`. `_schema`: opening a handle (identify, pragmas,
+  tables, check) and `open_handle()`'s statement table, SQL included.
+  `_store`: one file's rows. `_load`: pass loaders and the work estimate.
+  `_history`: `config` table, scan config, `run_history`. `_maint`: search
+  indexes, prunes, `VACUUM`. With `open_handle()` in `_core`, `_core` <->
+  `_schema` was a `lint-arch` link cycle (`dbfile_query_u64`).
+  - A static two files need loses `static` and is declared in
+    `dbfile_int.h` (`read_config`, `load_string_rows`, `hashfile_rebuilt`),
+    as are SQL fragments two files share (`FILEDUP_MEMBER`,
+    `EXTENTS_OLDER_COPY`; their bug blocks are `bugs/dbfile_int.txt`).
+  - All of them are `#include`d into `tu_dbfile.c` (and listed in
+    `TEST_INLINED`): one TU, so two files' statics must not share a name.
 - **The pass loaders hand over rows, not model objects.**
   `dbfile_each_dupe_file`/`_extent`/`_block` and `dbfile_get_file_row` pass
   plain `struct dbfile_*_row`s to a callback in the query's order (pointers
   valid only during the call; a nonzero return stops the walk and comes
   back as is). `dedupe_load.c` (engines) builds filerecs and the trees from
-  them, so `dbfile.c` includes no model header (step 2.3; `lint-arch`).
+  them, so no `dbfile_*.c` includes a model header (step 2.3; `lint-arch`).
   An indirect call per row measured within noise of the inlined loop.
   - `struct block_csum`/`extent_csum` (the stored hash rows) are in
     `dbfile.h`: `dbfile.c` including `file_scan.h` for them was the

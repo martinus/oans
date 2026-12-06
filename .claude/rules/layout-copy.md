@@ -2,7 +2,7 @@
 paths:
   - "src/file_scan.c"
   - "src/fiemap.{c,h}"
-  - "src/dbfile.c"
+  - "src/dbfile_store.c"
   - "tests/integration/test_layout_copy.py"
 ---
 

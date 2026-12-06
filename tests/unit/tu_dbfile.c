@@ -13,7 +13,12 @@
  */
 #include "suite.h"
 
-#include "dbfile.c"
+#include "dbfile_core.c"
+#include "dbfile_schema.c"
+#include "dbfile_store.c"
+#include "dbfile_load.c"
+#include "dbfile_history.c"
+#include "dbfile_maint.c"
 #include "dbfile_report.c"
 #include "dbfile_scan.c"
 #include "dedupe_load.c"

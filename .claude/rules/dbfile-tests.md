@@ -1,8 +1,7 @@
 ---
 paths:
-  - "src/dbfile.{c,h}"
-  - "src/dbfile_report.c"
-  - "src/dbfile_scan.c"
+  - "src/dbfile.h"
+  - "src/dbfile_*.c"
   - "tests/unit/test_dbfile.c"
   - "tests/unit/test_dbfile_report.c"
   - "tests/unit/test_dbfile_scan.c"
@@ -14,7 +13,7 @@ paths:
 # dbfile unit tests
 
 `dbfile_open_handle(NULL)` opens the shared-cache in-memory SQLite that a run
-without `--hashfile` ships with, so `dbfile.c` needs no filesystem or scan.
+without `--hashfile` ships with, so the `src/dbfile_*.c` need no filesystem or scan.
 
 - **All `memdb()` handles share one database**; a second
   `dbfile_open_handle(NULL)` is not empty. Ask what a fresh hashfile answers
@@ -27,7 +26,7 @@ without `--hashfile` ships with, so `dbfile.c` needs no filesystem or scan.
 - A `perror_sqlite` + `goto out` pair (e.g. all of `dbfile_describe_file`'s
   survivors) is residue; the next step is a fault-injection seam.
 - Test what fails silently (a vanished row, a digest from the wrong donor, a
-  replay adopting a dead default: all exit 0). `bugs/dbfile.txt` puts them back.
+  replay adopting a dead default: all exit 0). `bugs/dbfile_*.txt` put them back.
 - `dbfile_store_file_info()` writes no digest, `dbfile_update_scanned_file()`
   does; a digest-less row is deleted by the startup prune.
   `dbfile_load_scan_config()` returns **1** when a config was stored, 0 for
@@ -76,7 +75,8 @@ tests (`dedupe_load_*`) are in `test_dedupe_load.c`; they need `memdb()` and
   `test_the_whole_file_target_prefers_readonly_then_least_fragmented` catch a
   dropped `order by`.
 - String literals are not mutated, so `GET_DUPLICATE_*` SQL is guarded only
-  by `bugs/dbfile.txt`. Dropping the anchor-first `n` from
+  by `bugs/dbfile_schema.txt` (`open_handle()` prepares every statement) and
+  `bugs/dbfile_int.txt` (the shared `EXTENTS_OLDER_COPY`). Dropping the anchor-first `n` from
   `GET_DUPLICATE_BLOCKS`' `order by` was caught by no test until the row
   test. The inlined-file filter in the `grp` CTE shows only
   when the group exists because of the inlined file.

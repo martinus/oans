@@ -2,7 +2,7 @@
 paths:
   - "src/oans.c"
   - "src/opt.{c,h}"
-  - "src/dbfile.c"
+  - "src/dbfile_history.c"
   - "src/dbfile_report.{c,h}"
   - "systemd/**"
   - "tests/integration/test_self_describing.py"

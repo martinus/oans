@@ -1,7 +1,7 @@
 ---
 paths:
   - "src/file_scan.c"
-  - "src/dbfile.c"
+  - "src/dbfile_{core,store}.c"
   - "scripts/bench*.py"
   - "scripts/perf-profile.sh"
 ---

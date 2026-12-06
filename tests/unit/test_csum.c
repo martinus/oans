@@ -158,12 +158,12 @@ MU_TEST(test_running_checksum_rejects_foreign_state) {
 	mu_check(running_checksum_restore(blob, len) == NULL);
 }
 
-/* --- the hashfile (dbfile.c) ---
+/* --- the hashfile (src/dbfile_*.c) ---
  *
  * These run against an in-memory SQLite database, which oans already supports:
  * `dbfile_open_handle(NULL)` is the same path a run without `--hashfile` takes,
- * so nothing here is a test-only seam. That is what makes dbfile.c reachable
- * from the unit suite at all - it needs no filesystem, no btrfs, and no scan.
+ * so nothing here is a test-only seam. That is what makes the hashfile
+ * reachable from the unit suite at all - it needs no filesystem, no btrfs, and no scan.
  *
  * What is worth testing here is not "does SQLite work" but the handful of
  * invariants this file has actually broken before, each of which fails

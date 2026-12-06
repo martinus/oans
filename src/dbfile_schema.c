@@ -1,0 +1,1268 @@
+/*
+ * Opening a handle: what the file is before anything writes to it
+ * (dbfile_identify(), #275), the connection's pragmas, the tables and indexes,
+ * the brand and version check that rebuilds a file this binary cannot read,
+ * and the statements every handle prepares (open_handle()).
+ */
+
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <strings.h>
+#include <errno.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <sqlite3.h>
+#include <glib.h>
+
+#include "csum.h"
+#include "debug.h"
+#include "dbfile.h"
+#include "dbfile_int.h"
+#include "opt.h"
+
+static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
+				     bool readonly);
+
+/*
+ * Explain why a hashfile could not be opened. SQLite collapses most failures
+ * into a generic "unable to open database file"; the usual real cause is that
+ * the parent directory does not exist (SQLite creates the file, not the dir),
+ * so check for that and give an actionable hint.
+ */
+static void report_db_open_error(const char *filename, sqlite3 *db)
+{
+	char dir[PATH_MAX + 1];
+	const char *slash = strrchr(filename, '/');
+	struct stat st;
+
+	if (slash == filename)
+		snprintf(dir, sizeof(dir), "/");
+	else if (slash)
+		snprintf(dir, sizeof(dir), "%.*s", (int)(slash - filename), filename);
+	else
+		snprintf(dir, sizeof(dir), ".");
+
+	/* longpath-ok: the hashfile directory, named by the user, never scanned. */
+	if (stat(dir, &st) != 0 && errno == ENOENT) {
+		/* escape-ok: the hashfile is oans's own --hashfile argument,
+		 * not a name found in a scanned tree. */
+		eprintf("Error: cannot open hashfile \"%s\": directory \"%s\" "
+			"does not exist.\n", filename, dir);
+		if (filename[0] == '~')
+			eprintf("       A leading '~' after --hashfile= is not "
+				"expanded by the shell; use $HOME or a full path.\n");
+		else
+			eprintf("       Create it first, e.g.: mkdir -p \"%s\"\n",
+				dir);
+		return;
+	}
+	/* longpath-ok: the hashfile directory. */
+	if (stat(dir, &st) == 0 && !S_ISDIR(st.st_mode)) {
+		/* escape-ok: the hashfile is oans's own --hashfile argument,
+		 * not a name found in a scanned tree. */
+		eprintf("Error: cannot open hashfile \"%s\": \"%s\" is not a "
+			"directory.\n", filename, dir);
+		return;
+	}
+	/*
+	 * The file exists but we can't open it: almost always permissions -
+	 * e.g. a hashfile written by a root run (owned root:root, mode 0600)
+	 * being read by a normal user. oans opens hashfiles read/write.
+	 */
+	/* longpath-ok: the hashfile itself. */
+	if (stat(filename, &st) == 0 && access(filename, R_OK | W_OK) != 0) {
+		struct passwd *pw = getpwuid(st.st_uid);
+
+		/* escape-ok: the hashfile is oans's own --hashfile argument,
+		 * not a name found in a scanned tree. */
+		eprintf("Error: cannot open hashfile \"%s\": permission denied.\n"
+			"       It is owned by %s; run oans as that user "
+			"(e.g. with sudo).\n", filename,
+			pw ? pw->pw_name : "another user");
+		return;
+	}
+	/* escape-ok: the hashfile is oans's own --hashfile argument,
+	 * not a name found in a scanned tree. */
+	eprintf("Error opening hashfile \"%s\": %s\n", filename,
+		sqlite3_errmsg(db));
+}
+
+static int dbfile_get_dbpath(sqlite3 *db, char *path)
+{
+	int ret;
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	const char *buf;
+
+#define GET_DBPATH "select file from pragma_database_list where name = 'main' limit 1;"
+	ret = sqlite3_prepare_v2(db, GET_DBPATH, -1, &stmt, NULL);
+	if (ret) {
+		perror_sqlite(ret, "preparing statement");
+		return ret;
+	}
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "fetching database's backend path");
+		return ret;
+	}
+
+	buf = (char *)sqlite3_column_text(stmt, 0);
+	if (strnlen(buf, PATH_MAX) != 0) {
+		strncpy(path, buf, PATH_MAX);
+	} else {
+		strcpy(path, "(null)");
+	}
+
+	return 0;
+}
+
+/* Best-effort: a read-only handle can't write the header, which is fine. */
+static void dbfile_stamp_application_id(sqlite3 *db)
+{
+	char sql[64];
+
+	snprintf(sql, sizeof(sql), "PRAGMA application_id = %d;", OANS_APP_ID);
+	sqlite3_exec(db, sql, NULL, NULL, NULL);
+}
+
+/*
+ * One integer from `sql`, or 0 when it returns no row. Unlike
+ * dbfile_query_u64(), a failure is an error rather than a 0: "no such table"
+ * and "file is not a database" must not read as "empty".
+ */
+static int query_i64(sqlite3 *db, const char *sql, int64_t *out)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+
+	*out = 0;
+	if (ret)
+		return ret;
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_ROW) {
+		*out = sqlite3_column_int64(stmt, 0);
+		return 0;
+	}
+	return ret == SQLITE_DONE ? 0 : ret;
+}
+
+enum hashfile_kind {
+	HASHFILE_NEW,		/* empty: no schema, no brand */
+	HASHFILE_OURS,		/* carries the oans brand */
+	HASHFILE_OLD,		/* an unbranded duperemove or pre-brand oans one */
+	HASHFILE_FOREIGN,	/* anything else: not ours to touch */
+};
+
+/*
+ * What `db` is, asked before anything writes to it (#275). A mistyped
+ * --hashfile can name another program's database, and every step of opening
+ * one writes: the journal mode, the tables, the brand, and on a failed check
+ * the unlink that recreates it. So only a file that is empty, or that is
+ * provably a hashfile, may reach them. An unbranded hashfile is recognised by
+ * the config row every duperemove and oans version wrote.
+ *
+ * Returns an SQLite error for a file that could not be asked - locked past the
+ * busy timeout, say - so that it is never mistaken for a foreign one. A file
+ * that is not a database at all is foreign.
+ */
+static int dbfile_identify(sqlite3 *db, int64_t *app_id,
+			   enum hashfile_kind *kind)
+{
+	int64_t v;
+	int ret;
+
+	*kind = HASHFILE_FOREIGN;
+	ret = query_i64(db, "PRAGMA application_id;", app_id);
+	if (ret)
+		return ret == SQLITE_NOTADB ? 0 : ret;
+	if (*app_id == OANS_APP_ID) {
+		*kind = HASHFILE_OURS;
+		return 0;
+	}
+	if (*app_id != 0)
+		return 0;
+
+	ret = query_i64(db, "select count(*) from sqlite_master;", &v);
+	if (ret || v == 0) {
+		if (!ret)
+			*kind = HASHFILE_NEW;
+		return ret;
+	}
+
+	ret = query_i64(db, "select count(*) from sqlite_master where "
+			"type = 'table' and name = 'config';", &v);
+	if (ret || v == 0)
+		return ret;
+	ret = query_i64(db, "select count(*) from config where "
+			"keyname = 'version_major';", &v);
+	if (!ret && v)
+		*kind = HASHFILE_OLD;
+	return ret;
+}
+
+/*
+ * A report does not run create_tables(), so a hashfile from before run_history
+ * or one of its columns existed lacks it, and --history and --json failed on it
+ * until a scan upgraded the file (#275). A TEMP view of the same name shadows
+ * the table for this connection alone, with 0 for what is missing. The temp
+ * schema is not the file: nothing is written to it.
+ */
+static int shadow_run_history(sqlite3 *db)
+{
+	static const char * const cols[] = {
+		"ts", "duration_ms", "files_scanned", "reclaimed", "groups",
+		"kernel_bytes", "deduped", "skip_permission", "skip_unreadable",
+		"skip_path_too_long", "skip_unsupported_fs", "readonly_subvols",
+	};
+	GString *sql;
+	int64_t table, have;
+	unsigned int missing = 0;
+	int ret;
+
+	ret = query_i64(db, "select count(*) from sqlite_master where "
+			"type = 'table' and name = 'run_history';", &table);
+	if (ret)
+		return ret;
+
+	/* The reports order by rowid (#288), which a view does not have. */
+	sql = g_string_new("create temp view run_history as select ");
+	g_string_append(sql, table ? "rowid as rowid, " : "0 as rowid, ");
+	for (unsigned int i = 0; i < ARRAY_SIZE(cols); i++) {
+		char *q = sqlite3_mprintf("select count(*) from "
+			"pragma_table_info('run_history') where name = %Q;",
+			cols[i]);
+
+		ret = q ? query_i64(db, q, &have) : SQLITE_NOMEM;
+		sqlite3_free(q);
+		if (ret)
+			goto out;
+		if (!have)
+			missing++;
+		g_string_append_printf(sql, "%s%s%s", i ? ", " : "",
+				       have ? "" : "0 as ", cols[i]);
+	}
+	if (!missing)
+		goto out;
+
+	g_string_append(sql, table ? " from main.run_history;"
+				   : " where 0;");
+	ret = sqlite3_exec(db, sql->str, NULL, NULL, NULL);
+	if (ret)
+		perror_sqlite(ret, "reading an older run history");
+out:
+	g_string_free(sql, TRUE);
+	return ret;
+}
+
+static int dbfile_check(sqlite3 *db, struct dbfile_config *cfg)
+{
+	char path[PATH_MAX + 1];
+	int app_id = 0;
+
+	/* An error message below prints it (#288: it was left uninitialised). */
+	if (dbfile_get_dbpath(db, path))
+		snprintf(path, sizeof(path), "(unknown path)");
+
+	/*
+	 * oans requires its brand. A brand-new file was stamped before this
+	 * check (see dbfile_prepare); anything reaching here without the brand
+	 * is a foreign or pre-brand (e.g. duperemove) hashfile - refuse it, and
+	 * the caller recreates it as an oans file.
+	 */
+	app_id = (int)dbfile_query_u64(db, "PRAGMA application_id;");
+	if (app_id != OANS_APP_ID) {
+		/* escape-ok: the hashfile is oans's own --hashfile argument,
+		 * not a name found in a scanned tree. */
+		eprintf("Hashfile %s is not an oans hashfile "
+			"(application_id 0x%08x); refusing to use it\n", path,
+			(unsigned)app_id);
+		return EIO;
+	}
+
+	if (cfg->major != DB_FILE_MAJOR || cfg->minor != DB_FILE_MINOR) {
+		eprintf("Hash db version mismatch (mine: %d.%d, file: %d.%d)\n",
+			DB_FILE_MAJOR, DB_FILE_MINOR, cfg->major, cfg->minor);
+		return EIO;
+	}
+
+
+	if (strncasecmp(cfg->hash_type, HASH_TYPE, 8)) {
+		/* escape-ok: the hashfile is oans's own --hashfile argument,
+		 * not a name found in a scanned tree. */
+		eprintf("Error: Hashfile %s uses \"%.*s\" for checksums "
+			"but we are using %.*s.\nYou are probably "
+			"using a hashfile generated from an old version, "
+			"which cannot be read anymore.\n", path, 8,
+			cfg->hash_type, 8, HASH_TYPE);
+		return EINVAL;
+	}
+
+	if (cfg->blocksize != blocksize) {
+		vprintf("Using blocksize %uK from hashfile (%uK "
+			"blocksize requested).\n", cfg->blocksize/1024,
+			blocksize/1024);
+		blocksize = cfg->blocksize;
+	}
+
+	return 0;
+}
+
+static int create_tables(sqlite3 *db)
+{
+	int ret;
+
+#define CREATE_TABLE_CONFIG						\
+"CREATE TABLE IF NOT EXISTS config(keyname TEXT PRIMARY KEY NOT NULL, "	\
+"keyval BLOB, UNIQUE(keyname));"
+	ret = sqlite3_exec(db, CREATE_TABLE_CONFIG, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+/*
+ * path_hash is csum_path(filename): a compact 64-bit stand-in for the full
+ * path in the uniqueness index. The path text is still stored (files must be
+ * opened by name to dedupe), but UNIQUE is enforced on the hash so its
+ * automatic index costs 8 bytes/row instead of a second copy of every path.
+ */
+#define	CREATE_TABLE_FILES						\
+"CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY NOT NULL, "	\
+"filename TEXT NOT NULL, path_hash INTEGER NOT NULL, "			\
+"ino INTEGER, subvol INTEGER, size INTEGER, "				\
+"mtime INTEGER, dedupe_seq INTEGER, digest BLOB, "			\
+"flags INTEGER, UNIQUE(ino, subvol), UNIQUE(path_hash));"
+	ret = sqlite3_exec(db, CREATE_TABLE_FILES, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+#define	CREATE_TABLE_EXTENTS						\
+"CREATE TABLE IF NOT EXISTS extents(digest BLOB KEY NOT NULL, "		\
+"fileid INTEGER, loff INTEGER, poff INTEGER, len INTEGER, "		\
+"UNIQUE(fileid, loff, len) "						\
+"FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE);"
+	ret = sqlite3_exec(db, CREATE_TABLE_EXTENTS, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+#define	CREATE_TABLE_BLOCKS						\
+"CREATE TABLE IF NOT EXISTS blocks(digest BLOB KEY NOT NULL, "		\
+"fileid INTEGER, loff INTEGER, "					\
+"UNIQUE(fileid, loff) "							\
+"FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE);"
+	ret = sqlite3_exec(db, CREATE_TABLE_BLOCKS, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+	/*
+	 * Self-describing hashfile: the roots and exclude patterns of the last
+	 * run (see dbfile_store_scan_config). One column, ordered by insertion
+	 * rowid so replay preserves argument order.
+	 */
+#define CREATE_TABLE_SCAN_ROOTS						\
+"CREATE TABLE IF NOT EXISTS scan_roots(path TEXT NOT NULL);"
+	ret = sqlite3_exec(db, CREATE_TABLE_SCAN_ROOTS, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+#define CREATE_TABLE_SCAN_EXCLUDES					\
+"CREATE TABLE IF NOT EXISTS scan_excludes(pattern TEXT NOT NULL);"
+	ret = sqlite3_exec(db, CREATE_TABLE_SCAN_EXCLUDES, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+	/*
+	 * Where hashing of one very large file got to, so an interrupted run can
+	 * pick it up instead of starting the file over (#159). At most one row
+	 * per file, and only while that file is partially hashed: the row is
+	 * dropped the moment the digest lands.
+	 *
+	 * size and mtime are the file's as of the checkpoint, re-checked before
+	 * the state is used - the same staleness test the scan applies to
+	 * everything else. The two states are opaque running-checksum snapshots;
+	 * only csum.c interprets them, and it refuses any it cannot vouch for.
+	 *
+	 * ext_state is the digest of the extent being hashed when the checkpoint
+	 * was taken, NULL if the offset happened to fall on an extent boundary.
+	 * Carrying it is what lets a checkpoint land anywhere: btrfs reports a
+	 * contiguously allocated file as a single fiemap extent however large it
+	 * is, so waiting for a boundary would mean never checkpointing exactly
+	 * the files this is for. ext_loff/ext_len identify that extent, and a
+	 * resume that does not find it where it was left treats the whole
+	 * checkpoint as stale - which is also the one cheap check on the layout
+	 * having been rewritten underneath.
+	 */
+#define CREATE_TABLE_SCAN_CHECKPOINTS					\
+"CREATE TABLE IF NOT EXISTS scan_checkpoints("				\
+"fileid INTEGER PRIMARY KEY NOT NULL, loff INTEGER NOT NULL, "		\
+"size INTEGER NOT NULL, mtime INTEGER NOT NULL, state BLOB NOT NULL, "	\
+"ext_loff INTEGER NOT NULL, ext_len INTEGER NOT NULL, ext_state BLOB, "	\
+"FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE);"
+	ret = sqlite3_exec(db, CREATE_TABLE_SCAN_CHECKPOINTS, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+	/*
+	 * One row per oans run (see dbfile_record_run): a timeline of what each
+	 * run reclaimed, for `--history` and the `--json` metrics export.
+	 */
+#define CREATE_TABLE_RUN_HISTORY					\
+"CREATE TABLE IF NOT EXISTS run_history("				\
+"ts INTEGER NOT NULL, duration_ms INTEGER NOT NULL, "			\
+"files_scanned INTEGER NOT NULL, reclaimed INTEGER NOT NULL, "		\
+"groups INTEGER NOT NULL, kernel_bytes INTEGER NOT NULL, "		\
+"deduped INTEGER NOT NULL, "						\
+"skip_permission INTEGER NOT NULL DEFAULT 0, "				\
+"skip_unreadable INTEGER NOT NULL DEFAULT 0, "				\
+"skip_path_too_long INTEGER NOT NULL DEFAULT 0, "			\
+"skip_unsupported_fs INTEGER NOT NULL DEFAULT 0, "			\
+"readonly_subvols INTEGER NOT NULL DEFAULT 0);"
+	ret = sqlite3_exec(db, CREATE_TABLE_RUN_HISTORY, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+	/*
+	 * Bring a run_history created before the skip columns existed (#145) up
+	 * to date. Purely additive, so per .claude/rules/hashfile-schema.md
+	 * this must NOT bump DB_FILE_MINOR: a bump would discard every
+	 * existing hashfile and force a full re-scan for what is only a
+	 * reporting change, and an older
+	 * binary simply never selects these columns.
+	 *
+	 * "duplicate column name" is the expected steady state - every open
+	 * after the first hits it - so the error is discarded rather than
+	 * probed for with a PRAGMA table_info round-trip.
+	 */
+	/*
+	 * Extent count as of the scan that recorded the file. The dedupe phase
+	 * ranks a group's members on it to choose a target, and that ranking has
+	 * to give the same answer in every generation window - a live fiemap
+	 * does not, which is #197. Additive, so per
+	 * .claude/rules/hashfile-schema.md no DB_FILE_MINOR bump: an old
+	 * hashfile gets the column with 0 everywhere, which ranks purely by
+	 * id, and an older binary never selects it.
+	 */
+	sqlite3_exec(db, "ALTER TABLE files ADD COLUMN nr_extents INTEGER NOT NULL DEFAULT 0",
+		     NULL, NULL, NULL);
+
+	static const char * const run_history_adds[] = {
+		"ALTER TABLE run_history ADD COLUMN skip_permission INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE run_history ADD COLUMN skip_unreadable INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE run_history ADD COLUMN skip_path_too_long INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE run_history ADD COLUMN skip_unsupported_fs INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE run_history ADD COLUMN readonly_subvols INTEGER NOT NULL DEFAULT 0",
+	};
+	for (unsigned int i = 0; i < ARRAY_SIZE(run_history_adds); i++)
+		sqlite3_exec(db, run_history_adds[i], NULL, NULL, NULL);
+	ret = SQLITE_OK;
+
+out:
+	if (ret)
+		perror_sqlite(ret, "creating database tables");
+
+	return ret;
+}
+
+static int create_indexes(sqlite3 *db)
+{
+	int ret;
+
+	/*
+	 * Drop indexes that only duplicate the leftmost prefix of a UNIQUE
+	 * constraint's automatic index, so sqlite never picks them: ino_subvol
+	 * duplicates UNIQUE(ino, subvol); extents/blocks fileid duplicate
+	 * UNIQUE(fileid, loff[, len]). They cost space in the hashfile and an
+	 * extra index update on every insert for no query benefit. Drop them so
+	 * hashfiles written by older versions shed them too (space is reclaimed
+	 * on the next vacuum).
+	 */
+#define DROP_REDUNDANT_INDEXES						\
+"drop index if exists idx_files_ino_subvol;"				\
+"drop index if exists idx_extents_fileid;"				\
+"drop index if exists idx_blocks_fileid;"
+	ret = sqlite3_exec(db, DROP_REDUNDANT_INDEXES, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+	/*
+	 * dedupe_seq is low-cardinality and consulted before/around scanning, so
+	 * keep it maintained from the start. The digest indexes, by contrast, are
+	 * only used by the find-dupes phase - they are built after the scan, see
+	 * dbfile_create_search_indexes().
+	 */
+#define CREATE_FILES_DEDUPESEQ_INDEX					\
+"create index if not exists idx_files_dedupeseq on files(dedupe_seq);"
+	ret = sqlite3_exec(db, CREATE_FILES_DEDUPESEQ_INDEX, NULL, NULL, NULL);
+	if (ret)
+		goto out;
+
+out:
+	if (ret)
+		perror_sqlite(ret, "creating database index");
+	return ret;
+}
+
+static int dbfile_set_modes(sqlite3 *db, bool readonly)
+{
+	int ret;
+
+	ret = sqlite3_exec(db, "PRAGMA synchronous = OFF", NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "configuring database (sync pragma)");
+		return ret;
+	}
+
+	/*
+	 * The one pragma here that is stored in the file. A report opens
+	 * read-only and must write nothing (#275); SQLite reads a WAL file as one
+	 * without being told.
+	 */
+	ret = readonly ? 0 : sqlite3_exec(db, "PRAGMA journal_mode = WAL",
+					  NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "configuring database (journal mode)");
+		return ret;
+	}
+
+	char cache_pragma[48];
+	snprintf(cache_pragma, sizeof(cache_pragma),
+		 "PRAGMA cache_size = -%d", DB_CACHE_KB_DEFAULT);
+	ret = sqlite3_exec(db, cache_pragma, NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "configuring database (cache size)");
+		return ret;
+	}
+
+	ret = sqlite3_exec(db, "PRAGMA foreign_keys = ON", NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "enabling foreign keys");
+		return ret;
+	}
+
+	/*
+	 * Wait out transient lock contention instead of failing immediately.
+	 * The hashfile is touched by several connections (the listing reader,
+	 * the batched writer, the csum and dedupe workers); without a timeout a
+	 * brief overlap - e.g. a WAL checkpoint racing a write - surfaces as
+	 * "database is locked" (SQLITE_BUSY). 30s comfortably covers the ~10s
+	 * batched write transaction.
+	 */
+	ret = sqlite3_exec(db, "PRAGMA busy_timeout = 30000", NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "setting busy timeout");
+		return ret;
+	}
+
+	/*
+	 * The default (no --hashfile) database is an in-memory shared-cache db
+	 * (see MEMDB_FILENAME) shared by the listing reader, the batched writer
+	 * and the csum workers - all separate connections. Shared-cache does
+	 * table-level locking between connections, so the reader's lock on the
+	 * files table makes the writer's INSERT fail with SQLITE_LOCKED ("table
+	 * is locked"). read_uncommitted lets readers proceed without that lock;
+	 * it only affects shared-cache mode and is a no-op for WAL file dbs.
+	 */
+	ret = sqlite3_exec(db, "PRAGMA read_uncommitted = 1", NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "enabling read-uncommitted");
+		return ret;
+	}
+
+	return ret;
+}
+
+/*
+ * Set when this run built the hashfile from scratch - a brand-new file or one
+ * recreated after a failed check. Such a file is written at insert density with
+ * no freelist, so dbfile_maybe_vacuum() forces a one-off compaction for it.
+ */
+bool hashfile_rebuilt;
+
+static int dbfile_prepare(sqlite3 **db_p, bool readonly)
+{
+	sqlite3 *db = *db_p;
+	struct dbfile_config cfg;
+	int ret;
+	char dbpath[PATH_MAX + 1];
+
+	/*
+	 * Read-only open (report modes: --stats/--history/--json/-L): verify the
+	 * file is an oans hashfile but issue no writes at all - no table/index
+	 * DDL, no config sync, no recreate-on-mismatch. This is what makes those
+	 * commands safe to run while another oans is deduping: they never contend
+	 * for the WAL write lock (and never clobber a foreign file).
+	 */
+	if (readonly) {
+		if (read_config(db, &cfg))
+			return -1;
+		return dbfile_check(db, &cfg);
+	}
+
+	ret = create_tables(db);
+	if (ret) {
+		perror_sqlite(ret, "creating tables");
+		return ret;
+	}
+
+	ret = create_indexes(db);
+	if (ret) {
+		perror_sqlite(ret, "creating indexes");
+		return ret;
+	}
+
+	ret = dbfile_get_dbpath(db, dbpath);
+	if (ret)
+		return ret;
+
+	/*
+	 * dbfile_identify() let only an empty file through unbranded, so one
+	 * without the brand here is new and ours: brand it before the strict
+	 * check below. (The in-memory database is new on its first handle.)
+	 */
+	if (dbfile_query_u64(db, "PRAGMA application_id;") == 0) {
+		dbfile_stamp_application_id(db);
+		hashfile_rebuilt = true;
+	}
+
+	ret = read_config(db, &cfg);
+	if (ret) {
+		perror_sqlite(ret, "reading initial db config");
+		return ret;
+	}
+
+	ret = dbfile_check(db, &cfg);
+	if (ret && strcmp("(null)", dbpath) != 0) {
+		eprintf("Recreating hashfile ..\n");
+		sqlite3_close(db);
+		/* longpath-ok: the hashfile itself. */
+	ret = unlink(dbpath);
+		if ( ret && errno != ENOENT) {
+			ret = errno;
+			eprintf("Error %d while unlinking old "
+				"db file \"%s\" : %s\n", ret, dbpath,
+				strerror(ret));
+			return ret;
+		}
+
+		/*
+		 * Hand the freshly-opened handle back to the caller: dbfile_prepare
+		 * took *db_p by reference precisely so this replacement propagates.
+		 * The old handle was just closed above; returning it (as the by-value
+		 * version did) left the caller using freed memory and leaking this new
+		 * one.
+		 */
+		db = __dbfile_open_handle(dbpath, false, false);
+		*db_p = db;
+		if (!db)
+			return -1;
+		return dbfile_prepare(db_p, false);
+	}
+
+	/* May store the default config, if fields were missing
+	 * or if the database did not exist
+	 */
+	ret = __dbfile_sync_config(db, &cfg);
+	if (ret) {
+		perror_sqlite(ret, "sync db config");
+		return ret;
+	}
+
+	return 0;
+}
+
+
+#define MEMDB_FILENAME		"file::memory:?cache=shared"
+#define OPEN_FLAGS		(SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX|SQLITE_OPEN_URI)
+#define OPEN_FLAGS_CREATE	(OPEN_FLAGS|SQLITE_OPEN_CREATE)
+
+/*
+ * Create a missing hashfile as 0600 before SQLite opens it. The hashfile
+ * lists every scanned path, and SQLite creates the -wal and -shm sidecars
+ * with the database file's mode: a chmod after the open left them at the
+ * umask's mode (0644 under 022) for the whole first scan, and for good if
+ * that run crashed. Only a file this run creates or finds empty is chmod'ed -
+ * the mode of a hashfile with data in it is the admin's - and a failure there
+ * is a warning.
+ */
+static void precreate_hashfile(const char *filename)
+{
+	int fd;
+
+	/* A URI names its file in a form open(2) does not read. */
+	if (!strncmp(filename, "file:", 5))
+		return;
+
+	/* longpath-ok: the hashfile itself. */
+	fd = open(filename, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+		  S_IRUSR | S_IWUSR);
+	if (fd < 0)
+		return;	/* there already, or SQLite reports why it is not */
+	/* A umask can only take bits away; this puts back exactly 0600. */
+	if (fchmod(fd, S_IRUSR | S_IWUSR))
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Warning: cannot set the mode of hashfile %s: %s\n",
+			filename, strerror(errno));
+	close(fd);
+}
+
+/*
+ * An empty file this run initialises - one an admin created with touch, or a
+ * `file:` URI that precreate_hashfile() cannot read - gets the same 0600,
+ * before the WAL pragma creates the sidecars. sqlite3_db_filename() is the
+ * path SQLite opened, whichever form the name was given in.
+ */
+static void make_new_hashfile_private(sqlite3 *db)
+{
+	const char *path = sqlite3_db_filename(db, "main");
+
+	if (!path || !*path)
+		return;
+	/* longpath-ok: the hashfile itself. */
+	if (chmod(path, S_IRUSR | S_IWUSR))
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Warning: cannot set the mode of hashfile %s: %s\n",
+			path, strerror(errno));
+}
+
+static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
+				     bool readonly)
+{
+	int ret;
+	sqlite3 *db;
+
+	bool memdb = !filename;
+
+	if (memdb) {
+		filename = MEMDB_FILENAME;
+		force_create = true;
+	}
+
+	if (force_create && !memdb)
+		precreate_hashfile(filename);
+
+	if (force_create)
+		ret = sqlite3_open_v2(filename, &db, OPEN_FLAGS_CREATE, NULL);
+	else
+		ret = sqlite3_open_v2(filename, &db, OPEN_FLAGS, NULL);
+
+	/* A read-only report must not conjure a hashfile that isn't there. */
+	if (ret == SQLITE_CANTOPEN && !force_create && !readonly) {
+		vprintf("Cannot open an existing hashfile, retrying in create mode\n");
+		sqlite3_close(db);
+		return __dbfile_open_handle(filename, true, false);
+	}
+
+	if (ret) {
+		report_db_open_error(filename, db);
+		sqlite3_close(db);
+		return NULL;
+	}
+
+	/*
+	 * Before anything asks the file a question: a report may run while
+	 * another oans writes, and a lock must be waited out, not read as an
+	 * answer. dbfile_set_modes() sets the same timeout again.
+	 */
+	sqlite3_busy_timeout(db, 30000);
+
+	if (!memdb) {
+		int64_t app_id;
+		enum hashfile_kind kind;
+
+		ret = dbfile_identify(db, &app_id, &kind);
+		if (ret) {
+			/* escape-ok: oans's own --hashfile argument. */
+			eprintf("Error: cannot read hashfile %s: %s\n",
+				filename, sqlite3_errstr(ret));
+			sqlite3_close(db);
+			return NULL;
+		}
+
+		switch (kind) {
+		case HASHFILE_OURS:
+			if (readonly && shadow_run_history(db)) {
+				sqlite3_close(db);
+				return NULL;
+			}
+			break;
+		case HASHFILE_NEW:
+			if (!readonly) {
+				make_new_hashfile_private(db);
+				break;
+			}
+			/* escape-ok: oans's own --hashfile argument. */
+			eprintf("Hashfile %s is empty\n", filename);
+			sqlite3_close(db);
+			return NULL;
+		case HASHFILE_OLD:
+			if (readonly) {
+				/* escape-ok: oans's own --hashfile argument. */
+				eprintf("Hashfile %s was written by duperemove "
+					"or an older oans; a scan rebuilds it\n",
+					filename);
+				sqlite3_close(db);
+				return NULL;
+			}
+			eprintf("Recreating hashfile ..\n");
+			sqlite3_close(db);
+			/* longpath-ok: the hashfile itself. */
+			if (unlink(filename) && errno != ENOENT) {
+				ret = errno;
+				/* escape-ok: oans's own --hashfile argument. */
+				eprintf("Error %d while unlinking old db file "
+					"\"%s\" : %s\n", ret, filename,
+					strerror(ret));
+				return NULL;
+			}
+			return __dbfile_open_handle(filename, true, false);
+		case HASHFILE_FOREIGN:
+			/* escape-ok: oans's own --hashfile argument. */
+			if (app_id)
+				eprintf("Error: %s belongs to another program "
+					"(application_id 0x%08x); refusing to "
+					"touch it. Check the --hashfile path.\n",
+					filename, (unsigned)app_id);
+			else	/* escape-ok: oans's own --hashfile argument. */
+				eprintf("Error: %s is not an oans hashfile; "
+					"refusing to touch it. Check the "
+					"--hashfile path.\n", filename);
+			sqlite3_close(db);
+			return NULL;
+		}
+	}
+
+	ret = dbfile_set_modes(db, readonly);
+	if (ret) {
+		sqlite3_close(db);
+		return NULL;
+	}
+
+	ret = dbfile_prepare(&db, readonly);
+	if (ret) {
+		sqlite3_close(db);
+		return NULL;
+	}
+
+	return db;
+}
+
+#define dbfile_prepare_stmt(member, query) do {							\
+	int ret = sqlite3_prepare_v2(result->db, query, -1, &(result->stmts.member), NULL);	\
+	if (ret) {										\
+		perror_sqlite(ret, "preparing stmt");						\
+		goto err;									\
+	}											\
+} while (0)
+
+static struct dbhandle *open_handle(char *filename, bool readonly)
+{
+	struct dbhandle *result = calloc(1, sizeof(struct dbhandle));
+	result->db = __dbfile_open_handle(filename, false, readonly);
+
+	if (!result->db)
+		goto err;
+
+#define COUNT_B_HASHES "select COUNT(*) from blocks;"
+	dbfile_prepare_stmt(count_b_hashes, COUNT_B_HASHES);
+
+#define COUNT_E_HASHES "select COUNT(*) from extents;"
+	dbfile_prepare_stmt(count_e_hashes, COUNT_E_HASHES);
+
+#define COUNT_FILES "select COUNT(*) from files;"
+	dbfile_prepare_stmt(count_files, COUNT_FILES);
+
+	/*
+	 * A report reads through these three and its own queries, nothing
+	 * else. The rest name columns and tables that create_tables() adds to an
+	 * older hashfile - which a read-only open does not run - so preparing
+	 * them failed every report on a hashfile no scan had upgraded yet (#275).
+	 */
+	if (readonly)
+		return result;
+
+#define	INSERT_BLOCK							\
+"INSERT INTO blocks (fileid, loff, digest) VALUES (?1, ?2, ?3);"
+	dbfile_prepare_stmt(insert_block, INSERT_BLOCK);
+
+#define	INSERT_EXTENTS							\
+"INSERT INTO extents (fileid, loff, poff, len, digest) "		\
+"VALUES (?1, ?2, ?3, ?4, ?5);"
+	dbfile_prepare_stmt(insert_extent, INSERT_EXTENTS);
+
+#define UPDATE_SCANNED_FILE						\
+"UPDATE files SET digest = ?1, flags = ?2, nr_extents = ?4 where id = ?3;"
+	dbfile_prepare_stmt(update_scanned_file, UPDATE_SCANNED_FILE);
+
+#define	UPDATE_EXTENT_POFF						\
+"update extents set poff = ?1 "						\
+"where fileid = ?2 and loff = ?3;"
+	dbfile_prepare_stmt(update_extent_poff, UPDATE_EXTENT_POFF);
+
+#define	WRITE_FILE							\
+"insert or replace into files (ino, subvol, filename, path_hash, size, "\
+"mtime, dedupe_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);"
+	dbfile_prepare_stmt(write_file, WRITE_FILE);
+
+	/*
+	 * Drop a file's hashes from `?2` onwards. Removing all of them is the
+	 * same statement with ?2 = 0, so there is one pair rather than two:
+	 * UNIQUE(fileid, loff...) makes both forms the same index range scan,
+	 * and struct stmts is per-connection - the listing handle, the batched
+	 * writer and every walker each prepare the whole set.
+	 */
+#define REMOVE_BLOCK_HASHES						\
+"delete from blocks where fileid = ?1 and loff >= ?2;"
+	dbfile_prepare_stmt(remove_block_hashes, REMOVE_BLOCK_HASHES);
+
+#define REMOVE_EXTENT_HASHES						\
+"delete from extents where fileid = ?1 and loff >= ?2;"
+	dbfile_prepare_stmt(remove_extent_hashes, REMOVE_EXTENT_HASHES);
+
+#define LOAD_FILEREC							\
+"select filename, size from files where id = ?1;"
+	dbfile_prepare_stmt(load_filerec, LOAD_FILEREC);
+
+/*
+ * One generation window's duplicate blocks: every block of a file new this
+ * pass whose digest has another copy up to ?2, plus one older copy (the
+ * "anchor") for each digest that has one.
+ *
+ * The window is read once, in g0, and never again by digest (#260, #265). g0
+ * groups the window's rows through the sorter - never an IN (...) list of them,
+ * which is a temp B-tree filled in random digest order that rewrites a page per
+ * row. For each digest, g0 also finds the anchor: the lowest rowid among copies
+ * from earlier passes (dedupe_seq <= ?1), one index probe per digest. No
+ * earlier pass exists when ?1 = 0, so the probe is skipped there.
+ *
+ * A digest qualifies with two copies in the window, or one plus an anchor -
+ * the same as "more than one copy up to ?2". Both branches below read grp, so
+ * SQLite 3.35 and later computes g0 once and scans the result twice. Older
+ * versions compute it twice, and are still faster than before (3.31: 0.17 s
+ * against 0.44 s per pass). Do not add "as materialized" to force it: that
+ * keyword needs 3.35, and nothing else here needs more than 3.25.
+ *
+ * The cross join keeps the window's files as the outer loop
+ * (idx_files_dedupeseq) and reads their blocks by fileid; the planner would
+ * otherwise probe every copy of each digest in grp, old ones included.
+ *
+ * The rows come out in the order the loaders need: every anchor first, then
+ * the window's rows by file and then by rowid. So within one digest the older
+ * copy leads, and the new copies follow in file order. Measurements are in
+ * .claude/rules/hashfile-sqlite.md.
+ */
+#define GET_DUPLICATE_BLOCKS						\
+"with g0(digest, cnt, anchor) as ( "					\
+"	select w.digest, count(*), case when ?1 > 0 then ( "		\
+"		select o.rowid from blocks o "				\
+"		join files wo on o.fileid = wo.id "			\
+"		where o.digest = w.digest and wo.dedupe_seq <= ?1 "	\
+"		order by o.rowid limit 1) end "				\
+"	from blocks w join files wf on w.fileid = wf.id "		\
+"	where wf.dedupe_seq > ?1 and wf.dedupe_seq <= ?2 "		\
+"	group by w.digest), "						\
+"grp as ( "							\
+"	select digest, anchor from g0 "					\
+"	where cnt > 1 or anchor is not null) "				\
+"select digest, fileid, loff from ( "					\
+"	select b.digest, b.fileid, b.loff, 1 as n, b.rowid as r "	\
+"	from files f cross join blocks b on b.fileid = f.id "		\
+"	where f.dedupe_seq > ?1 and f.dedupe_seq <= ?2 "		\
+"	and b.digest in (select digest from grp) "			\
+"	union all "							\
+"	select b.digest, b.fileid, b.loff, 0, b.rowid "			\
+"	from grp join blocks b on b.rowid = grp.anchor) "		\
+"order by n, fileid, r;"
+	dbfile_prepare_stmt(get_duplicate_blocks, GET_DUPLICATE_BLOCKS);
+
+/*
+ * We need to select on both digest and len, otherwise we
+ * could run into a situation where a single extent with a
+ * colliding hash but different length gets placed into the
+ * results tree, which will get very angry when it has a
+ * result of only one extent.
+ */
+/*
+ * Same generation-pass reduction as GET_DUPLICATE_FILES, and the same query
+ * shape as GET_DUPLICATE_BLOCKS, keyed on (digest, len): the extents new this
+ * pass plus one already-deduped copy per group (the anchor), rather than every
+ * member. Extent dedupe takes the first list entry as target, so ordering the
+ * anchor first keeps a stable target across passes without a per-group flag.
+ *
+ * Stable only if every window picks the same member (#279), as #199 made every
+ * window do for whole files: up to two batches are in flight, and a window
+ * whose target an earlier window is still moving strands its copies on storage
+ * nothing frees. The first window used to take the lowest file id and every
+ * later one the older copy with the lowest rowid; rowids follow hashing order,
+ * and a large file listed first is hashed last. Both now take the smallest
+ * (generation, file id, rowid). The earliest generation's member is in the
+ * first window that has the group, and in every later window it is an older
+ * copy; a copy that arrives later, in this run or the next, never outranks it.
+ *
+ * Extents whose file is a whole-file dup-group member (FILEDUP_MEMBER) are
+ * excluded *statically*, everywhere `extents` is read. The whole-file pass
+ * deletes exactly those rows (dbfile_remove_extent_hashes) for every member it
+ * processes, so the end state is identical to relying on that deletion having
+ * happened first - but the static exclusion means the extent load no longer
+ * depends on the whole-file pass finishing, which is what lets the two passes
+ * pipeline.
+ */
+#define GET_DUPLICATE_EXTENTS						\
+"with g0(digest, len, cnt, anchor) as ( "				\
+"	select w.digest, w.len, count(*), case when ?1 > 0 then ( "	\
+"		select o.rowid " EXTENTS_OLDER_COPY("w")			\
+"		order by wo.dedupe_seq, wo.id, o.rowid limit 1) end "	\
+"	from extents w join files wf on w.fileid = wf.id "		\
+"	where wf.dedupe_seq > ?1 and wf.dedupe_seq <= ?2 "		\
+"	and not " FILEDUP_MEMBER("wf")					\
+"	group by w.digest, w.len), "					\
+"grp as ( "							\
+"	select digest, len, anchor from g0 "				\
+"	where cnt > 1 or anchor is not null) "				\
+"select digest, fileid, loff, len, poff from ( "			\
+"	select e.digest, e.fileid, e.loff, e.len, e.poff, "		\
+"	       1 as n, f.dedupe_seq as s, e.rowid as r "		\
+"	from files f cross join extents e on e.fileid = f.id "		\
+"	where f.dedupe_seq > ?1 and f.dedupe_seq <= ?2 "		\
+"	and not " FILEDUP_MEMBER("f")					\
+"	and (e.digest, e.len) in (select digest, len from grp) "	\
+"	union all "							\
+"	select e.digest, e.fileid, e.loff, e.len, e.poff, 0, 0, e.rowid " \
+"	from grp join extents e on e.rowid = grp.anchor) "		\
+"order by n, s, fileid, r;"
+	dbfile_prepare_stmt(get_duplicate_extents, GET_DUPLICATE_EXTENTS);
+
+/*
+ * Select duplicates, excluding future files.
+ * Then, only keep duplicates if at least one entry is related to the
+ * current pass: the (?1, ?2] range of dedupe generations. Loading many
+ * generations per pass keeps the dedupe thread pool full instead of
+ * draining it at every 1024-file scan batch.
+ */
+/*
+ * A group whose copies span many scan generations was reprocessed once per
+ * pass, dragging every already-deduped copy along each time (loaded and
+ * re-fiemap-checked, only to be skipped). A pass only needs the copies new in
+ * its generation range (?1, ?2] plus ONE already-deduped copy to act as the
+ * dedupe target; the new copies converge on it, and the old copies - already
+ * mutually shared from their own pass - never need reloading. `grp` is the set
+ * of qualifying groups (a member in range, and >1 member overall).
+ */
+/*
+ * A generation window's whole-file duplicates: the members new this pass, plus
+ * the group's *target*.
+ *
+ * The target is computed here rather than chosen by the worker, from columns
+ * fixed at scan time, over every member of the group - not just this window's.
+ * That is what makes it the same file in every window (#197). It was previously
+ * min(id) among earlier members, with the first window free to elect someone
+ * else by live fiemap; the two disagreed, so a window could dedupe into a file
+ * that an overlapping earlier window was still relocating, stranding a cluster.
+ *
+ * Ranking: a read-only member first (the kernel will not write one, so it is
+ * the copy that must be the source), then fewest extents as of its scan, then
+ * lowest id to break ties. Every window sees the same rows, so every window
+ * reaches the same answer, and since the target is never a destination it never
+ * moves underneath anyone.
+ *
+ * `grp` counts every member too, not only those up to ?2. The target can sit
+ * in a later window, and a member alone in an earlier one used to see a group
+ * of one there; the target's window did not load it either, so it was never
+ * deduped - 27% of the duplicate bytes of a first scan of a synthetic 600k-file
+ * hashfile.
+ *
+ * Every window of *one run*, that is. A copy that arrives in a later run can
+ * outrank every older one (fewer extents, or read-only), and the older copies
+ * were deduped onto the previous target in an earlier run (#272). So the
+ * window holding a target that is new this run (its generation in (?1, ?2],
+ * and so above ?3, where this dedupe phase started) also loads every member at
+ * or below ?3, and they move onto it. Members of earlier windows of this run
+ * are not reloaded: every window of the run elected the same target, so they
+ * are on it already.
+ *
+ * So a window can hold the target and no copy to move onto it: the target is
+ * this window's only member and the rest sit in later windows, or in earlier
+ * windows of this run. On a first scan that is every group whose target is
+ * alone in its generation: 69,395 of them on bench-queries.py's `manyfiles`,
+ * each printed as a skipped group. `tgt` keeps a group whose target is in the
+ * window only if another member would load with it (in the window, or at or
+ * below ?3), one index probe per such group; when the target is outside the
+ * window, grp's member in the window is not the target. A group of one can do
+ * nothing (dext_work() is 0, and COUNT_FILES_WORK never counted it), and the
+ * election still ranks every member, so no other group or row changes.
+ */
+#define GET_DUPLICATE_FILES							\
+"with grp(digest, size) as ( "							\
+"	select digest, size from files "				\
+"	where not (flags & 1) and (digest, size) in ( "			\
+"		select digest, size from files "				\
+"		where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
+"		and not (flags & 1)) "						\
+"	group by digest, size having count(*) > 1), "			\
+"tgt(digest, size, fileid, seq) as ( "				\
+"	select digest, size, id, dedupe_seq from ( "			\
+"		select digest, size, id, dedupe_seq, row_number() over ( "	\
+"			partition by digest, size "			\
+"			order by (flags & 2) desc, nr_extents, id) rn "	\
+"		from files where not (flags & 1) "			\
+"		and (digest, size) in (select digest, size from grp)) t "	\
+"	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\
+"	or exists ( "						\
+"		select 1 from files m "					\
+"		where m.digest = t.digest and m.size = t.size "		\
+"		and m.id <> t.id and not (m.flags & 1) "		\
+"		and (m.dedupe_seq <= ?3 "				\
+"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
+"select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
+"       (f.id = t.fileid) as is_target "					\
+"from files f join tgt t on t.digest = f.digest and t.size = f.size "	\
+"where not (f.flags & 1) and ( "					\
+"	(f.dedupe_seq > ?1 and f.dedupe_seq <= ?2) or f.id = t.fileid "	\
+"	or (t.seq > ?1 and t.seq <= ?2 and f.dedupe_seq <= ?3)) "	\
+"order by is_target desc, f.id;"
+	dbfile_prepare_stmt(get_duplicate_files, GET_DUPLICATE_FILES);
+
+#define GET_NONDUPE_EXTENTS						\
+"select extents.loff, len, poff "					\
+"FROM extents join files on files.id = extents.fileid "			\
+"where files.id = ?1 and not exists "					\
+"(SELECT 1 FROM extents as e where e.digest = extents.digest "		\
+"and e.rowid <> extents.rowid);"
+	dbfile_prepare_stmt(get_nondupe_extents, GET_NONDUPE_EXTENTS);
+
+#define DELETE_FILE \
+"delete from files where path_hash = ?1 and filename = ?2;"
+	dbfile_prepare_stmt(delete_file, DELETE_FILE);
+
+#define DELETE_FILE_BY_ID \
+"delete from files where id = ?1;"
+	dbfile_prepare_stmt(delete_file_by_id, DELETE_FILE_BY_ID);
+
+	/*
+	 * `digest is not null` distinguishes a fully hashed file from one left
+	 * partway through by an interrupted run (#159). Without it, matching
+	 * mtime and size would read as "up to date" for a file that has no
+	 * digest at all - the row is written before hashing starts, not after.
+	 */
+#define SELECT_FILE_CHANGES						\
+"select mtime, size, filename, id, digest is not null, flags from files " \
+"where ino = ?1 and subvol = ?2;"
+	dbfile_prepare_stmt(select_file_changes, SELECT_FILE_CHANGES);
+
+#define GET_MAX_DEDUPE_SEQ "select max(dedupe_seq) from files;"
+	dbfile_prepare_stmt(get_max_dedupe_seq, GET_MAX_DEDUPE_SEQ);
+
+	/*
+	 * A row with no digest is the wreckage of an interrupted run - except
+	 * where that run left a checkpoint to resume from, which is the whole
+	 * point of keeping it (#159). Those rows are dropped by the scan itself
+	 * once it decides the checkpoint is unusable.
+	 */
+#define DELETE_UNSCANNED_FILES						\
+"delete from files where digest is NULL and "				\
+"id not in (select fileid from scan_checkpoints);"
+	dbfile_prepare_stmt(delete_unscanned_files, DELETE_UNSCANNED_FILES);
+
+#define WRITE_CHECKPOINT						\
+"INSERT OR REPLACE INTO scan_checkpoints "				\
+"(fileid, loff, size, mtime, state, ext_loff, ext_len, ext_state) "	\
+"VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);"
+	dbfile_prepare_stmt(write_checkpoint, WRITE_CHECKPOINT);
+
+#define SELECT_CHECKPOINT						\
+"select loff, size, mtime, state, ext_loff, ext_len, ext_state "	\
+"from scan_checkpoints where fileid = ?1;"
+	dbfile_prepare_stmt(select_checkpoint, SELECT_CHECKPOINT);
+
+#define DELETE_CHECKPOINT "delete from scan_checkpoints where fileid = ?1;"
+	dbfile_prepare_stmt(delete_checkpoint, DELETE_CHECKPOINT);
+
+
+	/*
+	 * Move a resumed file into this run's generation (#159). An update, not
+	 * the usual upsert: replacing the row would cascade away the very
+	 * checkpoint and hashes the resume is built on.
+	 */
+#define UPDATE_DEDUPE_SEQ "update files set dedupe_seq = ?2 where id = ?1;"
+	dbfile_prepare_stmt(update_dedupe_seq, UPDATE_DEDUPE_SEQ);
+
+	/* Mark an up-to-date row as rechecked (#273). */
+#define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
+	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
+
+	/* Snapshot-aware scan (#206). The donor's stored extent rows are the
+	 * record array its fiemap reported, so they double as the exact
+	 * re-check behind the layout key's hash. */
+#define SELECT_LAYOUT							\
+"select loff, poff, len from extents where fileid = ?1 order by loff;"
+	dbfile_prepare_stmt(select_layout, SELECT_LAYOUT);
+
+#define COPY_EXTENT_HASHES						\
+"insert into extents (fileid, loff, poff, len, digest) "		\
+"select ?1, loff, poff, len, digest from extents where fileid = ?2;"
+	dbfile_prepare_stmt(copy_extent_hashes, COPY_EXTENT_HASHES);
+
+#define COPY_BLOCK_HASHES						\
+"insert into blocks (fileid, loff, digest) "				\
+"select ?1, loff, digest from blocks where fileid = ?2;"
+	dbfile_prepare_stmt(copy_block_hashes, COPY_BLOCK_HASHES);
+
+	/* nr_extents comes from the donor because the two layouts were just
+	 * proved identical; flags do not, since FILE_RO_SUBVOL describes where
+	 * *this* file lives, not what it contains. */
+#define COPY_SCANNED_FILE						\
+"update files set digest = (select digest from files where id = ?2), "	\
+"nr_extents = (select nr_extents from files where id = ?2), "		\
+"flags = ?3 where id = ?1;"
+	dbfile_prepare_stmt(copy_scanned_file, COPY_SCANNED_FILE);
+
+#define RENAME_FILE							\
+"update or replace files set filename = ?1, path_hash = ?2 where id = ?3;"
+	dbfile_prepare_stmt(rename_file, RENAME_FILE);
+	return result;
+
+err:
+	dbfile_close_handle(result);
+	return NULL;
+}
+
+struct dbhandle *dbfile_open_handle(char *filename)
+{
+	return open_handle(filename, false);
+}
+
+/*
+ * Open a hashfile for a read-only report. Issues no writes, so it is safe to
+ * run concurrently with a deduping oans (no WAL write-lock contention) and
+ * never modifies or recreates the file. Returns NULL if the file is missing or
+ * is not an oans hashfile.
+ */
+struct dbhandle *dbfile_open_handle_ro(char *filename)
+{
+	return open_handle(filename, true);
+}
+
+/*
+ * dbfile_close_handle takes struct dbhandle*.
+ * we need a function that takes void* so we
+ * can pass it to register_cleanup without
+ * causing UB.
+ */
+static void cleanup_dbhandle(void *db)
+{
+	dbfile_close_handle(db);
+}
+
+struct dbhandle *dbfile_open_handle_thread(struct threads_pool *pool)
+{
+	struct dbhandle *db;
+	dbfile_lock();
+	db = dbfile_open_handle(options.hashfile);
+	dbfile_unlock();
+
+	if (db)
+		register_cleanup(pool, (void*)&cleanup_dbhandle, db);
+	return db;
+}

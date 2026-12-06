@@ -503,6 +503,6 @@ int64_t dbfile_prune_missing_files_report(struct dbhandle *db,
 					  bool (*seen)(int64_t),
 					  struct prune_report *report);
 
-/* Build the find-dupes-phase indexes (deferred past the scan). See dbfile.c. */
+/* Build the find-dupes-phase indexes, after the scan (dbfile_maint.c). */
 int dbfile_create_search_indexes(struct dbhandle *db);
 #endif	/* __DBFILE_H__ */
