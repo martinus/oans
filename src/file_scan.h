@@ -134,19 +134,6 @@ bool filescan_fd_is_readonly_subvol(int fd);
  */
 void filescan_free_late(void);
 
-/* For dbfile.c */
-struct block_csum {
-	uint64_t	loff;
-	unsigned char	digest[DIGEST_LEN];
-};
-
-struct extent_csum {
-	uint64_t	loff;
-	uint64_t	poff;
-	uint64_t	len;
-	unsigned char	digest[DIGEST_LEN];
-};
-
 /*
  * Where an earlier, interrupted run got to, and the running checksums as they
  * stood there (#159). All zero for the normal case of hashing a file from the

@@ -361,7 +361,7 @@
 # over one file somebody deleted mid-run.
 <<<
 	if (ret == SQLITE_DONE) {
-		dprintf("dbfile_load_one_filerec: no file found in hashdb: fileid = %lu\n", fileid);
+		dprintf("dbfile_get_file_row: no file found in hashdb: fileid = %lu\n", fileid);
 		return 0;
 	}
 ===

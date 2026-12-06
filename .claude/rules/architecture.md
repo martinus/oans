@@ -12,7 +12,8 @@ paths:
 
 - **`scripts/layers.txt` puts every module in one layer**: base ← platform ←
   {model, hashfile} ← engines ← front. Model and hashfile are peers and must
-  not use each other. A module is a `src/*.c` stem, or a header-only
+  not use each other; they meet in engines (`dedupe_load.c` builds the
+  model from the rows `dbfile_each_dupe_*` hand a callback). A module is a `src/*.c` stem, or a header-only
   `src/*.h`; `minunit.h` and `proptest.h` are excluded.
 - **`scripts/lint-arch.py` checks**: include edges (comments stripped), link
   edges (`nm`), cycles (Tarjan, per graph), boundary symbols (`sqlite3_*`

@@ -4,6 +4,7 @@ paths:
   - "src/dbfile_int.h"
   - "src/dbfile_report.{c,h}"
   - "src/dbfile_scan.{c,h}"
+  - "src/dedupe_load.{c,h}"
   - "src/file_scan.c"
   - "src/tsan.h"
   - "scripts/bench-queries.py"
@@ -24,6 +25,16 @@ paths:
   `dbfile_memory_usage`); report queries are in `dbfile_report.c`, which
   returns plain data and never prints; the scan writer is `dbfile_scan.c`.
   - The unit suite's `suite.h` includes `dbfile_int.h`: fixtures run raw SQL.
+- **The pass loaders hand over rows, not model objects.**
+  `dbfile_each_dupe_file`/`_extent`/`_block` and `dbfile_get_file_row` pass
+  plain `struct dbfile_*_row`s to a callback in the query's order (pointers
+  valid only during the call; a nonzero return stops the walk and comes
+  back as is). `dedupe_load.c` (engines) builds filerecs and the trees from
+  them, so `dbfile.c` includes no model header (step 2.3; `lint-arch`).
+  An indirect call per row measured within noise of the inlined loop.
+  - `struct block_csum`/`extent_csum` (the stored hash rows) are in
+    `dbfile.h`: `dbfile.c` including `file_scan.h` for them was the
+    `dbfile dbfile_scan file_scan` include cycle.
 
 ## Connections
 

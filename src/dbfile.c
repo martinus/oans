@@ -18,10 +18,6 @@
 #include <pwd.h>
 
 #include "csum.h"
-#include "filerec.h"
-#include "hash-tree.h"
-#include "results-tree.h"
-#include "file_scan.h"
 #include "debug.h"
 #include "term.h"
 
@@ -2658,15 +2654,12 @@ out_error:
 	return ret;
 }
 
-int dbfile_load_one_filerec(struct dbhandle *db, int64_t fileid,
-				   struct filerec **file)
+int dbfile_get_file_row(struct dbhandle *db, int64_t fileid,
+			dbfile_file_row_fn fn, void *priv)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.load_filerec;
-	const unsigned char *filename;
-	uint64_t size;
-
-	*file = NULL;
+	struct dbfile_file_row row = { .fileid = fileid };
 
 	ret = sqlite3_bind_int64(stmt, 1, fileid);
 	if (ret) {
@@ -2676,7 +2669,7 @@ int dbfile_load_one_filerec(struct dbhandle *db, int64_t fileid,
 
 	ret = sqlite3_step(stmt);
 	if (ret == SQLITE_DONE) {
-		dprintf("dbfile_load_one_filerec: no file found in hashdb: fileid = %lu\n", fileid);
+		dprintf("dbfile_get_file_row: no file found in hashdb: fileid = %lu\n", fileid);
 		return 0;
 	}
 
@@ -2685,41 +2678,19 @@ int dbfile_load_one_filerec(struct dbhandle *db, int64_t fileid,
 		return ret;
 	}
 
-	filename = sqlite3_column_text(stmt, 0);
-	size = sqlite3_column_int64(stmt, 1);
+	row.filename = (const char *)sqlite3_column_text(stmt, 0);
+	row.size = sqlite3_column_int64(stmt, 1);
 
-	*file = filerec_new((const char *)filename, fileid, size);
-	if (!*file)
-		return ENOMEM;
-
-	return 0;
+	return fn(&row, priv);
 }
 
-/* Return the cached filerec for fileid, loading it from the db if needed. */
-static int find_or_load_filerec(struct dbhandle *db, int64_t fileid,
-				struct filerec **file)
-{
-	int ret;
-
-	*file = filerec_find(fileid);
-	if (*file)
-		return 0;
-
-	ret = dbfile_load_one_filerec(db, fileid, file);
-	if (ret)
-		eprintf("Error loading filerec (%"PRIu64") from db\n", fileid);
-	return ret;
-}
-
-int dbfile_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
-			     unsigned int seq_lo, unsigned int seq_hi)
+int dbfile_each_dupe_block(struct dbhandle *db, unsigned int seq_lo,
+			   unsigned int seq_hi, dbfile_block_row_fn fn,
+			   void *priv)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_duplicate_blocks;
-	uint64_t loff;
-	int64_t fileid;
-	unsigned char *digest;
-	struct filerec *file;
+	struct dbfile_block_row row;
 
 	ret = sqlite3_bind_int64(stmt, 1, seq_lo);
 	if (!ret)
@@ -2730,17 +2701,13 @@ int dbfile_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
 	}
 
 	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		digest = (unsigned char *)sqlite3_column_blob(stmt, 0);
-		fileid = sqlite3_column_int64(stmt, 1);
-		loff = sqlite3_column_int64(stmt, 2);
+		row.digest = sqlite3_column_blob(stmt, 0);
+		row.fileid = sqlite3_column_int64(stmt, 1);
+		row.loff = sqlite3_column_int64(stmt, 2);
 
-		ret = find_or_load_filerec(db, fileid, &file);
+		ret = fn(&row, priv);
 		if (ret)
 			return ret;
-
-		ret = insert_hashed_block(hash_tree, digest, file, loff);
-		if (ret)
-			return ENOMEM;
 	}
 	if (ret != SQLITE_DONE) {
 		perror_sqlite(ret, "looking up hash");
@@ -2750,15 +2717,13 @@ int dbfile_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
 	return 0;
 }
 
-int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
-			      unsigned int seq_lo, unsigned int seq_hi)
+int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
+			    unsigned int seq_hi, dbfile_extent_row_fn fn,
+			    void *priv)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_duplicate_extents;
-	uint64_t loff, poff, len;
-	int64_t fileid;
-	unsigned char *digest;
-	struct filerec *file;
+	struct dbfile_extent_row row;
 
 	ret = sqlite3_bind_int64(stmt, 1, seq_lo);
 	if (!ret)
@@ -2769,19 +2734,15 @@ int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
 	}
 
 	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		digest = (unsigned char *)sqlite3_column_blob(stmt, 0);
-		fileid = sqlite3_column_int64(stmt, 1);
-		loff = sqlite3_column_int64(stmt, 2);
-		len = sqlite3_column_int64(stmt, 3);
-		poff = sqlite3_column_int64(stmt, 4);
+		row.digest = sqlite3_column_blob(stmt, 0);
+		row.fileid = sqlite3_column_int64(stmt, 1);
+		row.loff = sqlite3_column_int64(stmt, 2);
+		row.len = sqlite3_column_int64(stmt, 3);
+		row.poff = sqlite3_column_int64(stmt, 4);
 
-		ret = find_or_load_filerec(db, fileid, &file);
+		ret = fn(&row, priv);
 		if (ret)
 			return ret;
-
-		ret = insert_one_result(res, digest, file, loff, len, poff);
-		if (ret)
-			return ENOMEM;
 	}
 	if (ret != SQLITE_DONE) {
 		perror_sqlite(ret, "looking up hash");
@@ -2791,7 +2752,7 @@ int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
 	return 0;
 }
 
-int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
+int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
 				     struct file_extent **ret_extents,
 				     unsigned int *num_extents)
 {
@@ -2800,7 +2761,7 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
 	uint64_t count = 0, capacity = 0;
 	struct file_extent *extents = NULL;
 
-	ret = sqlite3_bind_int64(stmt, 1, file->fileid);
+	ret = sqlite3_bind_int64(stmt, 1, fileid);
 	if (ret) {
 		perror_sqlite(ret, "binding values");
 		goto out;
@@ -2968,17 +2929,13 @@ out:
 	return ret;
 }
 
-int dbfile_load_same_files(struct dbhandle *db, struct results_tree *res,
-			   unsigned int seq_lo, unsigned int seq_hi,
-			   unsigned int phase_lo)
+int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
+			  unsigned int seq_hi, unsigned int phase_lo,
+			  dbfile_file_row_fn fn, void *priv)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_duplicate_files;
-	uint64_t size;
-	int64_t fileid;
-	unsigned char *digest;
-	struct filerec *file;
-	const unsigned char *filename;
+	struct dbfile_file_row row;
 
 	ret = sqlite3_bind_int64(stmt, 1, seq_lo);
 	if (!ret)
@@ -2990,32 +2947,17 @@ int dbfile_load_same_files(struct dbhandle *db, struct results_tree *res,
 		return ret;
 	}
 
+	/* Row order is the target election (#197, dedupe_load.c): hand the
+	 * rows over as they come. */
 	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		fileid = sqlite3_column_int64(stmt, 0);
-		size = sqlite3_column_int64(stmt, 1);
-		digest = (unsigned char *)sqlite3_column_blob(stmt, 2);
-		filename = sqlite3_column_text(stmt, 3);
+		row.fileid = sqlite3_column_int64(stmt, 0);
+		row.size = sqlite3_column_int64(stmt, 1);
+		row.digest = sqlite3_column_blob(stmt, 2);
+		row.filename = (const char *)sqlite3_column_text(stmt, 3);
 
-		file = filerec_find(fileid);
-		if (!file) {
-			file = filerec_new((const char *)filename, fileid, size);
-			if (!file)
-				return ENOMEM;
-		}
-
-		/*
-		 * The order of these calls *is* the target election (#197).
-		 * GET_DUPLICATE_FILES ranks each group and sorts `is_target
-		 * desc` first, insert_extent_list_free() appends, and
-		 * dedupe_extent_list() takes list_first_entry() - so the target
-		 * arrives first and stays first. Nothing reads the is_target
-		 * column; loading in the query's order is what carries it. Do
-		 * not add an ORDER BY of your own here, and do not sort
-		 * de_extents afterwards.
-		 */
-		ret = insert_one_result(res, digest, file, 0, size, 0);
+		ret = fn(&row, priv);
 		if (ret)
-			return ENOMEM;
+			return ret;
 	}
 	if (ret != SQLITE_DONE) {
 		perror_sqlite(ret, "looking up hash");

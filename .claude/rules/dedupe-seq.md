@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/dbfile.c"
+  - "src/dedupe_load.c"
   - "src/oans.c"
   - "src/run_dedupe.c"
   - "tests/integration/test_cross_pass.py"

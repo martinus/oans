@@ -6,6 +6,8 @@ paths:
   - "tests/unit/test_dbfile.c"
   - "tests/unit/test_dbfile_report.c"
   - "tests/unit/test_dbfile_scan.c"
+  - "tests/unit/test_dedupe_load.c"
+  - "src/dedupe_load.{c,h}"
   - "tests/unit/tu_dbfile.c"
 ---
 
@@ -52,7 +54,11 @@ without `--hashfile` ships with, so `dbfile.c` needs no filesystem or scan.
 
 ## The dedupe-phase loaders
 
-Tests need `memdb()` and `mkfilerec()`/`free_all_filerecs()` together.
+Two levels. `test_dbfile.c`'s `*_rows_come_*` tests log the bare row stream
+of `dbfile_each_dupe_*` (no model): fixtures where ids, generations, rowids
+and offsets disagree, so every weaker `order by` fails. The tree-building
+tests (`dedupe_load_*`) are in `test_dedupe_load.c`; they need `memdb()` and
+`mkfilerec()`/`free_all_filerecs()` together.
 
 - `GET_DUPLICATE_FILES` elects the target read-only first (#172: the kernel
   will not write into one), then fewest extents, then lowest id, from
@@ -70,7 +76,9 @@ Tests need `memdb()` and `mkfilerec()`/`free_all_filerecs()` together.
   `test_the_whole_file_target_prefers_readonly_then_least_fragmented` catch a
   dropped `order by`.
 - String literals are not mutated, so `GET_DUPLICATE_*` SQL is guarded only
-  by `bugs/dbfile.txt`. The inlined-file filter in the `grp` CTE shows only
+  by `bugs/dbfile.txt`. Dropping the anchor-first `n` from
+  `GET_DUPLICATE_BLOCKS`' `order by` was caught by no test until the row
+  test. The inlined-file filter in the `grp` CTE shows only
   when the group exists because of the inlined file.
 - `target_of()` wrapped `list_first_entry()`, which never returns NULL (an
   empty list gives a head-derived pointer), so `mu_check(t != NULL)` held

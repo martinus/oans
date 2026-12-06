@@ -44,6 +44,7 @@
 #include "btrfs-util.h"
 #include "dbfile.h"
 #include "dbfile_report.h"
+#include "dedupe_load.h"
 #include "memstats.h"
 #include "debug.h"
 #include "progress.h"
@@ -1229,7 +1230,7 @@ static void report_duplicates(struct dbhandle *db, unsigned int seq_lo,
 	init_hash_tree(&dups_tree);
 
 	vprintf("Loading identical files...\n");
-	ret = dbfile_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
+	ret = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
 	if (ret)
 		goto out;
 
@@ -1240,13 +1241,13 @@ static void report_duplicates(struct dbhandle *db, unsigned int seq_lo,
 		init_results_tree(&res);
 
 		vprintf("Loading duplicated hashes...\n");
-		ret = dbfile_load_extent_hashes(db, &res, seq_lo, seq_hi);
+		ret = dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
 		if (ret)
 			goto out;
 
 		vprintf("Found %llu identical extents\n", res.num_extents);
 		if (options.do_block_hash) {
-			ret = dbfile_load_block_hashes(db, &dups_tree,
+			ret = dedupe_load_block_hashes(db, &dups_tree,
 						       seq_lo, seq_hi);
 			if (ret)
 				goto out;
@@ -1326,7 +1327,7 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
 
 	pdedupe_set_activity("loading identical files");
 	load_lock(inmem);
-	ret = dbfile_load_same_files(pdb, dedupe_batch_files(batch),
+	ret = dedupe_load_same_files(pdb, dedupe_batch_files(batch),
 				     seq_lo, seq_hi, first_seq);
 	load_unlock(inmem);
 	if (ret) {
@@ -1341,7 +1342,7 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
 
 	pdedupe_set_activity("loading duplicate extents");
 	load_lock(inmem);
-	ret = dbfile_load_extent_hashes(pdb, dedupe_batch_extents(batch),
+	ret = dedupe_load_extent_hashes(pdb, dedupe_batch_extents(batch),
 					seq_lo, seq_hi);
 	load_unlock(inmem);
 	if (ret) {
@@ -1362,7 +1363,7 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
 		init_hash_tree(&dups_tree);
 		pdedupe_set_activity("loading duplicate blocks");
 		load_lock(inmem);
-		ret = dbfile_load_block_hashes(pdb, &dups_tree, seq_lo, seq_hi);
+		ret = dedupe_load_block_hashes(pdb, &dups_tree, seq_lo, seq_hi);
 		load_unlock(inmem);
 		if (ret) {
 			eprintf("Error loading block hashes for generations "
