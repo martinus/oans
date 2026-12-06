@@ -3,6 +3,7 @@ paths:
   - "src/dbfile.{c,h}"
   - "src/dbfile_int.h"
   - "src/dbfile_report.{c,h}"
+  - "src/dbfile_scan.{c,h}"
   - "src/file_scan.c"
   - "src/tsan.h"
   - "scripts/bench-queries.py"
@@ -21,10 +22,7 @@ paths:
   `dbfile_int.h`. Callers get functions on `struct dbhandle *`
   (`dbfile_get_config`, `dbfile_group_begin`/`_commit`,
   `dbfile_memory_usage`); report queries are in `dbfile_report.c`, which
-  returns plain data and never prints.
-  - **One exception: `file_scan.c`'s scan writer** includes `dbfile_int.h`
-    (savepoints, `sqlite3_get_autocommit()`, the checkpoint) until it moves
-    into the hashfile layer; `lint-arch` counts its `sqlite3_*` symbols.
+  returns plain data and never prints; the scan writer is `dbfile_scan.c`.
   - The unit suite's `suite.h` includes `dbfile_int.h`: fixtures run raw SQL.
 
 ## Connections
@@ -39,21 +37,30 @@ paths:
 
 ## Scan writer units (#274)
 
-- **A failed write drops one unit, never the batch.** Each
-  `scan_write_begin()` .. `end`/`flush`/`abort` (row, block flush, checkpoint,
-  final digest) is a `SAVEPOINT` under the write lock. A whole-batch rollback
-  lost queued row ids, and `files.id` (`INTEGER PRIMARY KEY`) was reused: one
-  file's digest on another's row, exit 0.
+- **The scan writer is used only through `scanw_unit()`** (`dbfile_scan.c`);
+  no caller writes a begin/end pair. It takes the write lock, runs the
+  optional `ops->locked` (may decline), opens the unit, runs `ops->work`,
+  keeps or rolls back by its return, commits when due (`ops->commit`: now),
+  unlocks. Pairing by hand at nine sites was checked only in review
+  (`store_file_row()`'s rename failure once left a unit open).
+- **A failed write drops one unit, never the batch.** Each unit (row, block
+  flush, checkpoint, final digest) is a `SAVEPOINT` under the write lock. A
+  whole-batch rollback lost queued row ids, and `files.id` (`INTEGER PRIMARY
+  KEY`) was reused: one file's digest on another's row, exit 0.
 - **If SQLite drops the transaction itself** (failed `COMMIT`, `SQLITE_FULL`/
   `SQLITE_IOERR`; `sqlite3_get_autocommit()`), `batch_lost()` stops walk,
   listing and csum workers; exit 1, the next run rehashes.
-- Unit statements are prepared once per writer (`scan_exec()`;
+- Unit statements are prepared once per writer (`sp_exec()`;
   `sqlite3_exec()` of `SAVEPOINT`/`RELEASE` text cost 8% wall). Finalize them
   before closing the writer or the close fails as busy.
-- **Every path after a begin must end the unit**; `scan_write_begin()` aborts
-  on an open one (`store_file_row()`'s rename failure was one).
-- Pinned by `test_write_failure.py` (`DUPEREMOVE_WRITE_FAIL_AT=N`,
-  `DUPEREMOVE_WRITE_FAIL_LOSES_BATCH`). No bug block: unit suite has no writer.
+- **A unit inside a unit aborts** (`unit_thread` guard before the lock): the
+  write lock is not recursive, so it would hang the scan.
+- **Fault seam: `scanw_set_fault()`** fails the Nth BEGIN, SAVEPOINT,
+  RELEASE, ROLLBACK, COMMIT or `scanw_fault_point()` (optionally rolling the
+  transaction back first). `DUPEREMOVE_WRITE_FAIL_AT=N` /
+  `_LOSES_BATCH` is the fault point in the final digest unit, pinned by
+  `test_write_failure.py`; each step by `test_dbfile_scan.c` and
+  `bugs/dbfile_scan.txt`.
 
 ## Long readers block WAL checkpoints (#261)
 

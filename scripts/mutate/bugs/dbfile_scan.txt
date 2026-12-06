@@ -1,0 +1,101 @@
+# file: src/dbfile_scan.c
+#
+# The scan writer's units and batch (#274), each broken on purpose.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_scan.txt
+#
+# tests/unit/test_dbfile_scan.c drives a writer on the in-memory SQLite and
+# fails its steps through the writer's fault seam (scanw_set_fault()).
+# tests/integration/test_write_failure.py pins the same end to end.
+
+# ---------------------------------------------------------------- #274
+
+# a failed unit rolls the whole batch back
+# The shape before #274. The batch holds every file written in the last ~10 s
+# and their ids are already queued for hashing, so the workers wrote hashes
+# against ids that were gone, or that the next insert reused: one file's digest
+# on another's row, exit 0.
+<<<
+	if (sp_exec(w, SP_ROLLBACK, SCANW_ROLLBACK) ||
+	    sp_exec(w, SP_RELEASE, SCANW_RELEASE) ||
+	    sqlite3_get_autocommit(w->db->db))
+		batch_lost(w);
+===
+	dbfile_abort_trans(w->db->db);
+	w->trans_open = false;
+>>>
+
+# a batch SQLite rolled back by itself is taken for a failed unit
+# The ids handed out from the lost batch are stale; carrying on writes the next
+# rows under ids the queued files still hold.
+<<<
+	    sqlite3_get_autocommit(w->db->db))
+		batch_lost(w);
+}
+===
+	    sqlite3_get_autocommit(w->db->db))
+		w->trans_open = false;
+}
+>>>
+
+# a failed COMMIT carries on as if it had committed
+<<<
+	w->trans_open = false;
+	if (ret)
+		batch_lost(w);
+	return ret;
+===
+	w->trans_open = false;
+	return ret;
+>>>
+
+# a failed RELEASE keeps the batch whose state it no longer knows
+<<<
+	if (ret) {
+		batch_lost(w);
+		return ret;
+	}
+	if (commit ||
+===
+	if (ret)
+		return ret;
+	if (commit ||
+>>>
+
+# a checkpoint unit waits for the interval instead of committing
+# A checkpoint still in an open transaction protects nothing (#159): a kill
+# before the next interval loses it.
+<<<
+	if (commit || (w->trans_open &&
+===
+	if ((w->trans_open &&
+>>>
+
+# a failed BEGIN leaves the writer believing in a batch
+<<<
+		if (ret)
+			return ret;
+		w->trans_open = true;
+===
+		w->trans_open = true;
+		if (ret)
+			return ret;
+>>>
+
+# ops->locked cannot decline
+# try_layout_copy() declines in it when the donor's layout no longer matches;
+# copying anyway gives the file another file's hashes.
+<<<
+	ret = ops->locked ? ops->locked(w->db, arg) : 0;
+===
+	if (ops->locked)
+		ops->locked(w->db, arg);
+	ret = 0;
+>>>
+
+# a unit inside a unit hangs on the write lock instead of aborting
+<<<
+	abort_on(pthread_equal(atomic_load_explicit(&w->unit_thread,
+===
+	(void)(pthread_equal(atomic_load_explicit(&w->unit_thread,
+>>>

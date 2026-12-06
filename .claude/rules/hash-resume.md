@@ -45,7 +45,7 @@ paths:
   below the watermark, never deduped. Pinned by
   `test_a_resumed_file_is_deduped_by_the_run_that_finishes_it`.
 - A region's hashes and its checkpoint land in **one transaction,
-  force-committed** (`scan_write_flush`, not the 10 s batch cadence). Extent
+  force-committed** (a `.commit` unit, not the 10 s batch cadence). Extent
   rows are written only by a checkpoint, so none exist past one; block rows
   flush on their own cadence (#161), hence `dbfile_remove_hashes_from()` on
   resume.

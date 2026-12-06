@@ -31,6 +31,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <sqlite3.h>
 #include <glib.h>
 
@@ -45,6 +48,7 @@
 #include "dbfile.h"
 #include "dbfile_int.h"		/* the fixtures reach the SQLite handle */
 #include "dbfile_report.h"
+#include "dbfile_scan.h"
 #include "filerec.h"
 #include "hash-tree.h"
 #include "results-tree.h"
