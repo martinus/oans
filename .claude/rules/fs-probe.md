@@ -1,6 +1,9 @@
 ---
 paths:
   - "src/file_scan.c"
+  - "src/fs_lock.{c,h}"
+  - "tests/unit/test_fs_lock.c"
+  - "scripts/mutate/bugs/fs_lock.txt"
   - "src/dedupe.{c,h}"
   - "tests/integration/test_fs_probe.py"
   - "tests/integration/test_unsupported_fs.py"
@@ -25,11 +28,13 @@ paths:
   a whole tree. All else (`EINVAL` above all) is UNKNOWN: the file is hashed
   normally and the next one asked, up to `FS_PROBE_MAX_TRIES`.
 - **Probe lazily at the first regular file** (a directory fd gives `EISDIR`; no
-  scratch file on read-only mounts or subvolumes, #182). `check_file()` locks
-  the root provisionally, `__scan_file()` (single consumer) settles it before
-  hashing. A definite no stops the consume loop **and sets the walk-abort flag
-  the walkers poll** (like `interrupted()`), or they read the whole tree (402
-  vs 16 `getdents64` on 20k files).
+  scratch file on read-only mounts or subvolumes, #182). `fs_lock_root()`
+  locks the root provisionally; the consume loop in `filescan_walk_run()`
+  settles it before hashing (`fs_dedupe_probe_settled()` opens and asks,
+  `fs_lock_settle*()` keep the verdict and counters). A definite no stops
+  the consume loop **and sets the walk-abort flag the walkers poll** (like
+  `interrupted()`), or they read the whole tree (402 vs 16 `getdents64` on
+  20k files).
 - **A file that cannot host the probe is not asked and costs no try**: under
   two blocks or not openable read-write (else 16 small or 0444 files refuse a
   supported tree). An owned file is asked via a read-only fd, as dedupe opens
@@ -44,12 +49,17 @@ paths:
     `SA_RESTART` turns the hang into `EINTR`).
 - Four refusals, worded differently: definite no; `FS_PROBE_MAX_TRIES`
   declines; `FS_PROBE_MAX_UNASKED` unaskable; never asked
-  (`filescan_fs_probe_unsettled()`: empty tree or all filtered by `--exclude`
+  (`fs_lock_report_unusable()`: empty tree or all filtered by `--exclude`
   or size), which must not exit 0.
 - Not via `seed_fs_lock_failed` (roots never locked, fires only when none was
-  seeded). `report_fs_unusable()` alone words the refusal (`file_scan` owns
-  the state, like `filescan_report_excludes()`) and skips it on an interrupted
-  run, whose exit status belongs to the signal.
+  seeded). `report_fs_unusable()` alone words the refusal (`fs_lock.c` owns
+  the state) and skips it on an interrupted run, whose exit status belongs to
+  the signal.
+- **`fs_lock.c` is the lock, `file_scan.c` the I/O around it.** Its unit
+  tests drive the static `lock_root()`/`same_fs()` with a stand-in for
+  `probe_fs()` (passed in, not a global; like `prune_missing()`), so every
+  transition runs without a filesystem; `bugs/fs_lock.txt` puts the real
+  risks back. `probe_fs()` itself (blkid, mountinfo) is integration-only.
 - `DUPEREMOVE_FORCE_FS_PROBE=1` drops the fast path so the accept branch is
   testable; `test_fs_probe.py` runs it on the scratch btrfs/XFS. Refusals test
   anywhere: ext4 and tmpfs answer `EOPNOTSUPP`, `overlay` adds stacking.

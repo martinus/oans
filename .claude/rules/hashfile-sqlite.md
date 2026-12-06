@@ -51,8 +51,9 @@ paths:
 
 ## Connections
 
-- **`cache_size = -65536` (64 MB) on every connection** (listing, writer, one
-  per walker) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3%
+- **`cache_size = -65536` (64 MB) on every connection** (listing, writer,
+  dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open
+  none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3%
   slower: 64 MB is the floor; don't raise it without a measurement. Per-handle
   cache and `seen_inodes` (16 B/slot, `scan-walk.md`) memory work is
   unexplored.

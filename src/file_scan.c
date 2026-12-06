@@ -34,12 +34,7 @@
 #include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <inttypes.h>
-#include <linux/magic.h>
-#include <sys/statfs.h>
-#include <blkid/blkid.h>
-#include <libmount/libmount.h>
 #include <sys/sysmacros.h>
-#include <uuid/uuid.h>
 #include <stdatomic.h>
 #include <signal.h>
 
@@ -67,11 +62,7 @@
 #include "scan_stats.h"
 #include "subvol_cache.h"
 #include "exclude.h"
-
-/* This is not in linux/magic.h */
-#ifndef	XFS_SB_MAGIC
-#define	XFS_SB_MAGIC		0x58465342	/* 'XFSB' */
-#endif
+#include "fs_lock.h"
 
 unsigned int dedupe_seq = 0;
 
@@ -377,92 +368,6 @@ struct scan_ctxt {
 };
 
 /*
- * Represents the filesystem we are working on
- * Its UUID may be found in the hashfile
- * The dev_t may change at each run, so we discover its
- * value at runtime and use it to quicken the check on non-btrfs fs
- */
-struct locked_fs {
-	uuid_t uuid;
-	dev_t dev;
-	bool is_btrfs;
-	/*
-	 * Whether this filesystem can be deduplicated (#224). YES straight away
-	 * for one oans knows by name; otherwise UNKNOWN until a file is asked
-	 * for FIDEDUPERANGE. Set while seeding the roots -- on the main thread,
-	 * before any walker exists -- and thereafter touched only by the single
-	 * file consumer, so it needs no lock.
-	 *
-	 * The enum rather than a bool because the three states are genuinely
-	 * different: a definite no stops the run, "not settled yet" asks the
-	 * next file, and only "never settled at all" is worth reporting once
-	 * the walk has ended.
-	 */
-	enum dedupe_support dedupe;
-	unsigned int dedupe_probe_tries;
-	unsigned int dedupe_probe_unasked;	/* could not host it */
-};
-static struct locked_fs locked_fs = {0,};
-
-/*
- * How many files may be asked before giving up on a filesystem oans does not
- * recognise. A file can fail to answer for reasons of its own, so one
- * inconclusive result must not condemn the tree; but a filesystem that never
- * answers must not read the whole tree first either. Files that cannot host
- * the probe at all -- too small, not writable -- are not asked and do not
- * count toward it, but toward FS_PROBE_MAX_UNASKED (fs_dedupe_probe_settled).
- */
-#define FS_PROBE_MAX_TRIES	16
-
-/*
- * How many files that cannot host the probe the walk may hand over before
- * oans gives up without having asked. Each of them is hashed while the
- * question is open, so without a cap a user scanning a tree they may not
- * write, on a filesystem without the ioctl, hashed all of it before the
- * refusal. Larger than FS_PROBE_MAX_TRIES because these files say nothing
- * about the filesystem: a supported one is refused only if this many files,
- * before any that can host the probe, are under two blocks or not writable.
- * A directory of small files is common; a thousand of them ahead of every
- * larger file the walk reaches is not.
- */
-#define FS_PROBE_MAX_UNASKED	1024
-
-/*
- * Test hook (DUPEREMOVE_FORCE_FS_PROBE): drop the allowlist fast path so the
- * probe decides for btrfs and XFS too. Without it the accept branch is
- * unreachable in tests -- the only filesystems known to answer yes are exactly
- * the two that never reach the probe (test_fs_probe.py).
- *
- * Read once in filescan_init(), on the main thread: probe_fs() runs on the
- * walker threads (the btrfs per-device recheck), and a lazy getenv() there
- * would be a race between workers for no reason.
- */
-static bool force_fs_probe;
-
-/*
- * Set when a seeded root (parent_checked == false) is rejected because it could
- * not be locked onto a supported filesystem: its UUID could not be read (e.g.
- * XFS on a pre-6.4 kernel run without root) or it lives on a different fs than
- * the one already locked. Together with a zero seed count this turns an
- * otherwise silent "Nothing to deduplicate" no-op into a hard error.
- */
-static bool seed_fs_lock_failed;
-static unsigned int nr_roots_seeded;
-
-/*
- * Scan roots named explicitly by the user (argv, or a "-" stdin list) that
- * could not be resolved or stat()ed (#146).
- *
- * Distinct from the general skip counters: a root is *user input*, so failing
- * to use one is always worth an error, where a file met mid-walk that the
- * scanner cannot open is a routine event on a real NAS tree. Nothing here
- * counts a root dropped by the user's own configuration - an --exclude match,
- * --min-filesize, a read-only subvolume - since those are the user asking for
- * the skip.
- */
-static unsigned int nr_roots_unusable;
-
-/*
  * The realpath'd roots this run was pointed at, in the order given.
  *
  * Only the checkpoint seeder reads them: a hashfile may hold checkpoints for
@@ -494,23 +399,6 @@ static const char *path_under_a_root(const char *path)
 	return NULL;
 }
 
-
-unsigned int filescan_roots_unusable(void)
-{
-	return nr_roots_unusable;
-}
-
-/*
- * Reject a path in check_file(). On a top-level seed (not a child discovered
- * mid-walk) also record that it could not be locked onto a supported fs, so
- * scan_files() can fail loudly instead of silently reporting nothing to do.
- */
-static bool seed_reject(bool parent_checked)
-{
-	if (!parent_checked)
-		seed_fs_lock_failed = true;
-	return false;
-}
 
 static bool allocate_hashes(struct hashes *hashes, struct scan_ctxt *ctxt)
 {
@@ -608,57 +496,6 @@ static void free_scan_ctxt(struct scan_ctxt *ctxt)
 		finish_running_checksum(ctxt->extent_csum, NULL);
 }
 
-static inline void mnt_unref_table_cleanup(struct libmnt_table **tb)
-{
-	if (tb && *tb)
-		mnt_unref_table(*tb);
-}
-
-static inline dev_t stx_to_dev(struct statx *stx)
-{
-	return makedev(stx->stx_dev_major, stx->stx_dev_minor);
-}
-
-/*
- * Cache of devices already confirmed to belong to the locked filesystem.
- *
- * On btrfs check_file() verifies each directory lives on the locked fs by
- * comparing its fs UUID, because subvolumes have distinct st_dev values so a
- * plain device compare can't span them. That costs an open()+statfs()+ioctl per
- * directory. Since the answer is stable per device, we - like the subvolume
- * cache above - remember each confirmed device and skip the recheck for every
- * later directory on the same subvolume. Listing thread only, so no locking.
- */
-static GHashTable *verified_devs;	/* set of dev_t */
-/* check_file() runs on the parallel walker threads, so this cache is shared. */
-static GMutex verified_dev_lock;
-
-static bool verified_dev_get(dev_t dev)
-{
-	bool found;
-
-	g_mutex_lock(&verified_dev_lock);
-	found = verified_devs &&
-		g_hash_table_contains(verified_devs,
-				      GSIZE_TO_POINTER((gsize)dev));
-	g_mutex_unlock(&verified_dev_lock);
-	return found;
-}
-
-static void verified_dev_put(dev_t dev)
-{
-	g_mutex_lock(&verified_dev_lock);
-	if (!verified_devs)
-		verified_devs = g_hash_table_new(g_direct_hash, g_direct_equal);
-	g_hash_table_add(verified_devs, GSIZE_TO_POINTER((gsize)dev));
-	g_mutex_unlock(&verified_dev_lock);
-}
-
-static void verified_dev_free(void)
-{
-	g_clear_pointer(&verified_devs, g_hash_table_destroy);
-}
-
 /*
  * Deliberately NOT called from filescan_free(): the dedupe phase queries the
  * read-only-subvolume cache long after the walk is over (see
@@ -680,7 +517,7 @@ bool filescan_fd_is_readonly_subvol(int fd)
 	 * false by construction. Bail before the fstat so the common case pays
 	 * nothing for a feature only --no-skip-readonly-subvols can reach.
 	 */
-	if (!locked_fs.is_btrfs || options.skip_readonly_subvols)
+	if (!fs_lock_get()->is_btrfs || options.skip_readonly_subvols)
 		return false;
 
 	if (fstat(fd, &st))
@@ -689,245 +526,32 @@ bool filescan_fd_is_readonly_subvol(int fd)
 	return ro_subvol_lookup(fd, st.st_dev, false);
 }
 
-static char *extract_first_device(const char *fs_source)
-{
-	const char *colon;
-
-	if (!fs_source)
-		return NULL;
-
-	colon = strchr(fs_source, ':');
-	return colon ? strndup(fs_source, colon - fs_source)
-		     : strdup(fs_source);
-}
-
-/* What check_file() needs to know about the fs a path lives on. */
-struct fs_probe {
-	uuid_t	uuid;
-	bool	is_btrfs;
-	bool	supported;	/* on the allowlist: usable without probing */
-};
-
-/*
- * The filesystems oans knows how to deduplicate on by name. This is a fast
- * path, not the definition: anything else is asked directly for FIDEDUPERANGE
- * (#224). Keeping the two named here means the validated filesystems never
- * depend on the probe -- their behaviour is exactly what it always was.
- */
-static bool is_fs_allowlisted(const struct statfs *fs)
-{
-	/* Test hook, read once in filescan_init(): pretend nothing is known so
-	 * the probe path runs on btrfs and XFS too. */
-	if (force_fs_probe)
-		return false;
-
-	return fs->f_type == BTRFS_SUPER_MAGIC || fs->f_type == XFS_SB_MAGIC;
-}
-
-/*
- * Probe the filesystem that stores `path`: its UUID, whether it is btrfs, and
- * whether oans can deduplicate on it.
- *
- * Everything is derived from a single fd. That matters for correctness, not
- * just cost: the fd comes from longpath_open(), so a path over PATH_MAX is
- * reachable here (#117). The previous shape called open(), is_btrfs() and
- * statfs() on the path separately, and the latter two would fail
- * ENAMETOOLONG on exactly the deep paths this file now supports -- silently
- * dropping, for instance, a whole btrfs subvolume nested below PATH_MAX depth.
- *
- * With `btrfs_only`, a filesystem that is not btrfs answers is_btrfs = false
- * and no UUID: a run locked on btrfs needs nothing more to know it is another
- * filesystem. Asking for its UUID failed on every squashfs or loop mount below
- * a root, printed a libblkid error at default verbosity and counted it as an
- * unsupported filesystem.
- */
-static int probe_fs(char *path, struct fs_probe *probe, bool btrfs_only)
-{
-	struct statx st;
-	struct statfs fs;
-	int ret;
-	_cleanup_(mnt_unref_table_cleanup) struct libmnt_table *tb = NULL;
-	/* O_NONBLOCK: a FIFO root must not block the probe (#281). */
-	_cleanup_(closefd) int fd = longpath_open(path, O_RDONLY | O_NONBLOCK);
-	_cleanup_(freep) char *uuid_found = NULL;
-	/* Every message below names the path, and this runs once per root (or
-	 * per fs), not per file - so escape it once here rather than in each
-	 * branch. */
-	declare_display_path(dpath, path);
-
-	struct libmnt_fs *dev = NULL;
-
-	if (fd == -1) {
-		eprintf("Cannot open %s: %s\n", dpath, strerror(errno));
-		filescan_count_errno_skip(errno);
-		return 1;
-	}
-
-	if (fstatfs(fd, &fs)) {
-		eprintf("Error %d: %s while checking fs type on %s\n",
-			errno, strerror(errno), dpath);
-		filescan_count_errno_skip(errno);
-		return 1;
-	}
-	probe->is_btrfs = fs.f_type == BTRFS_SUPER_MAGIC;
-	probe->supported = is_fs_allowlisted(&fs);
-
-	if (probe->is_btrfs) {
-		dprintf("probe_fs: %s lives on btrfs\n", dpath);
-		ret = btrfs_get_fsuuid(fd, &probe->uuid);
-		if (ret) {
-			eprintf("%s: btrfs_get_fsuuid failed\n",
-				dpath);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			return 1;
-		}
-	} else if (btrfs_only) {
-		return 0;
-	} else {
-		const char *fs_source;
-		char *first_device;
-		struct fsuuid2 fsuuid = {0,};
-
-		dprintf("probe_fs: %s do not live on btrfs\n", dpath);
-
-		/*
-		 * Preferred path: ask the filesystem for its UUID directly
-		 * (Linux 6.4+). This is unprivileged and works on XFS without
-		 * root, unlike the libblkid device probe below. Older kernels
-		 * return ENOTTY, so fall through to mountinfo + libblkid.
-		 *
-		 * A null UUID is no answer either: a null locked UUID reads as
-		 * "not locked yet" on every walker (#282), so libblkid is asked
-		 * instead, and it refuses one too.
-		 */
-		if (ioctl(fd, FS_IOC_GETFSUUID, &fsuuid) == 0 &&
-		    fsuuid.len == sizeof(uuid_t) &&
-		    !uuid_is_null(fsuuid.uuid)) {
-			uuid_copy(probe->uuid, fsuuid.uuid);
-			return 0;
-		}
-
-		/* Relative to the fd: `path` may be over PATH_MAX (#117). */
-		ret = statx(fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &st);
-		if (ret) {
-			eprintf("Failed to stat %s: %s\n",
-					dpath, strerror(errno));
-			filescan_count_errno_skip(errno);
-			return 1;
-		}
-
-		if (st.stx_dev_major == 0) {
-			dprintf("%s lives on an unsupported filesystem, skipping. "
-				"Please fill a bug if you think this is a mistake.\n",
-					dpath);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			return 1;
-		}
-
-		tb = mnt_new_table_from_file("/proc/self/mountinfo");
-		if (!tb) {
-			perror("unable to read and parse /proc/self/mountinfo");
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			return 1;
-		}
-
-		dev = mnt_table_find_devno(tb, stx_to_dev(&st), MNT_ITER_FORWARD);
-		if (!dev) {
-			eprintf("%s: unable to find the mount infos\n",
-					dpath);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			return 1;
-		}
-
-		fs_source = mnt_fs_get_source(dev);
-		first_device = extract_first_device(fs_source);
-
-		if (!first_device) {
-			eprintf("Memory allocation failed\n");
-			filescan_count_skip(SCAN_SKIP_UNREADABLE);
-			return 1;
-		}
-
-		uuid_found = blkid_get_tag_value(NULL, "UUID", first_device);
-		free(first_device);
-		if (!uuid_found) {
-			eprintf("libblkid could not get uuid for "
-					"device %s. Run blkid as root to "
-					"populate the cache.\n",
-					mnt_fs_get_source(dev));
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			return 1;
-		}
-
-		/*
-		 * A tag that is not in UUID form would leave a null UUID, and
-		 * a null locked UUID reads as "not locked yet" on every walker
-		 * (#282).
-		 */
-		if (uuid_parse(uuid_found, probe->uuid) ||
-		    uuid_is_null(probe->uuid)) {
-			eprintf("libblkid gave \"%s\" as the UUID of device "
-				"%s, which is not one\n", uuid_found,
-				mnt_fs_get_source(dev));
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			return 1;
-		}
-	}
-	return 0;
-}
-
 static inline uint64_t timestamp_to_nano(struct statx_timestamp t)
 {
 	return t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
 /*
- * `path` is not on the filesystem this run is locked to (#282). A root the user
- * named - on the command line or the stdin list - is then a root the run does
- * not cover: say so, and count it so the run exits 2. It used to be dropped
- * with no message and exit 0, and a replay kept dropping it. A filesystem
- * mounted below a root stays out as before, and -v says so.
- */
-static bool other_fs(const char *path, bool parent_checked)
-{
-	if (!parent_checked) {
-		declare_display_path(disp, path);
-
-		eprintf("Skipping %s: it is on another filesystem than the "
-			"first path, and one run scans one filesystem\n", disp);
-		nr_roots_unusable++;
-	} else if (verbose) {
-		declare_display_path(disp, path);
-
-		vprintf("Skipping %s: another filesystem is mounted there\n",
-			disp);
-	}
-	return false;
-}
-
-/* Check if path should be processed:
- * - is path not excluded ?
- * - is path a file or directory ?
- * - is path at least --min-filesize bytes (empty files by default) ?
- * - does path lives on our locked filesystem ?
- *   for files, we only do that check if the parent is not checked
+ * The walk's filter: whether the user's configuration lets `path` in.
+ * - not excluded;
+ * - a regular file or a directory;
+ * - a file within --min-filesize and --max-filesize;
+ * - not in a read-only subvolume under --skip-readonly-subvols.
  *
- * Returns true is the file is legit, false if not (or on error)
+ * Whether it lives on the locked filesystem is fs_lock's question, which
+ * check_root() and check_child() ask next. Safe on the walker threads: the
+ * exclude set is read-only once compiled, the lock once the roots are seeded,
+ * and the read-only subvolume cache has its own mutex.
  */
-static bool check_file(struct dbhandle *db, char *path, struct statx *st, bool parent_checked)
+static bool scan_filter(const char *path, const struct statx *st)
 {
-	int ret;
-	struct dbfile_config cfg;
-	struct fs_probe probe = {0,};
-	dev_t dev;
-
 	if (is_excluded(path, S_ISDIR(st->stx_mode))) {
 		filescan_count_skip(SCAN_SKIP_EXCLUDED);
 		return false;
 	}
 
 	if (!S_ISREG(st->stx_mode) && !S_ISDIR(st->stx_mode)) {
-		/* check_file() runs per directory entry, and escaping
+		/* This runs per directory entry, and escaping
 		 * allocates - so pay it only when -v will actually print.
 		 * Same for every other skip message in this function. */
 		if (verbose) {
@@ -987,7 +611,7 @@ static bool check_file(struct dbhandle *db, char *path, struct statx *st, bool p
 	 * and before the locked-fs probe so a snapshot costs one ioctl rather
 	 * than a full probe. Non-btrfs filesystems have no subvolumes at all.
 	 */
-	if (locked_fs.is_btrfs && options.skip_readonly_subvols &&
+	if (fs_lock_get()->is_btrfs && options.skip_readonly_subvols &&
 	    dev_is_readonly_subvol(stx_to_dev(st), path)) {
 		if (verbose) {
 			declare_display_path(disp, path);
@@ -997,190 +621,45 @@ static bool check_file(struct dbhandle *db, char *path, struct statx *st, bool p
 		return false;
 	}
 
-	/* There is no need to check if the file lives in our locked fs.
-	 * It is a regular file and we already check its parent.
-	 */
-	if (S_ISREG(st->stx_mode) && parent_checked)
-		return true;
+	return true;
+}
 
-	/* Locked-fs checks */
-	/* First, try to get uuid from the hashfile */
-	if (uuid_is_null(locked_fs.uuid)) {
+/*
+ * A path met below a root: a directory entry on a walker, or a checkpointed
+ * file or one of its directories on the main thread. A directory must be on
+ * the locked filesystem; a regular file needs no check of its own, since its
+ * parent was checked. Walker-safe, like scan_filter().
+ */
+static bool check_child(const char *path, const struct statx *st)
+{
+	if (!scan_filter(path, st))
+		return false;
+	return S_ISREG(st->stx_mode) || fs_lock_same_fs(path, st);
+}
+
+/*
+ * A root the user named: the filter, then lock onto its filesystem or check
+ * it against the lock. Main thread, while seeding, before any walker exists.
+ * A replayed hashfile pins the filesystem it was written on, so it is asked
+ * for its UUID while nothing else has pinned one.
+ */
+static bool check_root(struct dbhandle *db, const char *path,
+		       const struct statx *st)
+{
+	struct dbfile_config cfg;
+
+	if (!scan_filter(path, st))
+		return false;
+
+	if (!fs_lock_pinned()) {
 		dprintf("Looking our fs uuid from the hashfile\n");
-		ret = dbfile_get_config(db, &cfg);
-		if (ret)
-			return seed_reject(parent_checked);
-
-		if (!uuid_is_null(cfg.fs_uuid))
-			uuid_copy(locked_fs.uuid, cfg.fs_uuid);
-	}
-
-	/* hashfile was empty. We lock on the file. */
-	if (uuid_is_null(locked_fs.uuid)) {
-		dprintf("Empty hashfile, locking on the current file\n");
-		ret = probe_fs(path, &probe, false);
-		if (ret)
-			return seed_reject(parent_checked);
-
-		/*
-		 * We identified the filesystem. If it is one oans knows by name
-		 * it is usable as-is; otherwise the verdict waits for a file to
-		 * be asked for FIDEDUPERANGE (#224), because the ioctl needs a
-		 * writable regular file and a root is normally a directory.
-		 *
-		 * Deferring costs nothing that matters: the probe happens on the
-		 * first file the walk produces, long before any of it is hashed,
-		 * so an unsupported filesystem still fails in a second and with
-		 * one clear message -- not with a FIEMAP error per file and a
-		 * misleading "Nothing to deduplicate" at exit 0, which is what
-		 * the upfront rejection was there to prevent.
-		 */
-		uuid_copy(locked_fs.uuid, probe.uuid);
-		locked_fs.dev = stx_to_dev(st);
-		locked_fs.is_btrfs = probe.is_btrfs;
-		locked_fs.dedupe = probe.supported ? DEDUPE_SUPPORT_YES
-						   : DEDUPE_SUPPORT_UNKNOWN;
-
-		return true;
-	}
-
-	/* Hashfile was not empty */
-	/* We miss runtime data, check if our fille is in the valid fs
-	 * and store them for future calls
-	 */
-	if (locked_fs.dev == 0) {
-		ret = probe_fs(path, &probe, false);
-		if (ret)
-			return seed_reject(parent_checked);
-
-		if (uuid_compare(probe.uuid, locked_fs.uuid) != 0) {
-			declare_display_path(disp, path);
-			/* 36-byte uuid + NUL; not UUID_STR_LEN, which older libuuid lacks */
-			char found[37], locked[37];
-
-			/* One call: a line in pieces breaks the live block (#179). */
-			uuid_unparse(probe.uuid, found);
-			uuid_unparse(locked_fs.uuid, locked);
-			eprintf("%s lives on fs %s while the hashfile is locked "
-				"on fs %s.\n", disp, found, locked);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			if (!parent_checked)
-				nr_roots_unusable++;
-			return seed_reject(parent_checked);
+		if (dbfile_get_config(db, &cfg)) {
+			fs_lock_root_unlocked();
+			return false;
 		}
-
-		locked_fs.dev = stx_to_dev(st);
-		locked_fs.is_btrfs = probe.is_btrfs;
-		/* Same deferral as the empty-hashfile path above: a hashfile
-		 * records the filesystem's UUID, not whether it can be deduped,
-		 * so a replay onto an unrecognised filesystem still has to ask. */
-		locked_fs.dedupe = probe.supported ? DEDUPE_SUPPORT_YES
-						   : DEDUPE_SUPPORT_UNKNOWN;
-		return true;
+		fs_lock_pin(cfg.fs_uuid);
 	}
-
-	if (!locked_fs.is_btrfs)
-		return locked_fs.dev == stx_to_dev(st) ||
-		       other_fs(path, parent_checked);
-
-	/*
-	 * On btrfs each subvolume has a distinct st_dev, so verify by fs UUID
-	 * rather than by device. That costs an open()+fstatfs()+ioctl, so cache
-	 * devices already confirmed to be on the locked fs and skip the recheck.
-	 */
-	dev = stx_to_dev(st);
-	if (verified_dev_get(dev))
-		return true;
-
-	ret = probe_fs(path, &probe, true);
-	if (ret) {
-		if (!parent_checked)
-			nr_roots_unusable++;
-		return false;
-	}
-
-	if (!probe.is_btrfs || uuid_compare(probe.uuid, locked_fs.uuid) != 0)
-		return other_fs(path, parent_checked);
-
-	verified_dev_put(dev);
-	return true;
-}
-
-void fs_get_locked_uuid(uuid_t *uuid)
-{
-	if (uuid)
-		uuid_copy(*uuid, locked_fs.uuid);
-}
-
-/*
- * True when no root could be seeded because none could be locked onto a
- * supported filesystem. The caller uses this to fail loudly instead of
- * reporting a silent, successful "nothing to do".
- */
-bool filescan_seed_failed(void)
-{
-	return seed_fs_lock_failed && nr_roots_seeded == 0;
-}
-
-/*
- * The one place that says this filesystem cannot be deduplicated (#224). Which
- * of the cases it is decides the advice, so they are worded here together
- * rather than assembled by whoever noticed: a definite no; files asked that
- * could not answer (the shape a stacking filesystem produces, and the one a
- * user is least likely to guess); FS_PROBE_MAX_UNASKED files that could not be
- * asked; and a walk that ended without the question ever being put.
- */
-static void report_fs_unusable(void)
-{
-	if (locked_fs.dedupe == DEDUPE_SUPPORT_NO)
-		eprintf("Error: this filesystem does not support "
-			"FIDEDUPERANGE.\n");
-	else if (locked_fs.dedupe_probe_unasked >= FS_PROBE_MAX_UNASKED)
-		eprintf("Error: could not determine whether this filesystem "
-			"supports FIDEDUPERANGE - gave up after %u file(s) that "
-			"were too small (under two blocks) or not writable, "
-			"before any file could answer.\n",
-			locked_fs.dedupe_probe_unasked);
-	else if (locked_fs.dedupe_probe_tries)
-		eprintf("Error: could not determine whether this filesystem "
-			"supports FIDEDUPERANGE - %u file(s) were asked and "
-			"none could answer. A stacking filesystem such as "
-			"overlayfs reports its lower filesystem's refusal this "
-			"way.\n", locked_fs.dedupe_probe_tries);
-	else if (locked_fs.dedupe_probe_unasked)
-		eprintf("Error: no file could test whether this filesystem "
-			"supports FIDEDUPERANGE - %u file(s) were too small "
-			"(under two blocks) or not writable.\n",
-			locked_fs.dedupe_probe_unasked);
-	else
-		eprintf("Error: no file was available to test whether this "
-			"filesystem supports FIDEDUPERANGE.\n");
-
-	if (locked_fs.dedupe != DEDUPE_SUPPORT_NO &&
-	    locked_fs.dedupe_probe_unasked)
-		eprintf("A file can be asked, and deduplicated, only if the user "
-			"running oans may write to it or owns it.\n");
-	eprintf("oans needs FIDEDUPERANGE to deduplicate; it is known to work "
-		"on btrfs and XFS.\n");
-}
-
-/*
- * Report, after the walk, that it ended without ever establishing that the
- * filesystem can be deduplicated -- an empty tree, or one whose every file was
- * filtered out by --exclude or by size. Exiting 0 having proved nothing would
- * be the silent no-op the upfront rejection was introduced to prevent.
- *
- * A definite no is not reported here: it stops the run where it is found and
- * has already said so. Nor is an interrupted run, whose exit status belongs to
- * the signal rather than to a question the user cut short.
- */
-bool filescan_report_fs_unusable(void)
-{
-	if (interrupted() || locked_fs.dedupe != DEDUPE_SUPPORT_UNKNOWN)
-		return false;
-
-	report_fs_unusable();
-	return true;
+	return fs_lock_root(path, st);
 }
 
 /*
@@ -1220,16 +699,15 @@ static bool walk_takes(bool reg, bool dir)
  * Parallel directory walk.
  *
  * Walker threads traverse the tree - opendir/readdir/statx plus the
- * directory-level check_file() - which is the listing cost and scales nearly
+ * directory-level check_child() - which is the listing cost and scales nearly
  * linearly across cores. Every regular file they find is handed to a single
  * consumer (the main thread) that runs __scan_file() exactly as the serial code
  * did, so all the DB write / dedupe_seq / seen_inodes / batched-read logic stays
  * single-threaded and untouched.
  *
- * locked_fs is initialised by the main thread while seeding the roots (before
- * any walker starts), so the walkers only read it; the one cache they share,
- * verified_devs, is locked. Each walker gets its own db handle so a stray
- * check_file() config read never races on a shared connection.
+ * The roots are seeded on the main thread (scan_file()), which locks the
+ * filesystem before any walker starts; the walkers only ask fs_lock_same_fs()
+ * about it, and never touch the hashfile.
  */
 struct scan_item {
 	struct statx	st;
@@ -1301,7 +779,7 @@ static void fileq_push(const char *path, struct statx *st)
 }
 
 /* Read one directory: queue subdirs, hand regular files to the consumer. */
-static void process_dir(const char *path, struct dbhandle *db)
+static void process_dir(const char *path)
 {
 	struct dirent *entry;
 	struct statx st;
@@ -1427,7 +905,7 @@ static void process_dir(const char *path, struct dbhandle *db)
 		    !walk_takes(S_ISREG(st.stx_mode), S_ISDIR(st.stx_mode)))
 			continue;
 
-		if (!check_file(db, child, &st, true))
+		if (!check_child(child, &st))
 			continue;
 
 		if (S_ISREG(st.stx_mode))
@@ -1439,7 +917,7 @@ static void process_dir(const char *path, struct dbhandle *db)
 
 static gpointer walk_thread(gpointer arg)
 {
-	struct dbhandle *db = arg;	/* this walker's own read handle */
+	(void)arg;
 
 	for (;;) {
 		char *path = g_async_queue_pop(walk_dirq);
@@ -1454,12 +932,11 @@ static gpointer walk_thread(gpointer arg)
 		 * on an empty queue forever - the counter still has to unwind.
 		 */
 		if (!interrupted() && !walk_aborted())
-			process_dir(path, db);
+			process_dir(path);
 		free(path);
 		dirq_finished();
 	}
 
-	dbfile_close_handle(db);
 	return NULL;
 }
 
@@ -1487,8 +964,7 @@ void filescan_walk_begin(void)
 	walk_dirq = g_async_queue_new();
 	walk_fileq = g_async_queue_new();
 	walk_dir_pending = 1;	/* seeding token; released by filescan_walk_run() */
-	seed_fs_lock_failed = false;
-	nr_roots_seeded = 0;
+	fs_lock_reset();
 }
 
 /*
@@ -1513,7 +989,8 @@ static struct scan_item *walk_fileq_pop(void)
 
 /*
  * Start the walkers and consume every file they find on the current thread.
- * The roots have already been seeded (scan_file), so locked_fs is set.
+ * The roots have already been seeded (scan_file), so the filesystem is
+ * locked.
  */
 int filescan_walk_run(struct dbhandle *db)
 {
@@ -1526,15 +1003,8 @@ int filescan_walk_run(struct dbhandle *db)
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	seed_checkpointed_files(db);
 
-	for (i = 0; i < walk_nthreads; i++) {
-		struct dbhandle *wdb = dbfile_open_handle(options.hashfile);
-
-		abort_on(!wdb);
-		/* Walkers only ever read the fs-uuid config (once, if at all), so
-		 * a full 64 MiB page cache each is pure overhead - shrink it. */
-		dbfile_set_cache_kb(wdb, DB_CACHE_KB_WALKER);
-		threads[i] = g_thread_new("walker", walk_thread, wdb);
-	}
+	for (i = 0; i < walk_nthreads; i++)
+		threads[i] = g_thread_new("walker", walk_thread, NULL);
 
 	/*
 	 * Release the seeding token now the roots are queued. If nothing was
@@ -1558,11 +1028,11 @@ int filescan_walk_run(struct dbhandle *db)
 			 * not about the file, and this is the loop that owns
 			 * run-level control flow - interrupted() sits right
 			 * beside it. Deliberately not routed through
-			 * seed_fs_lock_failed either: that reports roots which
-			 * could never be locked at all, and only fires when
-			 * none was seeded.
+			 * fs_lock_seed_failed() either: that reports roots
+			 * which could never be locked at all, and only fires
+			 * when none was seeded.
 			 */
-			if (locked_fs.dedupe != DEDUPE_SUPPORT_YES &&
+			if (fs_lock_get()->dedupe != DEDUPE_SUPPORT_YES &&
 			    !fs_dedupe_probe_settled(it->path, &it->st))
 				ret = 1;
 			else
@@ -1848,8 +1318,7 @@ static void queue_file_for_scan(const char *path, int64_t fileid,
  * walk never enters the directory, so a prefix match seeded a file under
  * `--exclude vm` all the same (#281).
  */
-static bool walk_would_reach(struct dbhandle *db, const char *root,
-			     const char *path)
+static bool walk_would_reach(const char *root, const char *path)
 {
 	_cleanup_(freep) char *dir = strdup(path);
 	char *p;
@@ -1871,7 +1340,7 @@ static bool walk_would_reach(struct dbhandle *db, const char *root,
 		if (statx(AT_FDCWD, dir, AT_SYMLINK_NOFOLLOW,
 			  STATX_BASIC_STATS, &st) ||
 		    !(st.stx_mask & STATX_BASIC_STATS) ||
-		    !S_ISDIR(st.stx_mode) || !check_file(db, dir, &st, true))
+		    !S_ISDIR(st.stx_mode) || !check_child(dir, &st))
 			return false;
 	}
 }
@@ -1892,7 +1361,7 @@ static void seed_checkpointed_files(struct dbhandle *db)
 
 		const char *root = path_under_a_root(paths[i]);
 
-		if (!root || !walk_would_reach(db, root, paths[i]))
+		if (!root || !walk_would_reach(root, paths[i]))
 			continue;
 		/* longpath-ok: seeding is only a shortcut, so declining is
 		 * always safe - a path over PATH_MAX fails here and is left to
@@ -1901,9 +1370,9 @@ static void seed_checkpointed_files(struct dbhandle *db)
 			  STATX_BASIC_STATS, &st) ||
 		    !(st.stx_mask & STATX_BASIC_STATS) || !S_ISREG(st.stx_mode))
 			continue;
-		/* parent_checked: this is not a top-level seed, so a rejection
-		 * must not count as a root that failed to lock. */
-		if (!check_file(db, paths[i], &st, true))
+		/* Not a root, so a rejection must not count as a root that
+		 * failed to lock. */
+		if (!check_child(paths[i], &st))
 			continue;
 
 		fileq_push(paths[i], &st);
@@ -1976,13 +1445,11 @@ static int open_listed_file(const char *path, bool *not_regular)
 }
 
 /*
- * The locked filesystem is settled as unusable: say so, and stop the walk.
- * Returns false, which fs_dedupe_probe_settled() hands back.
+ * The locked filesystem is settled as unusable, and fs_lock has said so: stop
+ * the walk. Returns false, which fs_dedupe_probe_settled() hands back.
  */
-static bool fs_probe_refuse(void)
+static bool fs_probe_refused(void)
 {
-	report_fs_unusable();
-	filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
 	/*
 	 * The walkers have to stop too. Without this they readdir/statx the
 	 * whole tree after the error is already on screen - minutes of pure
@@ -1999,15 +1466,7 @@ static bool fs_probe_refuse(void)
  */
 static bool fs_probe_not_asked(const char *path, const char *why)
 {
-	if (verbose) {
-		declare_display_path(disp, path);
-
-		vprintf("Not asking %s about FIDEDUPERANGE support: %s\n",
-			disp, why);
-	}
-	if (++locked_fs.dedupe_probe_unasked < FS_PROBE_MAX_UNASKED)
-		return true;
-	return fs_probe_refuse();
+	return fs_lock_settle_unasked(path, why) || fs_probe_refused();
 }
 
 /*
@@ -2016,9 +1475,9 @@ static bool fs_probe_not_asked(const char *path, const char *why)
  * settled as unusable -- a definite no, or enough files having declined that
  * continuing would mean reading the tree to learn nothing.
  *
- * Called from the single file consumer, so the counters need no lock. A file
- * can fail to answer for reasons of its own, so an inconclusive result moves on
- * to the next file rather than condemning the tree.
+ * Called from the single file consumer. This side opens and asks the file;
+ * fs_lock_settle() and fs_lock_settle_unasked() keep the verdict and the
+ * counters, and word the refusal.
  */
 static bool fs_dedupe_probe_settled(const char *path, const struct statx *st)
 {
@@ -2069,26 +1528,7 @@ static bool fs_dedupe_probe_settled(const char *path, const struct statx *st)
 	if (owned_fallback && support == DEDUPE_SUPPORT_UNKNOWN)
 		return fs_probe_not_asked(path, "it is not writable");
 
-	switch (support) {
-	case DEDUPE_SUPPORT_YES:
-		locked_fs.dedupe = DEDUPE_SUPPORT_YES;
-		vprintf("Filesystem supports FIDEDUPERANGE; scanning.\n");
-		return true;
-	case DEDUPE_SUPPORT_UNKNOWN:
-		if (++locked_fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES) {
-			declare_display_path(disp, path);
-
-			vprintf("Could not settle FIDEDUPERANGE support from "
-				"%s; trying another file\n", disp);
-			return true;	/* let the walk offer another file */
-		}
-		break;			/* budget spent; report what we know */
-	case DEDUPE_SUPPORT_NO:
-		locked_fs.dedupe = DEDUPE_SUPPORT_NO;
-		break;
-	}
-
-	return fs_probe_refuse();
+	return fs_lock_settle(path, support) || fs_probe_refused();
 }
 
 /*
@@ -2196,7 +1636,7 @@ static const struct scanw_ops seq_ops = { .work = seq_work };
 /*
  * Returns nonzero on fatal errors only
  * This function schedules csum_whole_file()
- * The caller must call check_file() before and must not call
+ * The caller must call check_root() or check_child() before and must not call
  * this if path is not a regular file.
  */
 static int __scan_file(char *path, struct dbhandle *db, struct statx *st)
@@ -2220,7 +1660,8 @@ static int __scan_file(char *path, struct dbhandle *db, struct statx *st)
 	pscan_examined();	/* count every file the listing walk visits */
 	scan_read_tick(db);
 
-	if (locked_fs.is_btrfs && !subvol_cache_get(stx_to_dev(st), &dbfile.subvol)) {
+	if (fs_lock_get()->is_btrfs &&
+	    !subvol_cache_get(stx_to_dev(st), &dbfile.subvol)) {
 		_cleanup_(closefd) int fd;
 		bool not_regular;
 
@@ -2388,7 +1829,7 @@ int scan_file(char *in_path, struct dbhandle *db)
 				"ancestor, or bind-mount this directory somewhere "
 				"shorter.\n", disp, PATH_MAX);
 			filescan_count_skip(SCAN_SKIP_PATH_TOO_LONG);
-			nr_roots_unusable++;
+			fs_lock_root_unusable();
 			return 0;
 		}
 		declare_display_path(disp, in_path);
@@ -2397,7 +1838,7 @@ int scan_file(char *in_path, struct dbhandle *db)
 			"Skipping.\n",
 			errno, strerror(errno), disp);
 		filescan_count_errno_skip(errno);
-		nr_roots_unusable++;
+		fs_lock_root_unusable();
 		return 0;
 	}
 
@@ -2410,18 +1851,18 @@ int scan_file(char *in_path, struct dbhandle *db)
 			"Skipping.\n",
 			errno, strerror(errno), disp);
 		filescan_count_errno_skip(errno);
-		nr_roots_unusable++;
+		fs_lock_root_unusable();
 		return 0;
 	}
 
 	/*
-	 * Seed the parallel walk. check_file() here runs on the main thread and
-	 * locks onto the target filesystem (initialising locked_fs) before any
-	 * walker starts. Regular files go straight to the consumer queue;
-	 * directories are handed to the walker pool. filescan_walk_run() then
+	 * Seed the parallel walk. check_root() here runs on the main thread and
+	 * locks onto the target filesystem before any walker starts. Regular
+	 * files go straight to the consumer queue; directories are handed to
+	 * the walker pool. filescan_walk_run() then
 	 * does the actual traversal and scanning.
 	 */
-	if (!check_file(db, path, &st, false))
+	if (!check_root(db, path, &st))
 		return 0;
 
 	g_ptr_array_add(scan_root_paths, g_strdup(path));
@@ -2429,7 +1870,7 @@ int scan_file(char *in_path, struct dbhandle *db)
 		fileq_push(path, &st);
 	else
 		dirq_push(strdup(path));
-	nr_roots_seeded++;
+	fs_lock_root_seeded();
 	return 0;
 }
 
@@ -4078,7 +3519,7 @@ void filescan_init(void)
 {
 	const char *ckpt_env = test_hook(HOOK_CHECKPOINT_BYTES);
 
-	force_fs_probe = test_hook(HOOK_FORCE_FS_PROBE) != NULL;
+	fs_lock_init();
 	old_hole_digests = test_hook(HOOK_OLD_HOLE_DIGESTS) != NULL;
 
 	env_uint(HOOK_BLOCK_BATCH, BLOCK_BATCH_MAX, &block_batch_max);
@@ -4133,7 +3574,7 @@ void filescan_free(void)
 	scan_workq_drain();		/* wait for all queued files to finish */
 	scan_writer_close();		/* all workers have joined */
 	subvol_cache_free();
-	verified_dev_free();
+	fs_lock_free();
 	seen_inodes_free();
 	layout_donors_free();
 

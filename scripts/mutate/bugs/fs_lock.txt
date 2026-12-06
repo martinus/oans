@@ -1,0 +1,237 @@
+# file: src/fs_lock.c
+#
+# The filesystem lock, broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fs_lock.txt
+#
+# Every one of these is silent in a run that exits 0: a root on another
+# filesystem scanned (or dropped without a word, #282), a replay adopting the
+# wrong filesystem, a refusal that never comes or comes a file early. The
+# tests (test_fs_lock.c) drive lock_root() and same_fs() with a stand-in
+# probe, and the settle counters directly.
+
+# ---------------------------------------------------------------- #282
+
+# a walker's directory on another filesystem counts as an uncovered root
+# Every mount below a root then prints a warning and the run exits 2.
+<<<
+	return same_fs(probe_fs, path, st, false);
+===
+	return same_fs(probe_fs, path, st, true);
+>>>
+
+# a root on another device is taken off btrfs
+# The device compare is the whole check off btrfs: without it every root is
+# accepted, and the walk crosses into whatever is mounted below.
+<<<
+		return locked_fs.dev == stx_to_dev(st) || other_fs(path, root);
+===
+		return true;
+>>>
+
+# a root on another filesystem is dropped without a word again
+# The pre-#282 shape: other_fs() neither said nor counted it, so a replay
+# narrowed the run and exited 0 every time.
+<<<
+	if (root) {
+		declare_display_path(disp, path);
+===
+	if (0) {
+		declare_display_path(disp, path);
+>>>
+
+# a btrfs subvolume is taken on its say-so
+# Any btrfs below a root passes, so a second btrfs filesystem mounted there is
+# walked as if it were the locked one.
+<<<
+	if (!probe.is_btrfs || uuid_compare(probe.uuid, locked_fs.uuid) != 0)
+		return other_fs(path, root);
+===
+	if (!probe.is_btrfs)
+		return other_fs(path, root);
+>>>
+
+# a verified subvolume device is forgotten
+# Correct, but every directory on a subvolume costs an open, a statfs and an
+# ioctl again: the cost the cache was added to remove.
+<<<
+	verified_dev_put(dev);
+	return true;
+===
+	return true;
+>>>
+
+# a device that failed the check is remembered as verified
+<<<
+	if (!probe.is_btrfs || uuid_compare(probe.uuid, locked_fs.uuid) != 0)
+		return other_fs(path, root);
+
+	verified_dev_put(dev);
+===
+	verified_dev_put(dev);
+	if (!probe.is_btrfs || uuid_compare(probe.uuid, locked_fs.uuid) != 0)
+		return other_fs(path, root);
+
+>>>
+
+# the subvolume check asks for every filesystem's UUID
+# btrfs_only is what keeps a squashfs or loop mount below a root from a
+# libblkid error and an unsupported-filesystem count.
+<<<
+	if (probe_fn(path, &probe, true)) {
+===
+	if (probe_fn(path, &probe, false)) {
+>>>
+
+# a root that cannot be probed on a btrfs lock is not counted
+<<<
+	if (probe_fn(path, &probe, true)) {
+		if (root)
+			nr_roots_unusable++;
+===
+	if (probe_fn(path, &probe, true)) {
+>>>
+
+# ------------------------------------------------------ the hashfile's UUID
+
+# the hashfile's UUID is ignored: a replay locks onto whatever comes first
+<<<
+	if (!uuid_is_null(uuid))
+		uuid_copy(locked_fs.uuid, uuid);
+===
+	(void)uuid;
+>>>
+
+# a root on another filesystem than the hashfile's is locked onto
+<<<
+		if (uuid_compare(probe.uuid, locked_fs.uuid) != 0) {
+			declare_display_path(disp, path);
+===
+		if (0) {
+			declare_display_path(disp, path);
+>>>
+
+# a root refused against the hashfile's UUID is not counted as uncovered
+<<<
+			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			nr_roots_unusable++;
+			return seed_reject();
+===
+			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			return seed_reject();
+>>>
+
+# a root that cannot be probed is no seed failure
+# With no root seeded, the run then reports "Nothing to deduplicate" and
+# exits 0 instead of failing.
+<<<
+static bool seed_reject(void)
+{
+	seed_fs_lock_failed = true;
+===
+static bool seed_reject(void)
+{
+>>>
+
+# a seeded root does not clear the seed failure
+<<<
+	return seed_fs_lock_failed && nr_roots_seeded == 0;
+===
+	return seed_fs_lock_failed;
+>>>
+
+# ------------------------------------------------------------------ #224
+
+# XFS is no longer known by name
+# Every XFS run then depends on a file being able to answer the probe.
+<<<
+	return fs->f_type == BTRFS_SUPER_MAGIC || fs->f_type == XFS_SB_MAGIC;
+===
+	return fs->f_type == BTRFS_SUPER_MAGIC;
+>>>
+
+# every filesystem the probe identifies is taken as deduplicable
+# The allowlist decided nothing: an ext4 root is scanned, and every dedupe
+# fails at the end.
+<<<
+	locked_fs.dedupe = probe->supported ? DEDUPE_SUPPORT_YES
+					    : DEDUPE_SUPPORT_UNKNOWN;
+===
+	locked_fs.dedupe = DEDUPE_SUPPORT_YES;
+>>>
+
+# a definite no is taken for an open question
+<<<
+	case DEDUPE_SUPPORT_NO:
+		locked_fs.dedupe = DEDUPE_SUPPORT_NO;
+		break;
+===
+	case DEDUPE_SUPPORT_NO:
+		break;
+>>>
+
+# a yes is not remembered: every file is asked again
+<<<
+	case DEDUPE_SUPPORT_YES:
+		locked_fs.dedupe = DEDUPE_SUPPORT_YES;
+===
+	case DEDUPE_SUPPORT_YES:
+>>>
+
+# the inconclusive budget is spent one file early
+<<<
+		if (++locked_fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES) {
+===
+		if (++locked_fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES - 1) {
+>>>
+
+# the inconclusive budget allows one file too many
+<<<
+		if (++locked_fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES) {
+===
+		if (++locked_fs.dedupe_probe_tries <= FS_PROBE_MAX_TRIES) {
+>>>
+
+# the unaskable cap allows one file too many
+<<<
+	if (++locked_fs.dedupe_probe_unasked < FS_PROBE_MAX_UNASKED)
+===
+	if (++locked_fs.dedupe_probe_unasked <= FS_PROBE_MAX_UNASKED)
+>>>
+
+# an unaskable file costs a try
+# A tree whose first sixteen files are small or read-only is refused on a
+# filesystem that supports the ioctl.
+<<<
+	if (++locked_fs.dedupe_probe_unasked < FS_PROBE_MAX_UNASKED)
+		return true;
+===
+	if (++locked_fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES)
+		return true;
+>>>
+
+# a refusal is not counted as an unsupported filesystem
+<<<
+	report_fs_unusable();
+	filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+	return false;
+===
+	report_fs_unusable();
+	return false;
+>>>
+
+# the unaskable cap is reported as files that were asked
+<<<
+	else if (locked_fs.dedupe_probe_unasked >= FS_PROBE_MAX_UNASKED)
+===
+	else if (locked_fs.dedupe_probe_unasked > FS_PROBE_MAX_UNASKED)
+>>>
+
+# a settled filesystem is reported as unsettled after the walk
+<<<
+	if (interrupted() || locked_fs.dedupe != DEDUPE_SUPPORT_UNKNOWN)
+		return false;
+===
+	if (interrupted() || locked_fs.dedupe == DEDUPE_SUPPORT_NO)
+		return false;
+>>>

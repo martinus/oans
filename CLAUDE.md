@@ -23,7 +23,7 @@ and `dead-ends.md`.**
 | File | Subject |
 | --- | --- |
 | `scan-walk.md` | walker threads, single consumer, `statx` (#278), `u128set` |
-| `fs-probe.md` | accepted filesystems, the `FIDEDUPERANGE` probe (#224) |
+| `fs-probe.md` | `fs_lock.c`: accepted filesystems, the `FIDEDUPERANGE` probe (#224) |
 | `roots-and-paths.md` | one filesystem per run, `absolute_path()` (#282) |
 | `exclude-glob.md` | `--exclude`, `.gitignore` syntax (#147, #283) |
 | `readonly-subvols.md` | read-only subvolumes scanned by default (#182) |

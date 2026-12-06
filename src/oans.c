@@ -49,6 +49,7 @@
 #include "debug.h"
 #include "progress.h"
 #include "file_scan.h"
+#include "fs_lock.h"
 #include "scan_stats.h"
 #include "exclude.h"
 #include "prune.h"
@@ -1790,7 +1791,7 @@ static int scan_files(char **roots, int nroots, struct dbhandle *db,
 	 * deduplicate" and exiting 0. The most common cause is XFS on a kernel
 	 * older than 6.4 scanned without root (its UUID needs libblkid).
 	 */
-	if (!ret && filescan_seed_failed()) {
+	if (!ret && fs_lock_seed_failed()) {
 		eprintf("Error: none of the given paths are on a filesystem oans "
 			"can deduplicate. It needs FIDEDUPERANGE, which btrfs "
 			"and XFS provide; for XFS on a kernel older than 6.4, "
@@ -1803,7 +1804,7 @@ static int scan_files(char **roots, int nroots, struct dbhandle *db,
 	 * FIDEDUPERANGE. Nothing was proved, so say so rather than exiting 0 on
 	 * a filesystem that may well be unusable.
 	 */
-	if (!ret && filescan_report_fs_unusable())
+	if (!ret && fs_lock_report_unusable())
 		ret = 1;
 
 	/* Only once the walk actually ran: after a failure every pattern would
@@ -1862,7 +1863,7 @@ static int scan_files(char **roots, int nroots, struct dbhandle *db,
 	 *
 	 * Sync the locked filesystem informations in the hashfile
 	 */
-	fs_get_locked_uuid(&(dbfile_cfg.fs_uuid));
+	uuid_copy(dbfile_cfg.fs_uuid, fs_lock_get()->uuid);
 	ret = dbfile_sync_config(db, &dbfile_cfg);
 	if (ret)
 		return ret;
@@ -2336,7 +2337,7 @@ int main(int argc, char **argv)
 	 * an unmount goes on narrowing every run, exiting 0 each time. Losing
 	 * *every* root already fails hard above, before any pruning.
 	 */
-	if (!ret && (filescan_roots_unusable() || roots_dropped)) {
+	if (!ret && (fs_lock_roots_unusable() || roots_dropped)) {
 		ret = EXIT_INCOMPLETE;
 		incomplete = true;
 	}
