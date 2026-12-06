@@ -46,6 +46,8 @@ paths:
   valid only during the call; a nonzero return stops the walk and comes
   back as is). `dedupe_load.c` (engines) builds filerecs and the trees from
   them, so no `dbfile_*.c` includes a model header (step 2.3; `lint-arch`).
+  It also holds the dedupe workers' write side, `dedupe_sink_hashfile`
+  (`dedupe-pipeline.md`).
   An indirect call per row measured within noise of the inlined loop.
   - `struct block_csum`/`extent_csum` (the stored hash rows) are in
     `csum.h`, which both the hashing core and the store use:
