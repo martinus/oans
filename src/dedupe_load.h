@@ -7,9 +7,10 @@ struct dbhandle;
 struct filerec;
 struct hash_tree;
 struct results_tree;
+struct dedupe_sink_ops;
 
 /*
- * The dedupe phase's loaders: the hashfile's duplicate rows
+ * The dedupe phase's side of the hashfile. The loaders: the hashfile's duplicate rows
  * (dbfile_each_dupe_*) built into filerecs, a hash tree and results trees.
  * The hashfile hands over rows; turning them into the model is this module's
  * job, so neither layer includes the other.
@@ -43,5 +44,13 @@ int dedupe_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
  */
 int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
 			    struct filerec **file);
+
+/*
+ * The workers' reports (struct dedupe_sink_ops, run_dedupe.h) written to the
+ * global hashfile (dbfile_get_handle()), each under dbfile_lock(): a gone
+ * member's files row deleted; a group's rows in one transaction. A failed
+ * statement is not reported back: the next scan corrects the row.
+ */
+extern const struct dedupe_sink_ops dedupe_sink_hashfile;
 
 #endif	/* __DEDUPE_LOAD_H__ */

@@ -318,6 +318,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped);
 	MU_RUN(test_plan_member_seeds_the_accounted_storage_from_the_target);
 	MU_RUN(test_dedupe_io_reports_each_skip_under_verbose);
+	MU_RUN(test_dedupe_sink_drops_every_whole_file_members_hashes);
+	MU_RUN(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member);
+	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
+	MU_RUN(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {
