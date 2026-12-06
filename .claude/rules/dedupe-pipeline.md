@@ -160,13 +160,20 @@ function a unit test calls on its own.
 
 ## What the workers report: `struct dedupe_sink_ops` (step 4.5)
 
-- **No worker-side file (`run_dedupe.c`, `dedupe.c`, `filerec.c`,
-  `fiemap.c`) includes `dbfile.h` or takes the hashfile lock.** A hashfile
-  write from a worker goes in `phase.sink` (`run_dedupe.h`), passed to
-  `dedupe_phase_begin()` beside `io`: `remove_file()` for a member gone
-  (ENOENT), `commit_group()` once per group with its rows (whole-file: every
-  member, extent hashes dropped; extent: each member whose rescan worked,
-  with the new poff), even with none. Check with `nm -u src/run_dedupe.o`.
+- **No worker-side object (`run_dedupe`, `dedupe`, `filerec`, `fiemap`)
+  references a `dbfile_*` symbol, and none of their `.d` files names a
+  `dbfile*.h`.** A hashfile write from a worker goes in `phase.sink`
+  (`run_dedupe.h`), passed to `dedupe_phase_begin()` beside `io`:
+  `remove_file()` for a member gone (ENOENT), `commit_group()` once per group
+  with its rows (whole-file: every member, extent hashes dropped; extent:
+  each member whose rescan worked, with the new poff), even with none.
+  - **Nothing enforces it**: engines may use the hashfile layer, so
+    `make lint-arch` passes a `dbfile_*` call put back in `run_dedupe.c`
+    (`filerec`/`fiemap` are below hashfile, and would fail it). Check with
+    `nm -u src/run_dedupe.o src/dedupe.o | grep dbfile_` and
+    `grep dbfile src/run_dedupe.d src/dedupe.d`.
+  - `run_dedupe.c` takes `pool_push()` and `options` from `threads.h`; it
+    used to get them through `file_scan.h` -> `dbfile.h`.
 - **The sink does the lock, one transaction per group, and the unlock**; the
   worker builds the rows first. The poff rescan (open + FIEMAP + close)
   stays before `commit_group()`, outside the lock (#325: it was half the
