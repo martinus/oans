@@ -360,7 +360,8 @@ void scan_walk_finish(void)
 	void *left;
 	unsigned int i;
 
-	for (i = 0; i < walk.nthreads; i++)
+	/* No threads when scan_walk_start() never ran. */
+	for (i = 0; walk.threads && i < walk.nthreads; i++)
 		g_thread_join(walk.threads[i]);
 	free(walk.threads);
 	walk.threads = NULL;
