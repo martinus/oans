@@ -176,6 +176,7 @@ term col_magenta 1
 term col_red 1
 term col_reset 1
 term col_yellow 1
+test_hooks test_hook_values 1
 threads spawn_fail_hook 1
 threads warned 1
 util timer_start 1

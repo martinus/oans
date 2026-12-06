@@ -60,6 +60,7 @@
 #include "interrupt.h"
 #include "find_dupes.h"
 #include "progress.h"
+#include "test_hooks.h"
 
 #include "minunit.h"
 #include "proptest.h"

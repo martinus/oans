@@ -201,6 +201,7 @@ MU_TEST_SUITE(test_suite) {
 
 int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
+	test_hooks_load();	/* as oans's main() does, before any thread */
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();
 	return MU_EXIT_CODE;

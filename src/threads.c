@@ -76,7 +76,7 @@ static bool spawn_fail_hook;
 
 void pool_push_init(void)
 {
-	spawn_fail_hook = test_hook_env("DUPEREMOVE_POOL_SPAWN_FAIL") != NULL;
+	spawn_fail_hook = test_hook(HOOK_POOL_SPAWN_FAIL) != NULL;
 }
 
 bool pool_push(GThreadPool *pool, void *item)

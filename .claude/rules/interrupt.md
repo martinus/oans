@@ -49,6 +49,7 @@ paths:
   - atomic counter, only the crossing thread raises (`==`, not `>=`; a second
     `raise()` kills under `SA_RESETHAND`);
   - workers past the limit wait until the signal landed (#266);
-  - env read once in `interrupt_install()` on the main thread (lazy read races).
+  - values taken once in `interrupt_install()` on the main thread from
+    `test_hook()` (`test-hooks.md`); a lazy read raced.
 - No `sleep N; kill` tests. `test_signal_flush.py` keeps one real-signal test
   that skips if the scan won the race.

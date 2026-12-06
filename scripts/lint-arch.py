@@ -12,7 +12,7 @@ layer may use only the layers layers.txt lets it. Checked here:
   cycle    strongly connected components (Tarjan) of either graph.
   symbol   undefined symbols per object that only some layers may reference:
            sqlite3_* (hashfile only), getenv/secure_getenv (test_hooks.c
-           only, behind test_hook_env()), stdio output (base only).
+           only: test_hooks_load()), stdio output (base only).
   options  `options.` reads in src/ outside the front layer, per file.
   statics  mutable globals (nm types b, d, B, D) per object, counted by name.
 
@@ -58,10 +58,10 @@ BOUNDARY = (
     ("sqlite3_*", lambda s: s.startswith("sqlite3_"), {"hashfile"}, True,
      "only the hashfile layer talks to SQLite: add a dbfile function and "
      "call that"),
-    # test_hooks.c is test_hook_env()'s getenv(), and nothing else's.
+    # test_hooks.c is test_hooks_load()'s getenv(), and nothing else's.
     ("getenv", lambda s: s in ("getenv", "secure_getenv"), {"test_hooks"},
-     True, "no new environment reads: a DUPEREMOVE_* hook goes through "
-     "test_hook_env(), configuration through options"),
+     True, "no new environment reads: a DUPEREMOVE_* hook goes in "
+     "OANS_TEST_HOOK_LIST (test_hooks.h), configuration through options"),
     ("stdio", lambda s: s in STDIO, {"base"}, False,
      "print through log.h's macros (eprintf, vprintf, qprintf, dprintf) "
      "or a base-layer function instead"),

@@ -17,10 +17,10 @@
 /*
  * Test hooks (#295): the DUPEREMOVE_* environment variables the test suites use
  * to steer a run - interrupt it at a named point, fail a write, hold a worker
- * back, shrink an interval. Every one is read through test_hook_env(), which is
- * also how to find them all.
+ * back, shrink an interval. They are listed once, in OANS_TEST_HOOK_LIST below,
+ * read once by test_hooks_load(), and read in the code through test_hook().
  *
- * `make TEST_HOOKS=0` builds oans without them: test_hook_env() is then NULL,
+ * `make TEST_HOOKS=0` builds oans without them: test_hook() is then NULL,
  * so none can be set from outside, and the compiler drops the names and the
  * code that only a hook reaches. The default keeps them, since the integration
  * suite needs them; it skips what it cannot run on a binary built without
@@ -35,17 +35,55 @@
 #endif
 
 /*
- * getenv(), out of line in test_hooks.c: the one object scripts/lint-arch.py
- * lets reference getenv for a hook. Call test_hook_env(), not this.
+ * Every hook, once. The name is DUPEREMOVE_ plus the entry, the id HOOK_ plus
+ * it. scripts/lint-test-hooks.py checks this list against the integration
+ * harness's TEST_HOOK_VARS, so a hook the suite sets but oans no longer reads
+ * (or the reverse) fails `make lint`.
  */
-const char *test_hook_getenv(const char *name);
+#define OANS_TEST_HOOK_LIST(X)						\
+	X(BLOCK_BATCH)							\
+	X(CHECKPOINT_BYTES)						\
+	X(CHECKPOINT_PAUSE)						\
+	X(CHECKPOINT_STOP)						\
+	X(DEDUPE_DELAY_MS)						\
+	X(FIEMAP_UNSTABLE)						\
+	X(FILES_PER_PASS)						\
+	X(FORCE_FS_PROBE)						\
+	X(INTERRUPT_AFTER)						\
+	X(INTERRUPT_AFTER_BATCHES)					\
+	X(INTERRUPT_SIGNAL)						\
+	X(OLD_HOLE_DIGESTS)						\
+	X(POOL_SPAWN_FAIL)						\
+	X(SEARCH_DELAY_MS)						\
+	X(WALK_THREADS)							\
+	X(WRITE_FAIL_AT)						\
+	X(WRITE_FAIL_LOSES_BATCH)
 
-static inline const char *test_hook_env(const char *name)
+enum test_hook_id {
+#define TEST_HOOK_ID(name) HOOK_##name,
+	OANS_TEST_HOOK_LIST(TEST_HOOK_ID)
+#undef TEST_HOOK_ID
+	HOOK__COUNT
+};
+
+/*
+ * Read every hook from the environment. main() calls it before any thread
+ * starts, so the values are written once and then only read. A unit test that
+ * sets a hook calls it again after setenv(). In a TEST_HOOKS=0 build it reads
+ * nothing, and holds no hook name.
+ */
+void test_hooks_load(void);
+
+/* The values test_hooks_load() read; use test_hook(), not this. */
+extern const char *test_hook_values[HOOK__COUNT];
+
+/* A hook's value as test_hooks_load() found it, or NULL when unset. */
+static inline const char *test_hook(enum test_hook_id id)
 {
 #if OANS_TEST_HOOKS
-	return test_hook_getenv(name);
+	return test_hook_values[id];
 #else
-	(void)name;
+	(void)id;
 	return NULL;
 #endif
 }

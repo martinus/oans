@@ -163,7 +163,7 @@ int running_checksum_save(struct running_checksum *_c, void *buf, size_t len)
 	struct xxhash_running_checksum *c = rc_to_priv(_c);
 	/* The version an older binary wrote, for DUPEREMOVE_OLD_HOLE_DIGESTS. */
 	struct csum_state_hdr hdr = {
-		.magic		= test_hook_env("DUPEREMOVE_OLD_HOLE_DIGESTS") ?
+		.magic		= test_hook(HOOK_OLD_HOLE_DIGESTS) ?
 				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC,
 		.xxh_version	= XXH_versionNumber(),
 		.state_size	= sizeof(XXH3_state_t),
