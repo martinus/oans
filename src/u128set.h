@@ -30,6 +30,14 @@ struct u128set {
 	uint64_t	*used;	/* occupied bitmap, 1 bit per slot */
 	size_t		cap;	/* power of two, 0 == not initialised */
 	size_t		count;
+	/*
+	 * When growing fails, refuse an add at the growth point instead of
+	 * filling the table. Set it after u128set_init() where losing a member
+	 * costs nothing but time (the donor table: a lost donor is hashed the
+	 * normal way) and a nearly full table would make every missing-key
+	 * lookup walk it under a lock.
+	 */
+	bool		lossy;
 };
 
 /*
@@ -49,8 +57,9 @@ bool u128set_find(const struct u128set *s, struct u128 key, int64_t *val);
 /*
  * Add `key` (with `val` when the set has values; ignored otherwise). A key
  * already present keeps its first value. Grows at ~70% load; if growth OOMs,
- * the add still goes in while that leaves a free slot, and is refused
- * otherwise, so a probe always ends. True when `key` is in the set afterwards.
+ * the add is refused when the set is `lossy`, and otherwise still goes in
+ * while that leaves a free slot, so a probe always ends. True when `key` is
+ * in the set afterwards.
  */
 bool u128set_add(struct u128set *s, struct u128 key, int64_t val);
 

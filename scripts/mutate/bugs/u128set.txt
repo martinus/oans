@@ -109,9 +109,9 @@
 # Every probe then walks long clusters, and a lookup for a missing key walks
 # nearly the whole table.
 <<<
-	if ((s->count + 1) * 10 >= s->cap * 7) {
+	if ((s->count + 1) * 10 >= s->cap * 7 && !grow(s) &&
 ===
-	if (s->count + 1 >= s->cap) {
+	if (s->count + 1 >= s->cap && !grow(s) &&
 >>>
 
 # a duplicate add counts as a new member

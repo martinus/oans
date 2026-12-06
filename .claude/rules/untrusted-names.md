@@ -2,6 +2,7 @@
 paths:
   - "src/term.{c,h}"
   - "src/progress.c"
+  - "src/exclude.c"
   - "scripts/lint-escape.py"
   - "scripts/test_lint_escape.py"
   - "tests/integration/test_escape_names.py"

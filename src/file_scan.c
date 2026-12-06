@@ -3217,6 +3217,7 @@ static void layout_donors_init(void)
 
 	/* An optimisation, not state: on OOM, run on without it. */
 	donors_on = u128set_init(&donors, 1024, true);
+	donors.lossy = true;
 }
 
 static void layout_donors_free(void)
@@ -3241,7 +3242,7 @@ static void layout_donor_add(const unsigned char *key, int64_t fileid)
 {
 	g_mutex_lock(&donor_lock);
 	/* The first donor wins. If the table cannot grow it stops taking
-	 * donors once full, which costs hashing and nothing else. */
+	 * donors (lossy), which costs hashing and nothing else. */
 	u128set_add(&donors, donor_key(key), fileid);
 	g_mutex_unlock(&donor_lock);
 }

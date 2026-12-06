@@ -13,9 +13,10 @@
  * --history and the summary.
  *
  * Bucketed by cause, chosen so each maps to a distinct operator action. The
- * first four are problems; the last three are the user's own configuration
- * doing its job and must be reported apart from them, or "812 skipped" reads
- * as alarming when 812 of them are --exclude hits.
+ * first four are problems; the rest are the user's own configuration doing
+ * its job, or a file that changed under the scan, and must be reported apart
+ * from them, or "812 skipped" reads as alarming when 812 of them are
+ * --exclude hits.
  */
 enum scan_skip_bucket {
 	SCAN_SKIP_PERMISSION = 0,	/* EACCES/EPERM from opendir/open/statx */

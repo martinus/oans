@@ -116,13 +116,12 @@ bool u128set_add(struct u128set *s, struct u128 key, int64_t val)
 {
 	if (!s->cap)
 		return false;
-	/* Grow at ~70% load to keep probes short. If growth OOMs and the table
-	 * would otherwise fill completely, skip the insert rather than risk a
-	 * full-table probe loop. */
-	if ((s->count + 1) * 10 >= s->cap * 7) {
-		if (!grow(s) && s->count + 1 >= s->cap)
-			return u128set_find(s, key, NULL);
-	}
+	/* Grow at ~70% load to keep probes short. If growth OOMs, a lossy set
+	 * stops taking members; any other set keeps one slot free so a probe
+	 * always ends. */
+	if ((s->count + 1) * 10 >= s->cap * 7 && !grow(s) &&
+	    (s->lossy || s->count + 1 >= s->cap))
+		return u128set_find(s, key, NULL);
 	insert(s, key, val);
 	return true;
 }
