@@ -22,7 +22,7 @@ and `dead-ends.md`.**
 
 | File | Subject |
 | --- | --- |
-| `scan-walk.md` | walker threads, single consumer, `statx` (#278), `u128set` |
+| `scan-walk.md` | walker threads (`scan_walk.c`), single consumer, `statx` (#278), `u128set` |
 | `fs-probe.md` | `fs_lock.c`: accepted filesystems, the `FIDEDUPERANGE` probe (#224) |
 | `roots-and-paths.md` | one filesystem per run, `absolute_path()` (#282) |
 | `exclude-glob.md` | `--exclude`, `.gitignore` syntax (#147, #283) |

@@ -26,7 +26,6 @@
 #include <assert.h>
 #include <unistd.h>
 #include <stdio.h>
-#include <dirent.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
@@ -63,6 +62,7 @@
 #include "subvol_cache.h"
 #include "exclude.h"
 #include "fs_lock.h"
+#include "scan_walk.h"
 
 unsigned int dedupe_seq = 0;
 
@@ -663,287 +663,20 @@ static bool check_root(struct dbhandle *db, const char *path,
 }
 
 /*
- * Stops the walk, not just the hashing. Set by the file consumer once the
- * filesystem is proved unusable and polled by the walker threads, so it is
- * atomic for the reason interrupt.c documents: `volatile` orders nothing across
- * threads and ThreadSanitizer is right to say so. Relaxed on both sides -- the
- * flag carries no data.
+ * What the walkers (scan_walk.c) ask: whether to take an entry below a root
+ * (check_child() is walker-safe), and whether to stop - a write batch lost to
+ * a failed hashfile write ends the scan, and the walk with it.
  */
-static _Atomic bool walk_abort;
-
-static bool walk_aborted(void)
-{
-	return atomic_load_explicit(&walk_abort, memory_order_relaxed) ||
-	       filescan_batch_lost();
-}
-
-/*
- * Whether the walk takes an entry of this type: a regular file, or a directory
- * under --recurse. Counts only what is genuinely neither (symlinks, sockets,
- * devices - see #126); a directory passed over because --recurse was not given
- * is the user's own choice, not a skip worth reporting.
- */
-static bool walk_takes(bool reg, bool dir)
-{
-	if (reg || (dir && options.recurse_dirs))
-		return true;
-	if (!dir)
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
-	return false;
-}
-
-/*
- * Returns nonzero on fatal errors only
- */
-/*
- * Parallel directory walk.
- *
- * Walker threads traverse the tree - opendir/readdir/statx plus the
- * directory-level check_child() - which is the listing cost and scales nearly
- * linearly across cores. Every regular file they find is handed to a single
- * consumer (the main thread) that runs __scan_file() exactly as the serial code
- * did, so all the DB write / dedupe_seq / seen_inodes / batched-read logic stays
- * single-threaded and untouched.
- *
- * The roots are seeded on the main thread (scan_file()), which locks the
- * filesystem before any walker starts; the walkers only ask fs_lock_same_fs()
- * about it, and never touch the hashfile.
- */
-struct scan_item {
-	struct statx	st;
-	char		path[];		/* NUL-terminated path follows */
+static const struct scan_walk_ops walk_ops = {
+	.admit = check_child,
+	.stopped = filescan_batch_lost,
 };
-
-#define WALK_STOP	((void *)1)	/* queue sentinel */
-
-static GAsyncQueue	*walk_dirq;	/* char* directories to visit */
-static GAsyncQueue	*walk_fileq;	/* struct scan_item* for the consumer */
-/*
- * Outstanding directories, plus a +1 "seeding" token held until
- * filescan_walk_run() releases it, so the count can't hit zero while roots are
- * still being queued. process_dir() enqueues a directory's files before
- * dirq_finished() decrements, so when this reaches zero every file has been
- * queued: we then stop the walkers and tell the consumer no more are coming.
- */
-static gint		walk_dir_pending;
-static unsigned int	walk_nthreads;
-
-static void dirq_stop_walkers(void)
-{
-	unsigned int i;
-
-	for (i = 0; i < walk_nthreads; i++)
-		g_async_queue_push(walk_dirq, WALK_STOP);
-	g_async_queue_push(walk_fileq, WALK_STOP);
-}
-
-/* Queue a directory for the walkers. Takes ownership of path. */
-static void dirq_push(char *path)
-{
-	/*
-	 * Callers pass strdup()'s result. GLib refuses a NULL item, and with
-	 * the pending count already raised the walk would then never end
-	 * (#288).
-	 */
-	if (!path) {
-		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
-		return;
-	}
-	g_atomic_int_inc(&walk_dir_pending);
-	g_async_queue_push(walk_dirq, path);
-}
-
-/* Called when a directory is done (or to release the seeding token). */
-static void dirq_finished(void)
-{
-	if (g_atomic_int_dec_and_test(&walk_dir_pending))
-		dirq_stop_walkers();
-}
-
-/* Hand a regular file to the consumer. */
-static void fileq_push(const char *path, struct statx *st)
-{
-	size_t n = strlen(path) + 1;
-	struct scan_item *it = malloc(sizeof(*it) + n);
-
-	if (!it) {
-		declare_display_path(disp, path);
-
-		eprintf("scan: out of memory queuing %s\n", disp);
-		return;
-	}
-	it->st = *st;
-	memcpy(it->path, path, n);
-	g_async_queue_push(walk_fileq, it);
-}
-
-/* Read one directory: queue subdirs, hand regular files to the consumer. */
-static void process_dir(const char *path)
-{
-	struct dirent *entry;
-	struct statx st;
-	_cleanup_(closedirectory) DIR *dirp = longpath_opendir(path);
-	_cleanup_(freep) char *child = NULL;
-	size_t dirlen;
-
-	/* Report before allocating anything: malloc() may leave errno set even
-	 * when it succeeds, which would misattribute the opendir failure. */
-	if (dirp == NULL) {
-		declare_display_path(disp, path);
-
-		eprintf("Error %d: %s while opening directory %s\n",
-			errno, strerror(errno), disp);
-		filescan_count_errno_skip(errno);
-		return;
-	}
-
-	/*
-	 * Full child path. A deep directory prefix can itself exceed PATH_MAX
-	 * (#117), so size the buffer to the prefix plus one component (bounded
-	 * by NAME_MAX) instead of a fixed PATH_MAX. The absolute string is only
-	 * built for exclude matching, queueing and messages; children are
-	 * reached with dir-fd-relative syscalls below.
-	 *
-	 * calloc, not malloc: each entry writes only up to its own terminator,
-	 * so with malloc the tail past it stays uninitialised for the life of
-	 * the buffer. PCRE2's JIT matches a word at a time and reads those
-	 * bytes - harmlessly, they are inside the allocation, but memcheck
-	 * rightly flags the branch on them. Zeroing once per directory (not per
-	 * entry) makes every byte defined; the cost is nothing next to the
-	 * opendir/readdir/statx this loop is about to do.
-	 */
-	dirlen = strlen(path);
-	child = calloc(1, dirlen + 1 + NAME_MAX + 1);
-	if (child == NULL) {
-		declare_display_path(disp, path);
-
-		eprintf("Out of memory while scanning directory %s\n",
-			disp);
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
-		return;
-	}
-
-	/* Seed the (constant) directory prefix once; append names below. */
-	memcpy(child, path, dirlen);
-	if (dirlen != 1 || path[0] != '/')
-		child[dirlen++] = '/';
-
-	while (true) {
-		size_t namelen;
-
-		errno = 0;
-		entry = readdir(dirp);
-		if (!entry) {
-			if (errno) {
-				declare_display_path(disp, path);
-
-				eprintf("Error %d: %s while reading directory %s\n",
-					errno, strerror(errno),
-					disp);
-				filescan_count_errno_skip(errno);
-			}
-			break;
-		}
-
-		if (strcmp(entry->d_name, ".") == 0
-		    || strcmp(entry->d_name, "..") == 0)
-			continue;
-
-		/*
-		 * A filesystem that leaves d_type DT_UNKNOWN is answered by
-		 * the statx below, which every entry the walk takes gets
-		 * anyway; asking a statx of its own here cost such an entry
-		 * two.
-		 */
-		if (entry->d_type != DT_UNKNOWN &&
-		    !walk_takes(entry->d_type == DT_REG,
-				entry->d_type == DT_DIR))
-			continue;
-
-		/* A component is bounded by NAME_MAX; guard defensively so the
-		 * child buffer can never overflow. */
-		namelen = strlen(entry->d_name);
-		if (namelen > NAME_MAX) {
-			declare_display_path(disp, path);
-			declare_display_path(dname, entry->d_name);
-
-			eprintf("Skipping \"%s/%s\": name length %zu exceeds NAME_MAX (%d)\n",
-				disp,
-				dname, namelen, NAME_MAX);
-			filescan_count_skip(SCAN_SKIP_PATH_TOO_LONG);
-			continue;
-		}
-		/* memcpy, not strcpy: namelen is already known, so this avoids a
-		 * second pass over every name in the walk's hottest loop. */
-		memcpy(child + dirlen, entry->d_name, namelen + 1);
-
-		/*
-		 * Stat relative to the open directory fd, not by absolute path:
-		 * the child's absolute path may exceed PATH_MAX, which the
-		 * kernel would reject with ENAMETOOLONG (#117).
-		 */
-		/*
-		 * AT_SYMLINK_NOFOLLOW: d_type, where known, already left
-		 * symlinks out, and what goes where is decided from this statx.
-		 * An entry replaced between readdir() and here - a file by a
-		 * directory, or by a symlink to one - used to be pushed as a
-		 * file and abort the run in the consumer (#278).
-		 */
-		if (statx(dirfd(dirp), entry->d_name, AT_SYMLINK_NOFOLLOW,
-			  STATX_BASIC_STATS, &st) ||
-		    !(st.stx_mask & STATX_BASIC_STATS)) {
-			declare_display_path(disp, child);
-
-			eprintf("Failed to stat %s: %s\n",
-				disp, strerror(errno));
-			filescan_count_errno_skip(errno);
-			continue;
-		}
-
-		if (entry->d_type == DT_UNKNOWN &&
-		    !walk_takes(S_ISREG(st.stx_mode), S_ISDIR(st.stx_mode)))
-			continue;
-
-		if (!check_child(child, &st))
-			continue;
-
-		if (S_ISREG(st.stx_mode))
-			fileq_push(child, &st);
-		else if (options.recurse_dirs)
-			dirq_push(strdup(child));
-	}
-}
-
-static gpointer walk_thread(gpointer arg)
-{
-	(void)arg;
-
-	for (;;) {
-		char *path = g_async_queue_pop(walk_dirq);
-
-		if (path == WALK_STOP)
-			break;
-		/*
-		 * Interrupted, or the filesystem turned out not to support dedupe
-		 * at all: drain the queue instead of walking it. Skipping
-		 * dirq_finished() would leave walk_dir_pending non-zero, so
-		 * WALK_STOP would never be pushed and the consumer would block
-		 * on an empty queue forever - the counter still has to unwind.
-		 */
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
-		free(path);
-		dirq_finished();
-	}
-
-	return NULL;
-}
 
 /* Set up the walk queues. Call before seeding roots via scan_file(). */
 void filescan_walk_begin(void)
 {
 	const char *walk_override;
+	unsigned int walk_nthreads;
 
 	walk_nthreads = options.io_threads ? options.io_threads : 1;
 	/*
@@ -961,30 +694,28 @@ void filescan_walk_begin(void)
 	if (scan_root_paths)
 		g_ptr_array_free(scan_root_paths, TRUE);
 	scan_root_paths = g_ptr_array_new_with_free_func(g_free);
-	walk_dirq = g_async_queue_new();
-	walk_fileq = g_async_queue_new();
-	walk_dir_pending = 1;	/* seeding token; released by filescan_walk_run() */
+	scan_walk_begin(&walk_ops, walk_nthreads, options.recurse_dirs);
 	fs_lock_reset();
 }
 
 /*
- * Next item from the walk, for the consumer. While the listing read
- * transaction is open, wait no longer than its refresh deadline, then end it
- * and wait as long as it takes: a consumer idle on a slow walk must not pin
- * the WAL (#261).
+ * Next item from the walk, for the consumer; NULL once it is over. While the
+ * listing read transaction is open, wait no longer than its refresh deadline,
+ * then end it and wait as long as it takes: a consumer idle on a slow walk must
+ * not pin the WAL (#261).
  */
 static struct scan_item *walk_fileq_pop(void)
 {
 	if (scan_read_open) {
 		double left = MAX(scan_read_left(elapsed_seconds()), 0);
-		struct scan_item *it = g_async_queue_timeout_pop(walk_fileq,
-					(guint64)(left * G_USEC_PER_SEC));
+		struct scan_item *it;
 
-		if (it)
+		if (scan_walk_next_within((uint64_t)(left * G_USEC_PER_SEC),
+					  &it))
 			return it;
 		scan_read_flush();
 	}
-	return g_async_queue_pop(walk_fileq);
+	return scan_walk_next();
 }
 
 /*
@@ -994,31 +725,16 @@ static struct scan_item *walk_fileq_pop(void)
  */
 int filescan_walk_run(struct dbhandle *db)
 {
-	GThread **threads = calloc(walk_nthreads, sizeof(*threads));
-	unsigned int i;
+	struct scan_item *it;
 	int ret = 0;
-
-	abort_on(!threads);
 
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	seed_checkpointed_files(db);
 
-	for (i = 0; i < walk_nthreads; i++)
-		threads[i] = g_thread_new("walker", walk_thread, NULL);
-
-	/*
-	 * Release the seeding token now the roots are queued. If nothing was
-	 * queued this drops the count to zero and stops the walkers at once;
-	 * otherwise the last directory to finish does it.
-	 */
-	dirq_finished();
+	scan_walk_start();
 
 	/* Consumer: single-threaded __scan_file() for every file found. */
-	for (;;) {
-		struct scan_item *it = walk_fileq_pop();
-
-		if (it == WALK_STOP)
-			break;
+	while ((it = walk_fileq_pop())) {
 		if (!ret && !interrupted() && !filescan_batch_lost()) {
 			/*
 			 * On a filesystem oans does not know by name, the first
@@ -1047,12 +763,7 @@ int filescan_walk_run(struct dbhandle *db)
 	scan_read_flush();
 	atomic_store(&walk_listed, true);
 
-	for (i = 0; i < walk_nthreads; i++)
-		g_thread_join(threads[i]);
-	free(threads);
-	g_async_queue_unref(walk_dirq);
-	g_async_queue_unref(walk_fileq);
-	walk_dirq = walk_fileq = NULL;
+	scan_walk_finish();
 	return ret;
 }
 
@@ -1375,7 +1086,7 @@ static void seed_checkpointed_files(struct dbhandle *db)
 		if (!check_child(paths[i], &st))
 			continue;
 
-		fileq_push(paths[i], &st);
+		scan_walk_push_file(paths[i], &st);
 		seeded++;
 	}
 
@@ -1456,7 +1167,7 @@ static bool fs_probe_refused(void)
 	 * metadata I/O on a big one, which reads as a hang - because the
 	 * consumer's error stops the hashing, not the walk that feeds it.
 	 */
-	atomic_store_explicit(&walk_abort, true, memory_order_relaxed);
+	scan_walk_abort();
 	return false;
 }
 
@@ -1867,9 +1578,9 @@ int scan_file(char *in_path, struct dbhandle *db)
 
 	g_ptr_array_add(scan_root_paths, g_strdup(path));
 	if (S_ISREG(st.stx_mode))
-		fileq_push(path, &st);
+		scan_walk_push_file(path, &st);
 	else
-		dirq_push(strdup(path));
+		scan_walk_push_dir(strdup(path));
 	fs_lock_root_seeded();
 	return 0;
 }

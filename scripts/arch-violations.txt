@@ -18,7 +18,7 @@ link memstats -> results-tree
 link run_dedupe -> opt
 options dbfile_schema 1
 options dbfile_store 2
-options file_scan 23
+options file_scan 22
 options find_dupes 5
 options run_dedupe 2
 symbol csum stdio

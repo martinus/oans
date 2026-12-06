@@ -40,12 +40,7 @@ file_scan seen_files 1
 file_scan seen_files_nwords 1
 file_scan seen_inodes 1
 file_scan seq 1
-file_scan walk_abort 1
-file_scan walk_dir_pending 1
-file_scan walk_dirq 1
-file_scan walk_fileq 1
 file_scan walk_listed 1
-file_scan walk_nthreads 1
 filerec filerec_by_fileid 1
 filerec filerec_fd_mutex 1
 filerec filerec_head 1
@@ -151,6 +146,7 @@ scan_stats scan_hashed_bytes 1
 scan_stats scan_hashed_files 1
 scan_stats scan_overhead_ns 1
 scan_stats scan_skips 1
+scan_walk walk 1
 subvol_cache ro_subvol_lock 1
 subvol_cache ro_subvols 1
 subvol_cache subvol_cache 1
