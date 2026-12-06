@@ -123,6 +123,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_new_whole_file_target_takes_the_older_copies_with_it);
 	MU_RUN(test_every_window_takes_the_same_extent_target);
 	MU_RUN(test_extent_groups_spanning_passes_load_with_their_older_member);
+	MU_RUN(test_dbfile_extent_rows_come_anchor_first_in_the_elected_order);
+	MU_RUN(test_dbfile_block_rows_come_anchor_first_then_by_file);
+	MU_RUN(test_dbfile_file_rows_come_target_first_then_by_id);
 	MU_RUN(test_the_work_estimate_counts_only_groups_with_a_new_member);
 	MU_RUN(test_the_first_scan_work_estimate_counts_every_group);
 	MU_RUN(test_nondupe_extents_are_the_ones_nothing_else_shares);

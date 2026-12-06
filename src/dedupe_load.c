@@ -1,0 +1,147 @@
+/*
+ * The dedupe phase's loaders (dedupe_load.h). The hashfile walks the
+ * GET_DUPLICATE_* rows (dbfile_each_dupe_*); this builds filerecs, the hash
+ * tree and the results trees from them. Moved here from dbfile.c so the
+ * hashfile and the model do not use each other.
+ */
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdint.h>
+
+#include "debug.h"
+#include "filerec.h"
+#include "hash-tree.h"
+#include "results-tree.h"
+#include "dbfile.h"
+#include "dedupe_load.h"
+
+static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
+{
+	struct filerec **file = priv;
+
+	*file = filerec_new(row->filename, row->fileid, row->size);
+	if (!*file)
+		return ENOMEM;
+	return 0;
+}
+
+int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
+			    struct filerec **file)
+{
+	*file = NULL;
+	return dbfile_get_file_row(db, fileid, new_filerec_row, file);
+}
+
+/* Return the cached filerec for fileid, loading it from the db if needed. */
+static int find_or_load_filerec(struct dbhandle *db, int64_t fileid,
+				struct filerec **file)
+{
+	int ret;
+
+	*file = filerec_find(fileid);
+	if (*file)
+		return 0;
+
+	ret = dedupe_load_one_filerec(db, fileid, file);
+	if (ret)
+		eprintf("Error loading filerec (%"PRIu64") from db\n", fileid);
+	return ret;
+}
+
+struct block_load {
+	struct dbhandle		*db;
+	struct hash_tree	*tree;
+};
+
+static int load_block_row(const struct dbfile_block_row *row, void *priv)
+{
+	struct block_load *l = priv;
+	struct filerec *file;
+	int ret;
+
+	ret = find_or_load_filerec(l->db, row->fileid, &file);
+	if (ret)
+		return ret;
+
+	ret = insert_hashed_block(l->tree, (unsigned char *)row->digest, file,
+				  row->loff);
+	if (ret)
+		return ENOMEM;
+	return 0;
+}
+
+int dedupe_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
+			     unsigned int seq_lo, unsigned int seq_hi)
+{
+	struct block_load l = { .db = db, .tree = hash_tree };
+
+	return dbfile_each_dupe_block(db, seq_lo, seq_hi, load_block_row, &l);
+}
+
+struct result_load {
+	struct dbhandle		*db;
+	struct results_tree	*res;
+};
+
+static int load_extent_row(const struct dbfile_extent_row *row, void *priv)
+{
+	struct result_load *l = priv;
+	struct filerec *file;
+	int ret;
+
+	ret = find_or_load_filerec(l->db, row->fileid, &file);
+	if (ret)
+		return ret;
+
+	ret = insert_one_result(l->res, (unsigned char *)row->digest, file,
+				row->loff, row->len, row->poff);
+	if (ret)
+		return ENOMEM;
+	return 0;
+}
+
+int dedupe_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
+			      unsigned int seq_lo, unsigned int seq_hi)
+{
+	struct result_load l = { .db = db, .res = res };
+
+	return dbfile_each_dupe_extent(db, seq_lo, seq_hi, load_extent_row, &l);
+}
+
+static int load_file_row(const struct dbfile_file_row *row, void *priv)
+{
+	struct result_load *l = priv;
+	struct filerec *file;
+
+	file = filerec_find(row->fileid);
+	if (!file) {
+		file = filerec_new(row->filename, row->fileid, row->size);
+		if (!file)
+			return ENOMEM;
+	}
+
+	/*
+	 * The order of these calls *is* the target election (#197).
+	 * GET_DUPLICATE_FILES ranks each group and sorts `is_target desc`
+	 * first, insert_extent_list_free() appends, and dedupe_extent_list()
+	 * takes list_first_entry() - so the target arrives first and stays
+	 * first. Nothing reads the is_target column; loading in the query's
+	 * order is what carries it. Do not add an ORDER BY of your own here,
+	 * and do not sort de_extents afterwards.
+	 */
+	if (insert_one_result(l->res, (unsigned char *)row->digest, file, 0,
+			      row->size, 0))
+		return ENOMEM;
+	return 0;
+}
+
+int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
+			   unsigned int seq_lo, unsigned int seq_hi,
+			   unsigned int phase_lo)
+{
+	struct result_load l = { .db = db, .res = res };
+
+	return dbfile_each_dupe_file(db, seq_lo, seq_hi, phase_lo,
+				     load_file_row, &l);
+}

@@ -13,11 +13,24 @@
 #include "csum.h"
 #include "threads.h"
 
-struct filerec;
-struct block_csum;
-struct extent_csum;
-struct results_tree;
 struct dbfile_config;
+
+/*
+ * The hash rows a scan stores: one per block (--dedupe-options=partial) and one
+ * per extent, as dbfile_store_block_hashes() and dbfile_store_extent_hashes()
+ * write them.
+ */
+struct block_csum {
+	uint64_t	loff;
+	unsigned char	digest[DIGEST_LEN];
+};
+
+struct extent_csum {
+	uint64_t	loff;
+	uint64_t	poff;
+	uint64_t	len;
+	unsigned char	digest[DIGEST_LEN];
+};
 
 /*
  * oans's own hashfile format generation. Forked from upstream duperemove's 4.1;
@@ -255,23 +268,82 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db);
 /* Unconditional VACUUM, for a maintenance action that just freed a lot. */
 int dbfile_vacuum(struct dbhandle *db);
 
-struct hash_tree;
+/*
+ * The dedupe-phase loaders. Each runs one GET_DUPLICATE_* query and hands its
+ * rows, one at a time and in the query's order, to `fn`; building filerecs and
+ * the hash and results trees from them is dedupe_load.c's job, not the
+ * hashfile's.
+ *
+ * Row order is part of the contract: the first member of a group is its dedupe
+ * target (#197, #265, #279), and nothing after the query re-sorts. A row's
+ * pointers (digest, filename) point into SQLite's row buffer and are valid only
+ * during the call. `fn` returns 0 to go on; anything else stops the walk, and
+ * the loader returns it as is. Otherwise a loader returns 0, or the SQLite
+ * error that ended the walk.
+ *
+ * All three process one dedupe pass: the groups with at least one member whose
+ * generation is in (seq_lo, seq_hi]. The block and extent loaders hand over
+ * those new members plus one older member per group, the anchor (from a
+ * generation <= seq_lo, the same one in every window, #265/#279), first, so it
+ * is the dedupe target; older members other than the anchor are not read.
+ */
+struct dbfile_block_row {
+	const unsigned char	*digest;
+	int64_t			fileid;
+	uint64_t		loff;
+};
+
+struct dbfile_extent_row {
+	const unsigned char	*digest;
+	int64_t			fileid;
+	uint64_t		loff;
+	uint64_t		len;
+	uint64_t		poff;
+};
 
 /*
- * Load hashes into hash_tree only if they have a duplicate in the db.
- * The extent search is later run on the resulting hash_tree.
- *
- * Both process one dedupe pass: the groups with at least one member whose
- * generation is in (seq_lo, seq_hi]. They load those new members plus one
- * older member per group, the anchor (from a generation <= seq_lo, the same
- * one in every window, #265/#279), first, so it is the dedupe target; older
- * members other than the anchor are not reloaded. The whole-file loader is
- * dbfile_load_same_files(), below.
+ * A files row. GET_DUPLICATE_FILES fills all four; dbfile_get_file_row() reads
+ * no digest and leaves it NULL. The query's is_target column is left out on
+ * purpose: the target is the group's first row, and a reader of a flag would
+ * restore the per-window election #197 removed (#237).
  */
-int dbfile_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
-			     unsigned int seq_lo, unsigned int seq_hi);
-int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
-			      unsigned int seq_lo, unsigned int seq_hi);
+struct dbfile_file_row {
+	int64_t			fileid;
+	uint64_t		size;
+	const unsigned char	*digest;
+	const char		*filename;
+};
+
+typedef int (*dbfile_block_row_fn)(const struct dbfile_block_row *row,
+				   void *priv);
+typedef int (*dbfile_extent_row_fn)(const struct dbfile_extent_row *row,
+				    void *priv);
+typedef int (*dbfile_file_row_fn)(const struct dbfile_file_row *row,
+				  void *priv);
+
+/* Blocks that have a duplicate, for the extent search (find_dupes.c). */
+int dbfile_each_dupe_block(struct dbhandle *db, unsigned int seq_lo,
+			   unsigned int seq_hi, dbfile_block_row_fn fn,
+			   void *priv);
+/* Extents that have a duplicate of the same length. */
+int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
+			    unsigned int seq_hi, dbfile_extent_row_fn fn,
+			    void *priv);
+/*
+ * The whole-file groups with a member in generations (seq_lo, seq_hi], each
+ * group's elected target first. The dedupe phase started at phase_lo: a group
+ * whose target is new this run also brings its members from before it (#272).
+ */
+int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
+			  unsigned int seq_hi, unsigned int phase_lo,
+			  dbfile_file_row_fn fn, void *priv);
+/*
+ * The files row with this id, handed to `fn` (no digest). An id with no row is
+ * not an error: `fn` is not called and this returns 0. The dedupe phase asks
+ * for ids from rows that may have been pruned since.
+ */
+int dbfile_get_file_row(struct dbhandle *db, int64_t fileid,
+			dbfile_file_row_fn fn, void *priv);
 
 struct file_extent {
 	uint64_t	poff;
@@ -280,7 +352,8 @@ struct file_extent {
 };
 
 /*
- * Extents of `file` that nothing else shares, malloc'd for the caller to free.
+ * Extents of file `fileid` that nothing else shares, malloc'd for the caller to
+ * free.
  *
  * On failure both out-parameters are left as NULL and 0, so there is nothing to
  * read and nothing to free: an error and an empty answer are the same state.
@@ -288,12 +361,9 @@ struct file_extent {
  * read before it failed would hand back a plausible array of a plausible
  * length, which is exactly what this used to do (#238).
  */
-int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
+int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
 				     struct file_extent **ret_extents,
 				     unsigned int *num_extents);
-
-int dbfile_load_one_filerec(struct dbhandle *db, int64_t fileid,
-				struct filerec **file);
 
 /*
  * Following are used during file scan stage to get our hashes into
@@ -336,15 +406,6 @@ int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 				struct file *dbfile);
-/*
- * Load the whole-file groups with a member in generations (seq_lo, seq_hi]. The
- * dedupe phase started at phase_lo: a group whose target is new this run also
- * brings its members from before it (#272).
- */
-int dbfile_load_same_files(struct dbhandle *db, struct results_tree *res,
-			   unsigned int seq_lo, unsigned int seq_hi,
-			   unsigned int phase_lo);
-
 int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path);
 
 /* A _cleanup_ handler for a `struct dbhandle *` that may be NULL. */

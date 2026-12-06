@@ -3,19 +3,11 @@
 # longer occurs: this list only shrinks. A count may only go down, and the lint
 # says when to lower it. After a deliberate change, regenerate with
 # `scripts/lint-arch.py --update` and review the diff.
-cycle include: dbfile dbfile_scan file_scan
 cycle include: rbtree rbtree_augmented
-include dbfile -> file_scan
-include dbfile -> filerec
-include dbfile -> hash-tree
 include dbfile -> opt
-include dbfile -> results-tree
 include file_scan -> opt
 include threads -> opt
-link dbfile -> filerec
-link dbfile -> hash-tree
 link dbfile -> opt
-link dbfile -> results-tree
 link file_scan -> opt
 link find_dupes -> opt
 link memstats -> filerec

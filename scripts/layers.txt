@@ -38,7 +38,7 @@ layer hashfile
 
 # The phases: scan, find duplicates, dedupe.
 layer engines
-  modules: file_scan find_dupes run_dedupe dedupe
+  modules: file_scan find_dupes run_dedupe dedupe dedupe_load
   uses: model hashfile platform base
 
 # main() and the command line.

@@ -331,7 +331,8 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 	 * Pick a non-deduped extent from file. The extent info
 	 * returned here is what was given to us by fiemap.
 	 */
-	ret = dbfile_load_nondupe_file_extents(db, file, &extents, &num_extents);
+	ret = dbfile_load_nondupe_file_extents(db, file->fileid, &extents,
+					       &num_extents);
 	if (ret || !num_extents)
 		return;
 
