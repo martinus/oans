@@ -106,6 +106,8 @@ listing read transaction and any new long-lived reader:
   hook waits for the walk to end first, or CI flakes.
 - **Wrap every GLib hand-off call in `src/tsan.h`**; a missing
   `g_async_queue_timeout_pop()` made every hand-off a race (exit 66).
+  `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib's
+  reuse of one for the next pool raced on Ubuntu's glib only (#353).
 
 ## Query shape (#260, #265, #270)
 

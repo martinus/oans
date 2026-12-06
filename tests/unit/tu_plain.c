@@ -14,3 +14,6 @@
 /* exclude.c and scan_stats.c are linked: their public API only. */
 #include "test_exclude.c"
 #include "test_scan_stats.c"
+
+/* dedupe_report.c is linked: the front end's summary printer. */
+#include "test_dedupe_report.c"

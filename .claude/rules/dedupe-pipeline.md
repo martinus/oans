@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/run_dedupe.{c,h}"
+  - "src/dedupe_report.{c,h}"
   - "src/oans.c"
   - "src/filerec.{c,h}"
   - "src/find_dupes.c"
@@ -8,6 +9,8 @@ paths:
   - "tests/integration/test_streaming_dedupe.py"
   - "tests/integration/test_partial_*.py"
   - "tests/integration/test_pool_spawn_fail.py"
+  - "tests/unit/test_run_dedupe.c"
+  - "tests/unit/test_dedupe_report.c"
 ---
 
 # Streaming dedupe pipeline (Stage 2)
@@ -17,6 +20,21 @@ producer loading batch *i+1* while *i* dedupes; no drain between batches or
 passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
 `dedupe_push`, `dedupe_seal_batch`), driven by `stream_duplicates()`
 (`oans.c`). No `-d`: sequential `report_duplicates()`.
+
+- **The phase's state is one `struct dedupe_phase phase`** (step 4.1);
+  `dedupe_phase_begin()` resets every field but the locks, `dedupe_dest_*`
+  included (they never were: a second phase reported the first one's
+  failures). Add new phase state there, not as another static.
+- **`run_dedupe.c` prints only through `log.h`** (`log_printf()`, the
+  macros), one whole line per call: build a digest with `digest_to_hex()`,
+  not a `FILE *` printer (the old three-piece `-v` lines tore under
+  concurrent output). `make lint-arch` holds it: no `symbol run_dedupe
+  stdio`. **`dedupe_phase_end()` prints nothing**: it returns a
+  `struct dedupe_report` (groups, reclaimed, net_shared and whether it was
+  measured, dest counts, lone groups); `stream_duplicates()` prints it with
+  `dedupe_report_print()` (`src/dedupe_report.c`, front layer) and hands it
+  to `main()` for `run_history` and `pscan_json_done()`. Unit-tested
+  byte for byte (`test_dedupe_report.c`, a capturing sink).
 
 - **#288:** a failed load still dedupes what loaded, but `load_failed()` caps
   `dedupe_advance_seq()` at the window's lower bound (0 on a first scan, so a

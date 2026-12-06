@@ -35,14 +35,17 @@ struct xxhash_running_checksum {
 };
 DECLARE_RUNNING_CSUM_CAST_FUNCS(xxhash_running_checksum);
 
-void debug_print_digest_len(FILE *stream, unsigned char *digest, unsigned int len)
+void digest_to_hex(char *out, const unsigned char *digest, unsigned int len)
 {
-	uint32_t i;
+	static const char hex[] = "0123456789abcdef";
 
 	abort_on(len > DIGEST_LEN);
 
-	for (i = 0; i < len; i++)
-		fprintf(stream, "%.2x", digest[i]);
+	for (unsigned int i = 0; i < len; i++) {
+		out[2 * i] = hex[digest[i] >> 4];
+		out[2 * i + 1] = hex[digest[i] & 0xf];
+	}
+	out[2 * len] = '\0';
 }
 
 /* Serialize a 128-bit xxhash into digest. The one place the layout is defined. */

@@ -52,31 +52,6 @@
 
 #include "run_dedupe.h"
 
-static GMutex mutex;
-static GMutex console_mutex;
-/*
- * The producer adds each batch's groups while workers print "(n/total)" under
- * -v, so both are read across threads: atomic, relaxed - they order nothing,
- * and a worker seeing the previous batch's total only prints a smaller one.
- */
-static _Atomic unsigned long long total_dedupe_passes;
-/*
- * Groups push_results() found with fewer than two members, over the phase.
- * Producer thread only. One -v line at the end instead of one line per group:
- * the loaders are not meant to produce them, and when GET_DUPLICATE_FILES did
- * (a window holding only a group's target) a first scan printed thousands.
- */
-static unsigned long long single_groups_skipped;
-static volatile unsigned long long curr_dedupe_pass;
-static _Atomic unsigned int leading_spaces;
-/*
- * Whether to measure the fiemap "net change in shared extents". It feeds only
- * the machine-readable line (non-tty or -q; see dedupe_phase_end), so on an
- * interactive run the per-group post-dedupe FIEMAP is pure waste. Set once when
- * the phase starts, from the same condition that governs that line.
- */
-static bool report_net_shared;
-
 /*
  * Streaming dedupe pipeline (Stage 2). One thread pool serves the whole phase;
  * the main thread is a bounded producer that loads batch i+1 while batch i
@@ -111,44 +86,102 @@ struct dedupe_work_item {
 	bool			whole_file;
 };
 
-static GThreadPool	*dedupe_pool;
 /*
- * Address only: the happens-before token workers publish on when they finish,
- * collected in dedupe_phase_end(). Deliberately not dedupe_pool, which that
- * teardown clears out from under a worker's tail. See tsan.h.
+ * Everything one dedupe phase keeps between dedupe_phase_begin() and
+ * dedupe_phase_end(). One instance: a process runs one phase at a time, and
+ * begin resets every field but the locks, so a second phase starts from zero.
  */
-static char		dedupe_pool_token;
-static GMutex		producer_mutex;	/* guards the in-flight list + counts */
-static GCond		producer_cond;	/* producer waits; workers/seal signal */
-static struct list_head	inflight_batches = LIST_HEAD_INIT(inflight_batches);
-static unsigned int	inflight_count;
-/*
- * The batch the producer is loading into, between dedupe_begin_batch() and
- * dedupe_seal_batch(); NULL the rest of the time. Producer thread only, and
- * only ever read by the assert in free_batch().
- */
-static struct dedupe_batch *open_batch;
-/*
- * Set when a reaped batch was cut short by a signal: from then on no batch
- * moves the watermark, not even a later one that did finish, because the
- * watermark names a prefix of generations and this one has groups left.
- * Producer thread only.
- */
-static bool watermark_frozen;
+static struct dedupe_phase {
+	/* Workers' edits to their batch's results trees. */
+	GMutex			mutex;
+	/*
+	 * The producer adds each batch's groups while workers print
+	 * "(n/total)" under -v, so both are read across threads: atomic,
+	 * relaxed - they order nothing, and a worker seeing the previous
+	 * batch's total only prints a smaller one.
+	 */
+	_Atomic unsigned long long total_dedupe_passes;
+	_Atomic unsigned int	leading_spaces;
+	volatile unsigned long long curr_dedupe_pass;
+	/*
+	 * Groups push_results() found with fewer than two members, over the
+	 * phase. Producer thread only. One -v line at the end instead of one
+	 * line per group: the loaders are not meant to produce them, and when
+	 * GET_DUPLICATE_FILES did (a window holding only a group's target) a
+	 * first scan printed thousands.
+	 */
+	unsigned long long	single_groups_skipped;
+	/*
+	 * Whether to measure the fiemap "net change in shared extents". It
+	 * feeds only the machine-readable line (stdout not a tty; see
+	 * dedupe_report_print()), so on an interactive run the per-group
+	 * post-dedupe FIEMAP is pure waste. Set once when the phase starts;
+	 * the report carries it, so the printer prints that line exactly when
+	 * the figure was measured.
+	 */
+	bool			report_net_shared;
 
-/*
- * Test hook (DUPEREMOVE_DEDUPE_DELAY_MS): hold each dedupe worker back so a
- * batch is still in flight while the producer loads the next one. That is the
- * ordering #227 needs - a reap has to land in the middle of a load - and on a
- * test-sized tree a batch otherwise finishes long before the next load starts,
- * so the window never opens. Read once on the producer thread in
- * dedupe_phase_begin(); unset in normal use, so this costs one
- * predictable-branch load per group.
- */
-static useconds_t dedupe_delay_us;
-/* Called on the producer thread when a batch (and all earlier ones) complete,
- * to advance the durable dedupe_seq. Provided by the caller of the phase. */
-static void		(*batch_complete_cb)(unsigned int seq_hi);
+	GThreadPool		*dedupe_pool;
+	/*
+	 * Address only: the happens-before token workers publish on when they
+	 * finish, collected in dedupe_phase_end(). Deliberately not
+	 * dedupe_pool, which that teardown clears out from under a worker's
+	 * tail. See tsan.h.
+	 */
+	char			dedupe_pool_token;
+	GMutex			producer_mutex;	/* guards the in-flight list + counts */
+	GCond			producer_cond;	/* producer waits; workers/seal signal */
+	struct list_head	inflight_batches;
+	unsigned int		inflight_count;
+	/*
+	 * The batch the producer is loading into, between dedupe_begin_batch()
+	 * and dedupe_seal_batch(); NULL the rest of the time. Producer thread
+	 * only, and only ever read by the assert in free_batch().
+	 */
+	struct dedupe_batch	*open_batch;
+	/*
+	 * Set when a reaped batch was cut short by a signal: from then on no
+	 * batch moves the watermark, not even a later one that did finish,
+	 * because the watermark names a prefix of generations and this one has
+	 * groups left. Producer thread only.
+	 */
+	bool			watermark_frozen;
+	/*
+	 * Test hook (DUPEREMOVE_DEDUPE_DELAY_MS): hold each dedupe worker back
+	 * so a batch is still in flight while the producer loads the next one.
+	 * That is the ordering #227 needs - a reap has to land in the middle of
+	 * a load - and on a test-sized tree a batch otherwise finishes long
+	 * before the next load starts, so the window never opens. Read once on
+	 * the producer thread in dedupe_phase_begin(); unset in normal use, so
+	 * this costs one predictable-branch load per group.
+	 */
+	useconds_t		dedupe_delay_us;
+	/* Called on the producer thread when a batch (and all earlier ones)
+	 * complete, to advance the durable dedupe_seq. Provided by the caller
+	 * of the phase. */
+	void			(*batch_complete_cb)(unsigned int seq_hi);
+
+	/*
+	 * Per-destination failures, tallied across the whole phase. A single
+	 * bad group can have a hundred failing destinations; printing one line
+	 * each floods the console, so the default view is one aggregate line
+	 * in the final summary and the per-file detail moved behind -v.
+	 * dest_changed is our own pre-flight size check (this file moved since
+	 * the scan); dest_differs is the kernel's byte-compare verdict on a
+	 * pair we believed identical - a property of the pair, not of the file
+	 * we happen to name. Different causes, counted apart so the summary
+	 * can name the right one.
+	 */
+	_Atomic uint64_t	dedupe_dest_changed;
+	_Atomic uint64_t	dedupe_dest_differs;
+	_Atomic uint64_t	dedupe_dest_errors;
+	/* Destinations skipped because they already shared all storage with
+	 * the target (deduping them would have been a no-op). See
+	 * fiemap_maps_share(). */
+	_Atomic uint64_t	dedupe_dest_already_shared;
+} phase = {
+	.inflight_batches = LIST_HEAD_INIT(phase.inflight_batches),
+};
 
 void print_dupes_table(struct results_tree *res, bool whole_file)
 {
@@ -157,6 +190,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file)
 	struct dupe_extents *dext;
 	struct extent *extent;
 	char *kind;
+	char id[DIGEST_SHORT_HEX];
 
 	if (whole_file)
 		kind = "files";
@@ -166,21 +200,21 @@ void print_dupes_table(struct results_tree *res, bool whole_file)
 	if (quiet || res->num_dupes == 0)
 		return;
 
-	printf("Simple read and compare of file data found %u instances of "
-	       "%s that might benefit from deduplication.\n",
-	       res->num_dupes, kind);
+	log_printf(stdout, "Simple read and compare of file data found %u "
+		   "instances of %s that might benefit from deduplication.\n",
+		   res->num_dupes, kind);
 
 	while (1) {
 		if (node == NULL)
 			break;
 
 		dext = rb_entry(node, struct dupe_extents, de_node);
+		digest_to_hex(id, dext->de_hash, DIGEST_SHORT_LEN);
 
-		printf("Showing %u identical %s of length %s with id ",
-		       dext->de_num_dupes, kind, pretty_size(dext->de_len));
-		debug_print_digest_short(stdout, dext->de_hash);
-		printf("\n");
-		printf("Start\t\tFilename\n");
+		log_printf(stdout, "Showing %u identical %s of length %s with "
+			   "id %s\n", dext->de_num_dupes, kind,
+			   pretty_size(dext->de_len), id);
+		log_printf(stdout, "Start\t\tFilename\n");
 		list_for_each_entry(extent, &dext->de_extents, e_list) {
 			/*
 			 * Sized to the whole escaped name rather than a fixed
@@ -191,30 +225,13 @@ void print_dupes_table(struct results_tree *res, bool whole_file)
 			 */
 			declare_display_path(name, extent->e_file->filename);
 
-			printf("%s\t\"%s\"\n",
-			       pretty_size(extent->e_loff), name);
+			log_printf(stdout, "%s\t\"%s\"\n",
+				   pretty_size(extent->e_loff), name);
 		}
 
 		node = rb_next(node);
 	}
 }
-
-/*
- * Per-destination failures, tallied across the whole phase. A single bad
- * group can have a hundred failing destinations; printing one line each
- * floods the console, so the default view is one aggregate line in the final
- * summary and the per-file detail moved behind -v. dest_changed is our own
- * pre-flight size check (this file moved since the scan); dest_differs is the
- * kernel's byte-compare verdict on a pair we believed identical - a property
- * of the pair, not of the file we happen to name. Different causes, counted
- * apart so the summary can name the right one.
- */
-static _Atomic uint64_t dedupe_dest_changed;
-static _Atomic uint64_t dedupe_dest_differs;
-static _Atomic uint64_t dedupe_dest_errors;
-/* Destinations skipped because they already shared all storage with the
- * target (deduping them would have been a no-op). See fiemap_maps_share(). */
-static _Atomic uint64_t dedupe_dest_already_shared;
 
 static void process_dedupe_results(struct dedupe_ctxt *ctxt,
 				   uint64_t *freed_bytes)
@@ -250,11 +267,11 @@ static void process_dedupe_results(struct dedupe_ctxt *ctxt,
 				"(kernel byte-compare); deduplicated up to there" :
 				"content does not match the target "
 				"(kernel byte-compare); left untouched";
-			atomic_fetch_add(&dedupe_dest_differs, 1);
+			atomic_fetch_add(&phase.dedupe_dest_differs, 1);
 		} else {
 			if (target_status < 0)
 				status_str = strerror(-target_status);
-			atomic_fetch_add(&dedupe_dest_errors, 1);
+			atomic_fetch_add(&phase.dedupe_dest_errors, 1);
 		}
 		if (verbose) {
 			declare_display_path(disp, f->filename);
@@ -365,10 +382,10 @@ static void clean_deduped(struct dupe_extents **ret_dext,
 				disp, extent_poff(extent), extent_plen(extent));
 		}
 
-		g_mutex_lock(&mutex);
+		g_mutex_lock(&phase.mutex);
 		/* Cascades to a full free once fewer than two members remain. */
 		left = remove_extent(res, extent);
-		g_mutex_unlock(&mutex);
+		g_mutex_unlock(&phase.mutex);
 
 		if (left == 0) {
 			*ret_dext = NULL;
@@ -464,17 +481,18 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 	/* Per-group detail is noisy on large runs; show it only with -v. The
 	 * default view is the live progress bar started in dedupe_results(). */
 	if (verbose) {
-		g_mutex_lock(&console_mutex);
-		printf("[%p] (%0*llu/%llu) Try to dedupe extents with id ",
-		       g_thread_self(),
-		       (int)atomic_load_explicit(&leading_spaces,
-						 memory_order_relaxed),
-		       passno,
-		       atomic_load_explicit(&total_dedupe_passes,
-					    memory_order_relaxed));
-		debug_print_digest_short(stdout, dext->de_hash);
-		printf("\n");
-		g_mutex_unlock(&console_mutex);
+		char id[DIGEST_SHORT_HEX];
+
+		digest_to_hex(id, dext->de_hash, DIGEST_SHORT_LEN);
+		/* One call, one line: concurrent output cannot tear it. */
+		log_printf(stdout, "[%p] (%0*llu/%llu) Try to dedupe extents "
+			   "with id %s\n", g_thread_self(),
+			   (int)atomic_load_explicit(&phase.leading_spaces,
+						     memory_order_relaxed),
+			   passno,
+			   atomic_load_explicit(&phase.total_dedupe_passes,
+						memory_order_relaxed),
+			   id);
 	}
 
 	shared_prev = shared_post = 0ULL;
@@ -507,7 +525,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 	 * Do this after clean_deduped as we may have removed some extents.
 	 * Skipped unless we'll actually report net_shared (see report_net_shared).
 	 */
-	if (report_net_shared)
+	if (phase.report_net_shared)
 		add_shared_extents(dext, &shared_prev);
 
 	/* clean_deduped/target selection may have changed the group; show the
@@ -534,7 +552,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			} else {
 				/* Still there, and not deduped: a failure the
 				 * summary has to name (EACCES, EIO, ...). */
-				atomic_fetch_add(&dedupe_dest_errors, 1);
+				atomic_fetch_add(&phase.dedupe_dest_errors, 1);
 			}
 			/*
 			 * Verbose-only: worker threads run while the in-place
@@ -585,7 +603,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			     (uint64_t)st.st_size +
 			     dedupe_blocksize(extent->e_file->fd) - 1 <
 			     extent->e_loff + len)) {
-				atomic_fetch_add(&dedupe_dest_changed, 1);
+				atomic_fetch_add(&phase.dedupe_dest_changed, 1);
 				if (verbose) {
 					declare_display_path(disp,
 						extent->e_file->filename);
@@ -698,7 +716,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			}
 			free(dest_map);
 			if (shared) {
-				atomic_fetch_add(&dedupe_dest_already_shared, 1);
+				atomic_fetch_add(&phase.dedupe_dest_already_shared, 1);
 				group_tick(gp, len); /* skipped, but credit its work */
 				if (verbose) {
 					declare_display_path(disp,
@@ -740,17 +758,18 @@ run_dedupe:
 		if (ctxt->num_queued) {
 			if (verbose) {
 				declare_display_path(disp, ctxt->ioctl_file->filename);
+				char id[DIGEST_SHORT_HEX];
 
-				g_mutex_lock(&console_mutex);
-				printf("[%p] Dedupe %u extents (id: ",
-				       g_thread_self(), ctxt->num_queued);
-				debug_print_digest_short(stdout, dext->de_hash);
-				printf(") with target: (%s, %s), "
-				       "\"%s\"\n",
-				       pretty_size(ctxt->orig_file_off),
-				       pretty_size(ctxt->orig_len),
-				       disp);
-				g_mutex_unlock(&console_mutex);
+				digest_to_hex(id, dext->de_hash,
+					      DIGEST_SHORT_LEN);
+				log_printf(stdout, "[%p] Dedupe %u extents (id: "
+					   "%s) with target: (%s, %s), "
+					   "\"%s\"\n",
+					   g_thread_self(), ctxt->num_queued,
+					   id,
+					   pretty_size(ctxt->orig_file_off),
+					   pretty_size(ctxt->orig_len),
+					   disp);
 			}
 
 			ret = dedupe_extents(ctxt);
@@ -783,7 +802,7 @@ close_files:
 							     &dext->de_extents,
 							     e_list)
 					dropped++;
-				atomic_fetch_add(&dedupe_dest_errors, dropped);
+				atomic_fetch_add(&phase.dedupe_dest_errors, dropped);
 				eprintf("%s: Could not re-open as target: %s; "
 					"%"PRIu64" remaining duplicates not "
 					"deduped.\n", disp, strerror(ret),
@@ -817,7 +836,7 @@ close_files:
 	abort_on(ctxt != NULL);
 	abort_on(!RB_EMPTY_ROOT(&open_files.root));
 
-	if (report_net_shared)
+	if (phase.report_net_shared)
 		add_shared_extents_post(dext, &shared_post);
 
 	/*
@@ -872,7 +891,7 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 				uint64_t *fiemap_bytes, uint64_t *freed_bytes)
 {
 	int ret;
-	unsigned long long passno = __atomic_add_fetch(&curr_dedupe_pass, 1, __ATOMIC_SEQ_CST);
+	unsigned long long passno = __atomic_add_fetch(&phase.curr_dedupe_pass, 1, __ATOMIC_SEQ_CST);
 
 	struct extent *extent;
 	struct pscan_thread *slot = gp->slot;
@@ -936,9 +955,9 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 	g_free(rescanned);
 
 	if (!list_empty(&dext->de_extents)) {
-		g_mutex_lock(&mutex);
+		g_mutex_lock(&phase.mutex);
 		dupe_extents_free(dext, res);
-		g_mutex_unlock(&mutex);
+		g_mutex_unlock(&phase.mutex);
 	}
 
 	return 0;
@@ -950,7 +969,7 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 static void batch_maybe_complete_locked(struct dedupe_batch *batch)
 {
 	if (batch->outstanding == 0 && batch->fully_pushed)
-		g_cond_signal(&producer_cond);
+		g_cond_signal(&phase.producer_cond);
 }
 
 static void dedupe_worker_body(void *priv)
@@ -975,8 +994,8 @@ static void dedupe_worker_body(void *priv)
 
 	free(item);	/* the item is consumed; dext/batch captured above */
 
-	if (dedupe_delay_us)
-		usleep(dedupe_delay_us);	/* test hook, see above */
+	if (phase.dedupe_delay_us)
+		usleep(phase.dedupe_delay_us);	/* test hook, see above */
 
 	/*
 	 * Interrupted (Ctrl-C, systemctl stop): leave this group for the next
@@ -989,11 +1008,11 @@ static void dedupe_worker_body(void *priv)
 	 */
 	if (interrupted()) {
 		pdedupe_add_work_done(w0);
-		g_mutex_lock(&producer_mutex);
+		g_mutex_lock(&phase.producer_mutex);
 		batch->cut_short = true;
 		batch->outstanding--;
 		batch_maybe_complete_locked(batch);
-		g_mutex_unlock(&producer_mutex);
+		g_mutex_unlock(&phase.producer_mutex);
 		return;
 	}
 
@@ -1028,10 +1047,10 @@ static void dedupe_worker_body(void *priv)
 	pdedupe_group_done(freed_bytes, fiemap_bytes);
 
 	/* Last one out of this batch wakes the producer to reap it. */
-	g_mutex_lock(&producer_mutex);
+	g_mutex_lock(&phase.producer_mutex);
 	batch->outstanding--;
 	batch_maybe_complete_locked(batch);
-	g_mutex_unlock(&producer_mutex);
+	g_mutex_unlock(&phase.producer_mutex);
 }
 
 /*
@@ -1044,7 +1063,7 @@ static void dedupe_worker(void *priv, void *unused [[maybe_unused]])
 {
 	oans_tsan_work_acquire(priv);
 	dedupe_worker_body(priv);
-	oans_tsan_work_done(&dedupe_pool_token);
+	oans_tsan_work_done(&phase.dedupe_pool_token);
 }
 
 /*
@@ -1103,7 +1122,7 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 		if (dext->de_num_dupes < 2) {
 			dprintf("Skipping extent - insufficient duplicates (%u)\n",
 				dext->de_num_dupes);
-			single_groups_skipped++;
+			phase.single_groups_skipped++;
 			continue;
 		}
 		if (nr < res->num_dupes)	/* nr > num_dupes can't happen */
@@ -1144,7 +1163,7 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 		 * count only matters once the producer has sealed the batch.
 		 */
 		atomic_fetch_add(&batch->outstanding, 1);
-		pool_push(dedupe_pool, item);
+		pool_push(phase.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		/* Byte analog of add_queued: lets the renderer clamp the total
 		 * up for block-hash-discovered groups not in the upfront sum. */
@@ -1172,7 +1191,7 @@ struct dedupe_batch *dedupe_begin_batch(unsigned int seq_hi)
 	b->held = g_ptr_array_new();
 	b->seq_hi = seq_hi;
 	INIT_LIST_HEAD(&b->list);
-	open_batch = b;
+	phase.open_batch = b;
 	return b;
 }
 
@@ -1190,9 +1209,9 @@ void dedupe_push(struct dedupe_batch *b, bool whole_file)
 	if (RB_EMPTY_ROOT(&res->root))
 		return;
 
-	atomic_store_explicit(&leading_spaces,
+	atomic_store_explicit(&phase.leading_spaces,
 			      num_digits(atomic_fetch_add_explicit(
-				      &total_dedupe_passes, res->num_dupes,
+				      &phase.total_dedupe_passes, res->num_dupes,
 				      memory_order_relaxed) + res->num_dupes),
 			      memory_order_relaxed);
 
@@ -1226,14 +1245,14 @@ static void free_batch(struct dedupe_batch *b)
 	 * into it: issue #227, where dedupe_drain() for the block-hash search
 	 * sat in the middle of the load. Reaps belong before dedupe_begin_batch.
 	 */
-	abort_on(open_batch != NULL);
+	abort_on(phase.open_batch != NULL);
 
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
 	if (b->cut_short)
-		watermark_frozen = true;
-	if (batch_complete_cb && !watermark_frozen)
-		batch_complete_cb(b->seq_hi);
+		phase.watermark_frozen = true;
+	if (phase.batch_complete_cb && !phase.watermark_frozen)
+		phase.batch_complete_cb(b->seq_hi);
 
 	free_results_tree(&b->res_files);
 	free_results_tree(&b->res_extents);
@@ -1251,8 +1270,8 @@ static void free_batch(struct dedupe_batch *b)
  */
 static void reap_ready_locked(void)
 {
-	while (!list_empty(&inflight_batches)) {
-		struct dedupe_batch *b = list_first_entry(&inflight_batches,
+	while (!list_empty(&phase.inflight_batches)) {
+		struct dedupe_batch *b = list_first_entry(&phase.inflight_batches,
 							  struct dedupe_batch,
 							  list);
 
@@ -1260,10 +1279,10 @@ static void reap_ready_locked(void)
 			break;	/* front not done; FIFO order => stop here */
 
 		list_del(&b->list);
-		inflight_count--;
-		g_mutex_unlock(&producer_mutex);
+		phase.inflight_count--;
+		g_mutex_unlock(&phase.producer_mutex);
 		free_batch(b);
-		g_mutex_lock(&producer_mutex);
+		g_mutex_lock(&phase.producer_mutex);
 	}
 }
 
@@ -1271,26 +1290,26 @@ static void reap_ready_locked(void)
  * reaping completed batches while it waits. */
 void dedupe_await_slot(void)
 {
-	g_mutex_lock(&producer_mutex);
+	g_mutex_lock(&phase.producer_mutex);
 	reap_ready_locked();
-	while (inflight_count >= DEDUPE_MAX_INFLIGHT) {
-		g_cond_wait(&producer_cond, &producer_mutex);
+	while (phase.inflight_count >= DEDUPE_MAX_INFLIGHT) {
+		g_cond_wait(&phase.producer_cond, &phase.producer_mutex);
 		reap_ready_locked();
 	}
-	g_mutex_unlock(&producer_mutex);
+	g_mutex_unlock(&phase.producer_mutex);
 }
 
 /* Finish a batch: mark it fully pushed, enqueue it in generation order, and
  * reap it (and any earlier ready batch) if it is already complete. */
 void dedupe_seal_batch(struct dedupe_batch *b)
 {
-	open_batch = NULL;
-	g_mutex_lock(&producer_mutex);
+	phase.open_batch = NULL;
+	g_mutex_lock(&phase.producer_mutex);
 	b->fully_pushed = true;
-	list_add_tail(&b->list, &inflight_batches);
-	inflight_count++;
+	list_add_tail(&b->list, &phase.inflight_batches);
+	phase.inflight_count++;
 	reap_ready_locked();
-	g_mutex_unlock(&producer_mutex);
+	g_mutex_unlock(&phase.producer_mutex);
 }
 
 /*
@@ -1303,24 +1322,35 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi))
 	GError *err = NULL;
 	const char *delay = test_hook(HOOK_DEDUPE_DELAY_MS);
 
-	batch_complete_cb = on_complete;
-	/* Kept in step with the print condition in dedupe_phase_end(): this
-	 * gates the fiemap work that produces net_shared, so reporting it
-	 * without computing it would print a hard 0. */
-	report_net_shared = !isatty(STDOUT_FILENO);
-	curr_dedupe_pass = 0;
-	total_dedupe_passes = 0;
-	single_groups_skipped = 0;
-	open_batch = NULL;
-	watermark_frozen = false;
-	inflight_count = 0;
-	INIT_LIST_HEAD(&inflight_batches);
-	if (delay)
-		dedupe_delay_us = (useconds_t)strtoul(delay, NULL, 10) * 1000;
+	/*
+	 * Every field but the locks, before any worker exists: a second phase
+	 * in one process (the unit suite, a future multi-run) must not report
+	 * the first one's counts.
+	 */
+	phase.batch_complete_cb = on_complete;
+	/* The report carries this as net_shared_measured, and the printer
+	 * prints the net-change line on it: this gates the fiemap work that
+	 * produces net_shared, so reporting it without computing it would
+	 * print a hard 0. */
+	phase.report_net_shared = !isatty(STDOUT_FILENO);
+	phase.curr_dedupe_pass = 0;
+	phase.total_dedupe_passes = 0;
+	phase.leading_spaces = 0;
+	phase.single_groups_skipped = 0;
+	phase.open_batch = NULL;
+	phase.watermark_frozen = false;
+	phase.inflight_count = 0;
+	INIT_LIST_HEAD(&phase.inflight_batches);
+	phase.dedupe_delay_us = delay ?
+		(useconds_t)strtoul(delay, NULL, 10) * 1000 : 0;
+	phase.dedupe_dest_changed = 0;
+	phase.dedupe_dest_differs = 0;
+	phase.dedupe_dest_errors = 0;
+	phase.dedupe_dest_already_shared = 0;
 
 	vprintf("Using %u threads for dedupe phase\n", options.io_threads);
 
-	dedupe_pool = g_thread_pool_new((GFunc) dedupe_worker, NULL,
+	phase.dedupe_pool = g_thread_pool_new((GFunc) dedupe_worker, NULL,
 					options.io_threads, TRUE, &err);
 	if (err) {
 		/*
@@ -1336,11 +1366,6 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi))
 }
 
 /*
- * Close the dedupe phase: drain every in-flight batch (reaping in generation
- * order so the watermark lands on the last completed generation), tear down the
- * pool, then print one aggregated summary spanning the whole phase.
- */
-/*
  * Wait until every sealed batch has completed and been reaped (producer
  * thread). Needed by the block-hash search (--dedupe-options=partial):
  * find_additional_dedupe() walks the GLOBAL filerec list, so earlier batches'
@@ -1350,128 +1375,41 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi))
  */
 void dedupe_drain(void)
 {
-	g_mutex_lock(&producer_mutex);
-	while (inflight_count > 0) {
+	g_mutex_lock(&phase.producer_mutex);
+	while (phase.inflight_count > 0) {
 		reap_ready_locked();
-		if (inflight_count > 0)
-			g_cond_wait(&producer_cond, &producer_mutex);
+		if (phase.inflight_count > 0)
+			g_cond_wait(&phase.producer_cond, &phase.producer_mutex);
 	}
-	g_mutex_unlock(&producer_mutex);
+	g_mutex_unlock(&phase.producer_mutex);
 }
 
-void dedupe_phase_end(void)
+/*
+ * Close the dedupe phase: drain every in-flight batch (reaping in generation
+ * order so the watermark lands on the last completed generation), tear down the
+ * pool, and return the figures for one summary spanning the whole phase. This
+ * prints nothing; the front end prints the report (dedupe_report_print()).
+ */
+struct dedupe_report dedupe_phase_end(void)
 {
-	uint64_t groups, reclaimed, net_shared;
+	struct dedupe_report r = { 0 };
 
 	dedupe_drain();
 
-	if (dedupe_pool) {
-		g_thread_pool_free(dedupe_pool, FALSE, TRUE);	/* waits for exit */
-		dedupe_pool = NULL;
-		oans_tsan_work_collect(&dedupe_pool_token);
+	if (phase.dedupe_pool) {
+		g_thread_pool_free(phase.dedupe_pool, FALSE, TRUE);	/* waits for exit */
+		phase.dedupe_pool = NULL;
+		oans_tsan_work_collect(&phase.dedupe_pool_token);
 	}
 
 	pdedupe_end();
-	pdedupe_counters(&groups, &reclaimed, &net_shared);
-
-	if (single_groups_skipped)
-		vprintf("%llu groups skipped: fewer than two members loaded\n",
-			single_groups_skipped);
-
-	/*
-	 * Name only the causes that actually occurred: three numbers where two
-	 * are usually 0 reads as noise and buries the one that matters. Built
-	 * before the quiet split because both forms of the summary report it -
-	 * "print only errors and a one-line summary" makes these the half of
-	 * -q's contract that must survive (#148).
-	 */
-	const struct {
-		uint64_t n;
-		const char *what;
-	} causes[] = {
-		{ dedupe_dest_changed, "changed since scan" },
-		{ dedupe_dest_differs, "content mismatch" },
-		{ dedupe_dest_errors,  "failed" },
-	};
-	uint64_t not_deduped = 0;
-
-	for (unsigned int i = 0; i < ARRAY_SIZE(causes); i++)
-		not_deduped += causes[i].n;
-
-	/*
-	 * -q is the mode the shipped systemd unit runs, so it gets one honest
-	 * line: the same Reclaimed figure the full block reports, not the
-	 * fiemap net-change diagnostic (which counts the surviving copy too,
-	 * ~2x for pairs) that used to be the only thing -q printed.
-	 */
-	if (quiet) {
-		if (groups == 0)
-			printf("Nothing to deduplicate (%.1fs)\n",
-			       elapsed_seconds());
-		else
-			printf("Reclaimed %s across %lu group%s in %.1fs\n",
-			       human_size(reclaimed), groups,
-			       groups == 1 ? "" : "s", elapsed_seconds());
-
-		if (not_deduped) {
-			const char *sep = "";
-
-			printf("Not deduped: ");
-			for (unsigned int i = 0; i < ARRAY_SIZE(causes); i++) {
-				if (!causes[i].n)
-					continue;
-				printf("%s%"PRIu64" %s", sep, causes[i].n,
-				       causes[i].what);
-				sep = ", ";
-			}
-			printf(" (rerun with -v for detail)\n");
-		}
-	}
-
-	if (!quiet) {
-		if (groups == 0) {
-			printf("%sNothing to deduplicate.%s\n", col_dim, col_reset);
-		} else {
-			printf("%s%sSummary%s\n", col_bold, col_blue, col_reset);
-			printf("  %sReclaimed%s      %s%s%s across %lu group%s\n",
-			       col_dim, col_reset, col_green,
-			       human_size(reclaimed), col_reset,
-			       groups, groups == 1 ? "" : "s");
-			printf("  %sElapsed%s        %.1fs\n",
-			       col_dim, col_reset, elapsed_seconds());
-		}
-		if (not_deduped) {
-			const char *sep = "";
-
-			printf("  %sNot deduped%s    ", col_dim, col_reset);
-			for (unsigned int i = 0; i < ARRAY_SIZE(causes); i++) {
-				if (!causes[i].n)
-					continue;
-				printf("%s%"PRIu64" %s", sep, causes[i].n,
-				       causes[i].what);
-				sep = ", ";
-			}
-			printf(" %s(rerun with -v for detail)%s\n",
-			       col_dim, col_reset);
-		}
-		if (dedupe_dest_already_shared)
-			printf("  %sAlready shared%s %lu file%s skipped (no work "
-			       "needed)\n", col_dim, col_reset,
-			       (uint64_t)dedupe_dest_already_shared,
-			       dedupe_dest_already_shared == 1 ? "" : "s");
-	}
-
-	/*
-	 * Stable, exact machine-readable line for scripts: printed whenever the
-	 * output is piped/redirected, which is what `oans -qd ... | grep 'net
-	 * change'` and a journal capture both are - so those keep working.
-	 *
-	 * No longer printed for -q on a terminal: there the honest Reclaimed
-	 * one-liner above is what a human wants, and this figure counts the
-	 * surviving copy too (#148). Must stay in step with report_net_shared,
-	 * which gates whether net_shared is computed at all.
-	 */
-	if (!isatty(STDOUT_FILENO))
-		printf("Comparison of extent info shows a net change in "
-		       "shared extents of: %s\n", pretty_size(net_shared));
+	pdedupe_counters(&r.groups, &r.reclaimed, &r.net_shared);
+	/* Read after the pool joined: every worker's increments are in. */
+	r.dest_changed = phase.dedupe_dest_changed;
+	r.dest_differs = phase.dedupe_dest_differs;
+	r.dest_errors = phase.dedupe_dest_errors;
+	r.dest_already_shared = phase.dedupe_dest_already_shared;
+	r.single_groups_skipped = phase.single_groups_skipped;
+	r.net_shared_measured = phase.report_net_shared;
+	return r;
 }

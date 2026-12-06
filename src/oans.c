@@ -58,7 +58,9 @@
 #include "interrupt.h"
 #include "find_dupes.h"
 #include "run_dedupe.h"
+#include "dedupe_report.h"
 #include "storage.h"
+#include "tsan.h"
 
 #include "opt.h"
 
@@ -1401,7 +1403,8 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
  * batches complete (see dedupe_advance_seq), preserving the Ctrl+C invariant.
  */
 static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
-			     unsigned int max, unsigned int stride)
+			     unsigned int max, unsigned int stride,
+			     struct dedupe_report *report)
 {
 	bool inmem = !options.hashfile;
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(options.hashfile);
@@ -1466,7 +1469,8 @@ static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
 		interrupt_test_batch_tick();
 	}
 
-	dedupe_phase_end();
+	*report = dedupe_phase_end();
+	dedupe_report_print(report, elapsed_seconds());
 
 	if (!inmem)
 		dbfile_close_handle(pdb);
@@ -1484,7 +1488,11 @@ static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
  */
 #define DEDUPE_FILES_PER_PASS	(64 * 1024)
 
-static int process_duplicates(struct dbhandle *db)
+/*
+ * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
+ * no -d, an interrupted scan, or a failed read handle dedupe nothing.
+ */
+static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 {
 	unsigned int max = get_max_dedupe_seq(db);
 	unsigned int first_seq = dedupe_seq;	/* bumped inside the loop */
@@ -1592,7 +1600,7 @@ static int process_duplicates(struct dbhandle *db)
 		 * prints the summary. Filerecs are held per batch and released
 		 * at batch completion - no free_all_filerecs() between batches.
 		 */
-		ret = stream_duplicates(db, first_seq, max, stride);
+		ret = stream_duplicates(db, first_seq, max, stride, report);
 	} else {
 		for (unsigned int i = first_seq; i < max; i += stride) {
 			unsigned int hi = i + stride < max ? i + stride : max;
@@ -2118,6 +2126,7 @@ int main(int argc, char **argv)
 
 	/* Once, before any thread: from here on the hooks are only read. */
 	test_hooks_load();
+	oans_tsan_init();	/* TSAN builds only; see tsan.h */
 
 	init_filerec();
 
@@ -2281,13 +2290,14 @@ int main(int argc, char **argv)
 	 * build the find-dupes indexes, count groups) under the live dedupe
 	 * block, so those seconds animate instead of freezing the display.
 	 */
-	if (process_duplicates(db))
-		ret = 1;
-
 	{
-		uint64_t groups = 0, reclaimed = 0;
+		struct dedupe_report report = { 0 };
+		uint64_t groups, reclaimed;
 
-		pdedupe_counters(&groups, &reclaimed, NULL);
+		if (process_duplicates(db, &report))
+			ret = 1;
+		groups = report.groups;
+		reclaimed = report.reclaimed;
 
 		/* Terminal event for --progress=json (a no-op otherwise); before the
 		 * hashfile-only history record so in-memory runs report it too. */
