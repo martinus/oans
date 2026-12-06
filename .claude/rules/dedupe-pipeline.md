@@ -108,7 +108,8 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   past the source's EOF, block-aligned offsets, the length cut to whole
   blocks unless both ranges end at EOF), planted failures (an open from the
   Nth attempt, a destination from the Nth call, the whole Nth call,
-  NODATASUM), and a log of every request. They pin round splitting (119
+  NODATASUM, a FIEMAP that fails), a log of every request, and the bytes
+  each file was prefetched. They pin round splitting (119
   destinations, 32 MiB), #218, #317, #280, #186, #191; a bug file per source
   puts each back.
   - **The kernel reports the length asked for, not the one it shared**
