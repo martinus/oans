@@ -22,6 +22,7 @@
 #include <bsd/sys/queue.h>
 #include "list.h"
 #include "rbtree.h"
+#include "dedupe_io.h"
 
 /* Doubly-linked (kernel list_head) so an individual filerec can be removed in
  * O(1): the streaming dedupe phase frees filerecs per batch, in load order, not
@@ -68,14 +69,22 @@ void filerec_get(struct filerec *file);
 void filerec_put(struct filerec *file);
 void filerec_free_unreferenced(void);
 
-int filerec_open(struct filerec *file, bool quiet);
-void filerec_close(struct filerec *file);
+/*
+ * Open and close the file through `io` (dedupe_io.h): the dedupe phase's table,
+ * dedupe_io_sys outside a test. A file is closed through the table it was
+ * opened with.
+ */
+int filerec_open(struct filerec *file, bool quiet,
+		 const struct dedupe_io_ops *io);
+void filerec_close(struct filerec *file, const struct dedupe_io_ops *io);
 
+/* Files opened through `io`, each at most once; closed all at once. */
 struct open_once {
-	struct rb_root	root;
+	struct rb_root			root;
+	const struct dedupe_io_ops	*io;
 };
-#define	OPEN_ONCE_INIT	(struct open_once) { RB_ROOT, }
-#define OPEN_ONCE(name)	struct open_once name = OPEN_ONCE_INIT
+#define	OPEN_ONCE_INIT(_io)	(struct open_once) { RB_ROOT, (_io) }
+#define OPEN_ONCE(name, _io)	struct open_once name = OPEN_ONCE_INIT(_io)
 
 int filerec_open_once(struct filerec *file,
 		      struct open_once *open_files);

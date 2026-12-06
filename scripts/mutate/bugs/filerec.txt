@@ -21,12 +21,12 @@
 	file->fd_refs--;
 
 	if (file->fd_refs == 0) {
-		close(file->fd);
+		io->close(file->fd);
 		file->fd = -1;
 	}
 ===
 	file->fd_refs--;
-	close(file->fd);
+	io->close(file->fd);
 	file->fd = -1;
 >>>
 

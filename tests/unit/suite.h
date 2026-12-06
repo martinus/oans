@@ -68,6 +68,7 @@
 #include "debug.h"
 #include "btrfs-util.h"
 #include "dedupe.h"
+#include "dedupe_io.h"
 #include "dedupe_load.h"
 #include "glob.h"
 #include "storage.h"

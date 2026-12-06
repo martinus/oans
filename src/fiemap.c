@@ -23,6 +23,7 @@
 
 #include "csum.h"
 #include "debug.h"
+#include "dedupe_io.h"
 #include "fiemap.h"
 #include "test_hooks.h"
 #include "util.h"
@@ -31,7 +32,8 @@
  * Empty fiemap ioctl to count the extents overlapping [start, start+length).
  * Pass start=0, length=~0ULL for the whole file. Returns 0 on error.
  */
-static unsigned int count_extents(int fd, uint64_t start, uint64_t length,
+static unsigned int count_extents(const struct dedupe_io_ops *io, int fd,
+				  uint64_t start, uint64_t length,
 				  uint32_t flags)
 {
 	struct fiemap fiemap = {0,};
@@ -41,7 +43,7 @@ static unsigned int count_extents(int fd, uint64_t start, uint64_t length,
 	fiemap.fm_length = length;
 	fiemap.fm_flags = flags;
 
-	err = ioctl(fd, FS_IOC_FIEMAP, &fiemap);
+	err = io->ioctl(fd, FS_IOC_FIEMAP, &fiemap);
 	if (err < 0) {
 		eprintf("fiemap_count_extents: %s\n", strerror(errno));
 		return 0;
@@ -52,7 +54,7 @@ static unsigned int count_extents(int fd, uint64_t start, uint64_t length,
 
 unsigned int fiemap_count_extents(int fd, uint64_t start, uint64_t length)
 {
-	return count_extents(fd, start, length, 0);
+	return count_extents(&dedupe_io_sys, fd, start, length, 0);
 }
 
 /*
@@ -124,7 +126,8 @@ static bool fiemap_map_complete(const struct fiemap *fm, unsigned int count,
 	       last->fe_logical + last->fe_length >= end;
 }
 
-static bool fiemap_map_truncated(int fd, const struct fiemap *fm,
+static bool fiemap_map_truncated(const struct dedupe_io_ops *io, int fd,
+				 const struct fiemap *fm,
 				 unsigned int count, uint64_t start,
 				 uint64_t length)
 {
@@ -139,7 +142,7 @@ static bool fiemap_map_truncated(int fd, const struct fiemap *fm,
 	last = &fm->fm_extents[count - 1];
 	from = last->fe_logical + last->fe_length;
 	end = length > UINT64_MAX - start ? UINT64_MAX : start + length;
-	return fiemap_count_extents(fd, from, end - from) > 0;
+	return count_extents(io, fd, from, end - from, 0) > 0;
 }
 
 /*
@@ -166,7 +169,8 @@ static bool fiemap_map_truncated(int fd, const struct fiemap *fm,
  * DUPEREMOVE_FIEMAP_UNSTABLE makes every map read as one the file outran: a
  * file that changes twice between two ioctls cannot be arranged from a test.
  */
-static struct fiemap *fiemap_map(int fd, uint64_t start, uint64_t length,
+static struct fiemap *fiemap_map(const struct dedupe_io_ops *io, int fd,
+				 uint64_t start, uint64_t length,
 				 unsigned int count)
 {
 	struct fiemap *fiemap;
@@ -189,13 +193,13 @@ static struct fiemap *fiemap_map(int fd, uint64_t start, uint64_t length,
 		fiemap->fm_length = length;
 		fiemap->fm_extent_count = count;
 
-		if (ioctl(fd, FS_IOC_FIEMAP, fiemap) < 0) {
+		if (io->ioctl(fd, FS_IOC_FIEMAP, fiemap) < 0) {
 			eprintf("fiemap: %s\n", strerror(errno));
 			free(fiemap);
 			return NULL;
 		}
 
-		if (!fiemap_map_truncated(fd, fiemap, count, start, length) &&
+		if (!fiemap_map_truncated(io, fd, fiemap, count, start, length) &&
 		    !test_hook(HOOK_FIEMAP_UNSTABLE))
 			return fiemap;
 
@@ -223,8 +227,9 @@ static struct fiemap *fiemap_map(int fd, uint64_t start, uint64_t length,
  */
 struct fiemap *do_fiemap(int fd)
 {
-	return fiemap_map(fd, 0, ~0ULL,
-			  count_extents(fd, 0, ~0ULL, FIEMAP_FLAG_SYNC));
+	return fiemap_map(&dedupe_io_sys, fd, 0, ~0ULL,
+			  count_extents(&dedupe_io_sys, fd, 0, ~0ULL,
+					FIEMAP_FLAG_SYNC));
 }
 
 /*
@@ -233,13 +238,14 @@ struct fiemap *do_fiemap(int fd)
  * enumerating the whole (possibly huge/fragmented) file's extent map. Returns
  * NULL when the range maps no extents (a hole) as well as on error.
  */
-struct fiemap *do_fiemap_range(int fd, uint64_t start, uint64_t length)
+struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
+			       uint64_t start, uint64_t length)
 {
-	unsigned int count = fiemap_count_extents(fd, start, length);
+	unsigned int count = count_extents(io, fd, start, length, 0);
 
 	if (count == 0)
 		return NULL;
-	return fiemap_map(fd, start, length, count);
+	return fiemap_map(io, fd, start, length, count);
 }
 
 /*
@@ -250,8 +256,8 @@ struct fiemap *do_fiemap_range(int fd, uint64_t start, uint64_t length)
  * Returns 0 and stores the offset in *poff on success, -1 on ioctl error or
  * when the range maps no extents (a hole).
  */
-int fiemap_first_extent_poff(int fd, uint64_t start, uint64_t length,
-			     uint64_t *poff)
+int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
+			     uint64_t start, uint64_t length, uint64_t *poff)
 {
 	struct {
 		struct fiemap		fiemap;
@@ -262,7 +268,7 @@ int fiemap_first_extent_poff(int fd, uint64_t start, uint64_t length,
 	buf.fiemap.fm_length = length;
 	buf.fiemap.fm_extent_count = 1;
 
-	if (ioctl(fd, FS_IOC_FIEMAP, &buf.fiemap) < 0) {
+	if (io->ioctl(fd, FS_IOC_FIEMAP, &buf.fiemap) < 0) {
 		eprintf("fiemap_first_extent_poff: %s\n", strerror(errno));
 		return -1;
 	}
@@ -274,7 +280,8 @@ int fiemap_first_extent_poff(int fd, uint64_t start, uint64_t length,
 	return 0;
 }
 
-int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shared)
+int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
+			size_t start_off, size_t end_off, uint64_t *shared)
 {
 	_cleanup_(freep) struct fiemap *fiemap = NULL;
 	struct fiemap_extent *extent;
@@ -284,7 +291,7 @@ int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shar
 
 	abort_on(start_off >= end_off);
 
-	fiemap = do_fiemap_range(fd, start_off, end_off - start_off);
+	fiemap = do_fiemap_range(io, fd, start_off, end_off - start_off);
 	if (!fiemap) {
 		*shared = 0;
 		return 0;

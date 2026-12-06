@@ -145,28 +145,28 @@ MU_TEST(test_filerec_holds_one_descriptor_however_often_it_is_opened) {
 	f = mkrealfile(path, sizeof(path));
 	mu_check(f->fd == -1 && f->fd_refs == 0);
 
-	mu_check(filerec_open(f, false) == 0);
+	mu_check(filerec_open(f, false, &dedupe_io_sys) == 0);
 	mu_check(f->fd != -1 && f->fd_refs == 1);
 	first_fd = f->fd;
 
 	/* Nested open: the same descriptor, not a second one. */
-	mu_check(filerec_open(f, false) == 0);
+	mu_check(filerec_open(f, false, &dedupe_io_sys) == 0);
 	mu_check(f->fd == first_fd);
 	mu_check(f->fd_refs == 2);
 
-	filerec_close(f);
+	filerec_close(f, &dedupe_io_sys);
 	mu_check(f->fd_refs == 1);
 	mu_check(f->fd == first_fd);
 	/* Still open, which a close-every-time implementation would fail. */
 	mu_check(pread(f->fd, buf, 1, 0) == 1 && buf[0] == 'h');
 
-	filerec_close(f);
+	filerec_close(f, &dedupe_io_sys);
 	mu_check(f->fd_refs == 0 && f->fd == -1);
 
 	/* A file that is not there reports the errno and leaves the filerec
 	 * closed rather than counting a descriptor it never got. */
 	unlink(path);
-	mu_check(filerec_open(f, true) == ENOENT);
+	mu_check(filerec_open(f, true, &dedupe_io_sys) == ENOENT);
 	mu_check(f->fd == -1 && f->fd_refs == 0);
 
 	free_all_filerecs();
@@ -182,7 +182,7 @@ MU_TEST(test_filerec_holds_one_descriptor_however_often_it_is_opened) {
 MU_TEST(test_filerec_open_once_opens_each_file_exactly_once) {
 	char path[64];
 	struct filerec *f;
-	OPEN_ONCE(open_files);
+	OPEN_ONCE(open_files, &dedupe_io_sys);
 
 	free_all_filerecs();
 	f = mkrealfile(path, sizeof(path));

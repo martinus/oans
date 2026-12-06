@@ -31,6 +31,7 @@
 #include "list.h"
 #include "filerec.h"
 #include "dedupe.h"
+#include "dedupe_io.h"
 #include "debug.h"
 #include "util.h"
 #include "term.h"
@@ -145,12 +146,12 @@ void free_dedupe_ctxt(struct dedupe_ctxt *ctxt)
 	}
 }
 
-static unsigned int get_fs_blocksize(int fd)
+static unsigned int get_fs_blocksize(const struct dedupe_io_ops *io, int fd)
 {
 	int ret;
 	struct statfs fs;
 
-	ret = fstatfs(fd, &fs);
+	ret = io->fstatfs(fd, &fs);
 	if (ret) {
 		eprintf("Error %d (\"%s\") while getting fs "
 			"blocksize, defaulting to 4096 bytes for this "
@@ -169,26 +170,32 @@ static unsigned int get_fs_blocksize(int fd)
  * value. A plain int here is a genuine data race, not a benign one - TSan flags
  * it, and the compiler is entitled to reload it.
  */
-static unsigned int cached_blocksize(int fd)
+static unsigned int cached_blocksize(const struct dedupe_io_ops *io, int fd)
 {
 	static _Atomic unsigned int cached;
-	unsigned int bs = atomic_load_explicit(&cached, memory_order_relaxed);
+	unsigned int bs;
 
+	/* The cache is the real filesystem's; see dedupe_blocksize(). */
+	if (io != &dedupe_io_sys)
+		return get_fs_blocksize(io, fd);
+
+	bs = atomic_load_explicit(&cached, memory_order_relaxed);
 	if (!bs) {
-		bs = get_fs_blocksize(fd);
+		bs = get_fs_blocksize(io, fd);
 		atomic_store_explicit(&cached, bs, memory_order_relaxed);
 	}
 	return bs;
 }
 
-unsigned int dedupe_blocksize(int fd)
+unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd)
 {
-	return cached_blocksize(fd);
+	return cached_blocksize(io, fd);
 }
 
-uint64_t dedupe_shareable_len(int fd, uint64_t len)
+uint64_t dedupe_shareable_len(const struct dedupe_io_ops *io, int fd,
+			      uint64_t len)
 {
-	unsigned int bs = cached_blocksize(fd);
+	unsigned int bs = cached_blocksize(io, fd);
 
 	/* Under a block there is nothing to round down to - the kernel takes
 	 * such a range whole or not at all. */
@@ -196,7 +203,8 @@ uint64_t dedupe_shareable_len(int fd, uint64_t len)
 }
 
 struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
-				    uint64_t elen, struct filerec *ioctl_file)
+				    uint64_t elen, struct filerec *ioctl_file,
+				    const struct dedupe_io_ops *io)
 {
 	struct dedupe_ctxt *ctxt = calloc(1, sizeof(*ctxt));
 	struct file_dedupe_range *same;
@@ -226,6 +234,7 @@ struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
 	ctxt->max_queable = max_dest_files;
 	ctxt->len = ctxt->orig_len = elen;
 	ctxt->ioctl_file = ioctl_file;
+	ctxt->io = io;
 	ctxt->ioctl_file_off = ctxt->orig_file_off = loff;
 	INIT_LIST_HEAD(&ctxt->queued);
 	INIT_LIST_HEAD(&ctxt->in_progress);
@@ -294,7 +303,8 @@ static void set_aligned_same_length(struct dedupe_ctxt *ctxt,
 	/* Only once this request came back EINVAL, rather than shortened for
 	 * us; the rounding rule itself is dedupe_shareable_len's. */
 	if (ctxt->aligned)
-		same->src_length = dedupe_shareable_len(ctxt->ioctl_file->fd,
+		same->src_length = dedupe_shareable_len(ctxt->io,
+							ctxt->ioctl_file->fd,
 							same->src_length);
 }
 
@@ -357,7 +367,7 @@ static void process_dedupes(struct dedupe_ctxt *ctxt,
 	ctxt->ioctl_file_off += max_deduped;
 
 	if (ctxt->aligned &&
-	    ctxt->len < cached_blocksize(ctxt->ioctl_file->fd)) {
+	    ctxt->len < cached_blocksize(ctxt->io, ctxt->ioctl_file->fd)) {
 		/*
 		 * If we go around again in this situation, we'll just
 		 * get -EINVAL on all the fds. Short circuit this then
@@ -385,7 +395,7 @@ static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
 	struct stat st;
 	uint64_t src_size;
 
-	if (fstat(ctxt->ioctl_file->fd, &st))
+	if (ctxt->io->fstat(ctxt->ioctl_file->fd, &st))
 		return; /* Let the ioctl surface whatever the real error is */
 
 	src_size = st.st_size;
@@ -438,13 +448,14 @@ static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
  * already resident (the common case, since the scan just hashed it) these reads
  * are cheap page-cache hits.
  */
-static void prefetch_range(int fd, uint64_t off, uint64_t len)
+static void prefetch_range(const struct dedupe_io_ops *io, int fd,
+			   uint64_t off, uint64_t len)
 {
 	static __thread char buf[1 << 20];
 
 	while (len) {
 		size_t chunk = len < sizeof(buf) ? len : sizeof(buf);
-		ssize_t r = pread(fd, buf, chunk, off);
+		ssize_t r = io->pread(fd, buf, chunk, off);
 
 		if (r <= 0)
 			return;	/* unreadable range: let the ioctl take the cold path */
@@ -456,10 +467,11 @@ static void prefetch_range(int fd, uint64_t off, uint64_t len)
 static void prefetch_dedupe_round(struct dedupe_ctxt *ctxt,
 				  struct file_dedupe_range *same)
 {
-	prefetch_range(ctxt->ioctl_file->fd, same->src_offset, same->src_length);
+	prefetch_range(ctxt->io, ctxt->ioctl_file->fd, same->src_offset,
+		       same->src_length);
 	for (unsigned int i = 0; i < same->dest_count; i++)
-		prefetch_range(same->info[i].dest_fd, same->info[i].dest_offset,
-			       same->src_length);
+		prefetch_range(ctxt->io, same->info[i].dest_fd,
+			       same->info[i].dest_offset, same->src_length);
 }
 
 /*
@@ -498,7 +510,8 @@ int dedupe_extents(struct dedupe_ctxt *ctxt)
 		prefetch_dedupe_round(ctxt, ctxt->same);
 
 retry:
-		ret = ioctl(ctxt->ioctl_file->fd, FIDEDUPERANGE, ctxt->same);
+		ret = ctxt->io->ioctl(ctxt->ioctl_file->fd, FIDEDUPERANGE,
+				      ctxt->same);
 		if (ret) {
 			fail_in_flight(ctxt, errno);
 			break;
@@ -653,7 +666,7 @@ enum dedupe_support dedupe_classify_probe(int rc, int err, int64_t status)
 
 uint64_t dedupe_probe_len(int fd, uint64_t size)
 {
-	unsigned int bs = cached_blocksize(fd);
+	unsigned int bs = cached_blocksize(&dedupe_io_sys, fd);
 	uint64_t cap = bs > DEDUPE_PROBE_LEN_MAX ? bs : DEDUPE_PROBE_LEN_MAX;
 	uint64_t len = size / 2;
 
@@ -671,7 +684,7 @@ uint64_t dedupe_probe_len(int fd, uint64_t size)
 	 */
 	if (len > cap)
 		len = cap;
-	len = dedupe_shareable_len(fd, len);
+	len = dedupe_shareable_len(&dedupe_io_sys, fd, len);
 	return len < bs ? 0 : len;
 }
 
@@ -693,7 +706,7 @@ enum dedupe_support dedupe_probe_fd(int fd, uint64_t size)
 	same->info[0].dest_offset = len;
 
 	/* errno matters only when the ioctl fails, and then it sets it. */
-	rc = ioctl(fd, FIDEDUPERANGE, same);
+	rc = dedupe_io_sys.ioctl(fd, FIDEDUPERANGE, same);
 
 	return dedupe_classify_probe(rc, errno, same->info[0].status);
 }

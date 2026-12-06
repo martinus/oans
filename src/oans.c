@@ -39,6 +39,7 @@
 #include "hash-tree.h"
 #include "results-tree.h"
 #include "dedupe.h"
+#include "dedupe_io.h"
 #include "util.h"
 #include "term.h"
 #include "btrfs-util.h"
@@ -1422,7 +1423,7 @@ static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
 	}
 
 	g_dedupe_write_db = dbfile_get_handle();
-	dedupe_phase_begin(dedupe_advance_seq);
+	dedupe_phase_begin(dedupe_advance_seq, &dedupe_io_sys);
 
 	for (unsigned int i = first_seq; i < max; i += stride) {
 		unsigned int hi = i + stride < max ? i + stride : max;

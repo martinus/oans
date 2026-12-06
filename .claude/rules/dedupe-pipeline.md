@@ -10,6 +10,11 @@ paths:
   - "tests/integration/test_partial_*.py"
   - "tests/integration/test_pool_spawn_fail.py"
   - "tests/unit/test_run_dedupe.c"
+  - "tests/unit/tu_run_dedupe.c"
+  - "src/dedupe_io.{c,h}"
+  - "src/dedupe.{c,h}"
+  - "scripts/mutate/bugs/run_dedupe.txt"
+  - "scripts/mutate/bugs/dedupe.txt"
   - "tests/unit/test_dedupe_report.c"
 ---
 
@@ -84,3 +89,38 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   hangs). Real triggers: `oans@` TasksMax, `RLIMIT_NPROC`.
 - **Run `make integration-valgrind` before a PR here** (`valgrind.md`, PR
   #105). It missed the pushed-dext race; review lifetimes by hand.
+
+## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
+
+- **Every system call on a member goes through `phase.io`** (`dedupe_io.h`):
+  open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs
+  (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`,
+  `fiemap_first_extent_poff()`, `fiemap_count_shared()`), the prefetch
+  `pread`, `FIDEDUPERANGE`. Passed down as an argument; there is no
+  process-wide current table. oans passes `dedupe_io_sys` to
+  `dedupe_phase_begin()`. A new call on this path goes in the table: a bare
+  one reaches the kernel with the fake's descriptor (EBADF) and the unit
+  tests lose that path. The block-size cache is `dedupe_io_sys`'s only; a
+  fake's (`fk.bs`, default 4 KiB) is asked every time.
+- **The unit tests run the real workers on an in-memory filesystem**
+  (`test_run_dedupe.c`): per-block content tokens and physical addresses,
+  `FIDEDUPERANGE` as `vfs_dedupe_file_range()` (page limit, whole-call EINVAL
+  past the source's EOF, block-aligned offsets, the length cut to whole
+  blocks unless both ranges end at EOF), planted failures (an open from the
+  Nth attempt, a destination from the Nth call, the whole Nth call,
+  NODATASUM), and a log of every request. They pin round splitting (119
+  destinations, 32 MiB), #218, #317, #280, #186, #191; a bug file per source
+  puts each back.
+  - **The kernel reports the length asked for, not the one it shared**
+    (`info->bytes_deduped = len` after `REMAP_FILE_CAN_SHORTEN`, upstream
+    `fs/remap_range.c`). A shortened request is done in one call; its
+    partial block stays unshared. The fake must do the same, or it invents
+    a second call production never sees. Check the kernel before changing
+    what the fake answers.
+  - Not covered there: `report_net_shared` (the fake has no SHARED flag;
+    the tests turn it off), the hashfile writes, the ENOENT row removal.
+  - Assert opens: the target is opened once per ioctl batch, and
+    `fk_all_closed()` checks every descriptor came back.
+  - The dext-after-push test poisons each pushed group with 0xdb through an
+    interposed `pool_push()` (`unit-suite-layout.md`), since
+    `make mutation-replay` has no sanitizer to see a freed read.

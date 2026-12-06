@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+struct dedupe_io_ops;
+
 /*
  * Given a filled fiemap structure, extract the struct fiemap_extent
  * which covers the loff offset.
@@ -26,25 +28,30 @@ struct fiemap_extent *get_extent(struct fiemap *fiemap, size_t loff,
 struct fiemap *do_fiemap(int fd);
 
 /*
+ * The three below are the dedupe phase's, and issue their ioctls through `io`
+ * (dedupe_io.h): dedupe_io_sys, or a test's in-memory filesystem.
+ *
  * Extract the extent mapping for a specific byte range. Only returns extents
  * overlapping [start, start+length). Returns NULL on error OR when the range
  * maps no extents (a hole/unwritten prealloc) - unlike do_fiemap(), which hands
  * back a valid empty map - so callers must not treat NULL as strictly an error.
  */
-struct fiemap *do_fiemap_range(int fd, uint64_t start, uint64_t length);
+struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
+			       uint64_t start, uint64_t length);
 
 /*
  * Physical offset of the first extent overlapping [start, start+length), via a
  * single fiemap ioctl. Returns 0 and sets *poff on success, -1 on error or when
  * the range maps no extents.
  */
-int fiemap_first_extent_poff(int fd, uint64_t start, uint64_t length,
-			     uint64_t *poff);
+int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
+			     uint64_t start, uint64_t length, uint64_t *poff);
 
 /*
  * Count how much of the area between start_off and end_off is shared.
  */
-int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shared);
+int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
+			size_t start_off, size_t end_off, uint64_t *shared);
 
 /*
  * True if [dest_off, dest_off+len) described by `dm` already resolves to the

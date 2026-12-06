@@ -38,6 +38,7 @@
 #include "hash-tree.h"
 #include "results-tree.h"
 #include "dedupe.h"
+#include "dedupe_io.h"
 #include "util.h"
 #include "term.h"
 #include "progress.h"
@@ -160,6 +161,12 @@ static struct dedupe_phase {
 	 * complete, to advance the durable dedupe_seq. Provided by the caller
 	 * of the phase. */
 	void			(*batch_complete_cb)(unsigned int seq_hi);
+	/*
+	 * Every system call the workers make on the files they dedupe
+	 * (dedupe_io.h): dedupe_io_sys, or a unit test's in-memory filesystem.
+	 * Set by dedupe_phase_begin(), before any worker exists.
+	 */
+	const struct dedupe_io_ops	*io;
 
 	/*
 	 * Per-destination failures, tallied across the whole phase. A single
@@ -303,15 +310,15 @@ static void add_shared_extents_post(struct dupe_extents *dext, uint64_t *shared)
 
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
 		file = extent->e_file;
-		ret = filerec_open(file, true);
+		ret = filerec_open(file, true, phase.io);
 		if (ret)
 			return;
 
-		ret = fiemap_count_shared(file->fd, extent->e_loff, extent->e_loff + dext->de_len,
-					   &bytes);
+		ret = fiemap_count_shared(phase.io, file->fd, extent->e_loff,
+					  extent->e_loff + dext->de_len, &bytes);
 
 		*shared += bytes;
-		filerec_close(file);
+		filerec_close(file, phase.io);
 
 		if (ret)
 			return;
@@ -473,7 +480,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 	bool tgt_mapped = false;
 	/* What that check compares: all of `len` the kernel would dedupe. */
 	uint64_t cmp_len = 0;
-	OPEN_ONCE(open_files);
+	OPEN_ONCE(open_files, phase.io);
 	struct extent *tgt_extent = NULL;
 
 	abort_on(dext->de_num_dupes < 2);
@@ -597,11 +604,12 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 		{
 			struct stat st;
 
-			if (fstat(extent->e_file->fd, &st) == 0 &&
+			if (phase.io->fstat(extent->e_file->fd, &st) == 0 &&
 			    (whole_file_dedup ?
 			     (uint64_t)st.st_size != len :
 			     (uint64_t)st.st_size +
-			     dedupe_blocksize(extent->e_file->fd) - 1 <
+			     dedupe_blocksize(phase.io,
+					      extent->e_file->fd) - 1 <
 			     extent->e_loff + len)) {
 				atomic_fetch_add(&phase.dedupe_dest_changed, 1);
 				if (verbose) {
@@ -649,7 +657,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			}
 			ctxt = new_dedupe_ctxt(dext->de_num_dupes,
 					       tgt_extent->e_loff, len,
-					       tgt_extent->e_file);
+					       tgt_extent->e_file, phase.io);
 			if (ctxt == NULL) {
 				eprintf("Out of memory while "
 					"allocating dedupe context.\n");
@@ -684,8 +692,11 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			 * the trailing partial block of an unaligned file - which
 			 * the kernel never shares - makes the check unsatisfiable
 			 * and every such file is resubmitted on every run. */
-			cmp_len = dedupe_shareable_len(tgt_extent->e_file->fd, len);
-			tgt_map = do_fiemap_range(tgt_extent->e_file->fd,
+			cmp_len = dedupe_shareable_len(phase.io,
+						       tgt_extent->e_file->fd,
+						       len);
+			tgt_map = do_fiemap_range(phase.io,
+						  tgt_extent->e_file->fd,
 						  tgt_extent->e_loff, cmp_len);
 		}
 		/* Nothing to measure against: credit the whole range, as the
@@ -695,7 +706,7 @@ static int dedupe_extent_list(struct dupe_extents *dext,
 			/* Measure while the map is in hand, free it once, then
 			 * act on the verdict. */
 			struct fiemap *dest_map =
-				do_fiemap_range(extent->e_file->fd,
+				do_fiemap_range(phase.io, extent->e_file->fd,
 						extent->e_loff, cmp_len);
 			bool shared = fiemap_maps_share(tgt_map,
 							tgt_extent->e_loff,
@@ -871,7 +882,7 @@ static int fiemap_scan_extent(struct extent *extent)
 {
 	int ret = 0;
 
-	ret = filerec_open(extent->e_file, true);
+	ret = filerec_open(extent->e_file, true, phase.io);
 	if (ret)
 		return ret;
 
@@ -879,9 +890,10 @@ static int fiemap_scan_extent(struct extent *extent)
 	 * We only need this one extent's physical offset. On a large/fragmented
 	 * file, do_fiemap() would enumerate every extent just to fetch it.
 	 */
-	ret = fiemap_first_extent_poff(extent->e_file->fd, extent->e_loff,
-				       extent_len(extent), &extent->e_poff);
-	filerec_close(extent->e_file);
+	ret = fiemap_first_extent_poff(phase.io, extent->e_file->fd,
+				       extent->e_loff, extent_len(extent),
+				       &extent->e_poff);
+	filerec_close(extent->e_file, phase.io);
 	return ret;
 }
 
@@ -1317,7 +1329,8 @@ void dedupe_seal_batch(struct dedupe_batch *b)
  * invoked (producer thread) as each batch is reaped, in generation order, to
  * advance the durable dedupe_seq watermark.
  */
-void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi))
+void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
+			const struct dedupe_io_ops *io)
 {
 	GError *err = NULL;
 	const char *delay = test_hook(HOOK_DEDUPE_DELAY_MS);
@@ -1328,6 +1341,7 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi))
 	 * the first one's counts.
 	 */
 	phase.batch_complete_cb = on_complete;
+	phase.io = io;
 	/* The report carries this as net_shared_measured, and the printer
 	 * prints the net-change line on it: this gates the fiemap work that
 	 * produces net_shared, so reporting it without computing it would
