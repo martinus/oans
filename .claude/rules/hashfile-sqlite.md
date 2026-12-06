@@ -3,6 +3,8 @@ paths:
   - "src/dbfile*.{c,h}"
   - "src/dedupe_load.{c,h}"
   - "src/file_scan.c"
+  - "src/prune.{c,h}"
+  - "tests/unit/test_prune.c"
   - "src/tsan.h"
   - "scripts/bench-queries.py"
   - "tests/integration/test_wal_checkpoint.py"
@@ -28,7 +30,7 @@ paths:
   tables, check) and `open_handle()`'s statement table, SQL included.
   `_store`: one file's rows. `_load`: pass loaders and the work estimate.
   `_history`: `config` table, scan config, `run_history`. `_maint`: search
-  indexes, prunes, `VACUUM`. With `open_handle()` in `_core`, `_core` <->
+  indexes, removing files' rows, `VACUUM`. With `open_handle()` in `_core`, `_core` <->
   `_schema` was a `lint-arch` link cycle (`dbfile_query_u64`).
   - A static two files need loses `static` and is declared in
     `dbfile_int.h` (`read_config`, `load_string_rows`, `hashfile_rebuilt`),
@@ -138,13 +140,26 @@ listing read transaction and any new long-lived reader:
 - **Hardlinks:** `INSERT OR REPLACE` on `UNIQUE(ino, subvol)` can
   cascade-delete other links' rows; `seen_inodes` guards it (else the
   hashfile can empty with exit 0). Keep the regression test.
-- **Pruning stays stat-based**: `dbfile_prune_missing_files()` drops rows whose
-  path `stat()`s ENOENT (FK cascade), then `dbfile_maybe_vacuum` at >=25% free.
-  Never "delete rows not walked": subdir scans and shared hashfiles would lose
-  out-of-scope files. Pinned by `test_prune_is_stat_based_not_scope_based`.
-  - **A prune of >= half the files copies survivors out and back**
-    (`prune_by_rebuild()`, foreign keys off, search indexes dropped; the
-    caller re-sorts them). Row-by-row deletes hit random `path_hash`/digest
+- **Pruning stays stat-based**: `prune_missing_files()` (`prune.c`, engines)
+  drops rows whose path `stat()`s ENOENT or ENOTDIR (any other errno keeps
+  the row), then `dbfile_maybe_vacuum` at >=25% free. Never "delete rows not
+  walked": subdir scans and shared hashfiles would lose out-of-scope files.
+  Pinned by `test_prune_is_stat_based_not_scope_based`.
+  - **The hashfile side does no filesystem I/O**: it hands over
+    `{id, filename}` rows (`dbfile_each_file_path()`, table order, statement
+    finished before it returns) and removes the collected ids
+    (`dbfile_remove_file_ids()`). The stat()s and the gone-directory climb
+    are `prune.c`'s; `test_prune.c` drives them through the static
+    `prune_missing()` with a stand-in stat, so every errno and the stat()
+    count are tested without a filesystem.
+  - **The seen-oracle is the iterator's `skip(id)`, asked before the name is
+    read.** Reading every name and filtering in the callback cost 15% more
+    instructions on a 420k-file hashfile with nothing deleted.
+  - **A removal of >= half the files copies survivors out and back**
+    (`prune_by_rebuild()`, foreign keys off, search indexes dropped and
+    re-sorted by `dbfile_remove_file_ids()` itself, so no caller has to know;
+    the caller's later `dbfile_create_search_indexes()` is then a no-op).
+    Row-by-row deletes hit random `path_hash`/digest
     index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s. Dropping
     only the digest indexes still left ~22 s in `path_hash`. At 25% gone it
     is ~even, at 50% 85 -> 29 s. Extent/block rows go back `order by rowid`:

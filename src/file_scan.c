@@ -55,6 +55,7 @@
 #include "interrupt.h"
 #include "dbfile.h"
 #include "dbfile_scan.h"
+#include "prune.h"
 #include "util.h"
 #include "term.h"
 #include "opt.h"
@@ -4404,8 +4405,7 @@ static bool file_was_seen(int64_t id)
 int64_t filescan_prune_deleted(struct dbhandle *db,
 			       struct prune_report *report)
 {
-	int64_t pruned = dbfile_prune_missing_files_report(db, file_was_seen,
-							   report);
+	int64_t pruned = prune_missing_files(db, file_was_seen, report);
 
 	free(seen_files);
 	seen_files = NULL;

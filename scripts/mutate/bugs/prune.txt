@@ -1,0 +1,52 @@
+# file: src/prune.c
+#
+# The prune after a scan, each rule broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/prune.txt
+#
+# A prune that removes too much fails *silently*: the hashfile is a cache, so
+# the next run just rehashes, which reads as slow rather than as broken. The
+# tests drive prune_missing() with a stand-in stat(), so they need no
+# filesystem (test_prune.c).
+
+# the prune becomes scope-based instead of stat-based
+# "delete the rows this run did not walk" is the obvious implementation and the
+# wrong one: one hashfile may cover several trees, so scanning a subdirectory
+# would drop every file outside it. Nothing says so at the time - the next full
+# scan just rehashes everything, which reads as slow rather than as broken.
+<<<
+		if (!path_is_gone(w->stat_fn, fn))
+			return 0;
+===
+>>>
+
+# a stat that failed for any other reason counts as "gone"
+# EACCES on a directory whose permissions changed, or EIO on a disk going bad,
+# then deletes the hashes for files that are still there - so the run that was
+# meant to notice the disk is failing rebuilds the cache instead.
+<<<
+	return stat_fn(path, &st) != 0 &&
+	       (errno == ENOENT || errno == ENOTDIR);
+===
+	return stat_fn(path, &st) != 0;
+>>>
+
+# the walk's confirmation is ignored and every row is stat'd
+# Not wrong, only slow - one extra stat per file on a tree the walk just
+# finished. It is here because it is the shape a refactor reaches for, and
+# because a test that never passes a `seen` oracle cannot tell the difference.
+# (The hashfile side of the same short-circuit is in bugs/dbfile_maint.txt.)
+<<<
+	if (dbfile_each_file_path(db, seen, prune_row, &w) == 0)
+===
+	if (dbfile_each_file_path(db, NULL, prune_row, &w) == 0)
+>>>
+
+# the gone-directory shortcut reaches a directory that only looks alike (#334)
+# A plain prefix test puts /g-here/c below a gone /g: a file that exists loses
+# its row, and every file of the look-alike tree is rehashed.
+<<<
+	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
+===
+	return dir && strncmp(path, dir, len) == 0;
+>>>
