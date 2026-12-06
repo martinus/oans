@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 struct results_tree;
+struct dedupe_io_ops;
 
 void print_dupes_table(struct results_tree *res, bool whole_file);
 
@@ -13,7 +14,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  * caller is a bounded producer that loads batch i+1 while batch i dedupes.
  *
  * Lifecycle:
- *   dedupe_phase_begin(on_complete);
+ *   dedupe_phase_begin(on_complete, &dedupe_io_sys);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot();                 // block until an in-flight slot frees
  *       batch = dedupe_begin_batch(hi);
@@ -52,8 +53,13 @@ struct dedupe_report {
 	uint64_t	single_groups_skipped;
 };
 
-/* Resets every counter of the phase, so each phase reports only its own. */
-void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi));
+/*
+ * Resets every counter of the phase, so each phase reports only its own. `io`
+ * carries every system call the workers make on the files (dedupe_io.h):
+ * dedupe_io_sys, or a unit test's in-memory filesystem.
+ */
+void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
+			const struct dedupe_io_ops *io);
 struct dedupe_report dedupe_phase_end(void);
 
 void dedupe_await_slot(void);

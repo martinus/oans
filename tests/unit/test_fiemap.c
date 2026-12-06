@@ -789,7 +789,7 @@ MU_TEST(test_fiemap_maps_a_real_file) {
 	{
 		uint64_t poff = 0;
 
-		mu_check(fiemap_first_extent_poff(f.fd, 0, f.size, &poff) == 0);
+		mu_check(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, 0, f.size, &poff) == 0);
 		mu_assert(poff == fm->fm_extents[0].fe_physical,
 			  "the shortcut disagreed with the full map");
 	}
@@ -828,8 +828,8 @@ MU_TEST(test_fiemap_map_never_claims_more_than_it_holds) {
 	full = do_fiemap(f.fd);
 	mu_check(full != NULL);
 
-	none = fiemap_map(f.fd, 0, ~0ULL, 0);
-	one = fiemap_map(f.fd, 0, ~0ULL, 1);
+	none = fiemap_map(&dedupe_io_sys, f.fd, 0, ~0ULL, 0);
+	one = fiemap_map(&dedupe_io_sys, f.fd, 0, ~0ULL, 1);
 	mu_assert(none != NULL && one != NULL,
 		  "the file did not change, so the retry should have mapped it");
 	mu_assert_int_eq(counted, none->fm_mapped_extents);
@@ -1075,17 +1075,17 @@ MU_TEST(test_fiemap_range_answers_for_the_range_asked_for) {
 		return;
 
 	/* The hole between the two written chunks. */
-	hole = do_fiemap_range(f.fd, FM_CHUNK, FM_CHUNK);
+	hole = do_fiemap_range(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK);
 	mu_assert(hole == NULL, "a hole was reported as an extent");
-	mu_assert(fiemap_first_extent_poff(f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
+	mu_assert(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
 		  "the shortcut found an extent in a hole");
 
 	/* Past the end of the file. */
-	past = do_fiemap_range(f.fd, f.size + FM_CHUNK, FM_CHUNK);
+	past = do_fiemap_range(&dedupe_io_sys, f.fd, f.size + FM_CHUNK, FM_CHUNK);
 	mu_assert(past == NULL, "a range past EOF was reported as an extent");
 
 	/* The first chunk, which is there. */
-	first = do_fiemap_range(f.fd, 0, FM_CHUNK);
+	first = do_fiemap_range(&dedupe_io_sys, f.fd, 0, FM_CHUNK);
 	mu_check(first != NULL);
 	mu_assert(first->fm_mapped_extents >= 1, "the first chunk mapped nothing");
 	mu_check(first->fm_extents[0].fe_logical == 0);
@@ -1115,16 +1115,16 @@ MU_TEST(test_fiemap_counts_nothing_shared_in_a_fresh_file) {
 	 * test would stay green with fiemap_count_extents() stubbed to zero,
 	 * and would say nothing about the SHARED test inside the loop.
 	 */
-	fm = do_fiemap_range(f.fd, 0, f.size);
+	fm = do_fiemap_range(&dedupe_io_sys, f.fd, 0, f.size);
 	mu_assert(fm != NULL && fm->fm_mapped_extents >= 1,
 		  "the fixture mapped no extents, so nothing below is tested");
 
-	mu_check(fiemap_count_shared(f.fd, 0, f.size, &shared) == 0);
+	mu_check(fiemap_count_shared(&dedupe_io_sys, f.fd, 0, f.size, &shared) == 0);
 	mu_assert(shared == 0, "a freshly written file was reported as sharing");
 
 	/* A range that is entirely hole answers zero rather than failing - the
 	 * NULL-is-not-an-error path. */
 	shared = 99;
-	mu_check(fiemap_count_shared(f.fd, FM_CHUNK, FM_CHUNK * 2, &shared) == 0);
+	mu_check(fiemap_count_shared(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK * 2, &shared) == 0);
 	mu_check(shared == 0);
 }

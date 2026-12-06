@@ -22,6 +22,8 @@
 
 #define MAX_DEDUPES_PER_IOCTL	120
 
+struct dedupe_io_ops;
+
 struct dedupe_ctxt {
 
 	/*
@@ -33,6 +35,8 @@ struct dedupe_ctxt {
 
 	uint64_t	len;
 	struct filerec	*ioctl_file;
+	/* Every system call of this request goes through here (dedupe_io.h). */
+	const struct dedupe_io_ops	*io;
 	uint64_t	ioctl_file_off;
 
 	/* Next two are used for sanity checking */
@@ -76,7 +80,8 @@ struct dedupe_ctxt {
 };
 
 struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
-				    uint64_t elen, struct filerec *ioctl_file);
+				    uint64_t elen, struct filerec *ioctl_file,
+				    const struct dedupe_io_ops *io);
 void free_dedupe_ctxt(struct dedupe_ctxt *ctxt);
 
 /*
@@ -89,10 +94,15 @@ void free_dedupe_ctxt(struct dedupe_ctxt *ctxt);
  * The one rule, for both the code that submits requests and the code that
  * reasons about what a request would achieve.
  */
-uint64_t dedupe_shareable_len(int fd, uint64_t len);
+uint64_t dedupe_shareable_len(const struct dedupe_io_ops *io, int fd,
+			      uint64_t len);
 
-/* The filesystem's block size, queried once per process. */
-unsigned int dedupe_blocksize(int fd);
+/*
+ * The filesystem's block size: fstatfs() through `io`. Asked of the real
+ * filesystem (dedupe_io_sys) once per process; any other table is asked every
+ * time, so a test's filesystem never answers for the real one or the reverse.
+ */
+unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
 
 /*
  * Queue one destination. `unshared` is how many of its bytes are not already

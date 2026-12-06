@@ -30,7 +30,7 @@ static void rd_begin(int *saved_threads, int *saved_quiet)
 	quiet = 1;
 	rd_nseqs = 0;
 	pdedupe_begin(0);
-	dedupe_phase_begin(rd_on_complete);
+	dedupe_phase_begin(rd_on_complete, &dedupe_io_sys);
 }
 
 static struct dedupe_report rd_end(int saved_threads, int saved_quiet)

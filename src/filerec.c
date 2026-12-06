@@ -27,7 +27,6 @@
 #include "debug.h"
 #include "memstats.h"
 #include "fiemap.h"
-#include "longpath.h"
 
 #include "filerec.h"
 
@@ -263,7 +262,8 @@ void free_all_filerecs(void)
 }
 
 /* Won't show error if file does not exist and quiet is true */
-int filerec_open(struct filerec *file, bool quiet)
+int filerec_open(struct filerec *file, bool quiet,
+		 const struct dedupe_io_ops *io)
 {
 	int ret = 0;
 	int fd;
@@ -272,7 +272,7 @@ int filerec_open(struct filerec *file, bool quiet)
 	if (file->fd_refs == 0) {
 		abort_on(file->fd != -1);
 
-		fd = longpath_open(file->filename, O_RDONLY);
+		fd = io->longpath_open(file->filename, O_RDONLY);
 		if (fd == -1) {
 			ret = errno;
 			if (ret != ENOENT || !quiet) {
@@ -294,7 +294,7 @@ out_unlock:
 	return ret;
 }
 
-void filerec_close(struct filerec *file)
+void filerec_close(struct filerec *file, const struct dedupe_io_ops *io)
 {
 	g_mutex_lock(&filerec_fd_mutex);
 	abort_on(file->fd == -1);
@@ -303,7 +303,7 @@ void filerec_close(struct filerec *file)
 	file->fd_refs--;
 
 	if (file->fd_refs == 0) {
-		close(file->fd);
+		io->close(file->fd);
 		file->fd = -1;
 	}
 	g_mutex_unlock(&filerec_fd_mutex);
@@ -322,7 +322,7 @@ int filerec_open_once(struct filerec *file,
 	if (!token)
 		return ENOMEM;
 
-	ret = filerec_open(file, true);
+	ret = filerec_open(file, true, open_files->io);
 	if (ret) {
 		filerec_token_free(token);
 		return ret;
@@ -341,7 +341,7 @@ void filerec_close_open_list(struct open_once *open_files)
 	while (n) {
 		t = rb_entry(n, struct filerec_token, t_node);
 
-		filerec_close(t->t_file);
+		filerec_close(t->t_file, open_files->io);
 		rb_erase(&t->t_node, &open_files->root);
 		filerec_token_free(t);
 
