@@ -8,8 +8,8 @@ a build. This checks:
 
 - no DUPEREMOVE_* name is read with a bare getenv(), except the two that are
   deliberately in every build (NOT_HOOKS);
-- every listed hook is read somewhere in src/ (`test_hook(HOOK_X)` or an
-  `env_uint(HOOK_X, ...)`), so the list holds no dead entry;
+- every listed hook is read somewhere in src/ (`test_hook(HOOK_X)` or a
+  `test_hook_uint(HOOK_X, ...)`), so the list holds no dead entry;
 - the list equals the integration harness's TEST_HOOK_VARS, which skips a test
   on a hook-less binary; a hook missing there runs the test with it ignored;
 - NOT_HOOKS equals the allowlist of CI's `strings oans` check, so the two names

@@ -57,6 +57,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_params_choose_the_rows);
 	MU_RUN(test_hash_core_reports_stops_errors_and_a_short_file);
 	MU_RUN(test_hash_core_inlined);
+	MU_RUN(test_hash_core_reads_a_short_trailing_hole_with_the_last_block);
+	MU_RUN(test_hash_core_reads_a_preallocated_tail_shorter_than_a_buffer);
+	MU_RUN(test_hash_core_empties_a_reused_row_for_a_preallocated_extent);
+	MU_RUN(test_hash_core_skips_a_hole_of_exactly_one_block);
+	MU_RUN(test_hash_core_carries_leftovers_into_the_next_read);
+	MU_RUN(test_hash_core_sizes_the_staging_rows_from_the_mapped_blocks);
+	MU_RUN(test_hash_core_saves_no_extent_state_between_extents);
 	MU_RUN(test_block_len);
 	MU_RUN(test_is_file_renamed);
 	MU_RUN(test_seen_inode);

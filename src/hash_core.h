@@ -121,6 +121,7 @@ struct hash_params {
 	/*
 	 * DUPEREMOVE_OLD_HOLE_DIGESTS: hash a hole the scan reads into the next
 	 * extent's digest, as binaries before FILE_HOLE_EXTENT_CHECKED did.
+	 * Must agree with running_checksum_save()'s own read of the hook.
 	 */
 	bool old_hole_digests;
 };

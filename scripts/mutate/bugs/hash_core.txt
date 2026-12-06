@@ -152,3 +152,58 @@
 	if (0) {
 		struct fiemap_extent *e = get_extent(hc->fiemap, hc->off,
 >>>
+
+# ------------------------------------------- edges a sweep found unpinned
+
+# running off the last extent inside the buffer fails the file
+# A trailing hole shorter than one block is read with the last data; the end
+# of the extents there is not an error. Taken for one, the file stops short of
+# its size and is skipped as changed on every run (the #152 shape).
+<<<
+			hc->extent_csum = NULL;
+			return 0;
+		}
+===
+			hc->extent_csum = NULL;
+			return 1;
+		}
+>>>
+
+# a fake that runs past EOF is taken
+# A preallocated tail shorter than the buffer, ending at EOF: faked whole, the
+# scan ends beyond the size and the file is skipped as changed.
+<<<
+			&& hc->off + fake <= hc->filesize) {
+===
+			&& hc->off - fake <= hc->filesize) {
+>>>
+
+# a preallocated extent's row keeps what its slot held
+# After a checkpoint the row array is reused from slot 0, which still holds
+# the data extent the checkpoint stored: that extent is stored again.
+<<<
+	if (extent->fe_flags & FIEMAP_SKIP_FLAGS) {
+		rows->extents[rows->extents_index].len = 0;
+	} else {
+===
+	if (extent->fe_flags & FIEMAP_SKIP_FLAGS) {
+	} else {
+>>>
+
+# a hole of exactly one block is not a whole-block hole
+# The block ending where the next extent starts on the grid is read and hashed
+# as zeroes instead of skipped with a descriptor (#87).
+<<<
+	return !e || e->fe_logical >= off + bsize;
+===
+	return !e || e->fe_logical > off + bsize;
+>>>
+
+# the read after leftovers asks for a whole buffer on top of them
+# With -b 96K every 1 MiB read leaves 64K; reading a full buffer behind them
+# writes past the end of the read buffer.
+<<<
+	size_t want = buffer->size - buffer->dl_len;
+===
+	size_t want = buffer->size + buffer->dl_len;
+>>>

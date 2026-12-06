@@ -22,6 +22,7 @@ struct mem_file {
 	size_t size;
 	unsigned int reads;
 	uint64_t bytes_read;
+	size_t max_read;	/* the largest read asked for */
 	int fail_errno;		/* nonzero: every read fails with it */
 	size_t shrunk_to;	/* nonzero: reads see EOF here */
 };
@@ -32,6 +33,17 @@ static ssize_t mem_read(void *arg, void *buf, size_t len, uint64_t off)
 	size_t end = f->shrunk_to ? f->shrunk_to : f->size;
 
 	f->reads++;
+	if (len > f->max_read)
+		f->max_read = len;
+	/*
+	 * No read buffer is longer than READ_BUF_LEN: a longer read writes past
+	 * it. Fail it, so the test that asked sees a failed file rather than
+	 * the core's assert ending the whole suite.
+	 */
+	if (len > READ_BUF_LEN) {
+		errno = EFAULT;
+		return -1;
+	}
 	if (f->fail_errno) {
 		errno = f->fail_errno;
 		return -1;
@@ -65,6 +77,10 @@ struct hc_out {
 	/* sink behaviour */
 	int blocks_ret;
 	uint64_t stop_at;	/* pass: stop once off >= this; 0 never */
+	/* pass: once off >= this, take the staged rows and go on, as an
+	 * interval checkpoint does; 0 never */
+	uint64_t take_at;
+	bool taken;
 	/* filled at the stop: the checkpoint a driver would write */
 	unsigned char *file_state, *ext_state;
 	struct hash_extent_state ext;
@@ -114,6 +130,10 @@ static int rec_pass(void *arg, struct hash_core *hc)
 	size_t len = running_checksum_state_size();
 
 	o->passes++;
+	if (o->take_at && !o->taken && hc->off >= o->take_at) {
+		take_rows(o, &hc->rows);
+		o->taken = true;
+	}
 	if (!o->stop_at || hc->off < o->stop_at)
 		return 0;
 	/* Checkpoint here, as scan_hash.c does, and stop. */
@@ -584,6 +604,8 @@ MU_TEST(test_hash_core_hashes_empty_tiny_and_all_hole_files) {
 	mu_check(blocks_are(&o, data, 5000, tiny_blocks, 1, HC_B));
 	mu_check(o.nextents == 1 &&
 		 extent_is(&o, 0, 0, HC_M, 8192, data, 5000));
+	/* One read that reaches EOF says so: no pass short of it. */
+	mu_check(f.reads == 1 && o.passes == 0);
 	free(data);
 
 	for (unsigned int h = 0; h < 2; h++) {
@@ -721,19 +743,270 @@ MU_TEST(test_hash_core_reports_stops_errors_and_a_short_file) {
 
 /* The extent holding the last byte decides whether a file is inline. */
 MU_TEST(test_hash_core_inlined) {
-	const struct fm_rec inl[] = { { 0, 0, 4096,
+	/* Inline data is reported as long as the file: nothing past its end. */
+	const struct fm_rec inl[] = { { 0, 0, 3000,
 					FIEMAP_EXTENT_DATA_INLINE |
 					FIEMAP_EXTENT_NOT_ALIGNED |
 					FIEMAP_EXTENT_LAST } };
+	/* A data extent, then the tail inline. */
+	const struct fm_rec tail[] = { { 0, HC_M, 4096, 0 },
+				       { 4096, 0, 904,
+					 FIEMAP_EXTENT_DATA_INLINE |
+					 FIEMAP_EXTENT_NOT_ALIGNED |
+					 FIEMAP_EXTENT_LAST } };
 	const struct fm_rec plain[] = { { 0, HC_M, 4096, FIEMAP_EXTENT_LAST } };
 	struct hash_core hc = { .filesize = 3000 };
 
 	hc.fiemap = mkmap(inl, 1);
 	mu_check(hash_core_inlined(&hc));
 	free(hc.fiemap);
+	hc.fiemap = mkmap(tail, 2);
+	hc.filesize = 5000;
+	mu_check(hash_core_inlined(&hc));
+	hc.filesize = 4096;	/* the last byte is in the data extent */
+	mu_check(!hash_core_inlined(&hc));
+	free(hc.fiemap);
+	hc.filesize = 3000;
 	hc.fiemap = mkmap(plain, 1);
 	mu_check(!hash_core_inlined(&hc));
 	free(hc.fiemap);
+}
+
+/*
+ * A trailing hole shorter than one hash block is read with the data before
+ * it, in the last read, and process_extents() runs off the last extent
+ * inside that buffer. That is the end of the extents, not an error: taken for
+ * one, the file stopped short of its size and was skipped as changed on every
+ * run, like the floored trailing hole of #152.
+ *
+ *   data [0, 16K) | hole to 64K (EOF), -b 128K
+ */
+MU_TEST(test_hash_core_reads_a_short_trailing_hole_with_the_last_block) {
+	const size_t size = 64 * HC_K;
+	const struct fm_rec recs[] = { { 0, HC_M, 16 * HC_K,
+					 FIEMAP_EXTENT_LAST } };
+	const uint64_t blocks[] = { 0 };
+	char *data = hc_file(size, recs, 1);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	struct hc_out o = {0};
+	unsigned char want[DIGEST_LEN];
+
+	hc_run(&p, &f, recs, 1, &o);
+	mu_check(o.res == HASH_DONE && o.off == size);
+	want_file_digest(data, (struct hc_seg[]){ { 0, size, false } }, 1,
+			 want);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+	mu_check(f.bytes_read == size);
+	mu_check(blocks_are(&o, data, size, blocks, 1, HC_B));
+	mu_check(o.nextents == 1 &&
+		 extent_is(&o, 0, 0, HC_M, 16 * HC_K, data, 16 * HC_K));
+	free(data);
+}
+
+/*
+ * A preallocated tail shorter than the read buffer, ending at EOF, is read
+ * (as zeroes), not faked: a fake is a whole buffer, and one that ran past EOF
+ * left the scan beyond the size and the file skipped as changed.
+ *
+ *   data [0, 1M) | preallocated [1M, 1.5M) = EOF
+ */
+MU_TEST(test_hash_core_reads_a_preallocated_tail_shorter_than_a_buffer) {
+	const size_t size = HC_M + 512 * HC_K;
+	const struct fm_rec recs[] = {
+		{ 0, HC_M, HC_M, 0 },
+		{ HC_M, 4 * HC_M, 512 * HC_K,
+		  FIEMAP_EXTENT_UNWRITTEN | FIEMAP_EXTENT_LAST } };
+	uint64_t blocks[8];
+	char *data = hc_file(size, recs, 2);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	struct hc_out o = {0};
+	unsigned char want[DIGEST_LEN];
+
+	for (unsigned int k = 0; k < 8; k++)
+		blocks[k] = (uint64_t)k * HC_B;
+	hc_run(&p, &f, recs, 2, &o);
+	mu_check(o.res == HASH_DONE && o.off == size);
+	want_file_digest(data, (struct hc_seg[]){ { 0, size, false } }, 1,
+			 want);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+	mu_check(f.bytes_read == size);
+	mu_check(o.progress == size);
+	/* No block rows for the preallocated blocks, read or not. */
+	mu_check(blocks_are(&o, data, size, blocks, 8, HC_B));
+	mu_check(o.nextents == 2);
+	mu_check(extent_is(&o, 0, 0, HC_M, HC_M, data, HC_M));
+	mu_check(o.extents[1].len == 0);
+	free(data);
+}
+
+/*
+ * A checkpoint stores the staged rows and reuses the array from slot 0. The
+ * preallocated extent's row that lands there next must say len 0 itself: the
+ * slot still holds the data extent the checkpoint took, and a row left as it
+ * was stores that extent a second time.
+ *
+ *   data [0, 2M) | preallocated [2M, 3M) = EOF; rows taken at 2M
+ */
+MU_TEST(test_hash_core_empties_a_reused_row_for_a_preallocated_extent) {
+	const size_t size = 3 * HC_M;
+	const struct fm_rec recs[] = {
+		{ 0, HC_M, 2 * HC_M, 0 },
+		{ 2 * HC_M, 8 * HC_M, HC_M,
+		  FIEMAP_EXTENT_UNWRITTEN | FIEMAP_EXTENT_LAST } };
+	char *data = hc_file(size, recs, 2);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	struct hc_out o = { .take_at = 2 * HC_M };
+	unsigned char want[DIGEST_LEN];
+
+	hc_run(&p, &f, recs, 2, &o);
+	mu_check(o.res == HASH_DONE && o.off == size && o.taken);
+	want_file_digest(data, (struct hc_seg[]){ { 0, size, false } }, 1,
+			 want);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+	mu_check(f.bytes_read == 2 * HC_M);	/* the tail was faked */
+	mu_check(o.nextents == 2);
+	mu_check(extent_is(&o, 0, 0, HC_M, 2 * HC_M, data, 2 * HC_M));
+	mu_check(o.extents[1].len == 0);
+	free(data);
+}
+
+/*
+ * A hole of exactly one hash block, ending where the next extent starts on a
+ * block boundary, is a whole-block hole: skipped, a descriptor in the digest
+ * (#87). Off by one at that boundary, it was read and hashed as zeroes.
+ *
+ *   data [0, 128K) | hole [128K, 256K) | data [256K, 512K)
+ */
+MU_TEST(test_hash_core_skips_a_hole_of_exactly_one_block) {
+	const size_t size = 4 * HC_B;
+	const struct fm_rec recs[] = {
+		{ 0, HC_M, HC_B, 0 },
+		{ 2 * HC_B, 4 * HC_M, 2 * HC_B, FIEMAP_EXTENT_LAST } };
+	const uint64_t blocks[] = { 0, 2 * HC_B, 3 * HC_B };
+	char *data = hc_file(size, recs, 2);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	struct hc_out o = {0};
+	unsigned char want[DIGEST_LEN];
+
+	hc_run(&p, &f, recs, 2, &o);
+	mu_check(o.res == HASH_DONE && o.off == size);
+	want_file_digest(data, (struct hc_seg[]){
+				{ 0, HC_B, false },
+				{ HC_B, HC_B, true },
+				{ 2 * HC_B, 2 * HC_B, false } }, 3, want);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+	mu_check(f.bytes_read == 3 * HC_B);
+	mu_check(blocks_are(&o, data, size, blocks, 3, HC_B));
+	mu_check(o.nextents == 2);
+	mu_check(extent_is(&o, 1, 2 * HC_B, 4 * HC_M, 2 * HC_B, data,
+			   2 * HC_B));
+	free(data);
+}
+
+/*
+ * -b 96K leaves 64K of every 1 MiB read for the next one. The next read fills
+ * only the room behind those leftovers, never a full buffer on top of them,
+ * and every byte is read once. Plain contiguous data, so no hole caps a read.
+ */
+MU_TEST(test_hash_core_carries_leftovers_into_the_next_read) {
+	const unsigned int bs = 96 * HC_K;
+	const size_t size = 3 * HC_M + 5000;
+	const struct fm_rec recs[] = { { 0, HC_M, size + 3192,
+					 FIEMAP_EXTENT_LAST } };
+	uint64_t blocks[33];
+	char *data = hc_file(size, recs, 1);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	struct hc_out o = {0};
+	unsigned char want[DIGEST_LEN];
+
+	for (unsigned int k = 0; k < 33; k++)
+		blocks[k] = (uint64_t)k * bs;
+	p.blocksize = bs;
+	hc_run(&p, &f, recs, 1, &o);
+	mu_check(o.res == HASH_DONE && o.off == size);
+	mu_check(f.max_read <= READ_BUF_LEN);
+	mu_check(f.bytes_read == size);
+	want_file_digest(data, (struct hc_seg[]){ { 0, size, false } }, 1,
+			 want);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+	mu_check(blocks_are(&o, data, size, blocks, 33, bs));
+	mu_check(o.nextents == 1 &&
+		 extent_is(&o, 0, 0, HC_M, size + 3192, data, size));
+	free(data);
+}
+
+/*
+ * The staging arrays: one extent row per fiemap record, and a block array
+ * sized from the hash blocks each mapped extent touches - not from the file
+ * size, which a sparse file makes huge - capped at one more than the blocks
+ * the size can hold and at one batch (#161), plus a slot.
+ */
+MU_TEST(test_hash_core_sizes_the_staging_rows_from_the_mapped_blocks) {
+	struct {
+		struct fm_rec recs[3];
+		unsigned int n;
+		size_t size;
+		unsigned int batch;
+		unsigned int want_blocks;
+	} cases[] = {
+		/* 5 blocks, 6 fit the size */
+		{ { { 0, HC_M, 5 * HC_B, 0 } }, 1, 5 * HC_B, BLOCK_BATCH_MAX, 6 },
+		/* the same, one batch of 2 */
+		{ { { 0, HC_M, 5 * HC_B, 0 } }, 1, 5 * HC_B, 2, 3 },
+		/* 1 TiB sparse, one 4K extent: one block */
+		{ { { 0, HC_M, 4096, 0 } }, 1, 1ULL << 40, BLOCK_BATCH_MAX, 2 },
+		/* half a block in, one block long: touches 2 */
+		{ { { HC_B / 2, HC_M, HC_B, 0 } }, 1, 2 * HC_B, BLOCK_BATCH_MAX,
+		  3 },
+		/* two extents in one block count twice, three blocks of size */
+		{ { { 0, HC_M, 4096, 0 }, { 8192, 2 * HC_M, 4096, 0 },
+		    { HC_B, 3 * HC_M, 4096, 0 } }, 3, 2 * HC_B,
+		  BLOCK_BATCH_MAX, 4 },
+		/* an extent past a short size: capped at size / bsize + 1 */
+		{ { { 0, HC_M, 8 * HC_B, 0 } }, 1, 100, BLOCK_BATCH_MAX, 2 },
+	};
+
+	for (unsigned int c = 0; c < ARRAY_SIZE(cases); c++) {
+		struct hash_params p = hc_params();
+		struct hash_core hc = {0};
+
+		p.block_batch_max = cases[c].batch;
+		hc.p = p;
+		hc.filesize = cases[c].size;
+		hc.fiemap = mkmap(cases[c].recs, cases[c].n);
+		mu_check(hash_core_alloc_rows(&hc));
+		mu_check(hc.rows.extents_count == cases[c].n);
+		mu_check(hc.rows.blocks_count == cases[c].want_blocks);
+		free(hc.fiemap);
+		hash_core_free(&hc);
+	}
+}
+
+/*
+ * A checkpoint taken with no extent digest in flight (between extents, or in
+ * a hole) says so: no extent state, whatever the caller's struct held. A
+ * stale "saved" would have the resume look for an extent that is not there.
+ */
+MU_TEST(test_hash_core_saves_no_extent_state_between_extents) {
+	const struct fm_rec one[] = { { 0, HC_M, HC_B, FIEMAP_EXTENT_LAST } };
+	size_t len = running_checksum_state_size();
+	unsigned char *fs = calloc(1, len), *es = calloc(1, len);
+	struct hash_extent_state ext = { .loff = 7, .len = 9, .saved = true };
+	struct hash_core hc = { .p = hc_params(), .filesize = HC_B };
+
+	mu_check(fs && es && hash_core_start(&hc));
+	hc.fiemap = mkmap(one, 1);
+	mu_check(hash_core_save(&hc, fs, es, len, &ext) == 0);
+	mu_check(!ext.saved && ext.loff == 0 && ext.len == 0);
+	free(hc.fiemap);
+	hash_core_free(&hc);
+	free(fs);
+	free(es);
 }
 
 MU_TEST(test_is_block_zeroed) {
@@ -912,6 +1185,10 @@ MU_TEST(test_hole_read_before) {
 	const struct fm_rec after_prealloc[] = {
 		{ 0, 1 * B, B, FIEMAP_EXTENT_UNWRITTEN },
 		{ 2 * B, 2 * B, B, L } };
+	/* As after_short, with an extent after it that is no gap's end. */
+	const struct fm_rec after_short_3[] = { { 0, 1 * B, 16 * K, 0 },
+						{ B, 2 * B, B, 0 },
+						{ 4 * B, 3 * B, B, L } };
 	/* Data that ends mid-block, but no gap after it. */
 	const struct fm_rec no_gap[] = { { 0, 1 * B, 16 * K, 0 },
 					 { 16 * K, 2 * B, B, L } };
@@ -935,6 +1212,12 @@ MU_TEST(test_hole_read_before) {
 
 	fm = mkmap(after_short, 2);
 	mu_check(hash_core_hole_read_before(fm, 1, B));
+	free(fm);
+
+	/* It is the extent *before* that decides. */
+	fm = mkmap(after_short_3, 3);
+	mu_check(hash_core_hole_read_before(fm, 1, B));
+	mu_check(!hash_core_hole_read_before(fm, 2, B));
 	free(fm);
 
 	fm = mkmap(into_block, 2);

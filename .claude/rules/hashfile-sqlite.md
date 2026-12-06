@@ -3,6 +3,8 @@ paths:
   - "src/dbfile*.{c,h}"
   - "src/dedupe_load.{c,h}"
   - "src/file_scan.c"
+  - "src/scan_hash.c"
+  - "src/layout_copy.c"
   - "src/prune.{c,h}"
   - "tests/unit/test_prune.c"
   - "src/tsan.h"
