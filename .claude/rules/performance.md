@@ -46,10 +46,10 @@ scripts/bench-queries.py -q count-extents -p fragmented    # one SQL query
   larger-than-RAM numbers. `build:897a222` (pure-upstream base) is the only
   valid baseline; `../duperemove`, `../dm-backports` carry fork commits.
 - **`scripts/bench-queries.py`** (second exception) runs each dedupe-phase
-  query of `src/dbfile.c` at `--base` (default `origin/master`) and in the
-  working tree (via `cc -E`) on cached synthetic hashfiles (`blocks`,
-  `fragmented`, `snapshots`, `manyfiles`; `--workdir`); exit 1 if results
-  differ. Run it for any `GET_DUPLICATE_*`/`COUNT_*` change and read the
+  query of the `src/dbfile_*.c` it names in `SOURCES` at `--base` (default
+  `origin/master`) and in the working tree (via `cc -E`) on cached synthetic
+  hashfiles (`blocks`, `fragmented`, `snapshots`, `manyfiles`; `--workdir`);
+  exit 1 if results differ. Run it for any `GET_DUPLICATE_*`/`COUNT_*` change and read the
   temp-write column: it exposed #260, #265, #270, which time hides on a fast
   disk.
 - **Never trust `strace -c`** (showed `statx` 66%, really ~7%). Use

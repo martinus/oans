@@ -1,0 +1,48 @@
+# file: src/dbfile_maint.c
+#
+# Invariants of the hashfile, each broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_maint.txt
+#
+# Everything in this file fails *silently*. A hashfile is a cache, so nothing
+# downstream validates it: a row that vanished, a digest copied from the wrong
+# donor and a replay that adopted a dead default all produce a run that exits 0
+# and looks exactly like a correct one. That is why these are worth pinning
+# even though none of them can crash.
+#
+# These run against an in-memory SQLite - `dbfile_open_handle(NULL)`, the same
+# path a run without --hashfile takes - so they need no filesystem and no btrfs.
+
+# ---------------------------------------------------------------- the prune
+
+# the prune becomes scope-based instead of stat-based
+# "delete the rows this run did not walk" is the obvious implementation and the
+# wrong one: one hashfile may cover several trees, so scanning a subdirectory
+# would drop every file outside it. Nothing says so at the time - the next full
+# scan just rehashes everything, which reads as slow rather than as broken.
+<<<
+			if (!path_is_gone(fn))
+				continue;
+===
+>>>
+
+# a stat that failed for any other reason counts as "gone"
+# EACCES on a directory whose permissions changed, or EIO on a disk going bad,
+# then deletes the hashes for files that are still there - so the run that was
+# meant to notice the disk is failing rebuilds the cache instead.
+<<<
+	return longpath_stat(path, &st) != 0 &&
+	       (errno == ENOENT || errno == ENOTDIR);
+===
+	return longpath_stat(path, &st) != 0;
+>>>
+
+# the walk's confirmation is ignored and every row is stat'd
+# Not wrong, only slow - one extra stat per file on a tree the walk just
+# finished. It is here because it is the shape a refactor reaches for, and
+# because a test that never passes a `seen` oracle cannot tell the difference.
+<<<
+		if (seen && seen(id))
+			continue;
+===
+>>>

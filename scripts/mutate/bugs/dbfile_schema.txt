@@ -1,8 +1,8 @@
-# file: src/dbfile.c
+# file: src/dbfile_schema.c
 #
 # Invariants of the hashfile, each broken on purpose, and what notices.
 #
-#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile.txt
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_schema.txt
 #
 # Everything in this file fails *silently*. A hashfile is a cache, so nothing
 # downstream validates it: a row that vanished, a digest copied from the wrong
@@ -12,18 +12,6 @@
 #
 # These run against an in-memory SQLite - `dbfile_open_handle(NULL)`, the same
 # path a run without --hashfile takes - so they need no filesystem and no btrfs.
-
-# ---------------------------------------------------------------- #182
-
-# a 1.7.x "auto" is inherited instead of resolved to today's default
-# -1 meant "the user never asked", and 1.7.x resolved it to "skip" under -d.
-# Carrying that forward means a scheduled replay silently stops scanning every
-# snapshot on the machine, and the summary looks the same as it always did.
-<<<
-	if (sc->skip_readonly_subvols < 0)
-		sc->skip_readonly_subvols = 0;
-===
->>>
 
 # ---------------------------------------------------------------- #159
 
@@ -51,39 +39,6 @@
 "insert or replace into files (id, filename, path_hash, ino, subvol, "	\
 "size, mtime, dedupe_seq) select id, filename, path_hash, ino, subvol, "\
 "size, mtime, ?2 from files where id = ?1;"
->>>
-
-# ---------------------------------------------------------------- #206
-
-# a donor with no stored extents counts as a layout match
-# Both record counts are then zero and agree, so the digest of one file is
-# copied onto another on the strength of no evidence at all. A miss costs one
-# redundant hash; this stores a digest of bytes the file never had, and nothing
-# downstream can tell that from a file with no duplicate.
-<<<
-	return i == fm->fm_mapped_extents && i > 0;
-===
-	return i == fm->fm_mapped_extents;
->>>
-
-# the layout re-check compares only the record count
-# The 128-bit key is a hash, so it cannot be the whole test - this is the bar
-# that actually reads the donor's stored (loff, poff, len) triples back.
-<<<
-		if ((uint64_t)sqlite3_column_int64(stmt, 0) != e->fe_logical ||
-		    (uint64_t)sqlite3_column_int64(stmt, 1) != e->fe_physical ||
-		    (uint64_t)sqlite3_column_int64(stmt, 2) != e->fe_length)
-			return 0;
-===
->>>
-
-# copying a donor brings its extents but not its block hashes
-# The file then reads as scanned and dedupes against nothing at the block level,
-# which only shows up as --dedupe-options=partial quietly finding less.
-<<<
-	if (!ret)
-		ret = run_by_fileid_arg(blk, dst, donor);
-===
 >>>
 
 # ---------------------------------------------------------------- schema
@@ -148,71 +103,6 @@
 		*kind = HASHFILE_OLD;
 >>>
 
-# ---------------------------------------------------------------- history
-
-# the error buckets report a lifetime total rather than the last run
-# A monitoring consumer alarms on these, so summing them means a permission
-# error fixed months ago keeps the alarm on forever - and the operator stops
-# reading it.
-<<<
-		"select skip_permission, skip_unreadable, skip_path_too_long, "
-		"skip_unsupported_fs, readonly_subvols "
-===
-		"select sum(skip_permission), sum(skip_unreadable), "
-		"sum(skip_path_too_long), sum(skip_unsupported_fs), "
-		"sum(readonly_subvols) "
->>>
-
-# ---------------------------------------------------------------- the prune
-
-# the prune becomes scope-based instead of stat-based
-# "delete the rows this run did not walk" is the obvious implementation and the
-# wrong one: one hashfile may cover several trees, so scanning a subdirectory
-# would drop every file outside it. Nothing says so at the time - the next full
-# scan just rehashes everything, which reads as slow rather than as broken.
-<<<
-			if (!path_is_gone(fn))
-				continue;
-===
->>>
-
-# a stat that failed for any other reason counts as "gone"
-# EACCES on a directory whose permissions changed, or EIO on a disk going bad,
-# then deletes the hashes for files that are still there - so the run that was
-# meant to notice the disk is failing rebuilds the cache instead.
-<<<
-	return longpath_stat(path, &st) != 0 &&
-	       (errno == ENOENT || errno == ENOTDIR);
-===
-	return longpath_stat(path, &st) != 0;
->>>
-
-# the walk's confirmation is ignored and every row is stat'd
-# Not wrong, only slow - one extra stat per file on a tree the walk just
-# finished. It is here because it is the shape a refactor reaches for, and
-# because a test that never passes a `seen` oracle cannot tell the difference.
-<<<
-		if (seen && seen(id))
-			continue;
-===
->>>
-
-# ---------------------------------------------------------------- #159
-
-# a checkpoint blob of the wrong length is copied out of anyway
-# The length is the only thing standing between a truncated or foreign row and
-# a memcpy into the caller's fixed buffer. A shorter blob reads past the row;
-# whatever comes back is then restored as an xxhash state and produces a digest
-# of a byte string that never existed.
-<<<
-	ext_len = sqlite3_column_bytes(stmt, 6);
-	if ((size_t)sqlite3_column_bytes(stmt, 3) != len ||
-	    (ext_len != 0 && (size_t)ext_len != len))
-		return false;
-===
-	ext_len = sqlite3_column_bytes(stmt, 6);
->>>
-
 # ---------------------------------------------------------------- scan
 
 # change detection stops asking whether the file was ever hashed
@@ -224,50 +114,6 @@
 "select mtime, size, filename, id, digest is not null, flags from files " \
 ===
 "select mtime, size, filename, id, 1, flags from files "		\
->>>
-
-# the two size limits are read through one scratch variable, unreset
-# A hashfile written before --max-filesize existed has no row for it, and
-# get_config_int64() then leaves the caller's variable alone - which is the
-# value min_filesize just landed in it. So max_filesize silently becomes min,
-# every file above the lower limit stops being scanned, and the run looks
-# exactly like one that had nothing to do.
-<<<
-	mfs = 0;
-	if (get_config_int64(stmt, "opt_max_filesize", &mfs))
-===
-	if (get_config_int64(stmt, "opt_max_filesize", &mfs))
->>>
-
-# the last run's error buckets are read one column across
-# Five adjacent columns read back by index: shift them and a monitoring
-# consumer alarms on the wrong bucket, or on a column that is not an error at
-# all. Nothing downstream can tell, because every one of them is a plausible
-# small integer.
-<<<
-		s->last_skip_permission = sqlite3_column_int64(stmt, 0);
-		s->last_skip_unreadable = sqlite3_column_int64(stmt, 1);
-		s->last_skip_path_too_long = sqlite3_column_int64(stmt, 2);
-		s->last_skip_unsupported_fs = sqlite3_column_int64(stmt, 3);
-===
-		s->last_skip_permission = sqlite3_column_int64(stmt, 1);
-		s->last_skip_unreadable = sqlite3_column_int64(stmt, 2);
-		s->last_skip_path_too_long = sqlite3_column_int64(stmt, 3);
-		s->last_skip_unsupported_fs = sqlite3_column_int64(stmt, 4);
->>>
-
-# a resumed file's position is read one column across
-# loff, size and mtime decide where hashing restarts and whether the
-# checkpoint is trusted at all. Read the wrong column and the run resumes at
-# an offset the file never reached - and the digest that comes out describes a
-# byte string that never existed, which nothing downstream can distinguish
-# from a file with no duplicate.
-<<<
-	cp->size = sqlite3_column_int64(stmt, 1);
-	cp->mtime = sqlite3_column_int64(stmt, 2);
-===
-	cp->size = sqlite3_column_int64(stmt, 2);
-	cp->mtime = sqlite3_column_int64(stmt, 1);
 >>>
 
 # ---------------------------------------------------------------- loaders
@@ -355,20 +201,6 @@
 "order by f.id;"
 >>>
 
-# a missing fileid is reported as an error rather than as no file
-# The dedupe phase asks about ids from rows that may have been pruned since,
-# so a missing file is ordinary. Returning an error there aborts a whole batch
-# over one file somebody deleted mid-run.
-<<<
-	if (ret == SQLITE_DONE) {
-		dprintf("dbfile_get_file_row: no file found in hashdb: fileid = %lu\n", fileid);
-		return 0;
-	}
-===
-	if (ret == SQLITE_DONE)
-		return ENOENT;
->>>
-
 # the nondupe scan keeps extents another file also has
 # --dedupe-options=partial searches these block by block for matches the
 # extent pass missed. Include the shared ones and every one of them is
@@ -405,13 +237,6 @@
 "	) "								\
 >>>
 
-# the estimate does not count the older copies a new target brings
-<<<
-"                  case when " FILES_TARGET_IS_NEW " then o - 1 else 0 end) " \
-===
-"                  0) "							\
->>>
-
 # later windows anchor an extent group on the older copy with the lowest rowid
 # Rowids follow hashing order, not listing order, so this is often not the
 # member the first window made the target, and a later window can dedupe onto
@@ -438,29 +263,6 @@
 "order by n, fileid, r;"
 >>>
 
-# ---------------------------------------------------------------- #238
-
-# a failed load publishes the buffer it was about to free
-# The out-parameters are assigned before the error path frees the buffer, so a
-# caller that reads them on failure gets a pointer to freed memory and a count
-# of what had been read so far. The one caller checks the return value first,
-# which is the only reason this was latent rather than a use-after-free; a
-# second caller written to the ordinary out-parameter convention would have it.
-<<<
-	if (ret) {
-		free(extents);
-		extents = NULL;
-		count = 0;
-	}
-	*ret_extents = extents;
-	*num_extents = count;
-===
-	*ret_extents = extents;
-	*num_extents = count;
-	if (ret && extents)
-		free(extents);
->>>
-
 # ---------------------------------------------------------------- #260
 
 # a pass stops loading block groups whose other member is from an earlier pass
@@ -471,16 +273,6 @@
 "	select w.digest, count(*), case when ?1 > 0 then ( "		\
 ===
 "	select w.digest, count(*), case when 0 then ( "		\
->>>
-
-# the older-member probe counts members from generations after the pass
-# Then the "older" member of a group can be one of this pass's own rows, or one
-# a later pass has not reached yet: a new extent whose only twin comes later
-# loads as a group of one, which the worker can only throw away.
-<<<
-"and wo.dedupe_seq <= ?1 and not " FILEDUP_MEMBER("wo")
-===
-"and wo.dedupe_seq > 0 and not " FILEDUP_MEMBER("wo")
 >>>
 
 # ---------------------------------------------------------------- #265
@@ -495,60 +287,6 @@
 ===
 "	from grp join extents e on e.rowid = grp.anchor) "		\
 "order by fileid, r;"
->>>
-
-# a whole-file duplicate can be an extent group's older member
-# The whole-file pass deletes the extent rows of those files, and it can run at
-# the same time as this load. Then an extent group can load a row that is being
-# deleted, and use it as its target. The work estimate shares this probe
-# (EXTENTS_OLDER_COPY), so it then also counts one copy too many (#270).
-<<<
-"and wo.dedupe_seq <= ?1 and not " FILEDUP_MEMBER("wo")
-===
-"and wo.dedupe_seq <= ?1 "
->>>
-
-# ---------------------------------------------------------------- #270
-
-# the estimate stops asking for an older member of a whole-file group
-# Every group then looks new, and a group of one old and n new members counts
-# n - 1 copies instead of n. The bar then reaches 100% before the dedupe ends.
-<<<
-#define COUNT_FILES_WORK_SINCE						\
-	COUNT_FILES_WORK(FILES_OLD_MEMBERS, "and f.dedupe_seq > ?1 ", "+f.digest")
-===
-#define COUNT_FILES_WORK_SINCE						\
-	COUNT_FILES_WORK("(?1 < 0)", "and f.dedupe_seq > ?1 ", "+f.digest")
->>>
-
-# the estimate stops asking for an older member of an extent group
-# The same mistake on the extent side, which is where most of the work is.
-<<<
-#define COUNT_EXTENTS_WORK_SINCE					\
-	COUNT_EXTENTS_WORK(EXTENTS_OLD_MEMBER, "and f.dedupe_seq > ?1 ")
-===
-#define COUNT_EXTENTS_WORK_SINCE					\
-	COUNT_EXTENTS_WORK("?1 < 0", "and f.dedupe_seq > ?1 ")
->>>
-
-# an inlined file counts as the older member of a whole-file group
-# The loader never loads an inlined file, so the dedupe does one copy less than
-# the estimate says.
-<<<
-"	and o.dedupe_seq <= ?1 and not (o.flags & 1))"
-===
-"	and o.dedupe_seq <= ?1)"
->>>
-
-# the estimate counts the members of a whole-file group in its extents too
-# Those extent rows are deleted before the extent pass loads, so each such
-# group is counted twice.
-<<<
-"  from files f cross join extents e on e.fileid = f.id "		\
-"  where not " FILEDUP_MEMBER("f") WINDOW				\
-===
-"  from files f cross join extents e on e.fileid = f.id "		\
-"  where 1 " WINDOW							\
 >>>
 
 # ---------------------------------------------------------------- single-member groups
@@ -567,23 +305,4 @@
 "		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
 ===
 "	where rn = 1) "							\
->>>
-
-# ---------------------------------------------------------------- #288
-
-# the last run is the one with the latest timestamp, not the last recorded
-# One-second resolution, and a clock that steps back: --json's skip buckets
-# then describe an older run.
-<<<
-		"from run_history order by rowid desc limit 1",
-===
-		"from run_history order by ts desc limit 1",
->>>
-
-# a short config value is copied at the field's full length
-<<<
-		memset(val, 0, len);
-		memcpy(val, local ? (const void *)local : "", have < len ? have : len);
-===
-		memcpy(val, local ? (const void *)local : "", len);
 >>>

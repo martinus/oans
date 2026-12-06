@@ -1,0 +1,92 @@
+# file: src/dbfile_history.c
+#
+# Invariants of the hashfile, each broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_history.txt
+#
+# Everything in this file fails *silently*. A hashfile is a cache, so nothing
+# downstream validates it: a row that vanished, a digest copied from the wrong
+# donor and a replay that adopted a dead default all produce a run that exits 0
+# and looks exactly like a correct one. That is why these are worth pinning
+# even though none of them can crash.
+#
+# These run against an in-memory SQLite - `dbfile_open_handle(NULL)`, the same
+# path a run without --hashfile takes - so they need no filesystem and no btrfs.
+
+# ---------------------------------------------------------------- #182
+
+# a 1.7.x "auto" is inherited instead of resolved to today's default
+# -1 meant "the user never asked", and 1.7.x resolved it to "skip" under -d.
+# Carrying that forward means a scheduled replay silently stops scanning every
+# snapshot on the machine, and the summary looks the same as it always did.
+<<<
+	if (sc->skip_readonly_subvols < 0)
+		sc->skip_readonly_subvols = 0;
+===
+>>>
+
+# ---------------------------------------------------------------- history
+
+# the error buckets report a lifetime total rather than the last run
+# A monitoring consumer alarms on these, so summing them means a permission
+# error fixed months ago keeps the alarm on forever - and the operator stops
+# reading it.
+<<<
+		"select skip_permission, skip_unreadable, skip_path_too_long, "
+		"skip_unsupported_fs, readonly_subvols "
+===
+		"select sum(skip_permission), sum(skip_unreadable), "
+		"sum(skip_path_too_long), sum(skip_unsupported_fs), "
+		"sum(readonly_subvols) "
+>>>
+
+# ---------------------------------------------------------------- scan
+
+# the two size limits are read through one scratch variable, unreset
+# A hashfile written before --max-filesize existed has no row for it, and
+# get_config_int64() then leaves the caller's variable alone - which is the
+# value min_filesize just landed in it. So max_filesize silently becomes min,
+# every file above the lower limit stops being scanned, and the run looks
+# exactly like one that had nothing to do.
+<<<
+	mfs = 0;
+	if (get_config_int64(stmt, "opt_max_filesize", &mfs))
+===
+	if (get_config_int64(stmt, "opt_max_filesize", &mfs))
+>>>
+
+# the last run's error buckets are read one column across
+# Five adjacent columns read back by index: shift them and a monitoring
+# consumer alarms on the wrong bucket, or on a column that is not an error at
+# all. Nothing downstream can tell, because every one of them is a plausible
+# small integer.
+<<<
+		s->last_skip_permission = sqlite3_column_int64(stmt, 0);
+		s->last_skip_unreadable = sqlite3_column_int64(stmt, 1);
+		s->last_skip_path_too_long = sqlite3_column_int64(stmt, 2);
+		s->last_skip_unsupported_fs = sqlite3_column_int64(stmt, 3);
+===
+		s->last_skip_permission = sqlite3_column_int64(stmt, 1);
+		s->last_skip_unreadable = sqlite3_column_int64(stmt, 2);
+		s->last_skip_path_too_long = sqlite3_column_int64(stmt, 3);
+		s->last_skip_unsupported_fs = sqlite3_column_int64(stmt, 4);
+>>>
+
+# ---------------------------------------------------------------- #288
+
+# the last run is the one with the latest timestamp, not the last recorded
+# One-second resolution, and a clock that steps back: --json's skip buckets
+# then describe an older run.
+<<<
+		"from run_history order by rowid desc limit 1",
+===
+		"from run_history order by ts desc limit 1",
+>>>
+
+# a short config value is copied at the field's full length
+<<<
+		memset(val, 0, len);
+		memcpy(val, local ? (const void *)local : "", have < len ? have : len);
+===
+		memcpy(val, local ? (const void *)local : "", len);
+>>>

@@ -1641,9 +1641,9 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
 /*
  * What every `perror_sqlite` + `goto out` pair is for.
  *
- * dbfile.c has 82 of them and until now no unit test reached one: they guard a
- * bind or a step failing, which a healthy in-memory database never does. The
- * residue was triaged as needing a fault-injection seam - and the seam is
+ * src/dbfile_*.c have 82 of them and until now no unit test reached one: they
+ * guard a bind or a step failing, which a healthy in-memory database never
+ * does. The residue was triaged as needing a fault-injection seam - and the seam is
  * sqlite's own `query_only`, which needs no change to the product.
  *
  * The invariant is the one that matters for a cache nothing downstream
@@ -1732,7 +1732,7 @@ MU_TEST(test_reads_still_answer_while_writes_are_refused) {
 /*
  * The hashfile format, pinned against a checked-in golden file
  * (tests/unit/golden/hashfile-schema.txt), so that moving code around in
- * dbfile.c cannot change what an older or a newer binary finds on disk. The
+ * src/dbfile_*.c cannot change what an older or a newer binary finds on disk. The
  * integration suite (test_hashfile_compat.py) checks that an upgraded old
  * hashfile ends up with this same schema.
  *

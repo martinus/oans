@@ -102,9 +102,9 @@ struct fm_rec { uint64_t log, phys, len; uint32_t flags; };
 /*
  * Make this connection refuse writes.
  *
- * dbfile.c has 82 `perror_sqlite` + `goto out` pairs and no unit test could
- * reach one: they guard a bind or a step failing, which a healthy in-memory
- * database never does. That was triaged as "the next honest move is a
+ * src/dbfile_*.c have 82 `perror_sqlite` + `goto out` pairs and no unit test
+ * could reach one: they guard a bind or a step failing, which a healthy
+ * in-memory database never does. That was triaged as "the next honest move is a
  * fault-injection seam" - and the seam turns out to be sqlite's own, needing
  * no change to the product at all.
  *

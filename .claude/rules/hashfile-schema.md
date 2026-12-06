@@ -1,7 +1,7 @@
 ---
 paths:
-  - "src/dbfile.{c,h}"
-  - "src/dbfile_report.c"
+  - "src/dbfile.h"
+  - "src/dbfile_{schema,history,maint,report}.c"
   - "tests/integration/test_appid.py"
   - "tests/integration/test_hashfile_mode.py"
   - "tests/integration/test_readonly_reports.py"

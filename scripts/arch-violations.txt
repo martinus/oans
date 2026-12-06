@@ -4,17 +4,20 @@
 # says when to lower it. After a deliberate change, regenerate with
 # `scripts/lint-arch.py --update` and review the diff.
 cycle include: rbtree rbtree_augmented
-include dbfile -> opt
+include dbfile_schema -> opt
+include dbfile_store -> opt
 include file_scan -> opt
 include threads -> opt
-link dbfile -> opt
+link dbfile_schema -> opt
+link dbfile_store -> opt
 link file_scan -> opt
 link find_dupes -> opt
 link memstats -> filerec
 link memstats -> hash-tree
 link memstats -> results-tree
 link run_dedupe -> opt
-options dbfile 3
+options dbfile_schema 1
+options dbfile_store 2
 options file_scan 24
 options find_dupes 5
 options run_dedupe 2

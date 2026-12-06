@@ -60,8 +60,10 @@ DEPENDS := $(CFILES:.c=.d)
 # a test #includes to reach a `static` function; they must not *also* be linked,
 # or every symbol in them is defined twice. Everything else the suite needs is
 # an ordinary object it shares with the binary.
-TEST_INLINED := file_scan.c progress.c find_dupes.c dbfile.c dbfile_report.c \
-		dbfile_scan.c dedupe_load.c hash-tree.c results-tree.c fiemap.c \
+TEST_INLINED := file_scan.c progress.c find_dupes.c dbfile_core.c \
+		dbfile_schema.c dbfile_store.c dbfile_load.c dbfile_history.c \
+		dbfile_maint.c dbfile_report.c dbfile_scan.c dedupe_load.c \
+		hash-tree.c results-tree.c fiemap.c \
 		glob.c csum.c interrupt.c longpath.c storage.c
 TEST_SKIP    := $(addprefix src/,$(TEST_INLINED:.c=.o)) src/oans.o src/run_dedupe.o
 TEST_LINKED  := $(filter-out $(TEST_SKIP),$(OBJECTS))

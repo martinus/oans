@@ -5,8 +5,8 @@ The dedupe phase starts with one estimate (dbfile_count_dupe_work) and then
 loads one pass of duplicates at a time (the GET_DUPLICATE_* loaders). On a
 small hashfile all of that takes milliseconds, so bench.py and bench-dedupe.py
 cannot see it. On a 10 GB hashfile it took over an hour (#260). This tool runs
-exactly those queries, taken from src/dbfile.c, against large synthetic
-hashfiles, and reports two numbers for each:
+exactly those queries, taken from the src/dbfile_*.c sources (SOURCES), against
+large synthetic hashfiles, and reports two numbers for each:
 
   - wall time, and
   - temp writes: the bytes this process writes while the query runs. The
@@ -48,7 +48,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SRC = "src/dbfile.c"
+# Where the SQL macros live. A version has some of these: src/dbfile.c held
+# them all until it was split by subject; a missing one is skipped.
+SOURCES = ("src/dbfile.c", "src/dbfile_int.h", "src/dbfile_schema.c",
+           "src/dbfile_load.c", "src/dbfile_maint.c")
 
 # process_duplicates(): DEDUPE_FILES_PER_PASS / the default --batchsize.
 GENERATION = 1024
@@ -126,10 +129,19 @@ def sql_for(source):
 
 
 def source_at(ref):
-    if ref is None:
-        return (REPO / SRC).read_text()
-    return subprocess.run(["git", "-C", str(REPO), "show", f"{ref}:{SRC}"],
-                          check=True, capture_output=True, text=True).stdout
+    texts = []
+    for path in SOURCES:
+        if ref is None:
+            if (REPO / path).exists():
+                texts.append((REPO / path).read_text())
+            continue
+        r = subprocess.run(["git", "-C", str(REPO), "show", f"{ref}:{path}"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            texts.append(r.stdout)
+    if not texts:
+        sys.exit(f"none of {', '.join(SOURCES)} at {ref or 'the working tree'}")
+    return "\n".join(texts)
 
 
 # --------------------------------------------------------------------------- #

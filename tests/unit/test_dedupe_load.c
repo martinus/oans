@@ -2,7 +2,7 @@
  * The dedupe-phase loaders: the hashfile's GET_DUPLICATE_* rows built into
  * filerecs, the hash tree and the results tree (dedupe_load.c).
  *
- * The SQL is dbfile.c's and the trees are the model's; these tests assert on
+ * The SQL is the hashfile layer's and the trees are the model's; these tests assert on
  * both at once, through find_dupe_extents() (static in results-tree.c), so
  * they are compiled as part of tu_dbfile.c with the sources they reach into.
  * The row order alone, without a tree, is pinned in test_dbfile.c.

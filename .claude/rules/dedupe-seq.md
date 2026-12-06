@@ -1,6 +1,7 @@
 ---
 paths:
-  - "src/dbfile.c"
+  - "src/dbfile_{schema,load}.c"
+  - "src/dbfile_int.h"
   - "src/dedupe_load.c"
   - "src/oans.c"
   - "src/run_dedupe.c"
@@ -32,7 +33,7 @@ paths:
     `dbfile_count_dupe_work()`; a mismatch is a loader bug.
   - **#279:** extent target is smallest (generation, file id, rowid). Not
     `order by wo.id, o.rowid`: breaks on a resumed file (#159), which keeps
-    its id with a later generation (`bugs/dbfile.txt`).
+    its id with a later generation (`bugs/dbfile_schema.txt`).
   - `tgt` keeps a target-only window's group only if another member loads,
     else `push_results()` skips a group of one; that line is `--debug`, with
     one `-v` count.

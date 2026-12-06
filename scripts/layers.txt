@@ -33,7 +33,8 @@ layer model
 
 # The SQLite hashfile. A peer of model: neither may use the other.
 layer hashfile
-  modules: dbfile dbfile_report dbfile_scan dbfile_int
+  modules: dbfile dbfile_core dbfile_schema dbfile_store dbfile_load
+  modules: dbfile_history dbfile_maint dbfile_report dbfile_scan dbfile_int
   uses: platform base
 
 # The phases: scan, find duplicates, dedupe.

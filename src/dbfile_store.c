@@ -1,0 +1,591 @@
+/*
+ * One file's rows: what the scan stores and reads back per file (the files row,
+ * its digest, block and extent hashes, checkpoints #159, layout copies #206),
+ * and the row updates and removals of the dedupe phase.
+ */
+
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdbool.h>
+#include <sqlite3.h>
+
+#include "csum.h"
+#include "debug.h"
+#include "term.h"
+#include "dbfile.h"
+#include "dbfile_int.h"
+#include "opt.h"
+
+int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
+				uint64_t loff, uint64_t poff)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.update_extent_poff;
+
+	ret = sqlite3_bind_int64(stmt, 1, poff);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 2, fileid);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 3, loff);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "executing statement");
+		return ret;
+	}
+
+	ret = 0;
+bind_error:
+	if (ret)
+		perror_sqlite(ret, "binding values");
+
+	return ret;
+}
+
+/* Returns 0 on error, and the inserted rowid on success */
+int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.write_file;
+
+	ret = sqlite3_bind_int64(stmt, 1, dbfile->ino);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 2, dbfile->subvol);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_text(stmt, 3, dbfile->filename, -1, SQLITE_STATIC);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 4, csum_path(dbfile->filename));
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 5, dbfile->size);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 6, dbfile->mtime);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int(stmt, 7, dbfile->dedupe_seq);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "executing sql");
+		goto out_error;
+	}
+
+	return sqlite3_last_insert_rowid(db->db);
+
+bind_error:
+	if (ret)
+		perror_sqlite(ret, "binding values");
+out_error:
+	return 0;
+}
+
+/* Step a statement that returns no rows, reporting anything but a clean end. */
+static int step_done(sqlite3_stmt *stmt)
+{
+	int ret = sqlite3_step(stmt);
+
+	if (ret == SQLITE_DONE)
+		return 0;
+
+	perror_sqlite(ret, "executing statement");
+	return ret;
+}
+
+/* Run a statement whose only parameter is a fileid. */
+static int run_by_fileid(sqlite3_stmt *stmt, int64_t fileid)
+{
+	int ret = sqlite3_bind_int64(stmt, 1, fileid);
+
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
+	return step_done(stmt);
+}
+
+/* ... and one that takes a second value after it. */
+static int run_by_fileid_arg(sqlite3_stmt *stmt, int64_t fileid, uint64_t arg)
+{
+	int ret = sqlite3_bind_int64(stmt, 2, arg);
+
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
+	return run_by_fileid(stmt, fileid);
+}
+
+int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.remove_extent_hashes;
+	return run_by_fileid_arg(stmt, fileid, 0);
+}
+
+int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *b = db->stmts.remove_block_hashes;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *e = db->stmts.remove_extent_hashes;
+
+	ret = run_by_fileid_arg(b, fileid, loff);
+	if (ret)
+		return ret;
+	return run_by_fileid_arg(e, fileid, loff);
+}
+
+int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid)
+{
+	return dbfile_remove_hashes_from(db, fileid, 0);
+}
+
+int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,
+				uint64_t nb_hash, struct block_csum *hashes)
+{
+	int ret;
+	uint64_t i;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.insert_block;
+
+	for (i = 0; i < nb_hash; i++) {
+		ret = sqlite3_bind_int64(stmt, 1, fileid);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_bind_int64(stmt, 2, hashes[i].loff);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_bind_blob(stmt, 3, hashes[i].digest, DIGEST_LEN,
+					SQLITE_STATIC);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_step(stmt);
+		if (ret != SQLITE_DONE) {
+			perror_sqlite(ret, "executing statement");
+			goto out_error;
+		}
+
+		sqlite3_reset(stmt);
+	}
+
+	ret = 0;
+bind_error:
+	if (ret)
+		perror_sqlite(ret, "binding values");
+out_error:
+
+	return ret;
+}
+
+int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
+				unsigned char *digest, unsigned int flags,
+				unsigned int nr_extents)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.update_scanned_file;
+
+	ret = sqlite3_bind_blob(stmt, 1, digest, DIGEST_LEN,
+				SQLITE_STATIC);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 2, flags);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 3, fileid);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 4, nr_extents);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "executing statement");
+		goto out_error;
+	}
+
+	ret = 0;
+bind_error:
+	if (ret)
+		perror_sqlite(ret, "binding values");
+out_error:
+	return ret;
+}
+
+int dbfile_store_checkpoint(struct dbhandle *db, int64_t fileid,
+			    const struct scan_checkpoint *cp)
+{
+	int ret;
+	size_t len = running_checksum_state_size();
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.write_checkpoint;
+
+	ret = sqlite3_bind_int64(stmt, 1, fileid);
+	if (ret)
+		goto bind_error;
+	ret = sqlite3_bind_int64(stmt, 2, cp->loff);
+	if (ret)
+		goto bind_error;
+	ret = sqlite3_bind_int64(stmt, 3, cp->size);
+	if (ret)
+		goto bind_error;
+	ret = sqlite3_bind_int64(stmt, 4, cp->mtime);
+	if (ret)
+		goto bind_error;
+	ret = sqlite3_bind_blob(stmt, 5, cp->file_state, len, SQLITE_STATIC);
+	if (ret)
+		goto bind_error;
+	ret = sqlite3_bind_int64(stmt, 6, cp->ext_loff);
+	if (ret)
+		goto bind_error;
+	ret = sqlite3_bind_int64(stmt, 7, cp->ext_len);
+	if (ret)
+		goto bind_error;
+	ret = cp->has_ext_state ?
+		sqlite3_bind_blob(stmt, 8, cp->ext_state, len, SQLITE_STATIC) :
+		sqlite3_bind_null(stmt, 8);
+	if (ret)
+		goto bind_error;
+
+	return step_done(stmt);
+
+bind_error:
+	perror_sqlite(ret, "binding values");
+	return ret;
+}
+
+/*
+ * Read one file's checkpoint into the caller's buffers, which must each hold
+ * running_checksum_state_size() bytes.
+ *
+ * False when there is no checkpoint, or when a stored state is not exactly that
+ * size - a blob written by a build whose snapshot differed, which is unreadable
+ * here for the same reason a foreign one is (running_checksum_restore() would
+ * refuse it a moment later anyway).
+ */
+bool dbfile_load_checkpoint(struct dbhandle *db, int64_t fileid,
+			    struct scan_checkpoint *cp)
+{
+	int ret;
+	size_t len = running_checksum_state_size();
+	int ext_len;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.select_checkpoint;
+
+	ret = sqlite3_bind_int64(stmt, 1, fileid);
+	if (ret) {
+		perror_sqlite(ret, "binding fileid");
+		return false;
+	}
+
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_DONE)
+		return false;
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "fetching a checkpoint");
+		return false;
+	}
+
+	ext_len = sqlite3_column_bytes(stmt, 6);
+	if ((size_t)sqlite3_column_bytes(stmt, 3) != len ||
+	    (ext_len != 0 && (size_t)ext_len != len))
+		return false;
+
+	cp->loff = sqlite3_column_int64(stmt, 0);
+	cp->size = sqlite3_column_int64(stmt, 1);
+	cp->mtime = sqlite3_column_int64(stmt, 2);
+	memcpy(cp->file_state, sqlite3_column_blob(stmt, 3), len);
+	cp->ext_loff = sqlite3_column_int64(stmt, 4);
+	cp->ext_len = sqlite3_column_int64(stmt, 5);
+	cp->has_ext_state = ext_len != 0;
+	if (cp->has_ext_state)
+		memcpy(cp->ext_state, sqlite3_column_blob(stmt, 6), len);
+
+	return true;
+}
+
+int dbfile_load_checkpointed_paths(struct dbhandle *db, char ***out, int *nout)
+{
+	/*
+	 * Biggest remainder first, which is the order the csum queue wants them
+	 * in anyway - though the queue re-sorts, so this is only a tie-break.
+	 */
+	return load_string_rows(db->db,
+				"select f.filename from scan_checkpoints c "
+				"join files f on f.id = c.fileid "
+				"order by f.size - c.loff desc;", out, nout);
+}
+
+int dbfile_remove_checkpoint(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.delete_checkpoint;
+	return run_by_fileid(stmt, fileid);
+}
+
+int dbfile_layout_matches(struct dbhandle *db, int64_t donor,
+			  const struct fiemap *fm)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.select_layout;
+	unsigned int i = 0;
+	int ret;
+
+	ret = sqlite3_bind_int64(stmt, 1, donor);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return -1;
+	}
+
+	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const struct fiemap_extent *e;
+
+		if (i >= fm->fm_mapped_extents)
+			return 0;		/* donor has more records */
+		e = &fm->fm_extents[i++];
+		if ((uint64_t)sqlite3_column_int64(stmt, 0) != e->fe_logical ||
+		    (uint64_t)sqlite3_column_int64(stmt, 1) != e->fe_physical ||
+		    (uint64_t)sqlite3_column_int64(stmt, 2) != e->fe_length)
+			return 0;
+	}
+
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "reading a donor's extent layout");
+		return -1;
+	}
+
+	/* Zero rows means the donor stored no extents at all - nothing to
+	 * verify against, so decline. */
+	return i == fm->fm_mapped_extents && i > 0;
+}
+
+int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
+			     unsigned int flags)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *ext = db->stmts.copy_extent_hashes;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *blk = db->stmts.copy_block_hashes;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *row = db->stmts.copy_scanned_file;
+	int ret;
+
+	/* ?1 = destination, ?2 = donor - run_by_fileid_arg()'s shape exactly. */
+	ret = run_by_fileid_arg(ext, dst, donor);
+	if (!ret)
+		ret = run_by_fileid_arg(blk, dst, donor);
+	if (!ret)
+		ret = sqlite3_bind_int64(row, 3, flags);
+	if (!ret)
+		ret = run_by_fileid_arg(row, dst, donor);
+	if (ret)
+		perror_sqlite(ret, "copying a donor's hashes");
+	return ret;
+}
+
+int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.update_dedupe_seq;
+	return run_by_fileid_arg(stmt, fileid, seq);
+}
+
+int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
+			  unsigned int flags)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.add_file_flags;
+	return run_by_fileid_arg(stmt, fileid, flags);
+}
+
+int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,
+				uint64_t nb_hash, struct extent_csum *hashes)
+{
+	int ret;
+	uint64_t i;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.insert_extent;
+
+	for (i = 0; i < nb_hash; i++) {
+		/*
+		 * If len == 0, then this extent was never scanned and
+		 * must be skipped.
+		 */
+		if (hashes[i].len == 0)
+			continue;
+
+		ret = sqlite3_bind_int64(stmt, 1, fileid);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_bind_int64(stmt, 2, hashes[i].loff);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_bind_int64(stmt, 3, hashes[i].poff);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_bind_int64(stmt, 4, hashes[i].len);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_bind_blob(stmt, 5, hashes[i].digest, DIGEST_LEN,
+					SQLITE_STATIC);
+		if (ret)
+			goto bind_error;
+
+		ret = sqlite3_step(stmt);
+		if (ret != SQLITE_DONE) {
+			perror_sqlite(ret, "executing statement");
+			goto out_error;
+		}
+
+		sqlite3_reset(stmt);
+	}
+
+	ret = 0;
+bind_error:
+	if (ret)
+		perror_sqlite(ret, "binding values");
+out_error:
+
+	return ret;
+}
+
+int dbfile_remove_file(struct dbhandle *db, const char *filename)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.delete_file;
+
+	if (debug) {
+		declare_display_path(disp, filename);
+
+		dprintf("Remove file \"%s\" from the db\n", disp);
+	}
+
+	ret = sqlite3_bind_int64(stmt, 1, csum_path(filename));
+	if (ret) {
+		perror_sqlite(ret, "binding path_hash for sql");
+		return ret;
+	}
+
+	ret = sqlite3_bind_text(stmt, 2, filename, -1, SQLITE_STATIC);
+	if (ret) {
+		perror_sqlite(ret, "binding filename for sql");
+		return ret;
+	}
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "executing sql");
+		return ret;
+	}
+
+	return 0;
+}
+
+/* Check if the data in the hashfile is in synced with the disk.
+ * Returns false only if they match.
+ * Returns true if not, or if there is not data found, or on error.
+ */
+int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
+				struct file *dbfile)
+{
+	int ret;
+	char *buf;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.select_file_changes;
+
+	/* in-memory databases has no wal support,
+	 * so we must do the lock by ourselves
+	 */
+	if (!options.hashfile)
+		dbfile_lock();
+
+	ret = sqlite3_bind_int64(stmt, 1, ino);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		goto out;
+	}
+
+	ret = sqlite3_bind_int64(stmt, 2, subvol);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		goto out;
+	}
+
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_DONE) {
+		ret = 0;
+		goto out;
+	}
+
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "fetching a file");
+		goto out;
+	}
+
+	dbfile->mtime = sqlite3_column_int64(stmt, 0);
+	dbfile->size = sqlite3_column_int64(stmt, 1);
+
+	buf = (char *)sqlite3_column_text(stmt, 2);
+	if (file_set_filename(dbfile, buf)) {
+		ret = ENOMEM;
+		goto out;
+	}
+
+	dbfile->id = sqlite3_column_int64(stmt, 3);
+	dbfile->digest_valid = sqlite3_column_int(stmt, 4) != 0;
+	dbfile->flags = sqlite3_column_int(stmt, 5);
+
+	ret = 0;
+
+out:
+	if (!options.hashfile)
+		dbfile_unlock();
+	return ret;
+}
+
+int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.rename_file;
+
+	ret = sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
+
+	ret = sqlite3_bind_int64(stmt, 2, csum_path(path));
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
+
+	ret = sqlite3_bind_int64(stmt, 3, fileid);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "renaming a file");
+		return ret;
+	}
+
+	return 0;
+}

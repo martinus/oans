@@ -9,7 +9,12 @@
  */
 
 #include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <sys/syscall.h>
 #include <sqlite3.h>
+
+#include "debug.h"
 
 struct dbfile_config;
 
@@ -50,6 +55,62 @@ struct dbhandle {
 	sqlite3 *db;
 	struct stmts stmts;
 };
+
+#if (SQLITE_VERSION_NUMBER < 3007015)
+#define	perror_sqlite(_err, _why)					\
+	eprintf("%s(): Database error %d while %s: %s\n",	\
+		__FUNCTION__, _err, _why, "[sqlite3_errstr() unavailable]")
+#else
+#define	perror_sqlite(_err, _why)					\
+	eprintf("%s()/%ld: Database error %d while %s: %s\n",	\
+		__FUNCTION__, syscall(SYS_gettid), _err, _why, sqlite3_errstr(_err))
+#endif
+
+/*
+ * True when file F is a member of a whole-file dup group (scanned, same
+ * digest+size, >1 member) - the same membership GET_DUPLICATE_FILES tests.
+ * Whole-file dedupe remaps/removes their extents, so both the extent loader
+ * (GET_DUPLICATE_EXTENTS) and the pending-work byte count
+ * (dbfile_count_dupe_work) must exclude them. Defined once so the loader and
+ * the progress total can't silently drift.
+ *
+ * Deliberately a correlated exists probe (via idx_files_digest_size), NOT a
+ * materialized membership set: a "select ... group by digest, size" CTE is a
+ * full-table group-by that a 3.5M-file hashfile pays ~6 s to materialize on
+ * EVERY per-batch extent load, serializing the streaming producer while the
+ * dedupe pool sits idle (measured: 21.7 s -> 0.2 s per batch load). The probe
+ * only touches the rows the enclosing query already examines.
+ *
+ * F is the SQL alias of the `files` row being tested, as a string literal.
+ */
+#define FILEDUP_MEMBER(F)						\
+"(" F ".digest is not null and not (" F ".flags & 1) "			\
+"and exists (select 1 from files fdup "					\
+"	where fdup.digest = " F ".digest and fdup.size = " F ".size "	\
+"	and fdup.id <> " F ".id and not (fdup.flags & 1))) "
+
+/*
+ * The extent rows that can be the older member of the group of extent W: same
+ * (digest, len), from a generation at or below ?1, and not in a whole-file
+ * group. For the loader (GET_DUPLICATE_EXTENTS) ?1 is the start of the pass,
+ * and it takes the first such row as the group's anchor. For the work estimate
+ * (dbfile_count_dupe_work) ?1 is the start of the whole dedupe phase, and it
+ * asks only whether one exists. Across the passes of one phase the two agree:
+ * a group's first new member is the older member of every later pass. Defined
+ * once for the same reason as FILEDUP_MEMBER: if the rule differs, the
+ * progress total is wrong.
+ */
+#define EXTENTS_OLDER_COPY(W)						\
+"from extents o join files wo on o.fileid = wo.id "			\
+"where o.digest = " W ".digest and o.len = " W ".len "			\
+"and wo.dedupe_seq <= ?1 and not " FILEDUP_MEMBER("wo")
+
+/* Shared between the src/dbfile_*.c, so not static; nothing else calls them. */
+int read_config(sqlite3 *db, struct dbfile_config *cfg);	/* dbfile_history.c */
+int load_string_rows(sqlite3 *db, const char *sql,
+		     char ***out, int *nout);			/* dbfile_history.c */
+/* Set when this run built the hashfile from scratch (dbfile_schema.c). */
+extern bool hashfile_rebuilt;
 
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
 

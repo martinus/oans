@@ -5,12 +5,12 @@
 # util.h human_size() expansion is one more `_hs`. A count may only go down.
 # After a deliberate change, regenerate with `scripts/lint-arch.py --update`.
 csum blocksize 1
-dbfile gdb 1
-dbfile hashfile_rebuilt 1
-dbfile io_mutex 1
-dbfile iolock_contended 1
-dbfile iolock_total 1
-dbfile iolock_wait_ns 1
+dbfile_core gdb 1
+dbfile_core io_mutex 1
+dbfile_core iolock_contended 1
+dbfile_core iolock_total 1
+dbfile_core iolock_wait_ns 1
+dbfile_schema hashfile_rebuilt 1
 dedupe buf 1
 dedupe cached 1
 file_scan block_batch_max 1
