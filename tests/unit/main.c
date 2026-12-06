@@ -42,6 +42,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
 	MU_RUN(test_running_checksum_rejects_foreign_state);
 	MU_RUN(test_running_checksum_state_version);
+	MU_RUN(test_digest_to_hex);
 	MU_RUN(test_is_block_zeroed);
 	MU_RUN(test_is_area_ignored);
 	MU_RUN(test_an_extent_digest_leaves_out_the_hole_before_it);
@@ -256,6 +257,12 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_the_callers_stop_stops_the_walkers);
 	MU_RUN(test_walk_a_timed_wait_is_not_the_end);
 	MU_RUN(test_walk_after_an_aborted_walk_lists_everything);
+	MU_RUN(test_dedupe_report_quiet_lines);
+	MU_RUN(test_dedupe_report_full_block);
+	MU_RUN(test_dedupe_report_lone_groups_under_verbose);
+	MU_RUN(test_dedupe_phase_begin_resets_the_counts);
+	MU_RUN(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order);
+	MU_RUN(test_dedupe_phase_begin_unfreezes_the_watermark);
 
 	/* Property-based (src/proptest.h). Grouped rather than interleaved: they
 	 * are a different question about the same code, and a failure here names

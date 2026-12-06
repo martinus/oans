@@ -27,7 +27,9 @@ paths:
   `DEDUPE_FILES_PER_PASS`, so `-B 1` and `-B 1024` give the same passes and
   memory. Range 1..2^31 (0, or `4G` narrowed to 0, divided by zero).
 - **Run history:** `dbfile_record_run` (from `main()` after
-  `process_duplicates`) appends to `run_history`; `--history` and `--json` read
+  `process_duplicates`, with groups and reclaimed from the
+  `struct dedupe_report` it fills; zero when no dedupe phase ran) appends to
+  `run_history`; `--history` and `--json` read
   it (`dbfile_get_run_summary`). Take the file count from
   `pscan_files_scanned()` **inside `scan_files`** (later reads are 0), not
   `files_examined` (every visited file). Pinned by `test_history_metrics.py`.

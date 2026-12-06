@@ -2,6 +2,7 @@
 #define	__RUN_DEDUPE_H__
 
 #include <stdbool.h>
+#include <stdint.h>
 
 struct results_tree;
 
@@ -21,7 +22,8 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *       // load extent groups into dedupe_batch_extents(batch), then:
  *       dedupe_push(batch, false);
  *       dedupe_seal_batch(batch);            // enqueue + reap completed batches
- *   dedupe_phase_end();                      // drain, tear down, print summary
+ *   report = dedupe_phase_end();             // drain, tear down
+ *   dedupe_report_print(&report, ...);       // the front end prints it
  *
  * on_complete(seq_hi) is called on the producer thread as each batch is reaped,
  * in generation order, to advance the durable dedupe_seq. All the batch calls
@@ -29,8 +31,30 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  */
 struct dedupe_batch;
 
+/*
+ * What a finished phase hands the front end: every figure of the end-of-dedupe
+ * summary, the run_history record and the --progress=json done event. The
+ * phase prints none of it.
+ */
+struct dedupe_report {
+	uint64_t	groups;		/* groups whose worker ran to the end */
+	uint64_t	reclaimed;	/* space freed (#187), logical bytes */
+	/* Fiemap "net change in shared extents": a diagnostic, ~2x for pairs. */
+	uint64_t	net_shared;
+	/* net_shared was measured (stdout not a tty), so print it; else 0. */
+	bool		net_shared_measured;
+	/* Destinations not deduped, by cause, and those already shared. */
+	uint64_t	dest_changed;	/* changed since the scan */
+	uint64_t	dest_differs;	/* kernel byte-compare mismatch */
+	uint64_t	dest_errors;	/* failed */
+	uint64_t	dest_already_shared;
+	/* Groups loaded with fewer than two members (a -v line). */
+	uint64_t	single_groups_skipped;
+};
+
+/* Resets every counter of the phase, so each phase reports only its own. */
 void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi));
-void dedupe_phase_end(void);
+struct dedupe_report dedupe_phase_end(void);
 
 void dedupe_await_slot(void);
 /* Wait for every sealed batch to complete + reap. Only for the block-hash

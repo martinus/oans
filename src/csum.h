@@ -48,16 +48,16 @@ struct extent_csum {
 /* The hash block size: -b, or the one an existing hashfile was built with. */
 extern unsigned int blocksize;
 
-/* Debug */
-void debug_print_digest_len(FILE *stream, unsigned char *digest, unsigned int len);
-static inline void debug_print_digest(FILE *stream, unsigned char *digest)
-{
-	debug_print_digest_len(stream, digest, DIGEST_LEN);
-}
-static inline void debug_print_digest_short(FILE *stream, unsigned char *digest)
-{
-	debug_print_digest_len(stream, digest, 4);
-}
+/*
+ * The first `len` bytes of `digest` as lowercase hex into `out`, which holds
+ * 2 * len + 1 bytes. A string rather than a print, so a message carrying a
+ * digest is still one log_printf() call (one line above the live block).
+ */
+void digest_to_hex(char *out, const unsigned char *digest, unsigned int len);
+
+/* The short form the dupes table and the -v dedupe messages show. */
+#define	DIGEST_SHORT_LEN	4
+#define	DIGEST_SHORT_HEX	(2 * DIGEST_SHORT_LEN + 1)
 
 /* Checksums a single block in one go. */
 void checksum_block(char *buf, int len, unsigned char *digest);

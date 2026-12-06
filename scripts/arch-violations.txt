@@ -21,7 +21,6 @@ options dbfile_store 2
 options file_scan 21
 options find_dupes 5
 options run_dedupe 2
-symbol csum stdio
 symbol file_scan getenv 1
 symbol filerec stdio
 symbol fs_lock stdio
@@ -29,5 +28,4 @@ symbol hash-tree stdio
 symbol oans getenv 1
 symbol oans stdio
 symbol results-tree stdio
-symbol run_dedupe stdio
 symbol term getenv 1

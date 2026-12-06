@@ -95,8 +95,11 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 - **A source no `tests/unit/tu_*.c` `#include`s is refused, not
   swept.**
   The tool appends `#error` to it and builds; success means the test binary
-  never includes it. `oans.c` and `run_dedupe.c` (1,394 mutants) used to come
-  back `survived`. To sweep one, put it in a test TU first.
+  never includes it. `oans.c` (1,394 mutants) used to come back
+  `survived`. To sweep one, put it in a test TU first. `run_dedupe.c` is in
+  `tu_run_dedupe.c` since step 4.1, but its tests cover only the phase's
+  bookkeeping: the worker path is integration-only, so its survivors mean
+  nothing.
 - **Never edit `mutate_core.py` here.** It is vendored from unordered_dense
   (hermetic suite `scripts/test_mutate.py` there); nanobench has the same
   copy. Change it there, run that suite, re-copy into all three, update each
