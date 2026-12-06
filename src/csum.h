@@ -27,6 +27,24 @@
 #define MAX_BLOCKSIZE   (1024U*1024)
 #define DEFAULT_BLOCKSIZE       (128U*1024)
 
+/*
+ * The hash rows a scan stores: one per block (--dedupe-options=partial) and one
+ * per extent. hash_core.c produces them, dbfile_store_block_hashes() and
+ * dbfile_store_extent_hashes() write them. Here, below both, so the hashing
+ * core needs no hashfile header.
+ */
+struct block_csum {
+	uint64_t	loff;
+	unsigned char	digest[DIGEST_LEN];
+};
+
+struct extent_csum {
+	uint64_t	loff;
+	uint64_t	poff;
+	uint64_t	len;
+	unsigned char	digest[DIGEST_LEN];
+};
+
 /* The hash block size: -b, or the one an existing hashfile was built with. */
 extern unsigned int blocksize;
 

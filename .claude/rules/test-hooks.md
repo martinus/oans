@@ -23,7 +23,7 @@ paths:
     too.
   - CI builds the hook-less binary and fails on any hook name left in it;
     the lint checks its allowlist is the two names below.
-  - A hook written through a pointer (`env_uint()`) also needs an
+  - A hook written through a pointer (`test_hook_uint()`) also needs an
     `#if OANS_TEST_HOOKS` constant, or the code behind it is not provably dead.
 - Only `DUPEREMOVE_SCAN_STATS` and `DUPEREMOVE_NO_LAYOUT_COPY` are read in
   every build.

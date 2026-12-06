@@ -3,6 +3,8 @@ paths:
   - "src/dbfile*.{c,h}"
   - "src/dedupe_load.{c,h}"
   - "src/file_scan.c"
+  - "src/scan_hash.c"
+  - "src/layout_copy.c"
   - "src/prune.{c,h}"
   - "tests/unit/test_prune.c"
   - "src/tsan.h"
@@ -46,7 +48,8 @@ paths:
   them, so no `dbfile_*.c` includes a model header (step 2.3; `lint-arch`).
   An indirect call per row measured within noise of the inlined loop.
   - `struct block_csum`/`extent_csum` (the stored hash rows) are in
-    `dbfile.h`: `dbfile.c` including `file_scan.h` for them was the
+    `csum.h`, which both the hashing core and the store use:
+    `dbfile.c` including `file_scan.h` for them was the
     `dbfile dbfile_scan file_scan` include cycle.
 
 ## Connections

@@ -49,6 +49,8 @@
 #include "debug.h"
 #include "progress.h"
 #include "file_scan.h"
+#include "layout_copy.h"
+#include "scan_hash.h"
 #include "fs_lock.h"
 #include "scan_stats.h"
 #include "exclude.h"
@@ -1626,12 +1628,12 @@ static void report_scan_stats(void)
 	if (!getenv("DUPEREMOVE_SCAN_STATS"))
 		return;
 
-	filescan_get_workq_stats(&pops, &empty_waits);
+	scan_hash_get_workq_stats(&pops, &empty_waits);
 	dbfile_get_lock_stats(&lock_total, &lock_contended, &lock_wait_ns);
 	{
 		uint64_t copies, saved;
 
-		filescan_get_layout_copies(&copies, &saved);
+		layout_copy_get_stats(&copies, &saved);
 		eprintf("scan-stats: layout-copies files=%"PRIu64" bytes-not-read=%"PRIu64"\n",
 			copies, saved);
 	}
@@ -1745,7 +1747,7 @@ static void report_scan_skips(const uint64_t *skips)
 	{
 		uint64_t copies, bytes;
 
-		filescan_get_layout_copies(&copies, &bytes);
+		layout_copy_get_stats(&copies, &bytes);
 		if (copies)
 			g_string_append_printf(out,
 				"  %sSame layout%s    %"PRIu64" file%s matched an "

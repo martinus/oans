@@ -6,8 +6,6 @@
 
 #include "dbfile.h"
 
-#include "csum.h"
-
 /*
  * The hashfile's dedupe watermark: generations at or below it are deduped.
  * The scan stamps new files with the generation after it; the dedupe phase
@@ -65,72 +63,7 @@ bool filescan_fd_is_readonly_subvol(int fd);
  */
 void filescan_free_late(void);
 
-/*
- * Where an earlier, interrupted run got to, and the running checksums as they
- * stood there (#159). All zero for the normal case of hashing a file from the
- * beginning: `csum` NULL means "there is nothing to resume".
- *
- * The checksums are restored on the listing thread, so a state this binary
- * cannot read is spotted while the decision to rescan from scratch is still
- * cheap to make. `ext_csum` is the digest of the extent that was mid-flight,
- * with ext_loff/ext_len naming it so the worker can confirm the layout has not
- * been rewritten since; NULL when the offset fell on an extent boundary.
- */
-struct scan_resume {
-	uint64_t off;
-	struct running_checksum *csum;
-	struct running_checksum *ext_csum;
-	uint64_t ext_loff;
-	uint64_t ext_len;
-	bool v1;		/* saved by a binary that hashed holes into extents */
-};
-
-/* Release checksums nothing has taken ownership of yet. */
-void scan_resume_drop(struct scan_resume *resume);
-
-struct file_to_scan {
-	char *path;
-	int64_t fileid;
-	size_t filesize;
-	uint64_t mtime;		/* stamped into any checkpoint this file writes */
-
-	/*
-	 * NULL for the ordinary case of hashing from the start, which is every
-	 * file in almost every run - hence a pointer rather than the struct
-	 * inline. A scan queues one of these per listed file and the walk runs
-	 * far ahead of the hashing, so this is 32 bytes per *listed* file of
-	 * resident memory, ~17 MB on a half-million-file tree.
-	 *
-	 * Owned by whoever holds this file_to_scan, until the worker adopts the
-	 * checksums into its scan context.
-	 */
-	struct scan_resume *resume;
-
-	/*
-	 * Used to record the current file position in the scan queue,
-	 * to print the progress bar
-	 */
-	unsigned long long file_position;
-
-	/* Intrusive FIFO link, owned by the scan work queue (file_scan.c). */
-	struct file_to_scan *next;
-};
-
 void filescan_init(void);
 void filescan_free(void);
-
-/*
- * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): files dequeued by
- * workers and how many of those dequeues had to block on an empty queue
- * (workers starved by the single-threaded producer).
- */
-void filescan_get_workq_stats(uint64_t *pops, uint64_t *empty_waits);
-
-/*
- * Files whose hashes were copied from an already-scanned file with an identical
- * physical layout (#206), and the bytes not read because of it. Read after the
- * scan, like the skip counters.
- */
-void filescan_get_layout_copies(uint64_t *files, uint64_t *bytes);
 
 #endif	/* __FILE_SCAN_H__ */

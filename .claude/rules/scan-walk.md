@@ -2,6 +2,7 @@
 paths:
   - "src/file_scan.{c,h}"
   - "src/scan_walk.{c,h}"
+  - "src/scan_hash.{c,h}"
   - "src/threads.{c,h}"
   - "src/fs_lock.{c,h}"
   - "src/subvol_cache.{c,h}"

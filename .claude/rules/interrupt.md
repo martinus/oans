@@ -2,6 +2,7 @@
 paths:
   - "src/interrupt.{c,h}"
   - "src/file_scan.c"
+  - "src/scan_hash.c"
   - "src/scan_walk.c"
   - "src/csum.c"
   - "src/run_dedupe.c"

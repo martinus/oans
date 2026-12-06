@@ -1,6 +1,10 @@
 ---
 paths:
   - "src/file_scan.c"
+  - "src/hash_core.{c,h}"
+  - "src/scan_hash.c"
+  - "tests/unit/test_hash_core.c"
+  - "scripts/mutate/bugs/hash_core.txt"
   - "src/csum.c"
   - "src/fiemap.c"
   - "src/file_flags.h"
@@ -10,6 +14,18 @@ paths:
 
 # Preallocated extents and holes (#273)
 
+- **The digest rules live in `hash_core.c`**, a pure core: no file, no
+  database, no globals. Bytes come through a `hash_source`, block batches,
+  progress and the checkpoint/stop decision go out through a `hash_sink`;
+  `scan_hash.c` is the I/O around it. Test a hashing rule there
+  (`test_hash_core.c`: synthetic fiemap, in-memory file, expected digests
+  built by the test from the bytes and hole descriptors, never by the core)
+  and add its bug to `bugs/hash_core.txt`.
+  - Holes skipped whole fold a 16-byte `(off, len)` descriptor into the
+    file digest (#87); a trailing hole runs to an unaligned EOF (#152).
+  - **A faked buffer is a whole number of hash blocks**: `-b 96K` does not
+    divide the 1 MiB buffer, and a block after a fake hashed off the grid a
+    plain read uses matches nothing.
 - `is_area_ignored()` may let `fill_buffer()` fake a 1 MiB buffer with zeroes
   **only when no byte of the area is data** (all hole or `FIEMAP_SKIP_FLAGS`
   extent); otherwise data before a `posix_fallocate` tail hashes as zeroes.
@@ -28,7 +44,7 @@ paths:
     (`fallocate -n`). `FILE_SCAN_CHECKED` = both.
   - `FILE_HOLE_EXTENT_CHECKED` (`& 16`): rehash when a data extent follows a
     gap unaligned to the hash block or a preallocated extent; deliberately
-    wider than exact (`hole_read_before()`).
+    wider than exact (`hash_core_hole_read_before()`).
 - **UNWRITTEN is zeroes only once flushed** (XFS delalloc, writes into a
   fallocated range). `do_fiemap()` counts with `FIEMAP_FLAG_SYNC`. The
   harness's `syncfs()` before `dm()` hides this: the test uses `settle=False`
@@ -41,7 +57,7 @@ paths:
   `dbfile_remove_hashes_from()` keeps) is invisible. The checksum state magic
   tells the writer: `OANSCSM2` now, `OANSCSM1` before. `adopt_resume()`
   refuses version 1 when a data extent before its offset is one
-  `hole_read_before()` names; decide at adoption, a re-save is version 2.
+  `hash_core_hole_read_before()` names; decide at adoption, a re-save is version 2.
   Older binaries refuse version 2 and rehash.
   - `DUPEREMOVE_OLD_HOLE_DIGESTS` restores old gap hashing and saves version 1
     states; never fake one by rewriting the magic (cannot yield a wrong
