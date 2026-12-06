@@ -297,6 +297,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails);
 	MU_RUN(test_dedupe_io_aligns_only_the_request_that_got_einval);
 	MU_RUN(test_dedupe_io_does_not_retry_einval_on_whole_blocks);
+	MU_RUN(test_dedupe_io_takes_a_shortened_request_as_done);
+	MU_RUN(test_dedupe_io_asks_each_fake_for_its_block_size);
 	MU_RUN(test_dedupe_io_counts_each_way_a_destination_is_left_alone);
 	MU_RUN(test_dedupe_io_culls_against_the_target_not_pairwise);
 	MU_RUN(test_dedupe_io_credits_storage_two_destinations_share_once);

@@ -76,3 +76,17 @@
 		if (ret)
 			break;
 >>>
+
+# ---------------------------------------------------------------- block size
+
+# the process-wide block-size cache answers for a fake filesystem too
+# The real filesystem's block size is queried once per process; a fake's must
+# be asked every time, or the first one to answer sizes every later one's
+# requests. Caught by test_dedupe_io_asks_each_fake_for_its_block_size.
+<<<
+	/* The cache is the real filesystem's; see dedupe_blocksize(). */
+	if (io != &dedupe_io_sys)
+		return get_fs_blocksize(io, fd);
+
+===
+>>>

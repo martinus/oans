@@ -227,6 +227,8 @@ static struct {
 	int		fail_errno;
 	unsigned int	stray;		/* calls on a descriptor not open */
 	uint64_t	next_phys;
+	uint64_t	bs;		/* the block size it reports and
+					 * aligns to; a multiple of FK_BS */
 } fk;
 
 static void fk_reset(void)
@@ -240,6 +242,7 @@ static void fk_reset(void)
 	fk.nfiles = fk.ncalls = fk.fail_call = fk.stray = 0;
 	fk.fail_errno = 0;
 	fk.next_phys = 1ULL << 30;
+	fk.bs = FK_BS;
 }
 
 /* A new file of `size` bytes; files with the same `content` are identical. */
@@ -350,7 +353,7 @@ static int fk_fstat(int fd, struct stat *st)
 		memset(st, 0, sizeof(*st));
 		st->st_mode = S_IFREG | 0644;
 		st->st_size = (off_t)f->size;
-		st->st_blksize = FK_BS;
+		st->st_blksize = (blksize_t)fk.bs;
 	}
 	g_mutex_unlock(&fk.lock);
 	return f ? 0 : -1;
@@ -364,7 +367,7 @@ static int fk_fstatfs(int fd, struct statfs *sf)
 	f = fk_fd(fd);
 	if (f) {
 		memset(sf, 0, sizeof(*sf));
-		sf->f_bsize = FK_BS;
+		sf->f_bsize = (long)fk.bs;
 	}
 	g_mutex_unlock(&fk.lock);
 	return f ? 0 : -1;
@@ -421,11 +424,18 @@ static void fk_fiemap(const struct fk_file *f, struct fiemap *fm)
 	fm->fm_mapped_extents = n;
 }
 
-/* One destination of a FIDEDUPERANGE: what vfs_dedupe_file_range_one() does. */
+/*
+ * One destination of a FIDEDUPERANGE, as vfs_dedupe_file_range() and
+ * generic_remap_checks() treat it: offsets in whole blocks, both ranges
+ * inside EOF, and the length shortened to whole blocks unless both ranges
+ * end at EOF. The kernel compares and shares only the shortened length but
+ * reports the length asked for in bytes_deduped.
+ */
 static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 			  struct file_dedupe_range_info *info)
 {
 	struct fk_file *d = fk_fd((int)info->dest_fd);
+	const uint64_t asked = len;
 	uint64_t nb;
 
 	info->bytes_deduped = 0;
@@ -437,15 +447,14 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 		info->status = -d->fail_errno;
 		return;
 	}
-	if (d->nodatasum || soff % FK_BS || info->dest_offset % FK_BS ||
+	if (d->nodatasum || soff % fk.bs || info->dest_offset % fk.bs ||
 	    info->dest_offset + len > d->size) {
 		info->status = -EINVAL;
 		return;
 	}
-	/* A partial last block only where both ranges end at EOF. */
-	if (len % FK_BS && (soff + len != s->size ||
+	if (len % fk.bs && (soff + len != s->size ||
 			    info->dest_offset + len != d->size))
-		len &= ~(FK_BS - 1);
+		len -= len % fk.bs;
 
 	nb = (len + FK_BS - 1) / FK_BS;
 	for (uint64_t k = 0; k < nb; k++) {
@@ -458,7 +467,7 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 	for (uint64_t k = 0; k < nb; k++)
 		d->phys[info->dest_offset / FK_BS + k] = s->phys[soff / FK_BS + k];
 	info->status = FILE_DEDUPE_RANGE_SAME;
-	info->bytes_deduped = len;
+	info->bytes_deduped = asked;
 }
 
 static int fk_dedupe(const struct fk_file *s, struct file_dedupe_range *same)
@@ -885,6 +894,64 @@ MU_TEST(test_dedupe_io_does_not_retry_einval_on_whole_blocks) {
 
 	mu_assert_int_eq(1, fk.ncalls);
 	mu_check(r.dest_errors == 1);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * An unaligned length that does not end at EOF: the kernel shortens it to
+ * whole blocks, shares those, and reports the length asked for. So one call
+ * finishes the request; the partial block stays unshared and unclaimed.
+ */
+MU_TEST(test_dedupe_io_takes_a_shortened_request_as_done) {
+	const uint64_t len = 2 * FK_BS + 1808;	/* 10000 */
+	int idx[2];
+	struct dedupe_report r;
+
+	fk_copies(idx, 2, 3 * FK_BS + 1000);
+	r = fk_dedupe_group(false, idx, 2, len);
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 1));
+	mu_check(fk_same_storage(idx[1], idx[0], 2 * FK_BS));
+	mu_check(fk.files[idx[1]].phys[2] != fk.files[idx[0]].phys[2]);
+	mu_check(r.dest_errors == 0);
+	mu_check(r.reclaimed == 2 * FK_BS);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * The block size is each filesystem's own: the real one is cached once per
+ * process, a fake's is asked every time. A cache shared with the 4 KiB phase
+ * before would size the 16 KiB one's retry and claim in 4 KiB blocks.
+ */
+MU_TEST(test_dedupe_io_asks_each_fake_for_its_block_size) {
+	const uint64_t bs = 4 * FK_BS, len = 2 * bs + 7232;	/* 40000 */
+	int a[2], b[2];
+	struct dedupe_report r;
+
+	fk_copies(a, 2, 2 * FK_BS);
+	r = fk_dedupe_group(true, a, 2, 2 * FK_BS);
+	mu_check(r.reclaimed == 2 * FK_BS);
+
+	fk_reset();
+	fk.bs = bs;
+	a[0] = fk_add(len, 1);
+	a[1] = fk_add(len, 1);
+	b[0] = fk_add(len, 2);
+	b[1] = fk_add(len, 2);
+	fk.files[a[1]].nodatasum = true;
+
+	r = fk_dedupe_group(true, a, 2, len);
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(0, a[0], 0, len, a + 1, 1));
+	mu_check(fk_call_is(1, a[0], 0, 2 * bs, a + 1, 1));
+	mu_check(r.dest_errors == 1);
+
+	r = fk_dedupe_group(true, b, 2, len);
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(2, b[0], 0, len, b + 1, 1));
+	mu_check(fk_same_storage(b[1], b[0], len));
+	mu_check(r.reclaimed == 2 * bs);
 	mu_check(fk_all_closed());
 }
 
