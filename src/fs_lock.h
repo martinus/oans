@@ -20,6 +20,8 @@
  *                                           fs_lock_pin(), fs_lock_root(),
  *                                           fs_lock_root_*()
  *   any thread, once the roots are seeded   fs_lock_same_fs(), fs_lock_get()
+ *                                           (fs_lock_get() also on the main
+ *                                           thread while seeding)
  *   the single file consumer                fs_lock_settle*()
  *   main thread, after the walk             fs_lock_report_unusable(),
  *                                           fs_lock_roots_unusable(),

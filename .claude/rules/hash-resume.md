@@ -70,8 +70,9 @@ paths:
     lock to check against (it aborts on none). Queued then, the files come
     ahead of all the walkers find (only regular-file roots precede them).
     The walkers start next and open no hashfile connection: they never read
-    it. Open no handle once the csum pool runs: `dbfile_open_handle()`
-    (`CREATE TABLE IF NOT EXISTS`) then cannot get the write lock and aborts.
+    it. Open no handle while a write transaction is held:
+    `dbfile_open_handle()` (`CREATE TABLE IF NOT EXISTS`) then cannot get
+    the write lock and aborts.
 - **Kills more often than `COMMIT_INTERVAL_SEC` (10 s) loop forever at zero
   progress**: nothing is durable before the batched writer commits (a
   checkpoint force-commits the shared batch). SIGINT/SIGTERM flush the open

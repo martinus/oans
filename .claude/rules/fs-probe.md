@@ -31,9 +31,10 @@ paths:
   scratch file on read-only mounts or subvolumes, #182). `fs_lock_root()`
   locks the root provisionally; the consume loop in `filescan_walk_run()`
   settles it before hashing (`fs_dedupe_probe_settled()` opens and asks,
-  `fs_lock_settle*()` keep the verdict and counters). A definite no stops the consume loop **and sets the walk-abort flag
-  the walkers poll** (like `interrupted()`), or they read the whole tree (402
-  vs 16 `getdents64` on 20k files).
+  `fs_lock_settle*()` keep the verdict and counters). A definite no stops
+  the consume loop **and sets the walk-abort flag the walkers poll** (like
+  `interrupted()`), or they read the whole tree (402 vs 16 `getdents64` on
+  20k files).
 - **A file that cannot host the probe is not asked and costs no try**: under
   two blocks or not openable read-write (else 16 small or 0444 files refuse a
   supported tree). An owned file is asked via a read-only fd, as dedupe opens

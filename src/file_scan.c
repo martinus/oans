@@ -1660,7 +1660,8 @@ static int __scan_file(char *path, struct dbhandle *db, struct statx *st)
 	pscan_examined();	/* count every file the listing walk visits */
 	scan_read_tick(db);
 
-	if (fs_lock_get()->is_btrfs && !subvol_cache_get(stx_to_dev(st), &dbfile.subvol)) {
+	if (fs_lock_get()->is_btrfs &&
+	    !subvol_cache_get(stx_to_dev(st), &dbfile.subvol)) {
 		_cleanup_(closefd) int fd;
 		bool not_regular;
 
@@ -1856,8 +1857,9 @@ int scan_file(char *in_path, struct dbhandle *db)
 
 	/*
 	 * Seed the parallel walk. check_root() here runs on the main thread and
-	 * locks onto the target filesystem before any walker starts. Regular files go straight to the consumer queue;
-	 * directories are handed to the walker pool. filescan_walk_run() then
+	 * locks onto the target filesystem before any walker starts. Regular
+	 * files go straight to the consumer queue; directories are handed to
+	 * the walker pool. filescan_walk_run() then
 	 * does the actual traversal and scanning.
 	 */
 	if (!check_root(db, path, &st))
