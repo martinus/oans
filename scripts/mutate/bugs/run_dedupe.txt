@@ -219,3 +219,88 @@
 		pdedupe_add_queued(1);
 		pdedupe_add_pushed_work(dext_work(sorted[i]));
 >>>
+
+# ---------------------------------------------------------------- the sink (step 4.5)
+#
+# What a worker reports for the hashfile goes through phase.sink
+# (struct dedupe_sink_ops); the unit tests record it (rs in
+# test_run_dedupe.c). None of these blocks is a shipped bug: each is a way the
+# reports could go wrong, and before step 4.5 the unit suite saw none of them,
+# since the workers wrote the hashfile themselves. The SQL behind the real sink
+# is dedupe_load.txt's.
+
+# a member whose rescan failed still gets its poff written
+# A member whose FIEMAP fails after the dedupe keeps the offset loaded from
+# the hashfile, so its row would be rewritten with what it already says, or
+# with whatever a partial answer left behind. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member and
+# test_dedupe_sink_forgets_a_member_that_is_gone.
+<<<
+		if (!whole_file_dedup && fiemap_scan_extent(extent))
+			continue;
+===
+		if (!whole_file_dedup)
+			fiemap_scan_extent(extent);
+>>>
+
+# the rows carry the poff loaded from the hashfile, not the rescanned one
+# The destinations now sit on the target's storage; storing where the scan
+# found them puts the stale address back, and the next run's cull compares
+# against it. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+	list_for_each_entry(extent, &dext->de_extents, e_list) {
+		if (!whole_file_dedup && fiemap_scan_extent(extent))
+			continue;
+		rows[n++] = (struct dedupe_sink_row){
+			.fileid	= extent->e_file->fileid,
+			.loff	= extent->e_loff,
+			.poff	= extent->e_poff,
+		};
+	}
+===
+	list_for_each_entry(extent, &dext->de_extents, e_list) {
+		uint64_t loaded = extent->e_poff;
+
+		if (!whole_file_dedup && fiemap_scan_extent(extent))
+			continue;
+		rows[n++] = (struct dedupe_sink_row){
+			.fileid	= extent->e_file->fileid,
+			.loff	= extent->e_loff,
+			.poff	= loaded,
+		};
+	}
+>>>
+
+# an extent group is reported as a whole-file one
+# The sink then drops the members' extent hashes instead of updating their
+# poff: every extent group would be forgotten after its dedupe. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+		.whole_file	= whole_file_dedup,
+		.n		= n,
+===
+		.whole_file	= true,
+		.n		= n,
+>>>
+
+# a member gone since the scan is not reported
+# Its files row stays, so every later run loads it into its groups, finds it
+# gone and skips it again. Caught by
+# test_dedupe_sink_forgets_a_member_that_is_gone.
+<<<
+			phase.sink->remove_file(phase.sink->arg,
+						file->filename);
+===
+>>>
+
+# the progress line says "commit" while the worker still waits for the lock
+# Caught by test_dedupe_sink_drops_every_whole_file_members_hashes and
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+	slot->status = thread_waiting_lock;
+	phase.sink->commit_group(phase.sink->arg, &(struct dedupe_sink_group){
+===
+	slot->status = thread_committing;
+	phase.sink->commit_group(phase.sink->arg, &(struct dedupe_sink_group){
+>>>
