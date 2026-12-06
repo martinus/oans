@@ -62,7 +62,7 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 
 - **Always pass `--file`**; the default `src/csum.c` is rarely the question.
 - **`bugs/*.txt` are real oans bugs put back** (#147, #159, #186, #187, #191,
-  #202), one block each. Add a block with every fix. A block that stops
+  #202, #218, #280, #317), one block each. Add a block with every fix. A block that stops
   applying means the code was rewritten: re-derive it, don't repair it.
   - The first line names the target (`# file: src/util.c`), never the
     filename (`escape.txt` needed a CI special case). `make mutation-replay`
@@ -73,8 +73,9 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
     block (`if (base < 1)`) applied to `src/storage.c`, was equivalent there,
     and reported **`survived`**.
 - **`survived` is about `tests/unit/` only.** The integration suite is not in
-  the loop, so for the dedupe phase, scan pipeline and progress block a
-  survivor means nothing.
+  the loop, so for the scan pipeline and progress block a survivor means
+  nothing. The dedupe workers are the exception since step 4.3: they run on
+  the fake filesystem (`dedupe-pipeline.md`), except the paths named there.
 - **No sanitizer by default.** Re-run a surprising survivor with
   `--make-arg SANITIZE=address,undefined --make-arg CC=clang`.
   - **`tests/lsan.supp` names three GLib functions and nothing wider, for
@@ -96,10 +97,9 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
   swept.**
   The tool appends `#error` to it and builds; success means the test binary
   never includes it. `oans.c` (1,394 mutants) used to come back
-  `survived`. To sweep one, put it in a test TU first. `run_dedupe.c` is in
-  `tu_run_dedupe.c` since step 4.1, but its tests cover only the phase's
-  bookkeeping: the worker path is integration-only, so its survivors mean
-  nothing.
+  `survived`. To sweep one, put it in a test TU first. `run_dedupe.c` and
+  `dedupe.c` are in `tu_run_dedupe.c` (`bugs/run_dedupe.txt`,
+  `bugs/dedupe.txt`).
 - **Never edit `mutate_core.py` here.** It is vendored from unordered_dense
   (hermetic suite `scripts/test_mutate.py` there); nanobench has the same
   copy. Change it there, run that suite, re-copy into all three, update each

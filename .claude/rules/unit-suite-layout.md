@@ -39,5 +39,10 @@ manifests that `#include` the sources they need plus their `test_*.c`.
   - `MU_RUN` declares the test where it runs it, so there is no second list.
     A hand-written declaration header was tried: a missing entry is only an
     implicit-declaration warning, and the suite stayed green.
+- **To watch or hold a call a test cannot reach, rename it in the manifest**:
+  `tu_run_dedupe.c` `#define`s `pool_push` and `pdedupe_add_pushed_work`
+  before `suite.h`, so every declaration and call in the TU names the test's
+  stand-in, then `#undef`s them and declares the real ones for the stand-in
+  to forward to. Nothing in `src/` changes, and only that TU is affected.
 - **Adding a subject is two edits**: the `test_*.c` and its `#include` in the
   right `tu_*.c` (plus `TEST_INLINED` if it needs a static).

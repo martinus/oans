@@ -1,0 +1,78 @@
+# file: src/dedupe.c
+#
+# How a dedupe request is sized and split into ioctl rounds, broken the ways it
+# shipped broken, and the unit test that notices each.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe.txt
+#
+# The tests drive the real workers (run_dedupe.c) against the in-memory
+# filesystem in tests/unit/test_run_dedupe.c, which logs every FIDEDUPERANGE it
+# is asked; the workers' own bugs are in run_dedupe.txt.
+#
+# A snapshot against the code as it was: a block that stops applying means that
+# part has been rewritten and the question wants re-deriving rather than
+# repairing.
+
+# ---------------------------------------------------------------- #280
+
+# one EINVAL aligns every later request in the process
+# The whole-block retry was a process-wide static (fs_blocksize), so one
+# EINVAL - a NODATASUM mismatch, a chattr +C copy - trimmed every later request
+# on every thread, leaving each later file's partial tail block unshared, and
+# the already-shared check then called those files done for good. Caught by
+# test_dedupe_io_aligns_only_the_request_that_got_einval.
+<<<
+	if (ctxt->aligned)
+		same->src_length = dedupe_shareable_len(ctxt->io,
+							ctxt->ioctl_file->fd,
+							same->src_length);
+===
+	static bool fs_aligned;
+
+	if (ctxt->aligned)
+		fs_aligned = true;
+	if (fs_aligned)
+		same->src_length = dedupe_shareable_len(ctxt->io,
+							ctxt->ioctl_file->fd,
+							same->src_length);
+>>>
+
+# an EINVAL on a request that already is whole blocks is asked again
+# Aligning cannot change such a request, so the EINVAL is about something else
+# and the retry is one more doomed ioctl. Caught by
+# test_dedupe_io_does_not_retry_einval_on_whole_blocks.
+<<<
+			if (ctxt->same->src_length != asked)
+				goto retry;
+===
+			(void)asked;
+			goto retry;
+>>>
+
+# a destination failing in a later round loses the earlier rounds' credit
+# The 32 MiB rounds are separate ioctls and what an earlier one shared stays
+# shared, but any failing status zeroed the space freed. Caught by
+# test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later.
+<<<
+	*bytes_freed = req->req_unshared < req->req_total ?
+		       req->req_unshared : req->req_total;
+===
+	*bytes_freed = req->req_status ? 0 :
+		       (req->req_unshared < req->req_total ?
+			req->req_unshared : req->req_total);
+>>>
+
+# an ioctl that fails outright leaves its requests unreported
+# Without fail_in_flight() the requests stay in flight with no status, so the
+# caller never hears of them - here the results walk finds nothing completed
+# and aborts. Caught by
+# test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails (SIGABRT).
+<<<
+		if (ret) {
+			fail_in_flight(ctxt, errno);
+			break;
+		}
+===
+		if (ret)
+			break;
+>>>

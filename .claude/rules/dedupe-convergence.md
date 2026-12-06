@@ -43,7 +43,9 @@ does not means the group grew.
 
 Pinned by `tests/integration/test_dedupe_idempotent.py`,
 `test_extent_dedupe.py::test_group_on_two_physical_extents_converges_in_one_run`,
-unit `test_fiemap_maps_share` (prefer synthetic fiemap records).
+unit `test_fiemap_maps_share` (prefer synthetic fiemap records) and the
+fake-filesystem `test_dedupe_io_*` (#186 cull, #280 rounds and retries;
+`dedupe-pipeline.md`).
 
 Vacuous-test traps: coreutils `cp` and `cat` reflink via `copy_file_range()`
 (even `cp --reflink=never`), so use `dd` or python. Files under btrfs
