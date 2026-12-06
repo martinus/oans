@@ -495,68 +495,103 @@ static void fail_in_flight(struct dedupe_ctxt *ctxt, int err)
 	errno = err;
 }
 
+/*
+ * The round iterator: the FIDEDUPERANGE calls one request takes, one at a time
+ * in ctxt->same - which destinations, the source offset, the length.
+ * dedupe_extents() below is the loop that issues each and hands the answer
+ * back to dedupe_round_done(); these two decide what the next call asks.
+ *
+ * The next call is the whole-block retry of the last one when
+ * dedupe_round_done() asked for it, unchanged but for its length; else every
+ * destination still queued, at the source's current offset, for at most
+ * DEDUPE_ROUND_LEN. A request's destinations all fit one call (at most
+ * max_queable, MAX_DEDUPES_PER_IOCTL - 1; the caller splits a larger group
+ * into requests), so rounds split by length only. The last round asks for
+ * what is left, unaligned tail included: the kernel shares it when both ranges
+ * end at EOF. False once nothing is left to ask.
+ */
+static bool dedupe_round_next(struct dedupe_ctxt *ctxt)
+{
+	if (ctxt->retry)
+		return true;
+	if (list_empty(&ctxt->queued))
+		return false;
+	populate_dedupe_request(ctxt, ctxt->same);
+	return true;
+}
+
+/*
+ * Take the answer to the call dedupe_round_next() set up, which succeeded.
+ *
+ * An EINVAL on the first destination of a request not yet aligned asks for the
+ * same call again in whole blocks (#280: older kernels refuse an unaligned
+ * length rather than shorten it) - unless it already is whole blocks, when the
+ * EINVAL is about something else and the same call would get it again. That
+ * retry keeps the answer out of the results: it replaces it.
+ *
+ * Otherwise the answer is applied: each destination moves on by what it got
+ * through, finished ones complete, the rest are queued for the next round, and
+ * the progress callback hears the round's bytes. A round that moved nothing
+ * yet reported no error would be asked again identically and answer the same
+ * (upstream #396/#407: 100% CPU forever), so its still-queued requests are
+ * completed instead and the iterator ends. Productive dedupe always moves >0
+ * bytes per round (a large extent progresses in fs-block chunks), so this
+ * never cuts real work short.
+ */
+static void dedupe_round_done(struct dedupe_ctxt *ctxt)
+{
+	struct file_dedupe_range *same = ctxt->same;
+	uint64_t round = 0;
+
+	if (same->info[0].status == -EINVAL && !ctxt->aligned) {
+		uint64_t asked = same->src_length;
+
+		ctxt->aligned = true;
+		set_aligned_same_length(ctxt, same);
+		if (same->src_length != asked) {
+			ctxt->retry = true;
+			return;
+		}
+	}
+	ctxt->retry = false;
+
+	for (unsigned int i = 0; i < same->dest_count; i++)
+		round += same->info[i].bytes_deduped;
+
+	process_dedupes(ctxt, same);
+
+	if (ctxt->progress_fn)
+		ctxt->progress_fn(ctxt->progress_arg, round);
+
+	if (round == 0 && !list_empty(&ctxt->queued))
+		list_splice_init(&ctxt->queued, &ctxt->completed);
+}
+
 int dedupe_extents(struct dedupe_ctxt *ctxt)
 {
-	int ret = 0;
-
 	clamp_len_to_ioctl_file(ctxt);
 
-	while (!list_empty(&ctxt->queued)) {
-		uint64_t round;
+	while (dedupe_round_next(ctxt)) {
+		int ret;
 
-		/* Convert the queued list into an actual request */
-		populate_dedupe_request(ctxt, ctxt->same);
+		/* A retry asks for what the first try already read. */
+		if (!ctxt->retry)
+			prefetch_dedupe_round(ctxt, ctxt->same);
 
-		prefetch_dedupe_round(ctxt, ctxt->same);
-
-retry:
 		ret = ctxt->io->ioctl(ctxt->ioctl_file->fd, FIDEDUPERANGE,
 				      ctxt->same);
 		if (ret) {
 			fail_in_flight(ctxt, errno);
-			break;
+			return ret;
 		}
 
 		if (debug)
 			print_btrfs_same_info(ctxt);
 
-		if (ctxt->same->info[0].status == -EINVAL && !ctxt->aligned) {
-			uint64_t asked = ctxt->same->src_length;
-
-			ctxt->aligned = true;
-			set_aligned_same_length(ctxt, ctxt->same);
-			/* Already whole blocks: the EINVAL is about something
-			 * else, and the same request would get it again. */
-			if (ctxt->same->src_length != asked)
-				goto retry;
-		}
-
-		round = 0;
-		for (unsigned int i = 0; i < ctxt->same->dest_count; i++)
-			round += ctxt->same->info[i].bytes_deduped;
-
-		process_dedupes(ctxt, ctxt->same);
-
-		if (ctxt->progress_fn)
-			ctxt->progress_fn(ctxt->progress_arg, round);
-
-		/*
-		 * Guard against an infinite loop (upstream #396/#407): if a full
-		 * round deduped nothing yet the kernel reported no error, every
-		 * still-queued request just got requeued unchanged. Reissuing the
-		 * identical ioctl would return the same zero, so stop here and
-		 * account the stuck requests as completed instead of spinning at
-		 * 100% CPU forever. Productive dedupe always moves >0 bytes per
-		 * round (a large extent progresses in fs-block chunks), so this
-		 * never cuts real work short.
-		 */
-		if (round == 0 && !list_empty(&ctxt->queued)) {
-			list_splice_init(&ctxt->queued, &ctxt->completed);
-			break;
-		}
+		dedupe_round_done(ctxt);
 	}
 
-	return ret;
+	return 0;
 }
 
 /*

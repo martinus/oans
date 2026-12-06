@@ -8,7 +8,13 @@
 # in-memory filesystem in tests/unit/test_run_dedupe.c (struct dedupe_io_ops),
 # which is what makes these reachable from the unit suite at all: before step
 # 4.3 the worker path was integration-only. The request-building half (the
-# #280 rounds and retries) lives in dedupe.c, so its blocks are in dedupe.txt.
+# #280 rounds and retries, the round iterator) lives in dedupe.c, so its blocks
+# are in dedupe.txt.
+#
+# Since step 4.4 the group is planned in three pieces: plan_cull_by_poff()
+# (#186), plan_member() (one member's fate, #191, the overshoot), and the
+# batch loop in dedupe_extent_list() (#218, #317, #280). The blocks were
+# re-derived against that shape: the same bugs, spelled as they would be now.
 #
 # A snapshot against the code as it was: a block that stops applying means that
 # part has been rewritten and the question wants re-deriving rather than
@@ -16,20 +22,23 @@
 
 # ---------------------------------------------------------------- #218
 
-# the target re-opened for the next round is still open at the assertion
+# a batch that queued nothing leaves the re-opened target open
 # A group one member over an ioctl's worth, whose last member is skipped: the
-# second round has no request yet, so the skip leaves the loop with the target
-# open, and abort_on() killed the run (upstream #392). The fix closes the list
-# before asserting. Caught by
+# second round has nothing to ask, and it left the loop with the target still
+# open, so abort_on() killed the run (upstream #392). Spelled now as the close
+# belonging to the call rather than to the batch. Caught by
 # test_dedupe_io_closes_the_target_when_the_last_member_is_skipped (SIGABRT).
 <<<
-	filerec_close_open_list(&open_files);
+		run_batch(ctxt, dext, freed_bytes);
 
-	abort_on(ctxt != NULL);
-	abort_on(!RB_EMPTY_ROOT(&open_files.root));
+		/* Every member the batch opened, skipped ones and the target
+		 * included. */
+		filerec_close_open_list(&open_files);
 ===
-	abort_on(ctxt != NULL);
-	abort_on(!RB_EMPTY_ROOT(&open_files.root));
+		if (ctxt->num_queued) {
+			run_batch(ctxt, dext, freed_bytes);
+			filerec_close_open_list(&open_files);
+		}
 >>>
 
 # ---------------------------------------------------------------- #186
@@ -41,27 +50,20 @@
 # did, every member is compared with every earlier one. Caught by
 # test_dedupe_io_culls_against_the_target_not_pairwise.
 <<<
-	list_for_each_entry_safe(extent, tmp, &dext->de_extents, e_list) {
-		unsigned int left;
-
-		if (extent == target || extent_poff(extent) != tgt_poff ||
-		    disk_extent_grew(dext, extent))
-			continue;
+	return member != target && extent_poff(member) == tgt_poff &&
+	       !disk_extent_grew(dext, member);
 ===
-	list_for_each_entry_safe(extent, tmp, &dext->de_extents, e_list) {
-		unsigned int left;
-		struct extent *prev;
-		bool dup = false;
+	const struct extent *prev;
+	bool dup = false;
 
-		list_for_each_entry(prev, &dext->de_extents, e_list) {
-			if (prev == extent)
-				break;
-			if (extent_poff(prev) == extent_poff(extent))
-				dup = true;
-		}
-		if (extent == target || !dup || extent_poff(extent) == 0 ||
-		    disk_extent_grew(dext, extent))
-			continue;
+	list_for_each_entry(prev, &dext->de_extents, e_list) {
+		if (prev == member)
+			break;
+		if (extent_poff(prev) == extent_poff(member))
+			dup = true;
+	}
+	return member != target && dup && extent_poff(member) != 0 &&
+	       !disk_extent_grew(dext, member);
 >>>
 
 # ---------------------------------------------------------------- #191
@@ -72,14 +74,14 @@
 # destination; re-seeding it from the target is the old tgt_phys array. Caught
 # by test_dedupe_io_credits_storage_two_destinations_share_once.
 <<<
-				if (!seen_built) {
-					seen_built = true;
-					fiemap_phys_set_init(&seen, tgt_map);
-				}
+		if (!plan->seen_built) {
+			plan->seen_built = true;
+			fiemap_phys_set_init(&plan->seen, plan->tgt_map);
+		}
 ===
-				fiemap_phys_set_free(&seen);
-				fiemap_phys_set_init(&seen, tgt_map);
-				seen_built = true;
+		fiemap_phys_set_free(&plan->seen);
+		fiemap_phys_set_init(&plan->seen, plan->tgt_map);
+		plan->seen_built = true;
 >>>
 
 # ---------------------------------------------------------------- #317
@@ -89,23 +91,19 @@
 # says nothing. Caught by
 # test_dedupe_io_counts_members_a_target_reopen_failure_drops.
 <<<
-				atomic_fetch_add(&phase.dedupe_dest_errors, dropped);
+	atomic_fetch_add(&phase.dedupe_dest_errors, dropped);
 ===
 >>>
 
-# the re-open failure names the member just deduped, not the target
-# The member opened fine; the message sent the user to the wrong file. Caught
-# by test_dedupe_io_counts_members_a_target_reopen_failure_drops.
+# the re-open failure names a member, not the target
+# The member opened fine; the message sent the user to the wrong file. The
+# member it named then was the one just deduped; the closest now is the first
+# one the failure drops. Caught by
+# test_dedupe_io_counts_members_a_target_reopen_failure_drops.
 <<<
-				declare_display_path(disp,
-						     tgt_extent->e_file->filename);
-
-				/* No target, so the members not yet reached
+	declare_display_path(disp, plan->target->e_file->filename);
 ===
-				declare_display_path(disp,
-						     extent->e_file->filename);
-
-				/* No target, so the members not yet reached
+	declare_display_path(disp, next->e_file->filename);
 >>>
 
 # a member that cannot be opened (EACCES, EIO) is skipped without a count
@@ -113,13 +111,13 @@
 # of -q that reports trouble. Caught by
 # test_dedupe_io_counts_a_member_that_cannot_be_opened.
 <<<
-			} else {
-				/* Still there, and not deduped: a failure the
-				 * summary has to name (EACCES, EIO, ...). */
-				atomic_fetch_add(&phase.dedupe_dest_errors, 1);
-			}
+		} else {
+			/* Still there, and not deduped: a failure the
+			 * summary has to name (EACCES, EIO, ...). */
+			atomic_fetch_add(&phase.dedupe_dest_errors, 1);
+		}
 ===
-			}
+		}
 >>>
 
 # ---------------------------------------------------------------- #280
@@ -130,23 +128,23 @@
 # destinations unreported. Caught by
 # test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails.
 <<<
-			ret = dedupe_extents(ctxt);
-			if (ret) {
-				ret = errno;
-				eprintf("FAILURE: Dedupe ioctl returns %d: %s\n",
-					ret, strerror(ret));
-			}
-			/* Earlier rounds may have shared part of it (#280). */
-			process_dedupe_results(ctxt, freed_bytes);
+	if (dedupe_extents(ctxt)) {
+		int err = errno;
+
+		eprintf("FAILURE: Dedupe ioctl returns %d: %s\n", err,
+			strerror(err));
+	}
+	/* Earlier rounds may have shared part of it (#280). */
+	process_dedupe_results(ctxt, freed_bytes);
 ===
-			ret = dedupe_extents(ctxt);
-			if (ret == 0) {
-				process_dedupe_results(ctxt, freed_bytes);
-			} else {
-				ret = errno;
-				eprintf("FAILURE: Dedupe ioctl returns %d: %s\n",
-					ret, strerror(ret));
-			}
+	if (dedupe_extents(ctxt) == 0) {
+		process_dedupe_results(ctxt, freed_bytes);
+	} else {
+		int err = errno;
+
+		eprintf("FAILURE: Dedupe ioctl returns %d: %s\n", err,
+			strerror(err));
+	}
 >>>
 
 # ------------------------------------------- a dext read after the push (#116)

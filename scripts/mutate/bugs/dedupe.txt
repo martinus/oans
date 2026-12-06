@@ -42,11 +42,14 @@
 # and the retry is one more doomed ioctl. Caught by
 # test_dedupe_io_does_not_retry_einval_on_whole_blocks.
 <<<
-			if (ctxt->same->src_length != asked)
-				goto retry;
+		if (same->src_length != asked) {
+			ctxt->retry = true;
+			return;
+		}
 ===
-			(void)asked;
-			goto retry;
+		(void)asked;
+		ctxt->retry = true;
+		return;
 >>>
 
 # a destination failing in a later round loses the earlier rounds' credit
@@ -70,11 +73,11 @@
 <<<
 		if (ret) {
 			fail_in_flight(ctxt, errno);
-			break;
+			return ret;
 		}
 ===
 		if (ret)
-			break;
+			return ret;
 >>>
 
 # ---------------------------------------------------------------- block size
