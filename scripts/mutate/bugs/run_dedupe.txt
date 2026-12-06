@@ -48,7 +48,8 @@
 # so one copy moves per run and the old extent is never freed: the group never
 # converges, and every run reports the same bytes again. As the pre-#186 code
 # did, every member is compared with every earlier one. Caught by
-# test_dedupe_io_culls_against_the_target_not_pairwise.
+# test_dedupe_io_culls_against_the_target_not_pairwise and
+# test_plan_cull_by_poff_drops_only_what_shares_the_target.
 <<<
 	return member != target && extent_poff(member) == tgt_poff &&
 	       !disk_extent_grew(dext, member);
@@ -72,7 +73,8 @@
 # Two destinations already sharing one extent are both credited in full, twice
 # what releasing that extent frees. The accounted-for set has to grow with each
 # destination; re-seeding it from the target is the old tgt_phys array. Caught
-# by test_dedupe_io_credits_storage_two_destinations_share_once.
+# by test_dedupe_io_credits_storage_two_destinations_share_once and
+# test_plan_member_measures_against_what_the_group_accounted_for.
 <<<
 		if (!plan->seen_built) {
 			plan->seen_built = true;
@@ -121,6 +123,17 @@
 >>>
 
 # ---------------------------------------------------------------- #280
+
+# a member whose extent passes EOF by more than 4095 bytes counts as changed
+# fiemap rounds an extent's length up to a whole block, so the last one may
+# pass EOF by up to a block less one byte. The allowance was 4095 bytes, which
+# on 16K and 64K blocks skipped most shared tails as "changed since the scan".
+# Caught by test_plan_member_allows_a_block_of_overshoot.
+<<<
+	     (uint64_t)st.st_size + dedupe_blocksize(plan->io, file->fd) - 1 <
+===
+	     (uint64_t)st.st_size + 4095 <
+>>>
 
 # an ioctl that fails outright drops what its earlier rounds shared
 # The results were read only when every round succeeded, so a failure in the

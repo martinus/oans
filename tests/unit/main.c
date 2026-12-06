@@ -303,6 +303,16 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_culls_against_the_target_not_pairwise);
 	MU_RUN(test_dedupe_io_credits_storage_two_destinations_share_once);
 	MU_RUN(test_dedupe_push_reads_no_group_after_pushing_it);
+	MU_RUN(test_dedupe_io_elects_the_first_usable_member_as_target);
+	MU_RUN(test_plan_cull_by_poff_drops_only_what_shares_the_target);
+	MU_RUN(test_cull_by_poff_removes_what_it_drops);
+	MU_RUN(test_plan_member_decides_each_fate);
+	MU_RUN(test_plan_member_allows_a_block_of_overshoot);
+	MU_RUN(test_plan_member_measures_against_what_the_group_accounted_for);
+	MU_RUN(test_fill_batch_takes_one_call_of_destinations);
+	MU_RUN(test_dedupe_round_next_splits_a_request_by_length);
+	MU_RUN(test_dedupe_round_next_asks_one_call_of_destinations);
+	MU_RUN(test_dedupe_round_next_retries_einval_in_whole_blocks);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {
