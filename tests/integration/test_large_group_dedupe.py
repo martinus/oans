@@ -6,11 +6,12 @@ runs it, closes every file, and reopens the target for the next round.
 
 The member that next round starts with may be one that gets skipped - it cannot
 be opened, it changed since the scan, or it already shares the target's extents.
-Each of those paths runs the group's dedupe early only `if (ctxt && last)`, and
-a round that has only just begun has no ctxt yet, so a skip there falls out of
-the loop with the reopened target still on the open list. That tripped an
-abort_on() and killed the whole run - not the group, the process - which is what
-upstream #392 reports from a 17 TB backup tree.
+Each of those paths used to run the group's dedupe early only
+`if (ctxt && last)`, and a round that had only just begun had no ctxt yet, so a
+skip there fell out of the loop with the reopened target still on the open
+list. That tripped an abort_on() and killed the whole run - not the group, the
+process - which is what upstream #392 reports from a 17 TB backup tree. Since
+step 4.4 every batch closes what it opened, however it ends.
 
 Groups that big are the normal shape of a snapshot or backup tree, and a member
 being skipped is routine, so this is worth a test even though it takes 121 files

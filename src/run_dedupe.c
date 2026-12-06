@@ -1147,7 +1147,7 @@ static void dedupe_worker_body(void *priv)
 
 	/*
 	 * Settle up the byte bar: credit whatever work never reached the kernel
-	 * (clean_deduped removals, changed-since-scan, ENOENT/EINVAL failures,
+	 * (poff-cull removals, changed-since-scan, ENOENT/EINVAL failures,
 	 * the DEDUPE_EXTENTS_CLEANED early return) in one lump, so every group
 	 * credits exactly W0. Over-ticking (ioctl retries, clamped lengths) is
 	 * possible and harmless - the 99% cap, monotone clamp and exact upfront

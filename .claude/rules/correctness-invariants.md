@@ -31,7 +31,8 @@ paths:
   and the figure equals the drop in distinct physical storage; #186/#187
   shipped without this. Keep its layouts in one tree (#186 needs the scale).
   - Only an extent-pass layout (same tail, different heads) reproduces #186;
-    whole-file groups load `poff = 0` and skip `clean_deduped()`.
+    whole-file groups load `poff = 0` and skip the cull
+    (`plan_cull_by_poff()`).
   - **#191:** the accounted-for set starts from the target and grows by
     `fiemap_unshared_bytes()` per destination (destinations can share with
     each other). Merge per destination, never insert per address. An address

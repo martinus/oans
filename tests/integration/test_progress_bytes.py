@@ -153,7 +153,7 @@ class ProgressBytesTest(DuperemoveTest):
     def test_skip_work_is_fully_credited(self):
         # Dedupe once, then re-run against a FRESH hashfile: the tree is already
         # shared on disk, so nearly all work is skip-credited (already-shared /
-        # clean_deduped) rather than done by the kernel. Settlement must still
+        # the poff cull) rather than done by the kernel. Settlement must still
         # bring work_done up to work_total.
         for i in range(5):
             self.mkdup(f"tree/a{i}", f"tree/b{i}", 1 * MiB)

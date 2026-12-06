@@ -124,3 +124,31 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   - The dext-after-push test poisons each pushed group with 0xdb through an
     interposed `pool_push()` (`unit-suite-layout.md`), since
     `make mutation-replay` has no sanitizer to see a freed read.
+
+## One group: cull, plan, batches, rounds (step 4.4)
+
+`dedupe_extent_list()` has no goto but the ENOMEM `out` label; each policy is a
+function a unit test calls on its own.
+
+- **`plan_cull_by_poff()`** is the cull's verdict on one member (#186: against
+  the target); `cull_by_poff()` does the removing.
+- **`plan_member()`** decides one member's `enum member_fate` (ready, gone,
+  unopenable, changed, shared) and a ready destination's `unshared`, with no
+  `FIDEDUPERANGE`. It counts nothing; `account_skip()` counts and prints.
+  What it keeps across members (the target's map, the #191 `seen` set) is
+  `struct group_plan`. `next_ready()` walks to the next ready member;
+  `elect_target()` and `fill_batch()` are built on it.
+- **Batches**: `new_batch()`, `fill_batch()` (up to 119 destinations),
+  `run_batch()`, close the open list, `reopen_target()` (#317). **Every batch
+  closes all it opened, and `elect_target()` closes when it elects nobody**,
+  so the open list is empty after the loop and the `abort_on()` there holds
+  #218. Don't add a safety-net close before it: the #218 bug block needs the
+  assertion to see a leak.
+- **The round iterator is `dedupe.c`'s**: `dedupe_extents()` loops over
+  `dedupe_round_next()` (the whole-block retry while `ctxt->retry`, else every
+  queued destination, at most 32 MiB) and `dedupe_round_done()` (takes the
+  answer). A retry is not prefetched again.
+- Tests per piece: `test_plan_cull_by_poff_*`, `test_cull_by_poff_*`,
+  `test_plan_member_*`, `test_fill_batch_*` (fake filesystem, no worker) and
+  `test_dedupe_round_next_*` (no filesystem; `ri_answer()` writes the
+  kernel's answers).

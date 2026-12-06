@@ -37,7 +37,7 @@ The report was often not the cause:
 
 | Reported | Actually |
 | --- | --- |
-| dedupe reclaims the same bytes every run (#186) | three causes: `clean_deduped()` culled per physical offset, `fiemap_maps_share()` compared records not coverage, a trailing partial block never matched |
+| dedupe reclaims the same bytes every run (#186) | three causes: the poff cull (`clean_deduped()`, now `plan_cull_by_poff()`) culled per physical offset, `fiemap_maps_share()` compared records not coverage, a trailing partial block never matched |
 | WAL grows huge (#261) | a read transaction stayed open through hashing, so no checkpoint restarted the WAL |
 | slow SQLite temp table (#260) | an `IN (...)` set filled in random key order rewrites ~1 temp page per row |
 | flaky under valgrind (#197) | two dedupe windows elected different targets; a later one deduped onto storage an earlier one was moving (fixed in #199) |
