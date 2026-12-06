@@ -98,13 +98,20 @@ static const struct dedupe_sink_ops rs_sink = {
 	.commit_group	= rs_commit_group,
 };
 
-/* Group `k` has row `i` for the fake's file `f` at loff 0 and `poff`. */
-static bool rs_row_is(unsigned int k, unsigned int i, int f, uint64_t poff)
+/* Group `k` has row `i` for the fake's file `f` at `loff` and `poff`. */
+static bool rs_row_at(unsigned int k, unsigned int i, int f, uint64_t loff,
+		      uint64_t poff)
 {
 	const struct dedupe_sink_row *r = &rs.groups[k].rows[i];
 
 	return k < rs.ngroups && i < rs.groups[k].n &&
-	       r->fileid == 70000 + f && r->loff == 0 && r->poff == poff;
+	       r->fileid == 70000 + f && r->loff == loff && r->poff == poff;
+}
+
+/* The same, for an extent at offset 0, as fk_group() loads them. */
+static bool rs_row_is(unsigned int k, unsigned int i, int f, uint64_t poff)
+{
+	return rs_row_at(k, i, f, 0, poff);
 }
 
 /*
@@ -2079,5 +2086,77 @@ MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	mu_assert_int_eq(2, rs.groups[0].n);
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
 	mu_check(rs_row_is(0, 1, idx[3], tgt_phys));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * Load fake files idx[0..n) into batch `b` as one extent group, member i's
+ * extent at loff[i] with the physical address the scan saw there.
+ */
+static void fk_group_at(struct dedupe_batch *b, const int *idx,
+			const uint64_t *loff, unsigned int n, uint64_t len)
+{
+	unsigned char digest[DIGEST_LEN] = { 2 };
+	struct results_tree *res = dedupe_batch_extents(b);
+
+	for (unsigned int i = 0; i < n; i++) {
+		struct fk_file *f = &fk.files[idx[i]];
+		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
+						  f->size);
+
+		if (!rec || insert_one_result(res, digest, rec, loff[i], len,
+					      f->phys[loff[i] / FK_BS]))
+			abort();
+	}
+}
+
+/*
+ * Each row is the member's own: its extent's offset, and the physical address
+ * its rescan finds there. A member whose extent starts two blocks in reports
+ * that offset; a destination the kernel refused (EIO) still rescans, on its
+ * own storage, so its row keeps its own address rather than the target's.
+ */
+MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
+	const uint64_t len = 4 * FK_BS;
+	int t, m, f;
+	uint64_t tgt_phys, f_phys;
+	struct fk_run run;
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+
+	fk_reset();
+	t = fk_add(len, 1);
+	m = fk_add(len + 2 * FK_BS, 2);
+	for (uint64_t k = 0; k < 4; k++)	/* the target's blocks, 2 in */
+		fk.files[m].tok[2 + k] = fk.files[t].tok[k];
+	f = fk_add(len, 1);
+	fk.files[f].fail_call = 1;
+	fk.files[f].fail_errno = EIO;
+	tgt_phys = fk.files[t].phys[0];
+	f_phys = fk.files[f].phys[0];
+
+	fk_begin(&run);
+	b = dedupe_begin_batch(1);
+	fk_group_at(b, (int[]){ t, m, f }, (uint64_t[]){ 0, 2 * FK_BS, 0 }, 3,
+		    len);
+	fk_push_seal(b);
+	r = fk_end(&run);
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk.calls[0].src == t && fk.calls[0].len == len &&
+		 fk.calls[0].ndest == 2);
+	mu_check(fk.calls[0].dest[0] == m &&
+		 fk.calls[0].dest_off[0] == 2 * FK_BS);
+	mu_check(fk.calls[0].dest[1] == f && fk.calls[0].dest_off[1] == 0);
+	mu_check(r.dest_errors == 1);
+	mu_check(fk.files[m].phys[2] == tgt_phys);	/* m was deduped */
+	mu_check(fk.files[f].phys[0] == f_phys);	/* f was not */
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(!rs.groups[0].whole_file);
+	mu_assert_int_eq(3, rs.groups[0].n);
+	mu_check(rs_row_at(0, 0, t, 0, tgt_phys));
+	mu_check(rs_row_at(0, 1, m, 2 * FK_BS, tgt_phys));
+	mu_check(rs_row_at(0, 2, f, 0, f_phys));
+	mu_check(f_phys != tgt_phys);
 	mu_check(fk_all_closed());
 }

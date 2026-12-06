@@ -820,6 +820,25 @@ static uint64_t sink_extents_of(struct dbhandle *db, int64_t fileid)
 	return dbfile_query_u64(db->db, sql);
 }
 
+/*
+ * Whether the write lock is free, asked from another thread: a sink call that
+ * returned with it held hangs the next writer. trylock from the holder's own
+ * thread is undefined for a GMutex, so a second thread asks.
+ */
+static gpointer sink_trylock_thread(gpointer unused [[maybe_unused]])
+{
+	if (!g_mutex_trylock(&io_mutex))
+		return GINT_TO_POINTER(0);
+	g_mutex_unlock(&io_mutex);
+	return GINT_TO_POINTER(1);
+}
+
+static bool sink_lock_is_free(void)
+{
+	return GPOINTER_TO_INT(g_thread_join(g_thread_new("trylock",
+						sink_trylock_thread, NULL)));
+}
+
 static void sink_commit(struct dbhandle *db, bool whole_file,
 			const struct dedupe_sink_row *rows, unsigned int n,
 			struct sink_locked_probe *probe)
@@ -857,11 +876,14 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 	dbfile_set_gdb(db);
 	sqlite3_commit_hook(db->db, sink_count_commit, NULL);
 
-	/* Extent group: the rows' poffs, nothing else; one commit for two. */
+	/* Extent group: the rows' poffs, nothing else; one commit for two.
+	 * The array holds a third, real row past n, which must not apply. */
 	sink_commit(db, false, (struct dedupe_sink_row[]){
 			{ .fileid = a, .loff = 8192, .poff = 999424 },
 			{ .fileid = b, .loff = 0,    .poff = 777216 },
+			{ .fileid = c, .loff = 0,    .poff = 333824 },
 		    }, 2, &probe);
+	mu_check(sink_lock_is_free());
 	mu_assert_int_eq(1, sink_commits);
 	mu_assert_int_eq(1, probe.calls);
 	mu_check(probe.lock_taken);
@@ -875,10 +897,11 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 	mu_check(sink_extents_of(db, a) == 2 && sink_extents_of(db, b) == 2);
 
 	/* Whole-file group: the rows' files lose their extent rows, in one
-	 * commit; the files rows and the third file stay. */
+	 * commit; the files rows stay, and so does the third file, past n. */
 	sink_commit(db, true, (struct dedupe_sink_row[]){
-			{ .fileid = a }, { .fileid = b },
+			{ .fileid = a }, { .fileid = b }, { .fileid = c },
 		    }, 2, &probe);
+	mu_check(sink_lock_is_free());
 	mu_assert_int_eq(1, sink_commits);
 	mu_assert_int_eq(1, probe.calls);
 	mu_check(probe.lock_taken);
@@ -891,6 +914,7 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 
 	/* A member gone: its files row goes, and its extents with it. */
 	dedupe_sink_hashfile.remove_file(dedupe_sink_hashfile.arg, "/sink/c");
+	mu_check(sink_lock_is_free());
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename like '/sink/%'") == 2);
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "

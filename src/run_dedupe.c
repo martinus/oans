@@ -46,7 +46,7 @@
 #include "debug.h"
 #include "fiemap.h"
 #include "find_dupes.h"
-#include "file_scan.h"
+#include "threads.h"
 #include "tsan.h"
 #include "interrupt.h"
 
@@ -1029,7 +1029,7 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 	struct extent *extent;
 	struct pscan_thread *slot = gp->slot;
 	struct dedupe_sink_row *rows;
-	unsigned int n = 0;
+	unsigned int members = 0, n = 0;
 
 	ret = dedupe_extent_list(dext, gp, whole_file_dedup, res, fiemap_bytes,
 				 freed_bytes, passno);
@@ -1055,9 +1055,8 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 	 * an in-memory hashfile, the producer's loads) waits on that lock.
 	 */
 	list_for_each_entry(extent, &dext->de_extents, e_list)
-		n++;
-	rows = g_new(struct dedupe_sink_row, n);
-	n = 0;
+		members++;
+	rows = g_new(struct dedupe_sink_row, members);
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
 		if (!whole_file_dedup && fiemap_scan_extent(extent))
 			continue;

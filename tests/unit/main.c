@@ -322,6 +322,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member);
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
 	MU_RUN(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction);
+	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {
