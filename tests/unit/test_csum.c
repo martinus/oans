@@ -280,8 +280,6 @@ MU_TEST(test_prop_checksum_refuses_any_damaged_header) {
 	}
 }
 
-/* Somewhere between "one extent" and "a shredded file", in whole blocks. */
-
 /* The short id the -v dedupe lines and the dupes table print. */
 MU_TEST(test_digest_to_hex) {
 	unsigned char d[DIGEST_LEN] = { 0x00, 0x0f, 0xa5, 0xff, 0x12 };
