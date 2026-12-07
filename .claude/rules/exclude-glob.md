@@ -16,5 +16,6 @@ paths:
 - Every pattern compiles twice (#283), UTF-8 and `G_REGEX_RAW`, and `raw_path()` picks per name: PCRE2 leaves invalid UTF-8 undefined (`*.iso` missed `caf\xe9.iso`). Do not translate `?`/classes to byte sequences: in non-UTF-8 names a byte is a character.
   - Both use `DOTALL` (`**` stopped at `\n`) and `DOLLAR_ENDONLY` (`foo` excluded `foo\n`). A class never matches `/`; POSIX classes (`[[:digit:]]`) pass through. The property generator draws `\n`, `\xe9`.
 - Compile once (`exclude_compile()` in `filescan_init()`) on the main thread before walkers exist, never lazily or later; read-only afterwards, so no lock.
+  - "Compiled" includes the JIT: GLib JIT-compiles a `GRegex` on its first match, unlocked, so `glob_set_compile()` matches every regex once (`jit_now()`). Without it two walkers first meeting an excluded path JIT-compiled one per-pattern regex at once: a race inside PCRE2 that TSAN cannot see, found as an 80-byte ASAN leak in `test_interior_slash_matches_any_depth` (2 in 300 scans). A new `GRegex` a walker matches gets the same call.
 - The hashfile and its `-wal`/`-shm` go in via `add_exclude_path()` (literal, from `cli_parse()`), never as globs: `*` or `[` in that path must not be a wildcard.
 - Per-pattern match counts back the "matched nothing" warning; `glob_set_stat()` enumerates user patterns only.
