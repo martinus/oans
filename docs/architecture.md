@@ -110,6 +110,7 @@ fails the lint) and run `make arch-doc`.
 ## 2. One run, start to finish
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TD
     argv["command line<br/>cli_parse() in cli.c"] --> cfg["frozen configuration<br/>struct run_request, struct options"]
     stored[("stored scan configuration<br/>scan_config.c")] -. "bare oans --hashfile=X" .-> cfg
@@ -192,6 +193,7 @@ the printer, so lines appear above the progress block instead of tearing it.
 ### Scan phase
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart LR
     roots(["roots"]) --> dirq[/"directory queue"/]
     dirq --> walkers["walker threads<br/>--io-threads of them"]
@@ -223,6 +225,7 @@ only.
 ### Dedupe phase
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart LR
     db[("hashfile")] -- "rows" --> producer["producer: main thread<br/>owns every filerec"]
     producer -- "push a group" --> pool[/"thread pool"/]
