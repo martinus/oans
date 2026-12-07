@@ -484,15 +484,16 @@ typedef int (*dbfile_path_row_fn)(const struct dbfile_path_row *row,
 
 /*
  * Every row of the files table, in table order (roughly walk order, so a
- * deleted tree's rows are mostly adjacent). A row whose id skip() accepts is
- * passed over before its name is read: with nothing deleted from a 420k-file
- * hashfile, reading every name made the prune's check 15% more instructions.
- * skip may be NULL. A nonzero return from fn stops the walk and
+ * deleted tree's rows are mostly adjacent). A row whose id skip(id, skip_ctx)
+ * accepts is passed over before its name is read: with nothing deleted from a
+ * 420k-file hashfile, reading every name made the prune's check 15% more
+ * instructions. skip may be NULL. A nonzero return from fn stops the walk and
  * comes back as is; a failed query returns its SQLite code. The query is
  * finished before this returns, so fn may collect ids to hand to
  * dbfile_remove_file_ids() afterwards, never during.
  */
-int dbfile_each_file_path(struct dbhandle *db, bool (*skip)(int64_t id),
+int dbfile_each_file_path(struct dbhandle *db,
+			  bool (*skip)(int64_t id, void *ctx), void *skip_ctx,
 			  dbfile_path_row_fn fn, void *priv);
 
 /*

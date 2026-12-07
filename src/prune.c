@@ -123,7 +123,8 @@ static int prune_row(const struct dbfile_path_row *row, void *priv)
 }
 
 /* prune_missing_files() with the stat() to ask; tests pass their own. */
-static int64_t prune_missing(struct dbhandle *db, bool (*seen)(int64_t),
+static int64_t prune_missing(struct dbhandle *db,
+			     bool (*seen)(int64_t id, void *ctx), void *seen_ctx,
 			     prune_stat_fn stat_fn,
 			     struct prune_report *report)
 {
@@ -133,15 +134,16 @@ static int64_t prune_missing(struct dbhandle *db, bool (*seen)(int64_t),
 	/* Collect the ids first, then delete: don't mutate the table
 	 * mid-scan. A row the walk already confirmed on disk is passed over
 	 * before its name is even read - no stat(). */
-	if (dbfile_each_file_path(db, seen, prune_row, &w) == 0)
+	if (dbfile_each_file_path(db, seen, seen_ctx, prune_row, &w) == 0)
 		removed = dbfile_remove_file_ids(db, w.gone, w.n);
 	free(w.gone_dir);
 	free(w.gone);
 	return removed;
 }
 
-int64_t prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t),
+int64_t prune_missing_files(struct dbhandle *db,
+			    bool (*seen)(int64_t id, void *ctx), void *seen_ctx,
 			    struct prune_report *report)
 {
-	return prune_missing(db, seen, longpath_stat, report);
+	return prune_missing(db, seen, seen_ctx, longpath_stat, report);
 }

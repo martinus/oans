@@ -53,26 +53,33 @@
 
 #include "dedupe_driver.h"
 
+/*
+ * The hashfile's config, which the run writes back: the locked filesystem
+ * after the scan, and the dedupe watermark (dedupe_seq: generations at or below
+ * it are deduped) as batches finish.
+ */
 static struct dbfile_config dbfile_cfg;
 
 /*
- * Read the hashfile's config into the copy the run writes back (the locked
- * filesystem after the scan, the watermark as batches finish), and start the
- * dedupe watermark where the last run left it.
+ * Read the hashfile's config into the copy the run writes back, so the dedupe
+ * watermark starts where the last run left it.
  */
 int dedupe_driver_load_config(struct dbhandle *db)
 {
-	int ret = dbfile_get_config(db, &dbfile_cfg);
-
-	if (ret)
-		return ret;
-	dedupe_seq = dbfile_cfg.dedupe_seq;
-	return 0;
+	return dbfile_get_config(db, &dbfile_cfg);
 }
 
-static int add_one_stdin_file(char *path, void *db)
+/* The scan and the hashfile a stdin list seeds. */
+struct stdin_scan {
+	struct filescan	*fs;
+	struct dbhandle	*db;
+};
+
+static int add_one_stdin_file(char *path, void *arg)
 {
-	if (scan_file(path, db)) {
+	struct stdin_scan *s = arg;
+
+	if (scan_file(s->fs, path, s->db)) {
 		declare_display_path(disp, path);
 
 		eprintf("Error: cannot add %s into the lookup list\n",
@@ -82,19 +89,22 @@ static int add_one_stdin_file(char *path, void *db)
 	return 0;
 }
 
-static int add_files_from_stdin(struct dbhandle *db)
+static int add_files_from_stdin(struct filescan *fs, struct dbhandle *db)
 {
-	return for_each_stdin_line(add_one_stdin_file, db);
+	struct stdin_scan s = { .fs = fs, .db = db };
+
+	return for_each_stdin_line(add_one_stdin_file, &s);
 }
 
-static int scan_files_from_cmdline(int numfiles, char **files, struct dbhandle *db)
+static int scan_files_from_cmdline(struct filescan *fs, int numfiles,
+				   char **files, struct dbhandle *db)
 {
 	int i;
 
 	for (i = 0; i < numfiles; i++) {
 		char *name = files[i];
 
-		if (scan_file(name, db)) {
+		if (scan_file(fs, name, db)) {
 			/* escape-ok: a command-line argument, typed by whoever runs oans. */
 			eprintf("Error: cannot scan %s\n", name);
 			return 1;
@@ -104,8 +114,8 @@ static int scan_files_from_cmdline(int numfiles, char **files, struct dbhandle *
 	return 0;
 }
 
-int scan_files(const struct options *cfg, bool stdin_list,
-	       char **roots, int nroots, struct dbhandle *db,
+int scan_files(struct filescan *fs, const struct options *cfg,
+	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
 	       uint64_t *files_scanned, uint64_t *skips)
 {
 	int ret;
@@ -115,21 +125,21 @@ int scan_files(const struct options *cfg, bool stdin_list,
 	 * the same thing, so decide once. */
 	bool want_progress = !quiet || cfg->progress_json;
 
-	filescan_init(&params);
-	filescan_walk_begin();
+	filescan_init(fs, &params, dbfile_cfg.dedupe_seq);
+	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();
 
 	/* Seed the walk with the roots (this only queues them). */
 	if (stdin_list)
-		ret = add_files_from_stdin(db);
+		ret = add_files_from_stdin(fs, db);
 	else
-		ret = scan_files_from_cmdline(nroots, roots, db);
+		ret = scan_files_from_cmdline(fs, nroots, roots, db);
 
 	/* Run the parallel walk + scan over everything seeded above. */
 	if (!ret)
-		ret = filescan_walk_run(db);
-	if (filescan_batch_lost())
+		ret = filescan_walk_run(fs, db);
+	if (filescan_batch_lost(fs))
 		ret = 1;
 
 	/*
@@ -160,9 +170,9 @@ int scan_files(const struct options *cfg, bool stdin_list,
 		filescan_report_excludes();
 
 	pscan_finish_listing();
-	filescan_free();
+	filescan_free(fs);
 	/* The csum workers write until filescan_free() has drained them (#274). */
-	if (filescan_batch_lost())
+	if (filescan_batch_lost(fs))
 		ret = 1;
 	if (want_progress) {
 		/*
@@ -295,10 +305,9 @@ static void dedupe_advance_seq(unsigned int seq_hi)
 {
 	if (load_failed_any && seq_hi > load_failed_at)
 		seq_hi = load_failed_at;
-	if (seq_hi <= dedupe_seq)
+	if (seq_hi <= dbfile_cfg.dedupe_seq)
 		return;
-	dedupe_seq = seq_hi;
-	dbfile_cfg.dedupe_seq = dedupe_seq;
+	dbfile_cfg.dedupe_seq = seq_hi;
 	dbfile_cfg.blocksize = blocksize;
 	dbfile_lock();
 	dbfile_sync_config(g_dedupe_write_db, &dbfile_cfg);
@@ -490,11 +499,12 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
  */
-int process_duplicates(const struct options *cfg, struct dbhandle *db,
-		       struct dedupe_report *report)
+int process_duplicates(struct filescan *fs, const struct options *cfg,
+		       struct dbhandle *db, struct dedupe_report *report)
 {
 	unsigned int max = get_max_dedupe_seq(db);
-	unsigned int first_seq = dedupe_seq;	/* bumped inside the loop */
+	/* dbfile_cfg.dedupe_seq is bumped inside the loop */
+	unsigned int first_seq = dbfile_cfg.dedupe_seq;
 	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
 	unsigned int stride, passes;
 	int ret = 0;
@@ -546,7 +556,7 @@ int process_duplicates(const struct options *cfg, struct dbhandle *db,
 	pdedupe_set_activity("checking for deleted files");
 	{
 		struct prune_report pr = {0};
-		int64_t pruned = filescan_prune_deleted(db, &pr);
+		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 
 		if (pruned > 0)
 			qprintf("Pruned %lld deleted file%s from the hashfile\n",

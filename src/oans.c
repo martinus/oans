@@ -99,6 +99,8 @@ static int run(const struct run_request *req, struct dbhandle *db,
 	       const struct scan_roots *sr, bool *incomplete)
 {
 	const struct options *cfg = &req->opts;
+	/* The scan's state; the prune in process_duplicates() reads its seen-set. */
+	_cleanup_(filescan_release) struct filescan fs = {0};
 	int ret;
 	uint64_t files_scanned = 0;
 	uint64_t scan_skips[SCAN_SKIP__COUNT] = {0};
@@ -111,7 +113,7 @@ static int run(const struct run_request *req, struct dbhandle *db,
 		return ret;
 	}
 
-	ret = scan_files(cfg, req->stdin_list, sr->roots, sr->n, db,
+	ret = scan_files(&fs, cfg, req->stdin_list, sr->roots, sr->n, db,
 			 &files_scanned, scan_skips);
 	if (ret)
 		return ret;
@@ -131,7 +133,7 @@ static int run(const struct run_request *req, struct dbhandle *db,
 		struct dedupe_report report = { 0 };
 		uint64_t groups, reclaimed;
 
-		if (process_duplicates(cfg, db, &report))
+		if (process_duplicates(&fs, cfg, db, &report))
 			ret = 1;
 		groups = report.groups;
 		reclaimed = report.reclaimed;
@@ -346,7 +348,7 @@ int main(int argc, char **argv)
 
 	scan_config_free(&replay);
 	free_all_filerecs();
-	/* Outlives filescan_free(): the dedupe phase queries it. */
+	/* Outlives filescan_free(), until the end of the run. */
 	filescan_free_late();
 
 #ifdef DEBUG_BUILD

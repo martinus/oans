@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/file_scan.c"
+  - "src/scan_roots.{c,h}"
   - "src/fs_lock.{c,h}"
   - "tests/unit/test_fs_lock.c"
   - "src/util.c"

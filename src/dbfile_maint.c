@@ -154,7 +154,8 @@ int dbfile_prune_unscanned_files(struct dbhandle *db)
  * whether the file is gone. Reads with its own statement, finished before
  * returning, so the caller can delete what it collected afterwards.
  */
-int dbfile_each_file_path(struct dbhandle *db, bool (*skip)(int64_t id),
+int dbfile_each_file_path(struct dbhandle *db,
+			  bool (*skip)(int64_t id, void *ctx), void *skip_ctx,
 			  dbfile_path_row_fn fn, void *priv)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *sel = NULL;
@@ -170,7 +171,7 @@ int dbfile_each_file_path(struct dbhandle *db, bool (*skip)(int64_t id),
 
 	while ((ret = sqlite3_step(sel)) == SQLITE_ROW) {
 		row.fileid = sqlite3_column_int64(sel, 0);
-		if (skip && skip(row.fileid))
+		if (skip && skip(row.fileid, skip_ctx))
 			continue;
 		row.filename = (const char *)sqlite3_column_text(sel, 1);
 

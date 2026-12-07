@@ -37,9 +37,9 @@
 # because a test that never passes a `seen` oracle cannot tell the difference.
 # (The hashfile side of the same short-circuit is in bugs/dbfile_maint.txt.)
 <<<
-	if (dbfile_each_file_path(db, seen, prune_row, &w) == 0)
+	if (dbfile_each_file_path(db, seen, seen_ctx, prune_row, &w) == 0)
 ===
-	if (dbfile_each_file_path(db, NULL, prune_row, &w) == 0)
+	if (dbfile_each_file_path(db, NULL, NULL, prune_row, &w) == 0)
 >>>
 
 # the gone-directory shortcut reaches a directory that only looks alike (#334)
@@ -49,4 +49,13 @@
 	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
 ===
 	return dir && strncmp(path, dir, len) == 0;
+>>>
+
+# the seen-oracle loses its context
+# The scan's seen-set comes in as the oracle's context. Dropped, the oracle
+# has no set to ask: every row is stat'd (or the oracle reads NULL).
+<<<
+	return prune_missing(db, seen, seen_ctx, longpath_stat, report);
+===
+	return prune_missing(db, seen, NULL, longpath_stat, report);
 >>>

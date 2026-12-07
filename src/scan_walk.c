@@ -39,8 +39,8 @@
  * Walker threads traverse the tree - opendir/readdir/statx plus the caller's
  * admit() - which is the listing cost and scales nearly linearly across cores.
  * Every regular file they find is handed to a single consumer that does all
- * the per-file work, so the hashfile writes, dedupe_seq, the seen-inode set
- * and the batched read stay single-threaded (file_scan.c).
+ * the per-file work, so the hashfile writes, the generation counter, the
+ * seen-inode set and the batched read stay single-threaded (file_scan.c).
  */
 
 #define WALK_STOP	((void *)1)	/* queue sentinel */
@@ -60,6 +60,7 @@ static struct {
 	unsigned int	nthreads;
 	GThread		**threads;
 	const struct scan_walk_ops *ops;
+	void		*ctx;		/* handed to every op */
 	bool		recurse;
 	/*
 	 * Stops the walk, not just the hashing. Set by the consumer (once the
@@ -74,7 +75,7 @@ static struct {
 static bool walk_aborted(void)
 {
 	return atomic_load_explicit(&walk.abort, memory_order_relaxed) ||
-	       (walk.ops->stopped && walk.ops->stopped());
+	       (walk.ops->stopped && walk.ops->stopped(walk.ctx));
 }
 
 void scan_walk_abort(void)
@@ -272,7 +273,7 @@ static void process_dir(const char *path)
 		    !walk_takes(S_ISREG(st.stx_mode), S_ISDIR(st.stx_mode)))
 			continue;
 
-		if (!walk.ops->admit(child, &st))
+		if (!walk.ops->admit(child, &st, walk.ctx))
 			continue;
 
 		if (S_ISREG(st.stx_mode))
@@ -308,10 +309,11 @@ static gpointer walk_thread(gpointer arg)
 	return NULL;
 }
 
-void scan_walk_begin(const struct scan_walk_ops *ops, unsigned int nthreads,
-		     bool recurse)
+void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
+		     unsigned int nthreads, bool recurse)
 {
 	walk.ops = ops;
+	walk.ctx = ctx;
 	walk.nthreads = nthreads ? nthreads : 1;
 	walk.recurse = recurse;
 	walk.threads = NULL;

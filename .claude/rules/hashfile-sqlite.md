@@ -3,6 +3,7 @@ paths:
   - "src/dbfile*.{c,h}"
   - "src/dedupe_load.{c,h}"
   - "src/file_scan.c"
+  - "src/scan_seen.c"
   - "src/scan_hash.c"
   - "src/layout_copy.c"
   - "src/prune.{c,h}"
@@ -29,7 +30,7 @@ paths:
 
 # Connections
 
-- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. Unexplored: per-handle cache and `seen_inodes` (16 B/slot, `scan-walk.md`) memory.
+- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. Unexplored: per-handle cache and the seen-inode set (16 B/slot, `scan-walk.md`) memory.
 - One batched read transaction, refreshed ~10 s, not one per file (`F_SETLK` ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader and writer are separate connections (`db` vs `wdb`/`scan_writer`).
 
 # Scan writer units (#274)
@@ -66,10 +67,10 @@ The WAL restarts only after a checkpoint copies all of it, and nothing newer tha
 # Files and rows
 
 - Do not hand-delete `.hashfile-wal`/`.hashfile-shm`. They inherit the db mode: `precreate_hashfile()` makes a new hashfile 0600 before `sqlite3_open_v2()`; an empty one (`touch`ed, `file:` URI) is chmod'ed on `HASHFILE_NEW` from `dbfile_identify()`, before the WAL pragma. Never chmod a hashfile with data on open.
-- Hardlinks: `INSERT OR REPLACE` on `UNIQUE(ino, subvol)` can cascade-delete other links' rows; `seen_inodes` guards it (else the hashfile can empty with exit 0). Keep the regression test (`test_hardlinks.py`).
+- Hardlinks: `INSERT OR REPLACE` on `UNIQUE(ino, subvol)` can cascade-delete other links' rows; the scan's seen-inode set (`scan_seen.c`) guards it (else the hashfile can empty with exit 0). Keep the regression test (`test_hardlinks.py`).
 - Pruning stays stat-based: `prune_missing_files()` (`prune.c`, engines) drops rows whose path `stat()`s ENOENT or ENOTDIR (any other errno keeps the row), then `dbfile_maybe_vacuum` at >=25% free. Never "delete rows not walked": subdir scans and shared hashfiles would lose out-of-scope files. Pinned by `test_prune_is_stat_based_not_scope_based`.
   - The hashfile side does no filesystem I/O: it hands over `{id, filename}` rows (`dbfile_each_file_path()`, table order, statement finished before it returns) and removes the collected ids (`dbfile_remove_file_ids()`). The stat()s and the gone-directory climb are `prune.c`'s; `test_prune.c` drives them through the static `prune_missing()` with a stand-in stat, so every errno and the stat() count are tested without a filesystem.
-  - The seen-oracle is the iterator's `skip(id)`, asked before the name is read: reading every name and filtering in the callback cost 15% more instructions on a 420k-file hashfile with nothing deleted.
+  - The seen-oracle is the iterator's `skip(id, skip_ctx)` (the context is the scan's `struct scan_seen`, `scan_seen.c`), asked before the name is read: reading every name and filtering in the callback cost 15% more instructions on a 420k-file hashfile with nothing deleted.
   - Rows below the highest gone directory found so far (adjacent rows, whole subtree) are not `stat()`ed.
   - A removal of >= half the files copies survivors out and back (`prune_by_rebuild()`, foreign keys off, search indexes dropped and re-sorted by `dbfile_remove_file_ids()` itself, invisible to callers; their later `dbfile_create_search_indexes()` is then a no-op). Row-by-row deletes hit random `path_hash`/digest index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s; dropping only the digest indexes still left ~22 s in `path_hash`. At 25% gone it is ~even, at 50% 85 -> 29 s.
   - Extent/block rows go back `order by rowid`: the loaders elect by rowid (#279). `prune_tables` must list every child of `files` (a unit test reads the schema).

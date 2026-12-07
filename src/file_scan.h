@@ -7,6 +7,10 @@
 
 #include "dbfile.h"
 #include "hash_core.h"
+#include "scan_roots.h"
+#include "scan_seen.h"
+
+struct scan_writer;
 
 /*
  * The scan's slice of the run's configuration. The front end builds it from
@@ -30,16 +34,63 @@ struct filescan_params {
 };
 
 /*
- * The hashfile's dedupe watermark: generations at or below it are deduped.
- * The scan stamps new files with the generation after it; the dedupe phase
- * advances it.
+ * One scan's state, owned by the caller: filescan_init() sets it up,
+ * filescan_free() releases all but the seen-file set, which the prune after
+ * the scan reads (filescan_prune_deleted()) and filescan_release() frees for
+ * a run that ends before it. Zero it before filescan_init(); only the
+ * functions below touch its fields.
+ *
+ * Everything except the walk's filter (roots), which the walker threads read
+ * once it is set, belongs to the single consumer thread, so none of it is
+ * locked (.claude/rules/scan-walk.md).
  */
-extern unsigned int dedupe_seq;
+struct filescan {
+	/* The scan's slice of the frozen configuration; never written again. */
+	struct filescan_params	params;
+	/*
+	 * The scan's batched writer (dbfile_scan.h): every hashfile write of the
+	 * scan is one scanw_unit() on it. Opened in filescan_init() and closed
+	 * in filescan_free(), while no worker is running.
+	 */
+	struct scan_writer	*writer;
+	/* Whether the closed writer lost its batch; outlives the writer. */
+	bool			batch_lost;
+
+	/* The listing read transaction, refreshed every COMMIT_INTERVAL_SEC. */
+	struct dbhandle		*read_db;	/* listing handle whose reads we batch */
+	bool			read_open;
+	double			read_start;
+
+	/*
+	 * Generations: the stored dedupe watermark, the generation the next file
+	 * gets, and how many files it already holds (scan_next_seq()).
+	 */
+	unsigned int		watermark;
+	unsigned int		seq;
+	unsigned int		counter;
+
+	struct scan_rootset	roots;		/* scan_roots.h */
+	struct scan_seen	seen;		/* scan_seen.h */
+};
 
 /*
- * Returns nonzero on fatal errors only
+ * Set up a scan with `p` (copied): the writer, the exclude set, the hashing
+ * workers. `dedupe_seq` is the hashfile's dedupe watermark: generations at or
+ * below it are deduped, and the scan stamps new files with the generation
+ * after it.
  */
-int scan_file(char *name, struct dbhandle *db);
+void filescan_init(struct filescan *fs, const struct filescan_params *p,
+		   unsigned int dedupe_seq);
+void filescan_free(struct filescan *fs);
+
+/* Free what filescan_free() left for the prune. Safe to call twice. */
+void filescan_release(struct filescan *fs);
+
+/*
+ * Seed the walk with a root the user named. Returns nonzero on fatal errors
+ * only.
+ */
+int scan_file(struct filescan *fs, char *name, struct dbhandle *db);
 
 /*
  * Parallel directory walk. Bracket the scan_file() seeding calls with
@@ -47,51 +98,29 @@ int scan_file(char *name, struct dbhandle *db);
  * scan_file() seeds each root, and run() spawns the walker pool and consumes
  * every file found on the calling thread.
  */
-void filescan_walk_begin(void);
-int filescan_walk_run(struct dbhandle *db);
+void filescan_walk_begin(struct filescan *fs);
+int filescan_walk_run(struct filescan *fs, struct dbhandle *db);
 
 /*
  * Remove hashfile rows for files deleted from disk since the last scan. Uses
  * the walk's seen-set (built during filescan_walk_run) to skip re-stat()ing
- * files it already confirmed, so call this after scan_files() returns. Returns
- * the number of rows pruned, or -1 on error.
+ * files it already confirmed, so call this after filescan_free(). Returns the
+ * number of rows pruned, or -1 on error. Frees the seen-set.
  */
 struct prune_report;
-int64_t filescan_prune_deleted(struct dbhandle *db,
+int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 			       struct prune_report *report);
 
 /*
  * True once a failed hashfile write has cost the scan its open batch (#274).
  * The scan stops, and the run must fail: the next run rehashes those files.
  */
-bool filescan_batch_lost(void);
+bool filescan_batch_lost(const struct filescan *fs);
 
 /*
- * True when the already-open `fd` lives in a read-only btrfs subvolume. One
- * ioctl per device, cached and genuinely shared with the walk's own lookups.
- * False for anything that is not a btrfs subvolume, and false by construction
- * whenever the walk is skipping read-only subvolumes (the default), since then
- * none can be in the hashfile to ask about.
- *
- * Used by the dedupe phase, which must never make such a file a dedupe
- * *destination*: FIDEDUPERANGE only ever rewrites the destination, so a
- * read-only member can legally be the source and nothing else (#171).
- */
-bool filescan_fd_is_readonly_subvol(int fd);
-
-/*
- * Release scan state that the dedupe phase still needs, so it cannot be freed
- * by filescan_free() while a second consumer is about to read it. Call once,
- * after the dedupe phase.
+ * Release the read-only subvolume cache, which filescan_free() leaves in
+ * place. Call once, at the end of the run.
  */
 void filescan_free_late(void);
-
-/*
- * Set up a scan with `p` (copied): the writer, the exclude set, the hashing
- * workers. The copy outlives filescan_free(): the dedupe phase still asks
- * filescan_fd_is_readonly_subvol().
- */
-void filescan_init(const struct filescan_params *p);
-void filescan_free(void);
 
 #endif	/* __FILE_SCAN_H__ */

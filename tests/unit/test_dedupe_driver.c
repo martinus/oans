@@ -41,18 +41,18 @@ static unsigned int dd_stored_seq(struct dbhandle *db)
 MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	char dir[PATH_MAX], *path;
 	struct dbhandle *db = dd_hashfile(dir, &path);
-	unsigned int saved_seq = dedupe_seq, seq[6], stored[6];
+	unsigned int saved_seq = dbfile_cfg.dedupe_seq, seq[6], stored[6];
 	unsigned int saved_bs = blocksize, stored_bs;
 	struct dbfile_config cfg;
 
 	g_dedupe_write_db = db;
 	load_failed_any = false;
 	load_failed_at = 0;
-	dedupe_seq = 0;		/* a first scan; restored below */
+	dbfile_cfg.dedupe_seq = 0;		/* a first scan; restored below */
 	blocksize = 8192;
 
 	dedupe_advance_seq(5);
-	seq[0] = dedupe_seq;
+	seq[0] = dbfile_cfg.dedupe_seq;
 	stored[0] = dd_stored_seq(db);
 	if (dbfile_get_config(db, &cfg))
 		abort();
@@ -60,30 +60,30 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 
 	load_failed(7);
 	dedupe_advance_seq(9);
-	seq[1] = dedupe_seq;
+	seq[1] = dbfile_cfg.dedupe_seq;
 	stored[1] = dd_stored_seq(db);
 
 	load_failed(8);		/* a later failure moves no bound */
 	dedupe_advance_seq(12);
-	seq[2] = dedupe_seq;
+	seq[2] = dbfile_cfg.dedupe_seq;
 	stored[2] = dd_stored_seq(db);
 
 	dedupe_advance_seq(3);	/* and nothing moves it back */
-	seq[3] = dedupe_seq;
+	seq[3] = dbfile_cfg.dedupe_seq;
 
 	/* A first scan whose first window failed. */
 	load_failed_any = false;
 	load_failed_at = 0;
-	dedupe_seq = 0;
+	dbfile_cfg.dedupe_seq = 0;
 	load_failed(0);
 	dedupe_advance_seq(4);
-	seq[4] = dedupe_seq;
+	seq[4] = dbfile_cfg.dedupe_seq;
 	stored[4] = dd_stored_seq(db);
 
 	load_failed_any = false;
 	load_failed_at = 0;
 	g_dedupe_write_db = NULL;
-	dedupe_seq = saved_seq;
+	dbfile_cfg.dedupe_seq = saved_seq;
 	blocksize = saved_bs;
 	dbfile_close_handle(db);
 	scratch_remove(dir);
@@ -127,7 +127,8 @@ MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	struct dbhandle *db = dd_hashfile(dir, &path);
 	struct options cfg = { .batch_size = 1024, .dedupe_same_file = true };
 	struct dedupe_report report = { .groups = 77, .reclaimed = 88 };
-	unsigned int saved_seq = dedupe_seq;
+	struct filescan fs = {0};	/* no scan ran: the prune stat()s every row */
+	unsigned int saved_seq = dbfile_cfg.dedupe_seq;
 	int saved_q = quiet, saved_v = verbose, ret;
 	struct capture c;
 	char *out, *err;
@@ -143,14 +144,14 @@ MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	dd_file(db, f3, 4, 8192, 4);
 	quiet = 0;
 	verbose = 0;
-	dedupe_seq = 0;
+	dbfile_cfg.dedupe_seq = 0;
 
 	capture_start(&c);
-	ret = process_duplicates(&cfg, db, &report);
+	ret = process_duplicates(&fs, &cfg, db, &report);
 	capture_stop(&c, &out, &err);
 
 	free_all_filerecs();
-	dedupe_seq = saved_seq;
+	dbfile_cfg.dedupe_seq = saved_seq;
 	quiet = saved_q;
 	verbose = saved_v;
 	dbfile_close_handle(db);

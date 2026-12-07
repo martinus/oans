@@ -57,8 +57,8 @@
 
 /*
  * Layout key -> file id, a u128set: one entry per large file in the tree, so
- * inline slots rather than a GHashTable, like seen_inodes in file_scan.c.
- * Guarded by a mutex because the csum workers share it, unlike seen_inodes,
+ * inline slots rather than a GHashTable, like the seen-inode set (scan_seen.c).
+ * Guarded by a mutex because the csum workers share it, unlike that set,
  * which the single consumer owns.
  */
 static struct u128set		donors;

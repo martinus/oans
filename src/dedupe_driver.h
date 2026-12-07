@@ -19,23 +19,26 @@
 #include <stdint.h>
 
 #include "dbfile.h"
+#include "file_scan.h"
 #include "opt.h"
 #include "run_dedupe.h"
 
 /*
  * Read the hashfile's config (the global handle's) before the run: the scan
- * and the dedupe phase write it back, and dedupe_seq starts from it. Answers
- * dbfile_get_config()'s status.
+ * and the dedupe phase write it back, and the dedupe watermark starts from it.
+ * Answers dbfile_get_config()'s status.
  */
 int dedupe_driver_load_config(struct dbhandle *db);
 
 /*
- * Scan the roots (or, with stdin_list, the paths on stdin) into the hashfile.
- * *files_scanned and skips[SCAN_SKIP__COUNT] are latched from the scan's
- * counters before they are reused; either may be NULL. Answers 0 or nonzero.
+ * Scan the roots (or, with stdin_list, the paths on stdin) into the hashfile,
+ * with `fs` as the scan's state; what it keeps for the prune stays there for
+ * process_duplicates() (filescan_release() frees it). *files_scanned and
+ * skips[SCAN_SKIP__COUNT] are latched from the scan's counters before they are
+ * reused; either may be NULL. Answers 0 or nonzero.
  */
-int scan_files(const struct options *cfg, bool stdin_list,
-	       char **roots, int nroots, struct dbhandle *db,
+int scan_files(struct filescan *fs, const struct options *cfg,
+	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
 	       uint64_t *files_scanned, uint64_t *skips);
 
 /*
@@ -43,7 +46,7 @@ int scan_files(const struct options *cfg, bool stdin_list,
  * (-d) or print the duplicates, a window of generations at a time. *report
  * is filled only when the dedupe phase ran. Answers 0, or -1 on a failed load.
  */
-int process_duplicates(const struct options *cfg, struct dbhandle *db,
-		       struct dedupe_report *report);
+int process_duplicates(struct filescan *fs, const struct options *cfg,
+		       struct dbhandle *db, struct dedupe_report *report);
 
 #endif	/* OANS_DEDUPE_DRIVER_H */

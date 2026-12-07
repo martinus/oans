@@ -1,5 +1,5 @@
 /*
- * The listing consumer: rename detection, the inode set, the probe.
+ * The listing consumer: rename detection, the probe.
  *
  * Compiled as part of tu_scan.c, which is where the sources these tests reach
  * into are #included.
@@ -11,10 +11,11 @@
  */
 MU_TEST(test_a_file_that_became_a_directory_is_skipped) {
 	struct statx st = { .stx_mode = S_IFDIR | 0755 };
+	struct filescan fs = {0};
 	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
 
 	filescan_get_skips(before);
-	mu_check(__scan_file("/nowhere", NULL, &st) == 0);
+	mu_check(__scan_file(&fs, "/nowhere", NULL, &st) == 0);
 	filescan_get_skips(after);
 	mu_check(after[SCAN_SKIP_NOT_REGULAR] ==
 		 before[SCAN_SKIP_NOT_REGULAR] + 1);
@@ -75,41 +76,4 @@ MU_TEST(test_is_file_renamed) {
 	 * We use our own file to simulate a hard link
 	 */
 	mu_check(is_file_renamed(exec_path, new_path) == false);
-}
-
-MU_TEST(test_seen_inode) {
-	/*
-	 * The scan skips a dirent whose (ino, subvol) was already written this
-	 * scan (a further hardlink to one inode), which is how the batched
-	 * writer avoids re-storing - and corrupting - a pending filerec. The
-	 * match must be exact on both fields: a hash collision that reported a
-	 * distinct inode as "seen" would silently drop a real file.
-	 */
-	seen_inodes_init();
-	mu_check(seen_inodes.keys != NULL);
-
-	mu_check(seen_inode(42, 7) == false);
-	mark_inode_seen(42, 7);
-	mu_check(seen_inode(42, 7) == true);	/* the hardlink is skipped */
-
-	/* Same ino in another subvol, or another ino here, is a different file
-	 * and must not be reported as seen. */
-	mu_check(seen_inode(42, 8) == false);
-	mu_check(seen_inode(43, 7) == false);
-
-	/* Values whose 64-bit fields are swapped must not alias each other. */
-	mark_inode_seen(7, 42);
-	mu_check(seen_inode(7, 42) == true);
-	mu_check(seen_inode(42, 7) == true);
-
-	/* Stress the grow/rehash path (initial capacity is 1024): insert many
-	 * distinct keys, then verify exact membership survives the resizes. */
-	for (uint64_t n = 0; n < 5000; n++)
-		mark_inode_seen(1000 + n, n & 3);
-	for (uint64_t n = 0; n < 5000; n++)
-		mu_check(seen_inode(1000 + n, n & 3) == true);
-	mu_check(seen_inode(1000 + 5000, 0) == false);	/* never inserted */
-	mu_check(seen_inode(999, 0) == false);
-
-	seen_inodes_free();
 }

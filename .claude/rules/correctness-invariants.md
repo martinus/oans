@@ -4,6 +4,7 @@ paths:
   - "src/dedupe.c"
   - "src/fiemap.c"
   - "src/file_scan.c"
+  - "src/scan_seen.c"
   - "src/scan_hash.c"
   - "src/oans.c"
   - "src/dedupe_driver.c"
