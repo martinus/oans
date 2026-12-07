@@ -246,9 +246,19 @@ jobs:
   # is why it is one job and not a matrix: the short-count block needs a
   # filesystem that clones and counts short, and on the runner's ext4 root its
   # test skips and the block survives.
+  # scripts/mutate/replay.py: every block of every bug file in one queue over
+  # one set of lanes copied from one built tree. One `mutate.py --bugs` per
+  # file in a row took ~21 min here; all of it is ~1.5 min on 4 local cores.
+  # Two shards keep it under valgrind's ~4 min with room for more bug files.
+  # Each shard lints too: seconds, and no shard can then pass on a core or
+  # adapter the lint refuses.
   mutation:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@v4
 
@@ -265,9 +275,8 @@ jobs:
         run: make lint
 
       # The same target a developer runs, so the gate is reproducible without
-      # retyping it out of this file. `--baseline-runs 1` because the suite is
-      # deterministic - a fixed property seed included - so the second green run
-      # the tool insists on by default buys nothing here.
+      # retyping it out of this file. replay.py runs one baseline, since the
+      # suite is deterministic - a fixed property seed included.
       - name: Set up a scratch btrfs
         run: |
           sudo modprobe btrfs || true
@@ -279,6 +288,6 @@ jobs:
           sudo chmod 1777 /mnt/oans-scratch
 
       - name: Replay known bugs
-        run: make mutation-replay MUTATE_ARGS="--baseline-runs 1"
+        run: make mutation-replay MUTATE_SHARD=${{ matrix.shard }}
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch

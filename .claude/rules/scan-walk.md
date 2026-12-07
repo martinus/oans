@@ -26,7 +26,7 @@ paths:
 - The walk ends when `dir_pending` reaches zero: queued directories plus a seeding token `scan_walk_start()` releases after spawning. A walker counts a directory done after queuing its files, so the end-of-walk sentinel follows them in the file queue.
 - Every stop (`scan_walk_abort()`, `interrupted()`, `ops->stopped`, i.e. a lost batch) only makes walkers pass over queued directories, still counting each done; the consumer drains to `NULL`. Queues are unbounded: a walker never blocks on the consumer.
 - `scan_walk_begin()` resets the abort flag: a second walk in one process (the unit tests) must not inherit the first one's stop.
-- `test_scan_walk.c` walks real trees under `alarm()` (a hang fails the test by name, below the mutation tool's 20 s timeout); a gated `admit` holds the walkers mid-tree so a stop lands mid-walk. Bug file `scan_walk.txt`.
+- `test_scan_walk.c` walks real trees under `alarm()` (3 s: a hang fails the test by name, below the mutation tool's 20 s timeout, and every hung mutant waits it out); a gated `admit` holds the walkers mid-tree so a stop lands mid-walk. Bug file `scan_walk.txt`.
 
 # `u128set`
 

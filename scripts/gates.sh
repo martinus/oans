@@ -149,7 +149,7 @@ leg_cmd() {
 		local files
 		files=$(mutation_files | tr '\n' ' ')
 		if [ -z "$files" ]; then echo "echo 'no bug file targets a changed source'"; return; fi
-		echo "s=0; for b in $files; do echo \"=== \$b ===\"; python3 scripts/mutate/mutate.py --bugs \$b --baseline-runs 1 || s=1; done; exit \$s" ;;
+		echo "python3 scripts/mutate/replay.py --lanes $J $files" ;;
 	verify) echo "scripts/verify.sh || { echo '=== verify failed, retrying once ==='; echo RETRIED > \"\$LOG.retry\"; scripts/verify.sh; }" ;;
 	ab) echo "$MK oans && python3 scripts/ab-compare.py --base $basebin --new ./oans" ;;
 	perf) echo "make -j$J oans && python3 scripts/bench.py -p realistic,many --warm -r 5 --bin base=$basebin --bin new=./oans" ;;
@@ -164,7 +164,7 @@ run_leg() {
 	export LOG=$root/$leg.log
 	rm -f "$LOG.retry"
 	t0=$(date +%s)
-	# A full mutation replay is about 7 minutes alone; leave room for load.
+	# A full mutation replay is about a minute alone; leave room for load.
 	local limit=1500
 	[ "$leg" = mutation ] && [ $full_mutation = 1 ] && limit=3600
 	(cd "$dir" && exec timeout $limit bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
