@@ -76,8 +76,9 @@ struct dedupe_ctxt {
 	 * the bytes deduped after every ioctl round, so a status display can
 	 * show movement inside large requests instead of one jump at the end.
 	 * A callback (rather than a bare counter) keeps dedupe.c free of the
-	 * progress.h layering: run_dedupe.c both ticks its per-thread status
-	 * line and credits the global byte bar from the same callback.
+	 * progress.h layering: group_tick() (dedupe_plan.c) both ticks its
+	 * per-thread status line and credits the global byte bar from the same
+	 * callback.
 	 */
 	void			(*progress_fn)(void *arg, uint64_t bytes);
 	void			*progress_arg;

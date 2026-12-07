@@ -14,7 +14,7 @@ paths:
 `filerec.c`, `hash-tree.c` and `results-tree.c` are pure memory and need no fixture. 502 mutants: 0% -> 73% killed (135 survivors) on nineteen tests; `bugs/{filerec,hash-tree,results-tree}.txt` put nine invariants back.
 
 - `src/rbtree.c` gets no tests of its own: it is verbatim `linux/lib` code, exercised through these modules. Generate insert and erase orders; an ascending sweep never rebalances.
-- `free_all_filerecs()` ignores `refs`: "a filerec lives until its last reference" is `run_dedupe.c`'s batch-ref rule, not testable here. Test that `filerec_free()` erases the fileid node, so `filerec_find()` cannot return a dead pointer.
+- `free_all_filerecs()` ignores `refs`: "a filerec lives until its last reference" is the dedupe phase's batch-ref rule (`push_results()`, `free_batch()`), not testable here. Test that `filerec_free()` erases the fileid node, so `filerec_find()` cannot return a dead pointer.
 - `filerec_open()` takes a `dedupe_io_ops` table: these tests pass `dedupe_io_sys` (real files); the worker tests in `test_run_dedupe.c` count opens and closes on a fake (`dedupe-pipeline.md`).
 - Contracts fixtures get wrong:
   - `insert_result()` length is `endoff[0] - startoff[0] + 1`: inclusive, from the first pair only.

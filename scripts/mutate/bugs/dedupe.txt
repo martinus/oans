@@ -5,11 +5,12 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe.txt
 #
-# The tests drive the real workers (run_dedupe.c) against the in-memory
-# filesystem in tests/unit/test_run_dedupe.c, which logs every FIDEDUPERANGE it
-# is asked, and since step 4.4 the round iterator (dedupe_round_next() and
-# dedupe_round_done()) on its own, with the kernel's answers written by the
-# test. The workers' own bugs are in run_dedupe.txt.
+# The tests drive the real workers (dedupe_queue.c, dedupe_plan.c) against the
+# in-memory filesystem in tests/unit/test_run_dedupe.c, which logs every
+# FIDEDUPERANGE it is asked, and since step 4.4 the round iterator
+# (dedupe_round_next() and dedupe_round_done()) on its own, with the kernel's
+# answers written by the test. The workers' own bugs are in dedupe_queue.txt
+# and dedupe_plan.txt, the phase's in run_dedupe.txt.
 #
 # A snapshot against the code as it was: a block that stops applying means that
 # part has been rewritten and the question wants re-deriving rather than

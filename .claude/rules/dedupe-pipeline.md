@@ -1,6 +1,7 @@
 ---
 paths:
-  - "src/run_dedupe.{c,h}"
+  - "src/{run_dedupe,dedupe_plan,dedupe_queue}.{c,h}"
+  - "src/dedupe_sink.h"
   - "src/dedupe_report.{c,h}"
   - "src/oans.c"
   - "src/dedupe_driver.{c,h}"
@@ -17,7 +18,7 @@ paths:
   - "src/dedupe_io.{c,h}"
   - "src/dedupe.{c,h}"
   - "src/dedupe_load.{c,h}"
-  - "scripts/mutate/bugs/run_dedupe.txt"
+  - "scripts/mutate/bugs/{run_dedupe,dedupe_plan,dedupe_queue}.txt"
   - "scripts/mutate/bugs/dedupe.txt"
   - "scripts/mutate/bugs/dedupe_load.txt"
   - "src/results-tree.{c,h}"
@@ -29,10 +30,13 @@ paths:
 
 # Streaming dedupe pipeline (Stage 2)
 
-`-d` runs one persistent pool for the whole phase; the main thread is a bounded producer loading batch i+1 while i dedupes, with no drain between batches or passes. API in `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`, `dedupe_push`, `dedupe_seal_batch`), driven by `stream_duplicates()` (`dedupe_driver.c`). Without `-d`: sequential `report_duplicates()`.
+`-d` runs one persistent pool for the whole phase; the main thread is a bounded producer loading batch i+1 while i dedupes, with no drain between batches or passes. API in `run_dedupe.h` (`dedupe_phase_begin/end`, `dedupe_begin_batch`, `dedupe_push`, `dedupe_seal_batch`), driven by `stream_duplicates()` (`dedupe_driver.c`). Without `-d`: sequential `report_duplicates()`.
 
-- Phase state is one `struct dedupe_phase phase` (step 4.1); add new state there, not as another static. `dedupe_phase_begin()` resets every field but the locks, `dedupe_dest_*` included (before, a second phase reported the first one's failures).
-- `run_dedupe.c` prints only through `log.h` (`log_printf()`, the macros), one whole line per call: build a digest with `digest_to_hex()`, not a `FILE *` printer (three-piece `-v` lines tore under concurrent output). `make lint-arch` holds it (no `symbol run_dedupe stdio`).
+- Three files (#370): `run_dedupe.c` the phase (begin/end, the report's figures, `push_results()`), `dedupe_queue.c` the pool and batches (workers, begin/seal/reap/drain), `dedupe_plan.c` one group (cull, plan, batches, results).
+  - Phase state is one `struct dedupe_phase phase` in `run_dedupe.c` (step 4.1): `env` (`struct dedupe_env`, `dedupe_plan.h`: io, sink, `tally`, the `-v` pass counters) and `queue` (`struct dedupe_queue`, `dedupe_queue.h`). The other two files keep no static: the plan gets `env` as an argument, a worker reaches its queue through `batch->queue` and the pool's user_data. Add new state to one of these structs, not as another static.
+  - `dedupe_phase_begin()` resets every field but the locks, `env.tally` included (before, a second phase reported the first one's failures); `dedupe_queue_open()` resets the queue's.
+  - `run_dedupe.h`'s batch calls are wrappers over `dedupe_queue_*()` on `phase.queue`. `dedupe_plan.c` and `dedupe_queue.c` include no `run_dedupe.h` (an include cycle with `run_dedupe.c`), so the sink types are in `dedupe_sink.h`.
+- The three print only through `log.h` (`log_printf()`, the macros), one whole line per call: build a digest with `digest_to_hex()`, not a `FILE *` printer (three-piece `-v` lines tore under concurrent output). `make lint-arch` holds it (no `symbol <module> stdio` for any of them).
 - `dedupe_phase_end()` prints nothing: it returns a `struct dedupe_report` (groups, reclaimed, net_shared and whether measured, dest counts, lone groups). `stream_duplicates()` prints it with `dedupe_report_print()` (`src/dedupe_report.c`, front layer) and hands it up to `run()` (`oans.c`) for `run_history` and `pscan_json_done()`. Tested byte for byte in `test_dedupe_report.c` (capturing sink).
 - #288: a failed load still dedupes what loaded, but `load_failed()` caps `dedupe_advance_seq()` at the window's lower bound (a flag plus a value, since that is 0 on a first scan) and the run exits 1.
 - At most `DEDUPE_MAX_INFLIGHT` (2) batches; `dedupe_await_slot()` blocks.
@@ -60,7 +64,7 @@ paths:
 
 - L1, a group belongs to one party: `de_owner` (`enum dext_owner`, `results-tree.h`) is `DEXT_PRODUCER` while the tree fills (loaders, partial-mode search), set to `DEXT_WORKER` in `push_results()` just before `pool_push()`. Checked: every producer read in `push_results()` (`producer_dext()`), every insert (`insert_extent_list_free()`), the worker's entry (`dedupe_worker_body()`). The reap frees groups in either state (the batch's workers finished by then). Not checked: removes, which tests call on never-pushed groups.
   - `de_owner` exists in every build, in the padding after `de_num_dupes` (`sizeof` stays 88), because the unit suite links objects built without the checks beside TUs built with them: a struct must not change shape.
-- L2, no reap while a batch loads (#227): a batch is `BATCH_LOADING` from `dedupe_begin_batch()` (`phase.open_batch`), `BATCH_SEALED` from `dedupe_seal_batch()`, which puts it on the in-flight FIFO (as before step 4.7; moving the enqueue to the begin was equivalent for today's callers but a release change the checks did not need). `free_batch()` frees a sealed batch; there is no reaped state (a checking build poisons the batch, so a second reap sees neither state).
+- L2, no reap while a batch loads (#227): a batch is `BATCH_LOADING` from `dedupe_begin_batch()` (`queue.open_batch`), `BATCH_SEALED` from `dedupe_seal_batch()`, which puts it on the in-flight FIFO (as before step 4.7; moving the enqueue to the begin was equivalent for today's callers but a release change the checks did not need). `free_batch()` frees a sealed batch; there is no reaped state (a checking build poisons the batch, so a second reap sees neither state).
   - Checked: one loading batch at a time, one seal, a reap only after the seal; in every build (`rule_check()`, once per batch), no reap and no drain while one is loading. The drain check is new in release; the reap check was the old `abort_on(open_batch != NULL)`.
   - The plan said "refs taken at load, so none is live at 0"; the code takes them at the push, and this check is what keeps that safe.
 - L3, search workers hold plain filerec pointers until wait-idle (#123): `free_batch()` asserts `extents_search_idle()`.
@@ -69,11 +73,11 @@ paths:
 - No filerec is referenced at phase end: `dedupe_phase_end()` calls `filerec_check_unreferenced()` after the drain. It is process-wide, so the unit runner also checks after every test (`main.c` teardown): a leaked ref fails the test that leaked it.
 - Poison on free: `free_<type>()` (`memstats.h`) fills a filerec, group, extent, block, token or reaped batch with 0xdb (`valgrind.md`).
 - Each check has a test that trips it in a child and runs the same body legally (`test_ownership_*`, `in_child()`, `unit-suite-layout.md`); the integration suite runs with them on under `SANITIZE=` (none fires).
-- Bug blocks: `bugs/run_dedupe.txt` puts back the hand-over after the push, #227 as a reap inside `dedupe_push()`, a tree pushed twice, a worker's own refs, unrecorded refs. `bugs/hash-tree.txt` leaves a block in its file's tree, caught by the duplicate-offset abort before L4 (the property test reuses its filerecs). No hash-tree.c bug reaches L4 first in the suite; the free order it guards is `main()`'s (`oans.c`).
+- Bug blocks: `bugs/run_dedupe.txt` puts back the hand-over after the push, #227 as a reap inside `dedupe_push()`, a tree pushed twice, unrecorded refs; `bugs/dedupe_queue.txt` a worker's own refs. `bugs/hash-tree.txt` leaves a block in its file's tree, caught by the duplicate-offset abort before L4 (the property test reuses its filerecs). No hash-tree.c bug reaches L4 first in the suite; the free order it guards is `main()`'s (`oans.c`).
 
 ## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
 
-- Every system call on a member goes through `phase.io` (`dedupe_io.h`): open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`, `fiemap_first_extent_poff()`, `fiemap_count_shared()`), the prefetch `pread`, `FIDEDUPERANGE`.
+- Every system call on a member goes through `env->io` (`dedupe_io.h`): open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`, `fiemap_first_extent_poff()`, `fiemap_count_shared()`), the prefetch `pread`, `FIDEDUPERANGE`.
   - Passed down as an argument; no process-wide current table. oans passes `dedupe_io_sys` to `dedupe_phase_begin()`.
   - A new call on this path goes in the table: a bare one reaches the kernel with the fake's descriptor (EBADF) and the unit tests lose that path.
   - The block-size cache is `dedupe_io_sys`'s only; a fake's (`fk.bs`, default 4 KiB) is asked every time.
@@ -85,7 +89,7 @@ paths:
 
 ## One group: cull, plan, batches, rounds (step 4.4)
 
-`dedupe_extent_list()` has no goto but the ENOMEM `out` label; each policy is a function a unit test calls on its own.
+`dedupe_extent_list()` (`dedupe_plan.c`) has no goto but the ENOMEM `out` label; each policy is a function a unit test calls on its own, with a `struct group_plan` whose `env` the test supplies (`pl_env`).
 
 - `plan_cull_by_poff()` is the cull's verdict on one member (#186: against the target, `dedupe-convergence.md`); `cull_by_poff()` does the removing.
 - `plan_member()` decides one member's `enum member_fate` (ready, gone, unopenable, changed, shared) and a ready destination's `unshared`, without `FIDEDUPERANGE`. It counts nothing (`account_skip()` counts and prints skip notices) but prints the `-v` "Add extent" line; an open error other than ENOENT reaches stderr from `filerec_open()` at any verbosity. State kept across members (the target's map, the #191 `seen` set) is `struct group_plan`. `next_ready()` walks to the next ready member; `elect_target()` and `fill_batch()` build on it.
@@ -95,10 +99,10 @@ paths:
 
 ## What the workers report: `struct dedupe_sink_ops` (step 4.5)
 
-- No worker-side object (`run_dedupe`, `dedupe`, `filerec`, `fiemap`) references a `dbfile_*` symbol, and none of their `.d` files names a `dbfile*.h`. A worker's hashfile write goes through `phase.sink` (`run_dedupe.h`), passed to `dedupe_phase_begin()` beside `io`: `remove_file()` for a member gone (ENOENT); `commit_group()` once per group, even with no rows (whole-file: every member, extent hashes dropped; extent: each member whose rescan worked, with the new poff).
-  - Nothing enforces it: engines may use the hashfile layer, so `make lint-arch` passes a `dbfile_*` call put back in `run_dedupe.c` (`filerec`/`fiemap` are below hashfile and would fail it). Check with `nm -u src/run_dedupe.o src/dedupe.o | grep dbfile_` and `grep dbfile src/run_dedupe.d src/dedupe.d`.
+- No worker-side object (`run_dedupe`, `dedupe_plan`, `dedupe_queue`, `dedupe`, `filerec`, `fiemap`) references a `dbfile_*` symbol, and none of their `.d` files names a `dbfile*.h`. A worker's hashfile write goes through `env->sink` (`dedupe_sink.h`), passed to `dedupe_phase_begin()` beside `io`: `remove_file()` for a member gone (ENOENT); `commit_group()` once per group, even with no rows (whole-file: every member, extent hashes dropped; extent: each member whose rescan worked, with the new poff).
+  - Nothing enforces it: engines may use the hashfile layer, so `make lint-arch` passes a `dbfile_*` call put back in any of the three (`filerec`/`fiemap` are below hashfile and would fail it). Check with `nm -u src/{run_dedupe,dedupe_plan,dedupe_queue,dedupe}.o | grep dbfile_` and `grep dbfile src/{run_dedupe,dedupe_plan,dedupe_queue,dedupe}.d`.
   - `run_dedupe.c` gets `pool_push()` from `threads.h` (formerly via `file_scan.h` -> `dbfile.h`) and its thread count as `dedupe_phase_begin()`'s `nthreads`.
 - The sink does the lock, one transaction per group, and the unlock; the worker builds the rows first. The poff rescan (open + FIEMAP + close) stays before `commit_group()`, outside the lock (#325: it was half the hold time). The sink has no `io`, so it cannot do I/O under the lock.
 - "wait lock" -> "commit" status: the worker sets `thread_waiting_lock` just before the call; the sink calls `g->locked` (`slot_committing()`) once it holds the lock, before `BEGIN`.
 - The hashfile sink is `dedupe_sink_hashfile` in `dedupe_load.c` (engines, already the phase's bridge to the hashfile); oans passes it. Same statements, order and ignored return values as the former inline code.
-- Tests: phase tests pass a recorder (`rs`, `test_run_dedupe.c`; `test_dedupe_sink_*`); `test_dedupe_sink_hashfile_*` (`test_dedupe_load.c`) pins the SQL side. Bugs: reports in `bugs/run_dedupe.txt`, writes in `bugs/dedupe_load.txt`.
+- Tests: phase tests pass a recorder (`rs`, `test_run_dedupe.c`; `test_dedupe_sink_*`); `test_dedupe_sink_hashfile_*` (`test_dedupe_load.c`) pins the SQL side. Bugs: reports in `bugs/dedupe_queue.txt` (a gone member's in `bugs/dedupe_plan.txt`), writes in `bugs/dedupe_load.txt`.

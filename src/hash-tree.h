@@ -43,10 +43,7 @@ struct file_block {
 	struct filerec	*b_file;
 	uint64_t	b_loff;
 
-	/*
-	 * All blocks with this hash. Can be on dupe_blocks_list->dl_list, or
-	 * block_dedupe_list->bd_block_list (see run_dedupe.c).
-	 */
+	/* All blocks with this hash: on dupe_blocks_list->dl_list. */
 	struct list_head	b_list;
 
 	struct rb_node		b_file_next; /* filerec->block_tree, by b_loff */

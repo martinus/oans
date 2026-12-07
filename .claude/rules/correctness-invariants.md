@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/run_dedupe.c"
+  - "src/{run_dedupe,dedupe_plan,dedupe_queue}.c"
   - "src/dedupe.c"
   - "src/fiemap.c"
   - "src/file_scan.c"

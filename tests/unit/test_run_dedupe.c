@@ -1,8 +1,9 @@
 /*
- * The streaming dedupe phase (run_dedupe.c) and the requests it builds
+ * The streaming dedupe phase (run_dedupe.c), its workers and batches
+ * (dedupe_queue.c), one group's plan (dedupe_plan.c) and the requests it builds
  * (dedupe.c).
  *
- * Compiled as part of tu_run_dedupe.c, which #includes both: the first tests
+ * Compiled as part of tu_run_dedupe.c, which #includes all four: the first tests
  * plant counts in `phase` that only real dedupe workers would produce; the rest
  * run the real workers against an in-memory filesystem (below).
  */
@@ -153,10 +154,10 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 	struct dedupe_report r;
 
 	rd_begin(&q);
-	phase.dedupe_dest_changed = 3;
-	phase.dedupe_dest_differs = 5;
-	phase.dedupe_dest_errors = 7;
-	phase.dedupe_dest_already_shared = 11;
+	phase.env.tally.dest_changed = 3;
+	phase.env.tally.dest_differs = 5;
+	phase.env.tally.dest_errors = 7;
+	phase.env.tally.dest_already_shared = 11;
 	phase.single_groups_skipped = 13;
 	r = rd_end(q);
 	/* Each field from its own counter: distinct values catch a swap. */
@@ -684,7 +685,7 @@ static void fk_begin(struct fk_run *run)
 	rd_begin_io(&run->quiet, &fk_io);
 	/* The net-change figure reads FIEMAP_EXTENT_SHARED, which the fake
 	 * does not model; isatty() would make it depend on the terminal. */
-	phase.report_net_shared = false;
+	phase.env.report_net_shared = false;
 }
 
 static struct dedupe_report fk_end(struct fk_run *run)
@@ -1228,7 +1229,7 @@ MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 	for (unsigned int i = 0; i < rd_nheld; i++)
 		*rd_held[i].dext = rd_held[i].saved;
 	for (unsigned int i = 0; i < rd_nheld; i++)
-		pool_push(phase.dedupe_pool, rd_held[i].item);
+		pool_push(phase.queue.dedupe_pool, rd_held[i].item);
 	dedupe_push(b, false);
 	dedupe_seal_batch(b);
 	r = fk_end(&run);
@@ -1344,6 +1345,12 @@ static void pl_free(struct pl_group *g)
 		filerec_put(g->rec[i]);
 }
 
+/* The phase a plan reads: the fake filesystem, the recording sink. */
+static struct dedupe_env pl_env = {
+	.io	= &fk_io,
+	.sink	= &rs_sink,
+};
+
 /* A plan on the fake, as dedupe_extent_list() sets one up; the log sink keeps
  * a failed open's message out of the suite's output. */
 static struct group_plan pl_plan(struct open_once *open_files,
@@ -1353,7 +1360,7 @@ static struct group_plan pl_plan(struct open_once *open_files,
 	rd_log[0] = '\0';
 	log_set_sink(rd_log_sink);
 	return (struct group_plan) {
-		.io		= &fk_io,
+		.env		= &pl_env,
 		.open_files	= open_files,
 		.len		= len,
 		.whole_file	= whole_file,
@@ -2300,8 +2307,8 @@ MU_TEST(test_ownership_nothing_inserts_into_a_pushed_group) {
 
 /*
  * Run one worker on this thread over a fake two-member group, which push
- * handed over or, broken, which it never did. The phase's io and sink are set
- * by hand: no phase is begun, so no pool exists.
+ * handed over or, broken, which it never did. The phase's io and sink, and the
+ * queue's env, are set by hand: no phase is begun, so no pool exists.
  */
 static void own_work(void *arg)
 {
@@ -2315,9 +2322,10 @@ static void own_work(void *arg)
 	fk_reset();
 	idx[0] = fk_add(4 * FK_BS, 1);
 	idx[1] = fk_add(4 * FK_BS, 1);
-	phase.io = &fk_io;
-	phase.sink = &rs_sink;
-	phase.report_net_shared = false;
+	phase.env.io = &fk_io;
+	phase.env.sink = &rs_sink;
+	phase.env.report_net_shared = false;
+	phase.queue.env = &phase.env;
 	pdedupe_begin(0);
 	b = dedupe_begin_batch(1);
 	fk_group(b, true, 1, idx, 2, 4 * FK_BS);
@@ -2355,7 +2363,7 @@ static void own_begin_twice(void *arg)
 	dedupe_begin_batch(2);
 }
 
-/* The producer loads one batch, phase.open_batch, at a time. */
+/* The producer loads one batch, phase.queue.open_batch, at a time. */
 MU_TEST(test_ownership_the_producer_loads_one_batch_at_a_time) {
 	bool sealed = false;
 
@@ -2398,7 +2406,7 @@ static void own_reap(void *arg)
 		dedupe_seal_batch(b);	/* nothing in flight: reaped here */
 		return;
 	}
-	phase.open_batch = NULL;
+	phase.queue.open_batch = NULL;
 	free_batch(b);
 }
 
@@ -2548,11 +2556,12 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 
 	/* A's group runs and finishes; A is complete but not reaped. */
 	own_unpoison();
-	pool_push(phase.dedupe_pool, rd_held[0].item);
-	g_mutex_lock(&phase.producer_mutex);
+	pool_push(phase.queue.dedupe_pool, rd_held[0].item);
+	g_mutex_lock(&phase.queue.producer_mutex);
 	while (a->outstanding)
-		g_cond_wait(&phase.producer_cond, &phase.producer_mutex);
-	g_mutex_unlock(&phase.producer_mutex);
+		g_cond_wait(&phase.queue.producer_cond,
+			    &phase.queue.producer_mutex);
+	g_mutex_unlock(&phase.queue.producer_mutex);
 
 	dedupe_push(b, true);
 	mu_assert_int_eq(2, anchor->refs);	/* A's and B's */

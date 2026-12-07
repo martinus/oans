@@ -43,6 +43,7 @@ layer engines
   modules: file_scan find_dupes run_dedupe dedupe dedupe_load prune
   modules: scan_stats subvol_cache exclude fs_lock scan_walk scan_hash
   modules: layout_copy
+  modules: dedupe_plan dedupe_queue dedupe_sink
   uses: model hashfile platform base
 
 # main() and the command line.

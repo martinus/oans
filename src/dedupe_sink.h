@@ -1,0 +1,64 @@
+/*
+ * dedupe_sink.h - what the dedupe workers report to the hashfile.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ */
+
+#ifndef	__DEDUPE_SINK_H__
+#define	__DEDUPE_SINK_H__
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/*
+ * What a worker reports to the hashfile, as rows: the workers make no SQL call
+ * and take no hashfile lock themselves. The phase takes the table in
+ * dedupe_phase_begin(), like the dedupe_io_ops; oans passes
+ * dedupe_sink_hashfile (dedupe_load.h), the unit suite a recorder.
+ */
+
+/* One member of a deduped group. */
+struct dedupe_sink_row {
+	int64_t		fileid;
+	uint64_t	loff;	/* extent groups: the extent's logical offset */
+	uint64_t	poff;	/* and its physical offset, rescanned after */
+};
+
+/* A deduped group's update, members in the group's order. */
+struct dedupe_sink_group {
+	/*
+	 * Whole-file: drop every row's extent hashes (only fileid is read):
+	 * the kernel may have remapped them. Extent: store each row's rescanned
+	 * poff; a member whose rescan failed has no row.
+	 */
+	bool				whole_file;
+	unsigned int			n;
+	const struct dedupe_sink_row	*rows;
+	/*
+	 * Called once the sink holds its write lock, before it writes: the
+	 * worker's progress line turns from "wait lock" to "commit" there.
+	 */
+	void				(*locked)(void *ctx);
+	void				*ctx;
+};
+
+struct dedupe_sink_ops {
+	/* A member is gone (ENOENT at open): forget its file. */
+	void	(*remove_file)(void *arg, const char *filename);
+	/*
+	 * One group, after its dedupe: called with the group's rows, every one
+	 * of them, even none. Takes the write lock, calls g->locked, applies
+	 * the rows in one transaction, unlocks.
+	 */
+	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
+	void	*arg;
+};
+
+#endif	/* __DEDUPE_SINK_H__ */

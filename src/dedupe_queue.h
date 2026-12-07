@@ -1,0 +1,142 @@
+/*
+ * dedupe_queue.h - the dedupe phase's worker pool and its batches.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ */
+
+#ifndef	__DEDUPE_QUEUE_H__
+#define	__DEDUPE_QUEUE_H__
+
+#include <stdbool.h>
+#include <unistd.h>
+
+#include <glib.h>
+
+#include "list.h"
+#include "results-tree.h"
+
+struct dedupe_env;
+struct dedupe_queue;
+
+/*
+ * Streaming dedupe pipeline (Stage 2). One thread pool serves the whole phase;
+ * the main thread is a bounded producer that loads batch i+1 while batch i
+ * dedupes, so the pool never drains between generation batches or between the
+ * whole-file and extent passes.
+ *
+ * A batch owns its two results trees (whole-file + extent; disjoint filerec
+ * sets thanks to the static whole-file exclusion in GET_DUPLICATE_EXTENTS) and
+ * holds one lifetime ref on every filerec it loaded, released at completion.
+ * The producer admits at most DEDUPE_MAX_INFLIGHT batches (RAM double buffer)
+ * and reaps them strictly in generation order, so the durable dedupe_seq
+ * watermark only advances past a generation once that batch and all earlier
+ * ones are done - preserving the Ctrl+C invariant.
+ */
+#define DEDUPE_MAX_INFLIGHT	2
+
+/*
+ * A batch's life, one way only: LOADING from dedupe_begin_batch() while the
+ * producer loads and pushes its groups, SEALED from dedupe_seal_batch() once
+ * every item is pushed. It joins the in-flight FIFO at its seal, so the batch
+ * being loaded is the queue's open_batch, not a list entry. free_batch() frees
+ * a SEALED batch; a checking build poisons it, so a second reap or seal sees
+ * neither state.
+ */
+enum batch_state {
+	BATCH_LOADING,	/* 0: calloc's */
+	BATCH_SEALED,
+};
+
+struct dedupe_batch {
+	struct results_tree	res_files;	/* whole-file groups */
+	struct results_tree	res_extents;	/* extent groups */
+	GPtrArray		*held;		/* filerecs to put at completion */
+	unsigned int		seq_hi;		/* generation watermark on completion */
+	_Atomic int		outstanding;	/* work items not yet finished */
+	/* LOADING from the calloc; dedupe_seal_batch() sets SEALED under
+	 * producer_mutex, and workers read it there
+	 * (batch_maybe_complete_locked()). */
+	enum batch_state	state;
+	bool			cut_short;	/* a group was skipped on a signal */
+	struct list_head	list;		/* in-flight FIFO, generation order */
+	struct dedupe_queue	*queue;		/* the queue that made it */
+};
+
+/* One unit of pool work: dedupe this group, then account against its batch. */
+struct dedupe_work_item {
+	struct dupe_extents	*dext;
+	struct dedupe_batch	*batch;
+	bool			whole_file;
+};
+
+/*
+ * The pool and the batches in flight, from dedupe_queue_open() to
+ * dedupe_queue_close(). Part of the phase (run_dedupe.c); the open resets every
+ * field but the locks.
+ */
+struct dedupe_queue {
+	GThreadPool		*dedupe_pool;
+	/*
+	 * Address only: the happens-before token workers publish on when they
+	 * finish, collected in dedupe_queue_close(). Deliberately not
+	 * dedupe_pool, which that teardown clears out from under a worker's
+	 * tail. See tsan.h.
+	 */
+	char			dedupe_pool_token;
+	GMutex			producer_mutex;	/* guards the in-flight list + counts */
+	GCond			producer_cond;	/* producer waits; workers/seal signal */
+	/* Every batch from its seal to its reap, in generation order. */
+	struct list_head	inflight_batches;
+	unsigned int		inflight_count;
+	/*
+	 * The batch the producer is loading into, between dedupe_begin_batch()
+	 * and dedupe_seal_batch(); NULL the rest of the time. Producer thread
+	 * only; read by the L2 checks in free_batch() and dedupe_drain().
+	 */
+	struct dedupe_batch	*open_batch;
+	/*
+	 * Set when a reaped batch was cut short by a signal: from then on no
+	 * batch moves the watermark, not even a later one that did finish,
+	 * because the watermark names a prefix of generations and this one has
+	 * groups left. Producer thread only.
+	 */
+	bool			watermark_frozen;
+	/*
+	 * Test hook (DUPEREMOVE_DEDUPE_DELAY_MS): hold each dedupe worker back
+	 * so a batch is still in flight while the producer loads the next one.
+	 * That is the ordering #227 needs - a reap has to land in the middle of
+	 * a load - and on a test-sized tree a batch otherwise finishes long
+	 * before the next load starts, so the window never opens. Read once on
+	 * the producer thread in dedupe_queue_open(); unset in normal use, so
+	 * this costs one predictable-branch load per group.
+	 */
+	useconds_t		dedupe_delay_us;
+	/* Called on the producer thread when a batch (and all earlier ones)
+	 * complete, to advance the durable dedupe_seq. Provided by the caller
+	 * of the phase. */
+	void			(*batch_complete_cb)(unsigned int seq_hi);
+	/* What the workers hand each group's dedupe (dedupe_plan.h). */
+	struct dedupe_env	*env;
+};
+
+/* Reset the queue and start its pool of `nthreads` workers. */
+void dedupe_queue_open(struct dedupe_queue *q,
+		       void (*on_complete)(unsigned int seq_hi),
+		       struct dedupe_env *env, unsigned int nthreads);
+/* Drain every in-flight batch, then tear the pool down. */
+void dedupe_queue_close(struct dedupe_queue *q);
+
+struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
+					      unsigned int seq_hi);
+void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b);
+void dedupe_queue_await_slot(struct dedupe_queue *q);
+void dedupe_queue_drain(struct dedupe_queue *q);
+
+#endif	/* __DEDUPE_QUEUE_H__ */

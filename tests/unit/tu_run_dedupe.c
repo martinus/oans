@@ -1,8 +1,10 @@
 /*
  * The streaming dedupe phase: its bookkeeping (what dedupe_phase_begin()
- * resets, what dedupe_phase_end() reports) and its workers, driven against an
+ * resets, what dedupe_phase_end() reports), its workers and batches
+ * (dedupe_queue.c) and one group's plan (dedupe_plan.c), driven against an
  * in-memory filesystem through struct dedupe_io_ops. The tests read and plant
- * the phase's state (`phase`, a static), so both sources are #included here.
+ * the phase's state (`phase`, a static) and call the planner's statics, so
+ * every source is #included here.
  *
  * Two calls are interposed for this TU only, by renaming them before any
  * header declares them: pool_push(), so a test can hold a pushed work item and
@@ -16,6 +18,8 @@
 #include "suite.h"
 
 #include "dedupe.c"
+#include "dedupe_plan.c"
+#include "dedupe_queue.c"
 #include "run_dedupe.c"
 
 #undef	pool_push
