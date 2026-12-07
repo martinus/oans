@@ -50,12 +50,9 @@
 #include "test_hooks.h"
 #include "util.h"
 
-static void csum_whole_file(struct file_to_scan *file,
+static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 			    struct hash_buffer *buffer,
 			    struct pscan_thread *tprogress);
-
-/* The scan's settings, written by scan_hash_start() before any worker runs. */
-static struct scan_hash_cfg cfg;
 
 /*
  * Scan work queue — approximate longest-processing-time-first (LPT) dispatch.
@@ -86,7 +83,6 @@ static struct scan_hash_cfg cfg;
  * reason.
  */
 #define SCAN_BUCKET_FLOOR_LOG2 20	/* 1 MiB */
-#define SCAN_NBUCKETS 64		/* bucket 0 plus one per power of two; fits a u64 mask */
 
 /* Index of the highest set bit; x must be non-zero. */
 static inline unsigned highest_set_bit(uint64_t x)
@@ -111,28 +107,6 @@ static inline unsigned scan_bucket(uint64_t size)
 _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
 	       "largest scan bucket must fit SCAN_NBUCKETS");
 
-struct scan_workq {
-	GMutex lock;
-	GCond cond;			/* signalled on push and on drain */
-	struct file_to_scan *head[SCAN_NBUCKETS];	/* per-bucket FIFO */
-	struct file_to_scan *tail[SCAN_NBUCKETS];
-	uint64_t occupied;		/* bit b set iff bucket b is non-empty */
-	GThread **workers;
-	unsigned int nworkers;
-	bool draining;			/* no more pushes; drain, then workers exit */
-};
-static struct scan_workq scan_workq;
-
-/*
- * Diagnostic counters for the csum work queue (DUPEREMOVE_SCAN_STATS). pops
- * counts every file a worker dequeued; empty_waits counts the pops that found
- * the queue empty and had to block for the single __scan_file() consumer to
- * feed them. A high empty_waits:pops ratio means the workers are starved by the
- * serial producer (batching their commits would not help); a low one means
- * they are kept busy and any stalls are elsewhere (e.g. the write lock).
- */
-static _Atomic uint64_t scan_pop_total, scan_pop_empty_waits;
-
 /*
  * How much of one file is hashed between checkpoints (#159).
  *
@@ -153,7 +127,7 @@ static _Atomic uint64_t scan_pop_total, scan_pop_empty_waits;
  * worker exists - so the workers see constants and need no synchronisation.
  * Unset (the default) is unchanged behaviour.
  *
- * DUPEREMOVE_BLOCK_BATCH lowers the block batch (cfg.hash.block_batch_max) so
+ * DUPEREMOVE_BLOCK_BATCH lowers the block batch (sh->cfg.hash.block_batch_max) so
  * the flush path is reachable without writing a multi-hundred-GB file.
  *
  * DUPEREMOVE_CHECKPOINT_BYTES lowers the interval so resume is reachable
@@ -166,22 +140,31 @@ static _Atomic uint64_t scan_pop_total, scan_pop_empty_waits;
  * hashing. It holds a run in the middle of a large file after the listing is
  * done, so a test can look at the hashfile as the run leaves it there (#261).
  *
- * DUPEREMOVE_OLD_HOLE_DIGESTS (cfg.hash.old_hole_digests) hashes a hole the
+ * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
  * scan reads into the next extent's digest and saves version 1 checksum states
  * (running_checksum_save() reads it too): what binaries before
  * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the checkpoints such a
  * binary leaves and resume them with this one.
  */
-static uint64_t checkpoint_interval = CHECKPOINT_INTERVAL_BYTES;
+static inline unsigned int checkpoint_stop_after(const struct scan_hash *sh)
+{
 #if OANS_TEST_HOOKS
-static unsigned int checkpoint_stop_after;
-static unsigned int checkpoint_pause_at;
+	return sh->checkpoint_stop_after;
 #else
-/* Constants, so the code only they reach is compiled out (#295). */
-enum { checkpoint_stop_after = 0, checkpoint_pause_at = 0 };
+	(void)sh;
+	return 0;	/* a constant, so the code only it reaches is compiled out (#295) */
 #endif
+}
 
-static atomic_bool walk_listed;	/* set once the consumer is done listing */
+static inline unsigned int checkpoint_pause_at(const struct scan_hash *sh)
+{
+#if OANS_TEST_HOOKS
+	return sh->checkpoint_pause_at;
+#else
+	(void)sh;
+	return 0;
+#endif
+}
 
 void scan_resume_drop(struct scan_resume *resume)
 {
@@ -230,7 +213,8 @@ static int resume_work(struct dbhandle *wdb, void *arg)
  * batch cadence (#161), so a run killed between two checkpoints can leave
  * blocks beyond the last one.
  */
-bool scan_hash_resume(struct dbhandle *db, int64_t fileid, uint64_t size,
+bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
+		      int64_t fileid, uint64_t size,
 		      uint64_t mtime, const char *name,
 		      struct scan_resume *resume)
 {
@@ -267,7 +251,7 @@ bool scan_hash_resume(struct dbhandle *db, int64_t fileid, uint64_t size,
 	struct resume_unit u = { .fileid = fileid, .usable = usable,
 				 .loff = cp.loff };
 
-	scanw_unit(cfg.writer, &ops, &u);
+	scanw_unit(sh->cfg.writer, &ops, &u);
 	if (!u.ran) {
 		scan_resume_drop(resume);
 		return false;
@@ -305,9 +289,8 @@ static uint64_t file_resume_off(const struct file_to_scan *file)
  * Queue a file for hashing. Called only from the single __scan_file() consumer.
  * O(1): append to the tail of its size bucket and mark the bucket occupied.
  */
-static void scan_workq_push(struct file_to_scan *file)
+static void scan_workq_push(struct scan_workq *q, struct file_to_scan *file)
 {
-	struct scan_workq *q = &scan_workq;
 	/* Bucket on the work left, not the file's size: a 53 GiB image resumed
 	 * with 1 GiB to go is a small job, and sorting it as a huge one is
 	 * exactly the straggler the largest-first order exists to avoid. */
@@ -350,17 +333,17 @@ static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
 	}
 	g_mutex_unlock(&q->lock);
 
-	atomic_fetch_add_explicit(&scan_pop_total, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&q->pops, 1, memory_order_relaxed);
 	if (waited)
-		atomic_fetch_add_explicit(&scan_pop_empty_waits, 1,
+		atomic_fetch_add_explicit(&q->empty_waits, 1,
 					  memory_order_relaxed);
 	return file;
 }
 
-void scan_hash_queue(const char *path, int64_t fileid, uint64_t filesize,
-		     uint64_t mtime, struct scan_resume *resume)
+void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
+		     uint64_t filesize, uint64_t mtime,
+		     struct scan_resume *resume)
 {
-	static uint64_t position;	/* consumer thread only */
 	struct file_to_scan *file = malloc(sizeof(*file));
 
 	abort_on(!file);
@@ -377,12 +360,12 @@ void scan_hash_queue(const char *path, int64_t fileid, uint64_t filesize,
 	} else {
 		file->resume = NULL;
 	}
-	file->file_position = ++position;
+	file->file_position = ++sh->position;
 	file->next = NULL;
 
 	/* Only the bytes still to be read are this run's work. */
 	pscan_set_progress(1, filesize - file_resume_off(file));
-	scan_workq_push(file);
+	scan_workq_push(&sh->q, file);
 }
 
 /*
@@ -448,6 +431,7 @@ static int store_extent_batch(struct hash_rows *rows, int64_t fileid,
  * One file on a csum worker: what the hashing core's sink and source need.
  */
 struct hash_job {
+	struct scan_hash *sh;
 	struct file_to_scan *file;
 	struct pscan_thread *tprogress;
 	int fd;
@@ -498,7 +482,7 @@ static int job_blocks(void *arg, const struct block_csum *blocks,
 	static const struct scanw_ops ops = { .work = block_batch_work };
 	struct hash_job *job = arg;
 
-	return scanw_unit(cfg.writer, &ops,
+	return scanw_unit(job->sh->cfg.writer, &ops,
 			  &(struct block_batch_unit){ job->file->fileid,
 						      blocks, n });
 }
@@ -543,8 +527,8 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
  * checkpoint that is still in an open transaction protects nothing, and the
  * point of the exercise is to survive the process dying.
  */
-static int write_checkpoint(struct hash_core *hc, int64_t fileid,
-			    uint64_t mtime)
+static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
+			    int64_t fileid, uint64_t mtime)
 {
 	static const struct scanw_ops ops = { .work = checkpoint_work,
 					      .commit = true };
@@ -578,7 +562,7 @@ static int write_checkpoint(struct hash_core *hc, int64_t fileid,
 	cp.ext_len = ext.len;
 	cp.has_ext_state = ext.saved;
 
-	return scanw_unit(cfg.writer, &ops,
+	return scanw_unit(w, &ops,
 			  &(struct checkpoint_unit){ &hc->rows, fileid, &cp });
 }
 
@@ -589,6 +573,8 @@ static int write_checkpoint(struct hash_core *hc, int64_t fileid,
 static int job_pass(void *arg, struct hash_core *hc)
 {
 	struct hash_job *job = arg;
+	struct scan_hash *sh = job->sh;
+	struct scan_writer *w = sh->cfg.writer;
 	struct file_to_scan *file = job->file;
 	int ret;
 
@@ -604,10 +590,10 @@ static int job_pass(void *arg, struct hash_core *hc)
 	 * and never without a hashfile, and this checkpoint could not
 	 * fire at all. A lost batch (#274) stops the file too.
 	 */
-	if (interrupted() || scanw_batch_lost(cfg.writer)) {
+	if (interrupted() || scanw_batch_lost(w)) {
 		if (job->checkpoints_enabled && hc->off > job->last_checkpoint &&
-		    !scanw_batch_lost(cfg.writer))
-			write_checkpoint(hc, file->fileid, file->mtime);
+		    !scanw_batch_lost(w))
+			write_checkpoint(w, hc, file->fileid, file->mtime);
 		return 1;
 	}
 
@@ -618,10 +604,10 @@ static int job_pass(void *arg, struct hash_core *hc)
 	 * store, and one still in flight rides along in the checkpoint.
 	 */
 	if (!job->checkpoints_enabled ||
-	    hc->off - job->last_checkpoint < checkpoint_interval)
+	    hc->off - job->last_checkpoint < sh->checkpoint_interval)
 		return 0;
 
-	ret = write_checkpoint(hc, file->fileid, file->mtime);
+	ret = write_checkpoint(w, hc, file->fileid, file->mtime);
 	if (ret) {
 		declare_display_path(disp, file->path);
 
@@ -636,14 +622,16 @@ static int job_pass(void *arg, struct hash_core *hc)
 	job->checkpoints++;
 
 	/* Test hook: hold the run here, mid-file, for a test to look. */
-	if (checkpoint_pause_at && job->checkpoints == checkpoint_pause_at) {
-		while (!atomic_load(&walk_listed))
+	if (checkpoint_pause_at(sh) &&
+	    job->checkpoints == checkpoint_pause_at(sh)) {
+		while (!atomic_load(&sh->walk_listed))
 			g_usleep(1000);
 		raise(SIGSTOP);
 	}
 
 	/* Test hook: stand in for the kill this exists to survive. */
-	if (checkpoint_stop_after && job->checkpoints == checkpoint_stop_after) {
+	if (checkpoint_stop_after(sh) &&
+	    job->checkpoints == checkpoint_stop_after(sh)) {
 		declare_display_path(disp, file->path);
 
 		vprintf("%s: stopping after %u checkpoints at %"PRIu64
@@ -699,7 +687,8 @@ static int decline_resume_work(struct dbhandle *wdb, void *arg)
 	return 0;
 }
 
-static bool decline_resume(struct hash_core *hc, struct file_to_scan *file,
+static bool decline_resume(struct scan_writer *w, struct hash_core *hc,
+			   struct file_to_scan *file,
 			   struct pscan_thread *tprogress, const char *why)
 {
 	static const struct scanw_ops ops = { .work = decline_resume_work };
@@ -721,11 +710,12 @@ static bool decline_resume(struct hash_core *hc, struct file_to_scan *file,
 	pscan_set_progress(0, r->off);
 	r->off = 0;
 
-	scanw_unit(cfg.writer, &ops, &file->fileid);
+	scanw_unit(w, &ops, &file->fileid);
 	return false;
 }
 
-static bool adopt_resume(struct hash_core *hc, struct file_to_scan *file,
+static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
+			 struct file_to_scan *file,
 			 struct pscan_thread *tprogress)
 {
 	struct scan_resume *r = file->resume;
@@ -752,7 +742,7 @@ static bool adopt_resume(struct hash_core *hc, struct file_to_scan *file,
 			if (!(x->fe_flags & FIEMAP_SKIP_FLAGS) &&
 			    hash_core_hole_read_before(hc->fiemap, i,
 						       hc->p.blocksize))
-				return decline_resume(hc, file, tprogress,
+				return decline_resume(w, hc, file, tprogress,
 					"an older binary's checkpoint follows a hole it may have hashed");
 		}
 	}
@@ -760,7 +750,7 @@ static bool adopt_resume(struct hash_core *hc, struct file_to_scan *file,
 	if (r->ext_csum) {
 		if (!e || e->fe_logical != r->ext_loff ||
 		    e->fe_length != r->ext_len)
-			return decline_resume(hc, file, tprogress,
+			return decline_resume(w, hc, file, tprogress,
 				"extent layout changed since the checkpoint");
 		/*
 		 * An extent digest in progress has hashed part of its extent,
@@ -769,7 +759,7 @@ static bool adopt_resume(struct hash_core *hc, struct file_to_scan *file,
 		 * binary, and holds that hole's zeroes.
 		 */
 		if (e->fe_logical >= r->off)
-			return decline_resume(hc, file, tprogress,
+			return decline_resume(w, hc, file, tprogress,
 				"the checkpoint's extent state covers a hole");
 	} else if (hc->p.extent_hashes && e &&
 		   e->fe_logical < r->off &&
@@ -781,7 +771,7 @@ static bool adopt_resume(struct hash_core *hc, struct file_to_scan *file,
 		 * would cover only the part from here on - wrong for good, and
 		 * silently, since a digest cannot be checked.
 		 */
-		return decline_resume(hc, file, tprogress,
+		return decline_resume(w, hc, file, tprogress,
 			"the checkpoint carries no extent state");
 	}
 
@@ -793,6 +783,7 @@ static bool adopt_resume(struct hash_core *hc, struct file_to_scan *file,
 
 /* A hashed file's final write: its digest, and every hash still staged. */
 struct file_done_unit {
+	struct scan_writer *writer;	/* for its fault point */
 	struct pscan_thread *tprogress;
 	struct hash_rows *rows;
 	int64_t fileid;
@@ -832,7 +823,7 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	if (!ret)
 		ret = store_extent_batch(u->rows, fileid, wdb);
 	if (!ret)
-		ret = scanw_fault_point(cfg.writer);
+		ret = scanw_fault_point(u->writer);
 	if (ret)
 		return ret;
 
@@ -870,20 +861,22 @@ static void free_job_fiemap(struct hash_core *hc)
 	hash_core_free(hc);
 }
 
-static void csum_whole_file(struct file_to_scan *file,
+static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 			    struct hash_buffer *buffer,
 			    struct pscan_thread *tprogress)
 {
+	const struct scan_hash_cfg *cfg = &sh->cfg;
 	int ret = 0;
 	bool not_regular;
 	enum hash_result res;
 
 	/* Prevent close on fd 0 if, somehow, an error occurs before we open */
 	_cleanup_(close_job_fd) struct hash_job job = {
+		.sh = sh,
 		.file = file,
 		.tprogress = tprogress,
 		.fd = -1,
-		.checkpoints_enabled = cfg.checkpoints,
+		.checkpoints_enabled = cfg->checkpoints,
 	};
 	_cleanup_(free_job_fiemap) struct hash_core hc = {0,};
 	unsigned char file_digest[DIGEST_LEN];
@@ -938,7 +931,7 @@ static void csum_whole_file(struct file_to_scan *file,
 			return;
 		}
 	}
-	hash_core_init(&hc, &cfg.hash, file->filesize, buffer,
+	hash_core_init(&hc, &cfg->hash, file->filesize, buffer,
 		       &(struct hash_source){ .read = job_read, .arg = &job },
 		       &(struct hash_sink){ .blocks = job_blocks,
 					    .progress = job_progress,
@@ -948,7 +941,7 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * All writes go through the single shared scan writer connection,
 	 * serialized (and batched) behind the write lock.
 	 */
-	if (!cfg.writer) {
+	if (!cfg->writer) {
 		eprintf("csum_whole_file: unable to connect to the database\n");
 		return;
 	}
@@ -990,7 +983,7 @@ static void csum_whole_file(struct file_to_scan *file,
 
 	/* Take over the interrupted run's state, if the layout still backs it. */
 	if (file->resume &&
-	    !adopt_resume(&hc, file, tprogress))
+	    !adopt_resume(cfg->writer, &hc, file, tprogress))
 		job.last_checkpoint = 0;	/* declined, and the row is already gone */
 
 	/*
@@ -999,16 +992,16 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * rows to reconcile, and the case this exists for - a fresh snapshot -
 	 * never has either.
 	 */
-	has_layout_key = layout_copy_wanted(cfg.layout, hc.filesize) &&
+	has_layout_key = layout_copy_wanted(cfg->layout, hc.filesize) &&
 			 fiemap_layout_key(hc.fiemap, hc.filesize, layout_key);
 	if (has_layout_key && !file->resume &&
-	    layout_copy_try(cfg.layout, &(struct layout_copy_file){
-				.writer = cfg.writer,
+	    layout_copy_try(cfg->layout, &(struct layout_copy_file){
+				.writer = cfg->writer,
 				.fiemap = hc.fiemap,
 				.filesize = hc.filesize,
 				.fileid = file->fileid,
 				.fd = job.fd,
-				.readonly_subvol = cfg.readonly_subvol,
+				.readonly_subvol = cfg->readonly_subvol,
 				.tprogress = tprogress,
 			    }, layout_key))
 		return;
@@ -1078,7 +1071,7 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * cold re-read from disk in the dedupe phase (btrfs' in-kernel dedupe
 	 * read path is slow cold: ~30x slower on large files). So keep it warm.
 	 */
-	if (!cfg.keep_cached)
+	if (!cfg->keep_cached)
 		posix_fadvise(job.fd, 0, 0, POSIX_FADV_DONTNEED);
 
 	/*
@@ -1091,11 +1084,12 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * value that cannot change between its generation windows (#197). The
 	 * probe is cached per device, so this is a hash lookup per file.
 	 */
-	bool rdonly_subvol = cfg.readonly_subvol(job.fd);
+	bool rdonly_subvol = cfg->readonly_subvol(job.fd);
 
 	tprogress->status = thread_waiting_lock;
-	if (scanw_unit(cfg.writer, &file_done_ops,
+	if (scanw_unit(cfg->writer, &file_done_ops,
 		       &(struct file_done_unit){
+				.writer = cfg->writer,
 				.tprogress = tprogress,
 				.rows = &hc.rows,
 				.fileid = file->fileid,
@@ -1116,7 +1110,7 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * declines.
 	 */
 	if (has_layout_key)
-		layout_copy_add(cfg.layout, layout_key, file->fileid);
+		layout_copy_add(cfg->layout, layout_key, file->fileid);
 
 	/* Calibration: overhead is everything but the byte-proportional read+hash
 	 * loop (setup + finalize + DB write). */
@@ -1133,7 +1127,7 @@ static void csum_whole_file(struct file_to_scan *file,
 
 static gpointer scan_worker(gpointer arg)
 {
-	struct scan_workq *q = arg;
+	struct scan_hash *sh = arg;
 	struct file_to_scan *file;
 	/* One read buffer per worker, allocated on first use and reused across
 	 * files; owned here so it is freed when the worker exits. */
@@ -1156,17 +1150,17 @@ static gpointer scan_worker(gpointer arg)
 
 	for (;;) {
 		pscan_slot_waiting(slot, true);
-		file = scan_workq_pop(q);
+		file = scan_workq_pop(&sh->q);
 		pscan_slot_waiting(slot, false);
 		if (!file)
 			break;
-		if (interrupted() || scanw_batch_lost(cfg.writer)) {
+		if (interrupted() || scanw_batch_lost(sh->cfg.writer)) {
 			free_file_to_scan(&file);
 			continue;
 		}
 		if (!slot)
 			slot = pscan_claim_slot(gettid(), thread_scanning);
-		csum_whole_file(file, &buffer, slot);
+		csum_whole_file(sh, file, &buffer, slot);
 	}
 
 	if (slot)
@@ -1175,9 +1169,9 @@ static gpointer scan_worker(gpointer arg)
 	return NULL;
 }
 
-static void scan_workq_start(unsigned int nworkers)
+static void scan_workq_start(struct scan_hash *sh, unsigned int nworkers)
 {
-	struct scan_workq *q = &scan_workq;
+	struct scan_workq *q = &sh->q;
 
 	abort_on(q->workers);		/* not re-entrant */
 	if (nworkers < 1)
@@ -1187,13 +1181,13 @@ static void scan_workq_start(unsigned int nworkers)
 	q->workers = calloc(nworkers, sizeof(*q->workers));
 	abort_on(!q->workers);
 	for (unsigned int i = 0; i < nworkers; i++)
-		q->workers[i] = g_thread_new("csum", scan_worker, q);
+		q->workers[i] = g_thread_new("csum", scan_worker, sh);
 	q->nworkers = nworkers;
 }
 
-void scan_hash_drain(void)
+void scan_hash_drain(struct scan_hash *sh)
 {
-	struct scan_workq *q = &scan_workq;
+	struct scan_workq *q = &sh->q;
 
 	g_mutex_lock(&q->lock);
 	q->draining = true;
@@ -1207,42 +1201,52 @@ void scan_hash_drain(void)
 	q->workers = NULL;
 	q->nworkers = 0;
 	/* All buckets are empty now (workers drained them); nothing to free. */
+	g_cond_clear(&q->cond);
+	g_mutex_clear(&q->lock);
 }
 
-void scan_hash_listing_done(void)
+void scan_hash_listing_done(struct scan_hash *sh)
 {
-	atomic_store(&walk_listed, true);
+	atomic_store(&sh->walk_listed, true);
 }
 
-void scan_hash_get_workq_stats(uint64_t *pops, uint64_t *empty_waits)
+void scan_hash_get_workq_stats(const struct scan_hash *sh, uint64_t *pops,
+			       uint64_t *empty_waits)
 {
-	*pops = atomic_load_explicit(&scan_pop_total, memory_order_relaxed);
-	*empty_waits = atomic_load_explicit(&scan_pop_empty_waits,
+	*pops = atomic_load_explicit(&sh->q.pops, memory_order_relaxed);
+	*empty_waits = atomic_load_explicit(&sh->q.empty_waits,
 					    memory_order_relaxed);
 }
 
-void scan_hash_start(const struct scan_hash_cfg *c)
+void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 {
 	const char *ckpt_env = test_hook(HOOK_CHECKPOINT_BYTES);
 
-	abort_on(scan_workq.workers);
-	cfg = *c;
-	cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
-	cfg.hash.old_hole_digests = test_hook(HOOK_OLD_HOLE_DIGESTS) != NULL;
+	abort_on(sh->q.workers);	/* not re-entrant */
+	*sh = (struct scan_hash){
+		.cfg = *c,
+		.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES,
+	};
+	g_mutex_init(&sh->q.lock);
+	g_cond_init(&sh->q.cond);
+	sh->cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
+	sh->cfg.hash.old_hole_digests = test_hook(HOOK_OLD_HOLE_DIGESTS) != NULL;
 
 	test_hook_uint(HOOK_BLOCK_BATCH, BLOCK_BATCH_MAX,
-		       &cfg.hash.block_batch_max);
+		       &sh->cfg.hash.block_batch_max);
 #if OANS_TEST_HOOKS
-	test_hook_uint(HOOK_CHECKPOINT_STOP, UINT_MAX, &checkpoint_stop_after);
-	test_hook_uint(HOOK_CHECKPOINT_PAUSE, UINT_MAX, &checkpoint_pause_at);
+	test_hook_uint(HOOK_CHECKPOINT_STOP, UINT_MAX,
+		       &sh->checkpoint_stop_after);
+	test_hook_uint(HOOK_CHECKPOINT_PAUSE, UINT_MAX,
+		       &sh->checkpoint_pause_at);
 #endif
 
 	if (ckpt_env) {
 		unsigned long long v = strtoull(ckpt_env, NULL, 10);
 
 		if (v > 0)
-			checkpoint_interval = v;
+			sh->checkpoint_interval = v;
 	}
 
-	scan_workq_start(cfg.nworkers);
+	scan_workq_start(sh, sh->cfg.nworkers);
 }

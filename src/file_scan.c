@@ -249,7 +249,7 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 
 	/* The csum workers may write for hours yet; don't pin the WAL (#261). */
 	scan_read_flush(fs);
-	scan_hash_listing_done();
+	scan_hash_listing_done(&fs->hash);
 
 	scan_walk_finish();
 	return ret;
@@ -629,8 +629,9 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * checkpoint and the hashes already stored straight back out.
 	 */
 	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed)
-		resumed = scan_hash_resume(db, dbfile.id, dbfile.size,
-				      dbfile.mtime, dbfile.filename, &resume);
+		resumed = scan_hash_resume(&fs->hash, db, dbfile.id,
+					   dbfile.size, dbfile.mtime,
+					   dbfile.filename, &resume);
 
 	/*
 	 * Resuming keeps the existing row - replacing it would cascade away the
@@ -657,7 +658,8 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	/* Remember this inode so later hardlinks to it are skipped. */
 	scan_seen_mark_inode(&fs->seen, dbfile.ino, dbfile.subvol);
 
-	scan_hash_queue(path, fileid, st->stx_size, dbfile.mtime, &resume);
+	scan_hash_queue(&fs->hash, path, fileid, st->stx_size, dbfile.mtime,
+			&resume);
 	return 0;
 }
 
@@ -715,7 +717,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 
 	/* Off: DUPEREMOVE_NO_LAYOUT_COPY, the kill switch (layout_copy.c). */
 	layout_copy_init(&fs->layout, fs->params.layout_copy);
-	scan_hash_start(&(struct scan_hash_cfg){
+	scan_hash_start(&fs->hash, &(struct scan_hash_cfg){
 		.writer = fs->writer,
 		.layout = &fs->layout,
 		.nworkers = fs->params.io_threads,
@@ -735,7 +737,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 
 void filescan_free(struct filescan *fs)
 {
-	scan_hash_drain();		/* wait for all queued files to finish */
+	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
 	subvol_cache_free();
 	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
@@ -757,6 +759,12 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 struct layout_copy_stats filescan_layout_copied(const struct filescan *fs)
 {
 	return layout_copy_get_stats(&fs->layout);
+}
+
+void filescan_get_workq_stats(const struct filescan *fs, uint64_t *pops,
+			      uint64_t *empty_waits)
+{
+	scan_hash_get_workq_stats(&fs->hash, pops, empty_waits);
 }
 
 void filescan_release(struct filescan *fs)

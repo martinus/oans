@@ -8,6 +8,7 @@
 #include "dbfile.h"
 #include "hash_core.h"
 #include "layout_copy.h"
+#include "scan_hash.h"
 #include "scan_roots.h"
 #include "scan_seen.h"
 
@@ -82,6 +83,8 @@ struct filescan {
 	struct scan_seen	seen;		/* scan_seen.h */
 	/* The csum workers' donor table (#206); its counters outlive the scan. */
 	struct layout_copy	layout;		/* layout_copy.h */
+	/* The csum work queue and workers; its counters outlive the scan. */
+	struct scan_hash	hash;		/* scan_hash.h */
 };
 
 /*
@@ -130,5 +133,9 @@ bool filescan_batch_lost(const struct filescan *fs);
 
 /* Files whose hashes were copied from a same-layout file, after the scan. */
 struct layout_copy_stats filescan_layout_copied(const struct filescan *fs);
+
+/* The csum queue's counters (scan_hash_get_workq_stats()), after the scan. */
+void filescan_get_workq_stats(const struct filescan *fs, uint64_t *pops,
+			      uint64_t *empty_waits);
 
 #endif	/* __FILE_SCAN_H__ */

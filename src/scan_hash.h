@@ -10,12 +10,17 @@
  * The listing consumer (file_scan.c) decides what to hash and queues it with
  * scan_hash_queue(); everything a worker writes goes through the scan's
  * batched writer, handed over in scan_hash_start(). Nothing here calls back
- * into file_scan.c: what the workers need from it is in scan_hash_cfg.
+ * into file_scan.c: what the workers need from it is in scan_hash_cfg. The
+ * queue, the workers and their settings are a struct scan_hash the scan owns
+ * (struct filescan's `hash`).
  */
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include <glib.h>
 
 #include "hash_core.h"
 
@@ -92,14 +97,66 @@ struct scan_hash_cfg {
 	bool			(*readonly_subvol)(int fd);
 };
 
+/* Bucket 0 plus one per power of two; fits the u64 occupancy mask. */
+#define SCAN_NBUCKETS 64
+
+/*
+ * The csum work queue: size-bucketed FIFOs, largest bucket first (scan_hash.c).
+ * Pushed by the single consumer, popped by the workers, all under `lock`.
+ */
+struct scan_workq {
+	GMutex lock;
+	GCond cond;			/* signalled on push and on drain */
+	struct file_to_scan *head[SCAN_NBUCKETS];	/* per-bucket FIFO */
+	struct file_to_scan *tail[SCAN_NBUCKETS];
+	uint64_t occupied;		/* bit b set iff bucket b is non-empty */
+	GThread **workers;
+	unsigned int nworkers;
+	bool draining;			/* no more pushes; drain, then workers exit */
+	/*
+	 * Diagnostic counters (DUPEREMOVE_SCAN_STATS). pops counts every file
+	 * a worker dequeued; empty_waits counts the pops that found the queue
+	 * empty and had to block for the single __scan_file() consumer to feed
+	 * them. A high empty_waits:pops ratio means the workers are starved by
+	 * the serial producer (batching their commits would not help); a low
+	 * one means they are kept busy and any stalls are elsewhere (e.g. the
+	 * write lock).
+	 */
+	_Atomic uint64_t pops;
+	_Atomic uint64_t empty_waits;
+};
+
+/*
+ * One scan's hashing side, owned by the scan (struct filescan's `hash`) and
+ * set up by scan_hash_start(). Only the functions below touch the fields.
+ * Everything but the queue and the counters is written before any worker
+ * starts and only read after.
+ */
+struct scan_hash {
+	struct scan_hash_cfg	cfg;	/* with the test hooks' hash params */
+	struct scan_workq	q;
+	/* Bytes of one file hashed between checkpoints (#159). */
+	uint64_t		checkpoint_interval;
+	/* Test hooks: DUPEREMOVE_CHECKPOINT_STOP and _PAUSE (scan_hash.c). */
+	unsigned int		checkpoint_stop_after;
+	unsigned int		checkpoint_pause_at;
+	/* Set once the consumer is done listing. */
+	atomic_bool		walk_listed;
+	/* The last file's place in the queue; consumer thread only. */
+	uint64_t		position;
+};
+
 /*
  * Read the hashing hooks and start cfg->nworkers csum workers on an empty
  * queue. Once, before the first scan_hash_queue() or scan_hash_resume().
  */
-void scan_hash_start(const struct scan_hash_cfg *cfg);
+void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *cfg);
 
-/* Signal end-of-input and wait for every queued file to finish hashing. */
-void scan_hash_drain(void);
+/*
+ * Signal end-of-input and wait for every queued file to finish hashing. The
+ * counters stay readable.
+ */
+void scan_hash_drain(struct scan_hash *sh);
 
 /*
  * Take up hashing a file where an interrupted run left off (#159): true with
@@ -107,26 +164,28 @@ void scan_hash_drain(void);
  * now (`size`, `mtime`) and this binary can read. Otherwise the checkpoint is
  * dropped and the file is hashed from the start. Listing thread only.
  */
-bool scan_hash_resume(struct dbhandle *db, int64_t fileid, uint64_t size,
-		      uint64_t mtime, const char *name,
-		      struct scan_resume *resume);
+bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
+		      int64_t fileid, uint64_t size, uint64_t mtime,
+		      const char *name, struct scan_resume *resume);
 
 /*
  * Hand a file to the hashing pool. Takes over `resume` (zeroed for the ordinary
  * case of hashing from the start); the worker frees the request when done.
  * Listing thread only.
  */
-void scan_hash_queue(const char *path, int64_t fileid, uint64_t filesize,
-		     uint64_t mtime, struct scan_resume *resume);
+void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
+		     uint64_t filesize, uint64_t mtime,
+		     struct scan_resume *resume);
 
 /* The listing is over: DUPEREMOVE_CHECKPOINT_PAUSE may stop the run now. */
-void scan_hash_listing_done(void);
+void scan_hash_listing_done(struct scan_hash *sh);
 
 /*
  * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): files dequeued by
  * workers and how many of those dequeues had to block on an empty queue
  * (workers starved by the single-threaded producer).
  */
-void scan_hash_get_workq_stats(uint64_t *pops, uint64_t *empty_waits);
+void scan_hash_get_workq_stats(const struct scan_hash *sh, uint64_t *pops,
+			       uint64_t *empty_waits);
 
 #endif	/* __SCAN_HASH_H__ */

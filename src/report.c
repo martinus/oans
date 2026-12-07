@@ -33,10 +33,8 @@
 #include "dbfile_report.h"
 #include "debug.h"
 #include "file_scan.h"
-#include "layout_copy.h"
 #include "results-tree.h"
 #include "progress.h"
-#include "scan_hash.h"
 #include "scan_stats.h"
 #include "term.h"
 #include "test_hooks.h"
@@ -628,7 +626,7 @@ void report_scan_stats(const struct filescan *fs, bool on)
 	if (!on)
 		return;
 
-	scan_hash_get_workq_stats(&pops, &empty_waits);
+	filescan_get_workq_stats(fs, &pops, &empty_waits);
 	dbfile_get_lock_stats(&lock_total, &lock_contended, &lock_wait_ns);
 	{
 		struct layout_copy_stats copied = filescan_layout_copied(fs);
