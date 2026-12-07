@@ -11,17 +11,28 @@ declare_display_path() macro.
 That rule is prose, and prose rots: three print sites were missed in the very
 commit that introduced it. This turns it into a build failure.
 
-A print call is flagged when a path-typed identifier is passed to one of the
-printf-family macros:
+A print call is flagged when one of its arguments prints a path-typed variable
+or member chain:
 
     eprintf("cannot open %s\\n", path)          -> flagged
     declare_display_path(disp, path);
     eprintf("cannot open %s\\n", disp)          -> fine
     printf("%s\\n", extent->e_file->filename)   -> flagged
+    dprintf("%s\\n", f ? f->filename : "-")     -> flagged (#362)
+    dprintf("%s\\n", ctxt->ioctl_file->filename) -> flagged (#362)
+    eprintf("%zu\\n", strlen(path))            -> fine: not printed
 
-"Path-typed" is by name (PATH_NAMES below), which is what makes this a cheap
-regex lint rather than a type system. It is deliberately narrow: it catches the
-shapes this codebase actually writes, not every conceivable one.
+The argument is read as an expression, not matched as a spelling: a path
+counts in either arm of `?:`, under a cast, in parentheses and at the end of a
+member chain of any length; it does not count as a condition (`p ? ..`,
+`p == NULL`, `!p`), dereferenced (`*p`), subscripted (`p[0]`) or as an argument
+to another call. Matching spellings missed `f ? f->filename : "(null)"` (a `:`
+after the path) and `ctxt->ioctl_file->filename` (only one two-link chain was
+listed); five raw prints, four of them `--debug` output, sat behind
+that (#362).
+
+"Path-typed" is by name (PATH_LEAVES below), which is what makes this a cheap
+regex lint rather than a type system.
 
 Waive a line by putting a comment containing
 
@@ -39,20 +50,28 @@ import re
 import sys
 from pathlib import Path
 
-# The print macros in src/log.h, plus bare printf for the report paths that
-# do not route through them.
+# The print macros in src/log.h, bare printf/fprintf/fputs/puts for the report
+# paths and the progress block that do not route through them, and the GString
+# builders whose result is printed whole.
 PRINT_CALLS = ("printf", "eprintf", "vprintf", "qprintf", "dprintf",
-               "g_string_append_printf")
+               "fprintf", "fputs", "puts",
+               "g_string_append_printf", "g_string_append")
 
-# Identifiers that hold a path taken from the scanned tree. Names, not types --
-# see the module docstring.
-PATH_NAMES = (
-    r"path", r"in_path", r"child", r"filename", r"name",
-    r"\w+->path", r"\w+->filename", r"\w+->d_name", r"\w+\.path",
-    r"\w+->e_file->filename", r"roots\[\w+\]", r"sc->roots\[\w+\]",
-    r"top\[\w+\]\.path", r"excludes\[\w+\]", r"sc\.excludes\[\w+\]",
-    r"sc->excludes\[\w+\]",
-)
+# What holds a path taken from the scanned tree, by name rather than type -- see
+# the module docstring. An argument is reduced to the variable or member chain
+# it prints (`path`, `extent->e_file->filename`, `top[i].path`), and the chain's
+# last name decides:
+#
+# - PATH_LEAVES: the chain *is* a path, e.g. `filename`, `f->filename`,
+#   `ctxt->ioctl_file->filename`, `t.file_path`. With a subscript after it
+#   (`path[0]`) it is one character, not a path.
+# - PATH_ARRAYS: one element of it is a path, e.g. `roots[i]`,
+#   `sc->excludes[i]`.
+PATH_LEAVES = frozenset((
+    "path", "in_path", "child", "filename", "name", "d_name", "file_path",
+    "abspath", "gone_dir", "path_in_db",
+))
+PATH_ARRAYS = frozenset(("roots", "excludes", "paths"))
 
 # term.c defines the escapers, so it is where the raw bytes are allowed.
 #
@@ -66,8 +85,17 @@ WAIVER_LOOKBACK = 3
 
 _PRINT_RE = re.compile(
     r"(?<![_A-Za-z0-9])(" + "|".join(PRINT_CALLS) + r")\s*\(")
-_ARG_RE = re.compile(
-    r"(?<![_A-Za-z0-9.>\[])(" + "|".join(PATH_NAMES) + r")\s*(?=\s*[,)]|\s*\Z)")
+# A variable or member chain: `a`, `a->b.c`, `a[i]->b`, `top[i].path`.
+_CHAIN_RE = re.compile(
+    r"(?<![\w.])([A-Za-z_]\w*)"
+    r"((?:\s*(?:->|\.)\s*[A-Za-z_]\w*|\s*\[[^\[\]]*\])*)")
+_LINK_RE = re.compile(r"(?:->|\.)\s*([A-Za-z_]\w*)|\[[^\[\]]*\]")
+# Around a chain, what makes it something other than the printed value: a
+# condition (`p ? .. : ..`, `p == NULL`, `!p`, `p && ..`), a dereference
+# (`*p`), or an address (`&p`).
+_NOT_VALUE_AFTER = re.compile(r"\s*(?:\?|==|!=|<=|>=|&&|\|\||<(?!<)|>(?!>))")
+_NOT_VALUE_BEFORE = re.compile(r"(?:[!*&<]|(?<!-)>|==|!=|&&|\|\|)\s*\Z")
+_CALL_BEFORE = re.compile(r"[A-Za-z_0-9]\s*\Z")
 # Whatever declare_display_path() introduced is escaped by construction, even
 # when it is spelled with an otherwise path-shaped name like `name`.
 _SAFE_RE = re.compile(r"declare_display_path\s*\(\s*(\w+)\s*,")
@@ -131,6 +159,53 @@ def is_waived(raw_lines: list[str], first: int, last: int) -> bool:
     return any(WAIVER.search(line) for line in raw_lines[lo:last + 1])
 
 
+def is_path(chain: re.Match) -> bool:
+    """Does this variable or member chain name a path (see PATH_LEAVES)?"""
+    leaf, subscripts = chain.group(1), 0
+    for link in _LINK_RE.finditer(chain.group(2)):
+        if link.group(1):
+            leaf, subscripts = link.group(1), 0
+        else:
+            subscripts += 1
+    return ((leaf in PATH_LEAVES and subscripts == 0) or
+            (leaf in PATH_ARRAYS and subscripts == 1))
+
+
+def in_call(args: str, pos: int) -> bool:
+    """Is `pos` inside a function call's parentheses within `args`?
+
+    `strlen(path)` or `path_for_display(path)` prints no path, while a cast
+    `(const char *)path` or a grouping `(path)` still does. A `(` straight
+    after an identifier opens a call; any other `(` only groups.
+    """
+    stack = []
+    for i, c in enumerate(args[:pos]):
+        if c == "(":
+            stack.append(bool(_CALL_BEFORE.search(args, 0, i)))
+        elif c == ")" and stack:
+            stack.pop()
+    return any(stack)
+
+
+def printed_paths(args: str, safe: set[str]):
+    """Yield each path the argument list `args` hands to the format.
+
+    Every path-named chain counts wherever the expression puts it -- either
+    arm of `?:`, under a cast, in parentheses -- unless it is only a condition,
+    a dereference, or an argument to some other call.
+    """
+    for m in _CHAIN_RE.finditer(args):
+        if not is_path(m) or (not m.group(2) and m.group(1) in safe):
+            continue
+        if args[m.end():].lstrip().startswith("("):
+            continue                    # a function's name, not a value
+        if (_NOT_VALUE_AFTER.match(args, m.end()) or
+                _NOT_VALUE_BEFORE.search(args, 0, m.start()) or
+                in_call(args, m.start())):
+            continue
+        yield " ".join(m.group(0).split())
+
+
 def check_file(path: Path) -> list[tuple[int, str, str]]:
     text = path.read_text()
     raw = text.splitlines()
@@ -139,10 +214,9 @@ def check_file(path: Path) -> list[tuple[int, str, str]]:
     hits = []
 
     for first, last, args in call_spans(code):
-        m = next((m for m in _ARG_RE.finditer(args)
-                  if m.group(1) not in safe), None)
-        if m and not is_waived(raw, first, last):
-            hits.append((first + 1, f"{m.group(1)} printed unescaped",
+        found = next(printed_paths(args, safe), None)
+        if found and not is_waived(raw, first, last):
+            hits.append((first + 1, f"{found} printed unescaped",
                          raw[first].strip()))
     return hits
 

@@ -1995,6 +1995,40 @@ MU_TEST(test_dedupe_io_reports_each_skip_under_verbose) {
 }
 
 /*
+ * #362: --debug names the files of each FIDEDUPERANGE round, and the target
+ * of a request clamped to its size, escaped like every other printed name.
+ * They went out raw: the name sat in `file ? file->filename : "(null)"` and
+ * at the end of `ctxt->ioctl_file->filename`, two shapes lint-escape did not
+ * see. An extent's length is fiemap's, rounded up to a block, so it passes
+ * EOF and the request is clamped.
+ */
+MU_TEST(test_dedupe_io_debug_output_escapes_names) {
+	const uint64_t size = 3 * FK_BS - 100;
+	int saved_debug = debug;
+	int idx[2];
+
+	fk_copies(idx, 2, size);
+	snprintf(fk.files[idx[0]].path, sizeof(fk.files[0].path),
+		 "/fk/\x1b[2J0");
+	snprintf(fk.files[idx[1]].path, sizeof(fk.files[0].path), "/fk/\r1");
+	debug = 1;
+	fk_dedupe_group(false, idx, 2, 3 * FK_BS);
+	debug = saved_debug;
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, size, idx + 1, 1));
+	mu_check(fk_same_storage(idx[1], idx[0], size));
+	mu_check(strstr(rd_log, "Clamping dedupe length for \"/fk/\\x1b[2J0\"")
+		 != NULL);
+	mu_check(strstr(rd_log, "ioctl_file: \"/fk/\\x1b[2J0\"\n") != NULL);
+	mu_check(strstr(rd_log, "info[0]: name: \"/fk/\\r1\", ") != NULL);
+	mu_check(rd_log_len < sizeof(rd_log) - 1);	/* all of it, uncut */
+	mu_check(strchr(rd_log, '\x1b') == NULL);
+	mu_check(strchr(rd_log, '\r') == NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
  * What the workers report for the hashfile (step 4.5), through the recording
  * sink rs. A whole-file group drops every member's extent hashes, whether or
  * not it was deduped: the kernel may have remapped them. The worker's line

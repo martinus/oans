@@ -7,6 +7,13 @@ the argument text it searched had the call's closing `)` already cut off, so a
 path passed as the *last* argument - the most common place for one - was never
 checked. Five raw prints of scanned names sat in src/ behind it. Every case
 below is a shape src/ uses.
+
+It had a second hole until #362: it matched spellings, a path followed by `,`
+or `)`, so `file ? file->filename : "(null)"` (a `:` follows) and
+`ctxt->ioctl_file->filename` (a chain it did not list) hid five raw prints of
+scanned names in src/dedupe.c. The cases after the waiver pin those shapes,
+and the ones that are not a printed path at all, which keep it quiet enough to
+stay enabled.
 """
 
 import importlib.util
@@ -58,6 +65,77 @@ class LintEscapeTest(unittest.TestCase):
         self.assertEqual([], hits('/* escape-ok: our own argument. */\n'
                                   'eprintf("%s\\n", filename);\n'))
 
+    # -- #362: the argument is an expression, not a spelling. --
+
+    def test_a_path_in_the_true_arm_of_a_conditional_is_flagged(self):
+        self.assertEqual(["file->filename printed unescaped"],
+                         hits('dprintf("\\"%s\\"\\n",\n'
+                              '\tfile ? file->filename : "(null)");\n'))
+
+    def test_a_conditional_path_before_another_argument_is_flagged(self):
+        self.assertEqual(["file->filename printed unescaped"],
+                         hits('dprintf("%d %s %lld\\n",\n'
+                              '\ti, file ? file->filename : "(null)", '
+                              '(long long)fd);\n'))
+
+    def test_a_path_in_the_false_arm_of_a_conditional_is_flagged(self):
+        self.assertEqual(["path printed unescaped"],
+                         hits('eprintf("%s\\n", quiet ? "-" : path);\n'))
+
+    def test_a_path_at_the_end_of_a_long_member_chain_is_flagged(self):
+        self.assertEqual(["ctxt->ioctl_file->filename printed unescaped"],
+                         hits('dprintf("%llu %s\\n", off,\n'
+                              '\tctxt->ioctl_file->filename);\n'))
+
+    def test_a_dot_member_path_is_flagged(self):
+        self.assertEqual(["f.filename printed unescaped"],
+                         hits('eprintf("%s\\n", f.filename);\n'))
+
+    def test_a_chain_through_a_subscript_is_flagged(self):
+        self.assertEqual(["files[i]->filename printed unescaped"],
+                         hits('eprintf("%s\\n", files[i]->filename);\n'))
+
+    def test_a_member_of_a_call_result_is_flagged(self):
+        self.assertEqual(["filename printed unescaped"],
+                         hits('eprintf("%s\\n", first(l)->filename);\n'))
+
+    def test_a_cast_path_is_flagged(self):
+        self.assertEqual(["path printed unescaped"],
+                         hits('eprintf("%s\\n", (const char *)path);\n'))
+
+    def test_a_parenthesised_path_is_flagged(self):
+        self.assertEqual(["name printed unescaped"],
+                         hits('eprintf("%s %d\\n", (name), 1);\n'))
+
+    def test_an_element_of_a_path_array_is_flagged(self):
+        self.assertEqual(["sc->roots[i] printed unescaped"],
+                         hits('eprintf("%s\\n", sc->roots[i]);\n'))
+
+    def test_a_member_sharing_an_escaped_copys_name_is_flagged(self):
+        self.assertEqual(["f->name printed unescaped"],
+                         hits('declare_display_path(name, path);\n'
+                              'eprintf("%s %s\\n", name, f->name);\n'))
+
+    def test_fprintf_fputs_and_g_string_append_are_print_calls(self):
+        self.assertEqual(["path printed unescaped"] * 3,
+                         hits('fprintf(stderr, "%s\\n", path);\n'
+                              'fputs(path, stdout);\n'
+                              'g_string_append(msg, path);\n'))
+
+    def test_a_path_only_tested_or_measured_is_not_printed(self):
+        self.assertEqual([], hits(
+            'eprintf("%d\\n", path ? 1 : 0);\n'
+            'eprintf("%d\\n", path == NULL);\n'
+            'eprintf("%d\\n", !name);\n'
+            'eprintf("%c\\n", *path);\n'
+            'eprintf("%c\\n", path[0]);\n'
+            'eprintf("%zu\\n", strlen(path));\n'
+            'eprintf("%s\\n", human_size(f->filename));\n'
+            'eprintf("%zu\\n", sizeof(path));\n'))
+
+    def test_a_path_shaped_function_name_is_not_printed(self):
+        self.assertEqual([], hits('eprintf("%s\\n", name(f));\n'))
+
 
 if __name__ == "__main__":
     # Quiet on success, like report-selftest, and a real exit status.
@@ -70,4 +148,4 @@ if __name__ == "__main__":
         sys.stderr.write(buf.getvalue())
         sys.exit(1)
     print(f"lint-escape-selftest: {result.testsRun} tests, "
-          "last-argument paths included")
+          "last-argument and ?: paths included")

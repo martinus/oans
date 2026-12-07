@@ -18,6 +18,13 @@ paths:
   `escape-ok: <why>`; only valid case so far is the hashfile path.
   `scripts/test_lint_escape.py` pins every argument position (the last one
   was missed, #276).
+  - **It reads each argument as an expression, not a spelling (#362).** A
+    regex for "path name, then `,` or `)`" missed `f ? f->filename : "(null)"`
+    and `ctxt->ioctl_file->filename` (a chain not in its list): five raw
+    prints in `dedupe.c`, four under `--debug`. Now any chain whose last name
+    is in `PATH_LEAVES` counts, in either `?:` arm, cast or parenthesised;
+    a condition, `*p`, `p[0]` or another call's argument does not. A new path
+    variable name goes in `PATH_LEAVES`, a new shape in the self-test first.
 - **Escape at the print site, never the stored string**:
   `declare_display_path(disp, p);` then print `disp` (a declaration macro like
   `declare_alloc_tracking()`). Not a statement expression: `({ ... })` frees
@@ -34,4 +41,6 @@ paths:
 - Pinned by `tests/integration/test_escape_names.py` (no raw
   `\x1b`/`\r`/`\x07`/`\x7f` on either stream, any report mode) and
   `test_progress_tty.py::test_a_crafted_name_cannot_inject_ansi_into_the_block`.
-  Assert on bytes (`text=False`) of a crafted name.
+  Assert on bytes (`text=False`) of a crafted name. `--debug` output is pinned
+  in the unit suite too (`test_dedupe_io_debug_output_escapes_names`: the
+  fake filesystem reaches the clamp message, and `mutate.py` sees it).

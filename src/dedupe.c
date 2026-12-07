@@ -66,9 +66,11 @@ static void free_dedupe_req(struct dedupe_req *req)
 	if (req) {
 		if (!list_empty(&req->req_list)) {
 			struct filerec *file = req->req_file;
+			const char *name = file ? file->filename : "(null)";
+			declare_display_path(disp, name);
 
 			eprintf("%s: freeing request with nonempty list\n",
-				file ? file->filename : "(null)");
+				disp);
 			list_del(&req->req_list);
 		}
 		free(req);
@@ -101,9 +103,11 @@ static void print_btrfs_same_info(struct dedupe_ctxt *ctxt)
 	struct file_dedupe_range *same = ctxt->same;
 	struct file_dedupe_range_info *info;
 	struct dedupe_req *req;
+	/* Only called under --debug, so escaping here costs a normal run nothing. */
+	const char *src_name = file ? file->filename : "(null)";
+	declare_display_path(src_disp, src_name);
 
-	dprintf(_PRE"btrfs same info: ioctl_file: \"%s\"\n",
-		file ? file->filename : "(null)");
+	dprintf(_PRE"btrfs same info: ioctl_file: \"%s\"\n", src_disp);
 	dprintf(_PRE"logical_offset: %llu, length: %llu, dest_count: %u\n",
 		(unsigned long long)same->src_offset,
 		(unsigned long long)same->src_length, same->dest_count);
@@ -112,9 +116,13 @@ static void print_btrfs_same_info(struct dedupe_ctxt *ctxt)
 		info = &same->info[i];
 		req = same_idx_to_request(ctxt, i);
 		file = req->req_file;
+
+		const char *name = file ? file->filename : "(null)";
+		declare_display_path(disp, name);
+
 		dprintf(_PRE"info[%d]: name: \"%s\", fd: %lld, logical_offset: "
 			"%llu, bytes_deduped: %llu, status: %d\n",
-			i, file ? file->filename : "(null)", (long long)info->dest_fd,
+			i, disp, (long long)info->dest_fd,
 			(unsigned long long)info->dest_offset,
 			(unsigned long long)info->bytes_deduped, info->status);
 	}
@@ -412,21 +420,32 @@ static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
 		 * each as a quiet 0-byte no-op rather than an error - which is
 		 * what we want, since nothing was (or could be) deduped here.
 		 */
-		dprintf("Skipping dedupe: source offset %llu is past the end "
-			"of file \"%s\" (size %llu)\n",
-			(unsigned long long)ctxt->ioctl_file_off,
-			ctxt->ioctl_file->filename,
-			(unsigned long long)src_size);
+		if (debug) {
+			declare_display_path(disp, ctxt->ioctl_file->filename);
+
+			dprintf("Skipping dedupe: source offset %llu is past "
+				"the end of file \"%s\" (size %llu)\n",
+				(unsigned long long)ctxt->ioctl_file_off, disp,
+				(unsigned long long)src_size);
+		}
 		list_splice_init(&ctxt->queued, &ctxt->completed);
 		ctxt->num_queued = 0;
 		return;
 	}
 
-	dprintf("Clamping dedupe length for \"%s\" from %llu to %llu to fit "
-		"source file size %llu\n", ctxt->ioctl_file->filename,
-		(unsigned long long)ctxt->len,
-		(unsigned long long)(src_size - ctxt->ioctl_file_off),
-		(unsigned long long)src_size);
+	/*
+	 * A file's last extent overshoots its size on most dedupes, so escape
+	 * only when the message prints: dprintf()'s own check is too late.
+	 */
+	if (debug) {
+		declare_display_path(disp, ctxt->ioctl_file->filename);
+
+		dprintf("Clamping dedupe length for \"%s\" from %llu to %llu "
+			"to fit source file size %llu\n", disp,
+			(unsigned long long)ctxt->len,
+			(unsigned long long)(src_size - ctxt->ioctl_file_off),
+			(unsigned long long)src_size);
+	}
 
 	ctxt->len = ctxt->orig_len = src_size - ctxt->ioctl_file_off;
 }
