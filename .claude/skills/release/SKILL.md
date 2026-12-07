@@ -6,7 +6,7 @@ argument-hint: "X.Y.Z"
 
 # Releasing
 
-- **A release is just a tag**: the version is `git describe --tags`
+- A release is just a tag: the version is `git describe --tags`
   (Makefile), no `VERSION` file.
 - `scripts/release.sh` has two phases; merging the bump PR is a human step:
 
@@ -23,6 +23,6 @@ scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged master + create the G
   `oans-X.Y.Z-linux-x86_64.tar.gz` + `.sha256` (built on Ubuntu 22.04 for a
   low glibc floor). `workflow_dispatch` with a `tag` input backfills assets
   for an existing release.
-- **Incremental semver: feature batches are a minor bump** (`1.1.1`→`1.2.0`):
+- Incremental semver: feature batches are a minor bump (`1.1.1`→`1.2.0`):
   the CLI is a superset of duperemove's and hashfiles auto-rebuild. Major only
   for a real break.
