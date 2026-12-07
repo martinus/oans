@@ -316,6 +316,7 @@ lint: check-headers
 	@python3 scripts/lint-test-registry.py
 	@python3 scripts/lint-mutate-core.py
 	@python3 scripts/mutate/test_report.py
+	@python3 scripts/mutate/test_mutate.py
 	@python3 scripts/lint-agent-files.py
 	@python3 scripts/lint-arch.py --check-doc docs/architecture.md
 

@@ -51,6 +51,7 @@ import glob
 import os
 import re
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -111,6 +112,148 @@ class OansMake(mutate_core.MakeBackend):
         return ["CFLAGS=" + MUTANT_CFLAGS, "OPT=-O0", "HARDENING="] + supplied
 
 
+#: A test that cannot run here prints one line saying so and returns green:
+#: `[fiemap] skipping test_x: why` (`tests/unit/`) or `[skipped: why]`. Read as
+#: the test's name where the line gives one, so a path in the reason does not
+#: make every run's skip look new.
+SKIP_LINE = re.compile(r"^\[[^\n]*?\bskip(?:ping|ped)\b[^\n]*$", re.M)
+SKIP_NAME = re.compile(r"\bskipping (\w+)")
+
+
+def skipped_tests(stdout):
+    """{key: line} for every skip a suite run printed."""
+    out = {}
+    for line in SKIP_LINE.findall(stdout or ""):
+        m = SKIP_NAME.search(line)
+        out.setdefault(m.group(1) if m else line.strip(), line.strip())
+    return out
+
+
+class OansHarness(mutate_core.MinunitHarness):
+    """minunit, plus which tests skipped in the run it last read.
+
+    A skipped test returns green, so a mutant only it would catch reads
+    `survived` when its fixture could not be built. Under a full replay's load
+    `test_fiemap_map_outgrows_a_short_count` skipped 9% of its runs and
+    fiemap.txt's "a retry recounts" block survived 3 of 3 replays (#385).
+    `evaluate` below turns such a survivor into `error`.
+    """
+
+    def __init__(self):
+        self.last = threading.local()   # each lane is a thread
+        self.expected = {}              # what every baseline run skipped
+        self.baseline_runs = None       # [skips] while the baseline runs
+
+    def parse_output(self, proc):
+        self.last.skips = skipped_tests(proc.stdout)
+        if self.baseline_runs is not None:
+            self.baseline_runs.append(self.last.skips)
+        return super().parse_output(proc)
+
+    def unexpected_skips(self):
+        """{key: line} for the last run's skips the baseline did not have."""
+        skips = getattr(self.last, "skips", {})
+        return {k: v for k, v in skips.items() if k not in self.expected}
+
+
+_core_baseline = mutate_core.baseline
+_core_evaluate = mutate_core.evaluate
+
+#: Green runs a skip must repeat in to count as the environment's.
+BASELINE_SKIP_RUNS = 3
+#: Reruns of a survivor whose run skipped a test the baseline ran.
+SKIP_RERUNS = 2
+
+
+def baseline(lane, args, log):
+    """mutate_core.baseline, remembering which tests skip in every green run.
+
+    Those skip in every run here (no FIEMAP on tmpfs, a sanitizer that reports
+    the read a test makes), so a survivor next to one is still a survivor. A
+    skip must repeat in BASELINE_SKIP_RUNS runs: a fixture that was unlucky
+    once would otherwise excuse every survivor its test guards. An extra run
+    that times out or goes red fails the baseline, as the core's own do."""
+    harness = lane.project.harness
+    harness.expected, harness.baseline_runs = {}, []
+    try:
+        slowest = _core_baseline(lane, args, log)
+        runs = harness.baseline_runs
+        timeout = args.test_timeout or max(20, int(6 * slowest))
+        while runs and runs[-1] and len(runs) < BASELINE_SKIP_RUNS:
+            n = len(runs) + 1
+            proc = lane.run_tests(timeout)
+            if proc is None:
+                raise RuntimeError("baseline run %d timed out" % n)
+            failing = harness.parse_output(proc)    # appends to runs
+            if failing:
+                raise RuntimeError(
+                    "baseline run %d failed (%s). The suite must be green and "
+                    "deterministic before mutants mean anything."
+                    % (n, ", ".join(harness.short_name(t) for t in failing)))
+            log("baseline: run %d/%d green, rerun for its skips"
+                % (n, BASELINE_SKIP_RUNS))
+    finally:
+        harness.baseline_runs = None
+    harness.expected = {k: v for k, v in runs[0].items()
+                        if all(k in r for r in runs)} if runs else {}
+    for line in harness.expected.values():
+        log("baseline: %s" % line)
+    return slowest
+
+
+#: Mutants `evaluate` scored `error` for a skip. The core's main() exits 0 on
+#: `error`, so `exit_status` fails the run for these itself.
+skipped_survivors = []
+
+
+def evaluate(lane, mutant, args, original):
+    """mutate_core.evaluate, telling a skip by chance from one the mutant causes.
+
+    A survivor whose run skipped a test the baseline ran is run again, up to
+    SKIP_RERUNS times. A rerun that skips nothing new, or does not survive,
+    gives the verdict. A skip in every run is the mutant's doing, and a skip is
+    not a kill: `survived`, with a note. Skips that never repeat and never stop
+    are `error`: whatever skipped might have caught it."""
+    harness = lane.project.harness
+    verdict, caught_by = _core_evaluate(lane, mutant, args, original)
+    skips = harness.unexpected_skips() if verdict == "survived" else {}
+    if not skips:
+        return verdict, caught_by
+    seen = [skips]
+    for _ in range(SKIP_RERUNS):
+        verdict, caught_by = _core_evaluate(lane, mutant, args, original)
+        skips = harness.unexpected_skips() if verdict == "survived" else {}
+        if not skips:
+            return verdict, caught_by
+        seen.append(skips)
+    common = set(seen[0]).intersection(*seen[1:])
+    if common:
+        print("mutate: %s survived; it makes a test skip in every run: %s"
+              % (mutant.get("name"), "; ".join(seen[0][k] for k in sorted(common))),
+              flush=True)
+        return "survived", []
+    skipped_survivors.append(mutant.get("name"))
+    lines = sorted({line for s in seen for line in s.values()})
+    return "error", ["survived while a test skipped: %s" % "; ".join(lines)]
+
+
+def install_skip_check():
+    """Make the core run `baseline` and `evaluate` above. Its run() calls them
+    by their module names and offers no hook; replay.py calls them directly."""
+    mutate_core.baseline = baseline
+    mutate_core.evaluate = evaluate
+
+
+def exit_status(code):
+    """The core's exit status, failing a run it passed with skip errors."""
+    if code in (0, None) and skipped_survivors:
+        n = len(skipped_survivors)
+        print("\nmutate: %d mutant%s survived while a test skipped; failing "
+              "the run" % (n, "" if n == 1 else "s"))
+        return 1
+    return code
+
+
 class Oans(mutate_core.Project):
     slug = "oans"
     repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -134,7 +277,7 @@ class Oans(mutate_core.Project):
     # mutant the suite caught would exit nonzero at the build step and be scored
     # `compiler` - the compiler credited with protection the tests provided.
     backend = OansMake("test-build")
-    harness = mutate_core.MinunitHarness()
+    harness = OansHarness()
 
     compiler_env = "CC"
     compiler_probe = "cc"
@@ -351,4 +494,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if os.environ.get(SEED_ENV):
         use_seed(os.path.abspath(os.environ[SEED_ENV]), sys.argv[1:])
-    mutate_core.run(Oans(), __doc__)
+    install_skip_check()
+    try:
+        mutate_core.run(Oans(), __doc__)
+    except SystemExit as e:
+        sys.exit(exit_status(e.code))
