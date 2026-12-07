@@ -1124,12 +1124,24 @@ static struct dbhandle *open_handle(char *filename, bool readonly)
 "order by is_target desc, f.id;"
 	dbfile_prepare_stmt(get_duplicate_files, GET_DUPLICATE_FILES);
 
+/*
+ * The extents of file ?1 in no extent group: where the partial-mode block
+ * search starts (find_dupes.c). Whole-file group members are left out on both
+ * sides, as GET_DUPLICATE_EXTENTS leaves them out: the whole-file dedupe drops
+ * their extent rows when it commits, and it runs on the dedupe workers while
+ * this window is searched. Reading the rows instead made the answer depend on
+ * whether that commit had happened yet (#357): a file holding a whole-file
+ * member's extent was searched only if it had, and missed in about one run in
+ * ten. A member itself has no rows once committed, so it is never a start.
+ */
 #define GET_NONDUPE_EXTENTS						\
 "select extents.loff, len, poff "					\
 "FROM extents join files on files.id = extents.fileid "			\
-"where files.id = ?1 and not exists "					\
-"(SELECT 1 FROM extents as e where e.digest = extents.digest "		\
-"and e.rowid <> extents.rowid);"
+"where files.id = ?1 and not " FILEDUP_MEMBER("files")		\
+"and not exists "							\
+"(SELECT 1 FROM extents as e join files as ef on ef.id = e.fileid "	\
+"where e.digest = extents.digest and e.rowid <> extents.rowid "	\
+"and not " FILEDUP_MEMBER("ef") ");"
 	dbfile_prepare_stmt(get_nondupe_extents, GET_NONDUPE_EXTENTS);
 
 #define DELETE_FILE \
