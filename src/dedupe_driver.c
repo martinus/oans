@@ -414,6 +414,8 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
 {
 	bool inmem = !cfg->hashfile;
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
+	/* The workers' writes go to the run's handle; the phase reads it. */
+	const struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
 	unsigned int pass = 0;
 
 	/*
@@ -427,9 +429,9 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
 		return -1;
 	}
 
-	g_dedupe_write_db = dbfile_get_handle();
-	dedupe_phase_begin(dedupe_advance_seq, &dedupe_io_sys,
-			   &dedupe_sink_hashfile, cfg->io_threads);
+	g_dedupe_write_db = db;
+	dedupe_phase_begin(dedupe_advance_seq, &dedupe_io_sys, &sink,
+			   cfg->io_threads);
 
 	for (unsigned int i = first_seq; i < max; i += stride) {
 		unsigned int hi = i + stride < max ? i + stride : max;

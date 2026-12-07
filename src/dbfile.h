@@ -352,7 +352,6 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
  * Following are used during file scan stage to get our hashes into
  * the database.
  */
-struct dbhandle *dbfile_get_handle(void);
 
 int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile);
 int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,
@@ -400,7 +399,6 @@ static inline void dbfile_close_cleanup(struct dbhandle **db)
 /* SQLite's own heap: bytes in use now, and the most ever in use. */
 void dbfile_memory_usage(uint64_t *used, uint64_t *highwater);
 
-void dbfile_set_gdb(struct dbhandle *db);
 int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid);
 /* Drop a file's block and extent hashes at or past `loff` (resume, #159). */
 int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff);

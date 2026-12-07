@@ -16,8 +16,8 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  * caller is a bounded producer that loads batch i+1 while batch i dedupes.
  *
  * Lifecycle:
- *   dedupe_phase_begin(on_complete, &dedupe_io_sys, &dedupe_sink_hashfile,
- *                      io_threads);
+ *   sink = dedupe_sink_hashfile(db);
+ *   dedupe_phase_begin(on_complete, &dedupe_io_sys, &sink, io_threads);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot();                 // block until an in-flight slot frees
  *       batch = dedupe_begin_batch(hi);

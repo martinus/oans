@@ -65,7 +65,7 @@
 # Caught by test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
 <<<
 	dbfile_lock();
-	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_remove_file(db, filename);
 	dbfile_unlock();
 ===
 	dbfile_lock();
@@ -78,10 +78,10 @@
 # test_dedupe_sink_hashfile_writes_each_group_in_one_transaction, which asks
 # from a second thread whether the lock is free after each call.
 <<<
-	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_remove_file(db, filename);
 	dbfile_unlock();
 ===
-	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_remove_file(db, filename);
 >>>
 
 # the group's loop reads one row past n

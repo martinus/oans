@@ -24,7 +24,7 @@
 #include "run_dedupe.h"
 
 /*
- * Read the hashfile's config (the global handle's) before the run: the scan
+ * Read the hashfile's config (the run's handle's) before the run: the scan
  * and the dedupe phase write it back, and the dedupe watermark starts from it.
  * Answers dbfile_get_config()'s status.
  */

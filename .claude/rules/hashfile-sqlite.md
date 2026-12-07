@@ -20,7 +20,7 @@ paths:
 - Only `src/dbfile*.c` speak SQL. `struct dbhandle` is opaque in `dbfile.h`; its `sqlite3 *`, `struct stmts` and the raw-handle helpers (`dbfile_query_u64`, `dbfile_begin_trans`, `sqlite3_stmt_cleanup`) are in `dbfile_int.h`. Callers get functions on `struct dbhandle *` (`dbfile_get_config`, `dbfile_group_begin`/`_commit`, `dbfile_memory_usage`). Report queries are in `dbfile_report.c` (returns plain data, never prints); the scan writer is `dbfile_scan.c`.
   - The unit suite's `suite.h` includes `dbfile_int.h`: fixtures run raw SQL.
 - One file per subject, `dbfile_core.c` at the bottom:
-  - `_core`: global handle, write lock, transactions, `dbfile_query_u64`, close; calls no other `dbfile_*.c`.
+  - `_core`: the process-wide write lock, transactions, `dbfile_query_u64`, close; calls no other `dbfile_*.c`.
   - `_schema`: opening a handle (identify, pragmas, tables, check) and `open_handle()`'s statement table, SQL included. `open_handle()` in `_core` made `_core` <-> `_schema` a `lint-arch` link cycle (`dbfile_query_u64`).
   - `_store`: one file's rows. `_load`: pass loaders and the work estimate. `_history`: `config` table, scan config, `run_history`. `_maint`: search indexes, removing files' rows, `VACUUM`.
   - A static two files need loses `static` and is declared in `dbfile_int.h` (`read_config`, `load_string_rows`, `hashfile_rebuilt`), as are shared SQL fragments (`FILEDUP_MEMBER`, `EXTENTS_OLDER_COPY`; bug blocks in `bugs/dbfile_int.txt`).

@@ -225,8 +225,6 @@ static int open_scan(struct run_request *req, struct dbhandle **db,
 	if (!*db)
 		return 1;	/* EXIT STATUS in the man page (#284) */
 
-	dbfile_set_gdb(*db);
-
 	ret = dedupe_driver_load_config(*db);
 	if (ret)
 		return ret;
