@@ -207,11 +207,9 @@
 # rediscovered as a duplicate of something already handled: pure wasted search,
 # reported as nothing at all.
 <<<
-"(SELECT 1 FROM extents as e where e.digest = extents.digest "		\
-"and e.rowid <> extents.rowid);"
+"where e.digest = extents.digest and e.rowid <> extents.rowid "	\
 ===
-"(SELECT 1 FROM extents as e where e.digest = extents.digest "		\
-"and e.rowid = extents.rowid);"
+"where e.digest = extents.digest and e.rowid = extents.rowid "	\
 >>>
 
 # ---------------------------------------------------------------- #272, #279
@@ -305,4 +303,28 @@
 "		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
 ===
 "	where rn = 1) "							\
+>>>
+
+# ---------------------------------------------------------------- #357
+
+# the partial-mode search start counts a whole-file member's extent as a copy
+# The whole-file dedupe drops its members' extent rows when it commits, on a
+# worker, while the same window is searched. Counting the rows made a file
+# holding a member's extent a start only if that commit came first: about one
+# fresh run in ten never searched it.
+<<<
+"where e.digest = extents.digest and e.rowid <> extents.rowid "	\
+"and not " FILEDUP_MEMBER("ef") ");"
+===
+"where e.digest = extents.digest and e.rowid <> extents.rowid);"
+>>>
+
+# a whole-file member is a partial-mode search start while its rows last
+# Same race from the other side: a member whose extent no one else has is
+# searched only if its whole-file dedupe has not committed yet.
+<<<
+"where files.id = ?1 and not " FILEDUP_MEMBER("files")		\
+"and not exists "							\
+===
+"where files.id = ?1 and not exists "					\
 >>>

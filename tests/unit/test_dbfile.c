@@ -1579,6 +1579,66 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
 }
 
 /*
+ * #357: whole-file group members count as having no extent rows, on both
+ * sides, whether or not the whole-file dedupe has dropped them yet.
+ *
+ * That dedupe commits on a worker while the same window is searched, and the
+ * extent loader already leaves members out (FILEDUP_MEMBER). Reading their
+ * rows made the answer depend on the commit: about one run in ten missed a
+ * file holding a member's extent. Here the rows are all still there - the
+ * losing order - so each answer must already be the one the dropped rows give.
+ *
+ * a's middle extent is also w1's, and w1 is in a whole-file group: it is a
+ * start. a's last extent is also c's, and c is in no group: still not one.
+ * w2, the other member, has an extent no one else has, and still yields
+ * nothing - once committed it has no rows at all.
+ */
+MU_TEST(test_nondupe_extents_ignore_whole_file_members) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(freep) struct file_extent *got = NULL;
+	_cleanup_(freep) struct file_extent *gw = NULL;
+	struct extent_csum mine[3], w1x[1], w2x[1], cx[1];
+	unsigned int n = 99, nw = 99;
+	int64_t a, w1, w2, c;
+
+	free_all_filerecs();
+	a = put_dupe(db, "/tree/a", 1, 41, 65536, 1, 0, 3);
+	w1 = put_dupe(db, "/tree/w1", 2, 42, 8192, 1, 0, 1);
+	w2 = put_dupe(db, "/tree/w2", 3, 42, 8192, 1, 0, 1);
+	c = put_dupe(db, "/tree/c", 4, 43, 16384, 1, 0, 1);
+
+	mine[0].loff = 0;      mine[0].poff = 4096;  mine[0].len = 4096;
+	digest_of(mine[0].digest, 51);			/* a's alone */
+	mine[1].loff = 4096;   mine[1].poff = 12288; mine[1].len = 8192;
+	digest_of(mine[1].digest, 52);			/* also w1's */
+	mine[2].loff = 12288;  mine[2].poff = 40960; mine[2].len = 4096;
+	digest_of(mine[2].digest, 53);			/* also c's */
+	w1x[0].loff = 0;  w1x[0].poff = 81920;  w1x[0].len = 8192;
+	digest_of(w1x[0].digest, 52);
+	w2x[0].loff = 0;  w2x[0].poff = 90112;  w2x[0].len = 8192;
+	digest_of(w2x[0].digest, 54);			/* w2's alone */
+	cx[0].loff = 8192; cx[0].poff = 98304;  cx[0].len = 4096;
+	digest_of(cx[0].digest, 53);
+
+	mu_check(dbfile_store_extent_hashes(db, a, 3, mine) == 0);
+	mu_check(dbfile_store_extent_hashes(db, w1, 1, w1x) == 0);
+	mu_check(dbfile_store_extent_hashes(db, w2, 1, w2x) == 0);
+	mu_check(dbfile_store_extent_hashes(db, c, 1, cx) == 0);
+
+	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) == 0);
+	mu_check(n == 2);
+	mu_check(got != NULL);
+	mu_check(got[0].loff == 0 && got[0].poff == 4096 && got[0].len == 4096);
+	mu_check(got[1].loff == 4096 && got[1].poff == 12288 &&
+		 got[1].len == 8192);
+
+	mu_check(dbfile_load_nondupe_file_extents(db, w2, &gw, &nw) == 0);
+	mu_check(nw == 0);
+
+	free_all_filerecs();
+}
+
+/*
  * ---------------------------------------------------------------------------
  * The extent search (find_dupes.c)
  *

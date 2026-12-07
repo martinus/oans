@@ -75,6 +75,13 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   and results trees hold disjoint filerecs. **Keep it a correlated probe**: a
   `group by digest, size` CTE took 21.7 s vs 0.2 s per load on 3.5M files.
   Pinned by `test_extent_order_independent.py`, `test_streaming_dedupe.py`.
+  - **#357: so does every `extents` read in the phase**, on both sides.
+    `GET_NONDUPE_EXTENTS` (the partial search's start extents) counted a
+    member's rows as copies, so a file holding a member's extent was searched
+    only if the whole-file commit came first (1 fresh run in 10 missed it).
+    `DUPEREMOVE_DEDUPE_DELAY_MS` forces the losing order
+    (`test_partial_whole_file_members.py`, unit
+    `test_nondupe_extents_ignore_whole_file_members`).
 - **A pushed dext belongs to the worker**, which may free it at once. Read
   `dext_work()` etc. **before** `g_thread_pool_push()`; `push_results` asserts
   sane per-group work.
