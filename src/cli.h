@@ -73,14 +73,6 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req);
 void run_request_free(struct run_request *req);
 
 /*
- * The stored scan config and the options it carries (dbfile.h's scan_config):
- * a replay copies them into `o`, a run stores them from it. Roots and
- * excludes are the caller's.
- */
-void config_from_stored(struct options *o, const struct scan_config *sc);
-void config_to_stored(const struct options *o, struct scan_config *sc);
-
-/*
  * Resolve the storage-derived defaults once the roots are known: the scan-ETA
  * rotational weight always, io_threads only when --io-threads was not given.
  * `root` is NULL for a file list on stdin (unknown media). The last write to

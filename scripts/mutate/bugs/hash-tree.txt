@@ -52,7 +52,7 @@
 # the stale tree still holds and the duplicate-offset abort_lineno() in
 # insert_block_into_filerec() fires first, as it did before step 4.7. No
 # hash-tree.c bug reaches the L4 check first in this suite (the free order it
-# guards lives in oans.c, which no test TU includes);
+# guards is dedupe_driver.c's, whose tests load no block hashes);
 # test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed trips it.
 # Caught by test_prop_the_hash_tree_counts_what_it_holds.
 <<<

@@ -353,10 +353,10 @@ MU_TEST(test_a_short_final_block_shortens_the_recorded_run) {
  * still points at the handle the first free_pool() released, and whose
  * `if (!db)` is therefore false. ASAN calls that a heap-use-after-free, and it
  * is - but only for a caller that builds the pool twice. Production builds it
- * once around the whole dedupe phase (oans.c) and calls the search once per
- * generation window inside, so the handle lives exactly as long as the pool
- * that owns it. Splitting these into four MU_TESTs would test a lifetime oans
- * does not have.
+ * once around the whole dedupe phase (dedupe_driver.c) and calls the search
+ * once per generation window inside, so the handle lives exactly as long as
+ * the pool that owns it. Splitting these into four MU_TESTs would test a
+ * lifetime oans does not have.
  */
 struct search_fixture {
 	struct fd_fixture fd;

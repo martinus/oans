@@ -8,6 +8,7 @@ paths:
   - "Makefile"
   - "src/cli.{c,h}"
   - "src/opt.h"
+  - "src/oans.c"
 ---
 
 # The architecture ratchet (`make lint-arch`)
@@ -26,9 +27,9 @@ paths:
 - **The config is frozen in front, and each layer gets a slice** (step 5.1).
   `cli_parse()` (`src/cli.c`) turns argv into a `struct run_request`: the
   `struct options`, the mode, the operands, the user's excludes. `main()`
-  applies the replay (`config_from_stored()`) and `apply_storage_defaults()`
-  to it and then calls `run()`, which takes it `const`. There is no global
-  `options`. The slices are built from the frozen config and passed as
+  (`open_scan()`) applies the replay (`replay_scan_config()`, `scan_config.c`)
+  and `apply_storage_defaults()` to it and then calls `run()`, which takes
+  it `const`. There is no global `options`. The slices are built from the frozen config and passed as
   arguments:
   - `config_scan_params()` → `filescan_init()` (`struct filescan_params`,
     whose `hash` is the `struct hash_params` `scan_hash_start()` takes);
@@ -58,6 +59,15 @@ paths:
   count is an error: it would ratchet nothing.
 - **Add a module**: put it in a layer in `layers.txt`. A file in no layer
   fails, and so does a listed module with no file.
+- **`oans.c` is `main()` and `run()` only** (step 5.2): the modes and phases
+  are front modules beside `cli.c`: `report.c` (`-L`, `--stats`,
+  `--history`, `--json`, `--prune-block-hashes`, help, version, the scan
+  summary), `scan_config.c` (storing and replaying the scan config),
+  `hashfile_admin.c` (`-R`, stdin lists) and `dedupe_driver.c` (the scan and
+  dedupe phases `run()` calls). `report.c` is the one front module that
+  prints through stdio (`symbol report stdio`); the others print through
+  `log.h`, which is not stdio, or call it. Output for a new mode goes there,
+  not into a new ratchet line.
 - **Fix a failure**: remove the new dependency, global or call; the message
   says how. A lower layer that needs a figure from a higher one takes it as
   an argument: `print_mem_stats()` (base) gets SQLite's heap figures from
@@ -102,7 +112,7 @@ paths:
   - Function-local statics: gcc names them `buf.0`, `_hs.4`; clang
     `prefetch_range.buf`, `print_detail_line._hs.62`. Numeric suffixes and
     everything before the last dot are dropped, so both give `buf`, `_hs`.
-    Each stays its own symbol, so the counts agree (`oans _hs 16`).
+    Each stays its own symbol, so the counts agree (`report _hs 16`).
   - stdio names differ (gcc turns `printf` into `puts`/`putchar`/`fwrite`,
     clang's FORTIFY calls `__vprintf_chk`), so a `symbol <obj> stdio` line
     has no count. `sqlite3_*` and `getenv` counts are distinct names and

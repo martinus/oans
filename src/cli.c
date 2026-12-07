@@ -469,32 +469,6 @@ void run_request_free(struct run_request *req)
 	req->nexcludes = 0;
 }
 
-void config_from_stored(struct options *o, const struct scan_config *sc)
-{
-	o->run_dedupe = sc->run_dedupe;
-	o->recurse_dirs = sc->recurse;
-	o->skip_zeroes = sc->skip_zeroes;
-	o->skip_readonly_subvols = sc->skip_readonly_subvols;
-	o->only_whole_files = sc->only_whole_files;
-	o->do_block_hash = sc->do_block_hash;
-	o->dedupe_same_file = sc->dedupe_same_file;
-	o->min_filesize = sc->min_filesize;
-	o->max_filesize = sc->max_filesize;
-}
-
-void config_to_stored(const struct options *o, struct scan_config *sc)
-{
-	sc->run_dedupe = o->run_dedupe;
-	sc->recurse = o->recurse_dirs;
-	sc->skip_zeroes = o->skip_zeroes;
-	sc->skip_readonly_subvols = o->skip_readonly_subvols;
-	sc->only_whole_files = o->only_whole_files;
-	sc->do_block_hash = o->do_block_hash;
-	sc->dedupe_same_file = o->dedupe_same_file;
-	sc->min_filesize = o->min_filesize;
-	sc->max_filesize = o->max_filesize;
-}
-
 /*
  * Apply the storage-derived defaults from the backing storage of the first scan
  * target: the scan-ETA rotational weight, and (unless the user passed

@@ -11,7 +11,7 @@ symbol file_scan getenv 1
 symbol filerec stdio
 symbol fs_lock stdio
 symbol hash-tree stdio
-symbol oans getenv 1
-symbol oans stdio
+symbol report getenv 1
+symbol report stdio
 symbol results-tree stdio
 symbol term getenv 1

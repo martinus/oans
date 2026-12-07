@@ -1,8 +1,8 @@
 # file: src/cli.c
 #
 # The command line and the run's config: what cli_parse() accepts and refuses,
-# the stored scan config's fields, the storage defaults, and the slice each
-# layer gets of the frozen config.
+# the storage defaults, and the slice each layer gets of the frozen config.
+# The stored scan config's fields are scan_config.txt's.
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/cli.txt
 #
@@ -217,35 +217,6 @@
 ===
 		case VERSION_OPTION:
 			break;
->>>
-
-# a replay forgets the stored --max-filesize
-# #285 was the same loss through the printed hint: from then on the job scans
-# exactly what it was set up to skip. Caught by
-# test_config_the_stored_scan_config_round_trips.
-<<<
-	o->max_filesize = sc->max_filesize;
-===
-	o->max_filesize = sc->min_filesize;
->>>
-
-# a run stores no `nosame`
-# The replay then dedupes a file against itself again although the run that
-# stored the config said not to. Caught by
-# test_config_the_stored_scan_config_round_trips, whose destination starts out
-# holding the opposite value.
-<<<
-	sc->dedupe_same_file = o->dedupe_same_file;
-===
->>>
-
-# a run stores no --skip-readonly-subvols
-# A replay then hashes every snapshot again. Caught by
-# test_config_the_stored_scan_config_round_trips.
-<<<
-	sc->skip_readonly_subvols = o->skip_readonly_subvols;
-===
-	sc->skip_readonly_subvols = 0;
 >>>
 
 # the storage default overrides an explicit --io-threads

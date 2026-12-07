@@ -1,6 +1,10 @@
 ---
 paths:
   - "src/oans.c"
+  - "src/report.{c,h}"
+  - "src/scan_config.{c,h}"
+  - "src/hashfile_admin.{c,h}"
+  - "src/dedupe_driver.c"
   - "src/cli.{c,h}"
   - "src/opt.h"
   - "src/dbfile_history.c"
@@ -15,11 +19,11 @@ paths:
 - **Each run stores its scan config** (`opt_*` keys in `config`, realpath'd
   roots, `--exclude` patterns in `scan_roots`/`scan_excludes`) via
   `dbfile_store_scan_config`/`load_scan_config`. Which options are stored is
-  `config_to_stored()`/`config_from_stored()` in `cli.c`
+  `config_to_stored()`/`config_from_stored()` in `scan_config.c`
   (`test_config_the_stored_scan_config_round_trips`).
-- **A bare `oans --hashfile=FILE` replays it** (`apply_scan_config` +
-  `drop_missing_roots`, no re-persist). `--io-threads`, `-B`, `-q`, `-v` and an
-  extra `--exclude` still apply. Missing roots warn; if all are gone oans
+- **A bare `oans --hashfile=FILE` replays it** (`replay_scan_config()`:
+  `apply_scan_config` + `drop_missing_roots`, no re-persist). `--io-threads`,
+  `-B`, `-q`, `-v` and an extra `--exclude` still apply. Missing roots warn; if all are gone oans
   refuses, so the stat prune cannot wipe the hashfile. The hashfile must exist
   (#284). Pinned by `test_self_describing.py`.
   - **The "has no -d" hint prints every stored setting (#285)**
@@ -38,8 +42,9 @@ paths:
   `files_examined` (every visited file). Pinned by `test_history_metrics.py`.
 - **Report modes** `-L`/`-R`/`--stats`/`--history`/`--json` are mutually
   exclusive (`report_count` in `cli_parse()`); all but `-R` are read-only.
-  Their SQL is in `dbfile_report.c` (word for word from `oans.c`: old
-  hashfiles lack columns); `oans.c` formats and prints what it returns.
+  Their SQL is in `dbfile_report.c` (word for word from the old `oans.c`:
+  old hashfiles lack columns); `report.c` formats and prints what it returns
+  (`-R` is `hashfile_admin.c`).
 - **Scheduling:** `systemd/oans@.{service,timer}` (`make install-systemd`, not
   `make install`) run `oans --hashfile=/var/cache/oans/%i.hash`. Guide:
   `docs/nas-quickstart.md`.

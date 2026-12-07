@@ -3,6 +3,7 @@ paths:
   - "src/term.{c,h}"
   - "src/progress.c"
   - "src/exclude.c"
+  - "src/report.c"
   - "scripts/lint-escape.py"
   - "scripts/test_lint_escape.py"
   - "tests/integration/test_escape_names.py"

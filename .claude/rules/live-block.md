@@ -2,6 +2,7 @@
 paths:
   - "src/progress.{c,h}"
   - "src/log.{c,h}"
+  - "src/report.c"
   - "tests/integration/test_progress_tty.py"
 ---
 

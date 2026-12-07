@@ -13,6 +13,10 @@ dbfile_core iolock_wait_ns 1
 dbfile_schema hashfile_rebuilt 1
 dedupe buf 1
 dedupe cached 1
+dedupe_driver dbfile_cfg 1
+dedupe_driver g_dedupe_write_db 1
+dedupe_driver load_failed_any 1
+dedupe_driver load_failed_at 1
 dedupe_report _hs 2
 dedupe_report _str 1
 exclude excludes 1
@@ -50,6 +54,7 @@ hash-tree max_dupe_blocks_list 1
 hash-tree max_file_block 1
 hash-tree num_dupe_blocks_list 1
 hash-tree num_file_block 1
+hashfile_admin rm_status 1
 interrupt caught_signal 1
 interrupt file_raise_done 1
 interrupt limit_batches 1
@@ -67,12 +72,6 @@ log debug 1
 log log_sink 1
 log quiet 1
 log verbose 1
-oans _hs 16
-oans dbfile_cfg 1
-oans g_dedupe_write_db 1
-oans load_failed_any 1
-oans load_failed_at 1
-oans rm_status 1
 oans stdbuf 1	# stdout's buffer outlives main(): exit() flushes it after return
 progress _gu 10
 progress _hd 1
@@ -96,6 +95,7 @@ progress stages 1
 progress tty 1
 progress w_col 1
 progress w_row 1
+report _hs 16
 results-tree max_dupe_extents 1
 results-tree max_extent 1
 results-tree num_dupe_extents 1
