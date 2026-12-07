@@ -15,6 +15,8 @@
 #ifndef OANS_TEST_FIXTURES_H
 #define OANS_TEST_FIXTURES_H
 
+#include <ftw.h>
+
 
 struct fm_rec { uint64_t log, phys, len; uint32_t flags; };
 
@@ -535,6 +537,109 @@ enum child_end { CHILD_EXITED, CHILD_ABORTED, CHILD_OTHER };
 	printf("%s%s%s, its output:\n%s\n", vg ? " under valgrind" : "",
 	       needle ? ", expected text: " : "", needle ? needle : "", out);
 	return CHILD_OTHER;
+}
+
+/*
+ * Capture what a call prints, at the file descriptors: printf(), the log.h
+ * macros (the suite installs no sink, so they print straight to the stream)
+ * and every other write alike. Decide between capture_start() and
+ * capture_stop() and assert after: minunit prints its verdicts on stdout.
+ */
+struct capture {
+	FILE	*out, *err;
+	int	saved_out, saved_err;
+};
+
+[[maybe_unused]] static void capture_start(struct capture *c)
+{
+	c->out = tmpfile();
+	c->err = tmpfile();
+	if (!c->out || !c->err)
+		abort();
+	fflush(stdout);
+	fflush(stderr);
+	c->saved_out = dup(STDOUT_FILENO);
+	c->saved_err = dup(STDERR_FILENO);
+	if (c->saved_out < 0 || c->saved_err < 0 ||
+	    dup2(fileno(c->out), STDOUT_FILENO) < 0 ||
+	    dup2(fileno(c->err), STDERR_FILENO) < 0)
+		abort();
+}
+
+[[maybe_unused]] static char *capture_slurp(FILE *f)
+{
+	long len;
+	char *buf;
+
+	if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0)
+		abort();
+	rewind(f);
+	buf = g_malloc((size_t)len + 1);
+	if (fread(buf, 1, (size_t)len, f) != (size_t)len)
+		abort();
+	buf[len] = '\0';
+	fclose(f);
+	return buf;
+}
+
+/* What was printed since capture_start(); g_free() both. */
+[[maybe_unused]] static void capture_stop(struct capture *c, char **out,
+					  char **err)
+{
+	fflush(stdout);
+	fflush(stderr);
+	if (dup2(c->saved_out, STDOUT_FILENO) < 0 ||
+	    dup2(c->saved_err, STDERR_FILENO) < 0)
+		abort();
+	close(c->saved_out);
+	close(c->saved_err);
+	*out = capture_slurp(c->out);
+	*err = capture_slurp(c->err);
+}
+
+/*
+ * A fresh, empty directory under test_scratch_dir() for a test's hashfiles
+ * and files, into `dir` (PATH_MAX). scratch_remove() takes it and everything
+ * in it away again.
+ */
+[[maybe_unused]] static void scratch_make(char *dir, const char *tag)
+{
+	char tmpl[PATH_MAX];
+
+	if ((size_t)snprintf(tmpl, sizeof(tmpl), "%s/oans-%s-XXXXXX",
+			     test_scratch_dir(), tag) >= sizeof(tmpl) ||
+	    !mkdtemp(tmpl) || !realpath(tmpl, dir))
+		abort();
+}
+
+[[maybe_unused]] static int scratch_remove_one(const char *path,
+			      const struct stat *sb [[maybe_unused]],
+			      int flag [[maybe_unused]],
+			      struct FTW *ftw [[maybe_unused]])
+{
+	return remove(path);
+}
+
+[[maybe_unused]] static void scratch_remove(const char *dir)
+{
+	if (nftw(dir, scratch_remove_one, 16, FTW_DEPTH | FTW_PHYS))
+		abort();
+}
+
+/* Create `name` in `dir` with `len` bytes of `fill`; its path into `path`. */
+[[maybe_unused]] static void scratch_file(const char *dir, const char *name,
+					  size_t len, int fill, char *path)
+{
+	char *buf = g_malloc(len ? len : 1);
+	int fd;
+
+	memset(buf, fill, len);
+	if ((size_t)snprintf(path, PATH_MAX, "%s/%s", dir, name) >= PATH_MAX)
+		abort();
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, buf, len) != (ssize_t)len || close(fd))
+		abort();
+	g_free(buf);
 }
 
 #endif /* OANS_TEST_FIXTURES_H */

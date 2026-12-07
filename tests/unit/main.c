@@ -393,6 +393,28 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_one_option_sets_only_its_field);
 	MU_RUN(test_cli_one_is_the_smallest_size_and_count);
 	MU_RUN(test_cli_a_second_hashfile_replaces_the_first);
+	MU_RUN(test_report_durations_are_milliseconds_below_a_second);
+	MU_RUN(test_report_json_strings_escape_quotes_controls_and_raw_bytes);
+	MU_RUN(test_report_a_history_row_shows_a_degraded_run);
+	MU_RUN(test_report_json_metrics_of_a_hashfile);
+	MU_RUN(test_report_history_of_a_hashfile);
+	MU_RUN(test_report_list_escapes_the_names);
+	MU_RUN(test_report_stats_show_the_stored_scan_and_unused_block_hashes);
+	MU_RUN(test_report_a_missing_hashfile_is_not_created);
+	MU_RUN(test_report_prune_block_hashes_measures_after_closing);
+	MU_RUN(test_report_scan_skips_error_buckets_always_the_rest_with_v);
+	MU_RUN(test_hashfile_admin_exists_names_what_is_missing);
+	MU_RUN(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses);
+	MU_RUN(test_hashfile_admin_rm_reads_names_from_stdin);
+	MU_RUN(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none);
+	MU_RUN(test_hashfile_admin_stdin_lines_have_no_length_limit);
+	MU_RUN(test_scan_config_options_spell_each_stored_setting);
+	MU_RUN(test_scan_config_missing_roots_are_dropped_and_counted);
+	MU_RUN(test_scan_config_a_replay_without_d_prints_the_whole_command);
+	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
+	MU_RUN(test_scan_config_store_then_replay);
+	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
+	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {

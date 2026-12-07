@@ -66,7 +66,8 @@ TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
 		hash-tree.c results-tree.c fiemap.c \
 		glob.c csum.c interrupt.c longpath.c storage.c prune.c u128set.c \
 		fs_lock.c scan_walk.c hash_core.c scan_hash.c run_dedupe.c \
-		dedupe.c cli.c
+		dedupe.c cli.c report.c scan_config.c hashfile_admin.c \
+		dedupe_driver.c
 TEST_SKIP    := $(addprefix src/,$(TEST_INLINED:.c=.o)) src/oans.o
 TEST_LINKED  := $(filter-out $(TEST_SKIP),$(OBJECTS))
 TEST_SOURCES := $(sort $(wildcard tests/unit/tu_*.c)) tests/unit/main.c
@@ -160,13 +161,13 @@ all: oans
 # `oans --version` would report the old version on an otherwise-current build.
 # The stamp records $(VERSION) and is rewritten only when it actually changes
 # (the cmp guard), so it never churns the build otherwise. VERSTRING is used
-# only in src/report.c (print_version()); if another source uses it, add its
-# object here too.
+# only in src/report.c (print_version()), which tests/unit/tu_report.c
+# includes; if another source uses it, add its objects here too.
 .PHONY: force-version
 .version-stamp: force-version
 	@printf '%s\n' '$(VERSION)' | cmp -s - $@ 2>/dev/null || printf '%s\n' '$(VERSION)' > $@
 
-src/report.o: .version-stamp
+src/report.o tests/unit/tu_report.o: .version-stamp
 
 # Test hooks (#295, src/test_hooks.h): the DUPEREMOVE_* variables the test
 # suites steer a run with. On by default; `make TEST_HOOKS=0` builds oans

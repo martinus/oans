@@ -1,0 +1,182 @@
+/*
+ * The run's phases (dedupe_driver.c): the dedupe watermark and the report
+ * path. The streaming dedupe phase itself is test_run_dedupe.c's, on the fake
+ * filesystem; stream_duplicates() hands the phase the real system calls
+ * (dedupe_io_sys), so the suite cannot drive it without a filesystem that
+ * dedupes, and scan_files() starts the walk, which test_scan_walk.c covers.
+ *
+ * Compiled as part of tu_dedupe_driver.c, which #includes the source: the
+ * watermark's state (dbfile_cfg, g_dedupe_write_db, load_failed_*) is static.
+ */
+
+/* A hashfile in a fresh scratch directory, its config read as main() does. */
+static struct dbhandle *dd_hashfile(char *dir, char **path)
+{
+	struct dbhandle *db;
+
+	scratch_make(dir, "driver");
+	*path = g_strdup_printf("%s/h.db", dir);
+	db = dbfile_open_handle(*path);
+	if (!db || dedupe_driver_load_config(db))
+		abort();
+	return db;
+}
+
+static unsigned int dd_stored_seq(struct dbhandle *db)
+{
+	struct dbfile_config cfg;
+
+	if (dbfile_get_config(db, &cfg))
+		abort();
+	return cfg.dedupe_seq;
+}
+
+/*
+ * The watermark moves forward with each reaped batch and is stored, but never
+ * past the lower bound of a window whose load failed (#288): those groups
+ * were not all loaded, and a watermark past them leaves them unloaded until
+ * their files change. On a first scan that bound is generation 0, which is
+ * why the failure is a flag plus a value: a bound of 0 must still hold.
+ */
+MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
+	char dir[PATH_MAX], *path;
+	struct dbhandle *db = dd_hashfile(dir, &path);
+	unsigned int saved_seq = dedupe_seq, seq[6], stored[6];
+	unsigned int saved_bs = blocksize, stored_bs;
+	struct dbfile_config cfg;
+
+	g_dedupe_write_db = db;
+	load_failed_any = false;
+	load_failed_at = 0;
+	mu_assert_int_eq(0, (int)dedupe_seq);
+	blocksize = 8192;
+
+	dedupe_advance_seq(5);
+	seq[0] = dedupe_seq;
+	stored[0] = dd_stored_seq(db);
+	if (dbfile_get_config(db, &cfg))
+		abort();
+	stored_bs = cfg.blocksize;
+
+	load_failed(7);
+	dedupe_advance_seq(9);
+	seq[1] = dedupe_seq;
+	stored[1] = dd_stored_seq(db);
+
+	load_failed(8);		/* a later failure moves no bound */
+	dedupe_advance_seq(12);
+	seq[2] = dedupe_seq;
+	stored[2] = dd_stored_seq(db);
+
+	dedupe_advance_seq(3);	/* and nothing moves it back */
+	seq[3] = dedupe_seq;
+
+	/* A first scan whose first window failed. */
+	load_failed_any = false;
+	load_failed_at = 0;
+	dedupe_seq = 0;
+	load_failed(0);
+	dedupe_advance_seq(4);
+	seq[4] = dedupe_seq;
+	stored[4] = dd_stored_seq(db);
+
+	load_failed_any = false;
+	load_failed_at = 0;
+	g_dedupe_write_db = NULL;
+	dedupe_seq = saved_seq;
+	blocksize = saved_bs;
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_assert_int_eq(5, (int)seq[0]);
+	mu_assert_int_eq(5, (int)stored[0]);
+	mu_assert_int_eq(8192, (int)stored_bs);
+	mu_assert_int_eq(7, (int)seq[1]);
+	mu_assert_int_eq(7, (int)stored[1]);
+	mu_assert_int_eq(7, (int)seq[2]);
+	mu_assert_int_eq(7, (int)stored[2]);
+	mu_assert_int_eq(7, (int)seq[3]);
+	mu_assert_int_eq(0, (int)seq[4]);
+	mu_assert_int_eq(7, (int)stored[4]);	/* untouched since */
+}
+
+/* A hashed file row of `size` bytes with whole-file digest `dig`'s. */
+static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
+		    uint64_t size, unsigned int dig)
+{
+	int64_t id = put_row(db, name, ino, 0, size, 1);
+	unsigned char d[DIGEST_LEN];
+
+	digest_of(d, dig);
+	if (dbfile_update_scanned_file(db, id, d, 0, 1))
+		abort();
+}
+
+/*
+ * Without -d, process_duplicates() prunes the rows of files gone from disk
+ * and prints the groups it would dedupe: two files with one digest are a
+ * group, the deleted third copy is pruned before the load so it is not in
+ * it, and a file with a digest of its own is in none. Nothing is deduped, so
+ * the report it fills stays as the caller zeroed it.
+ */
+MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
+	char dir[PATH_MAX], f1[PATH_MAX], f2[PATH_MAX], f3[PATH_MAX];
+	char *path, *deleted, *want, *line1, *line2;
+	struct dbhandle *db = dd_hashfile(dir, &path);
+	struct options cfg = { .batch_size = 1024, .dedupe_same_file = true };
+	struct dedupe_report report = {0};
+	unsigned int saved_seq = dedupe_seq;
+	int saved_q = quiet, saved_v = verbose, ret;
+	struct capture c;
+	char *out, *err;
+
+	scratch_file(dir, "f1", 8192, 'a', f1);
+	scratch_file(dir, "f2", 8192, 'a', f2);
+	scratch_file(dir, "f3", 8192, 'b', f3);
+	deleted = g_strdup_printf("%s/deleted", dir);
+	cfg.hashfile = path;
+	dd_file(db, f1, 1, 8192, 1);
+	dd_file(db, f2, 2, 8192, 1);
+	dd_file(db, deleted, 3, 8192, 1);
+	dd_file(db, f3, 4, 8192, 4);
+	quiet = 0;
+	verbose = 0;
+	dedupe_seq = 0;
+
+	capture_start(&c);
+	ret = process_duplicates(&cfg, db, &report);
+	capture_stop(&c, &out, &err);
+
+	free_all_filerecs();
+	dedupe_seq = saved_seq;
+	quiet = saved_q;
+	verbose = saved_v;
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+
+	want = g_strdup_printf(
+		 "Hashfile \"%s\" written\n"
+		 "Pruned 1 deleted file from the hashfile\n"
+		 "Simple read and compare of file data found 1 instances of "
+		 "files that might benefit from deduplication.\n"
+		 "Showing 2 identical files of length ", path);
+	line1 = g_strdup_printf("\t\"%s\"\n", f1);
+	line2 = g_strdup_printf("\t\"%s\"\n", f2);
+	mu_assert_int_eq(0, ret);
+	mu_check(!strncmp(out, want, strlen(want)));
+	mu_check(strstr(out, "Start\t\tFilename\n"));
+	mu_check(strstr(out, line1));
+	mu_check(strstr(out, line2));
+	mu_check(!strstr(out, f3));
+	mu_check(!strstr(out, deleted));
+	mu_assert_string_eq("", err);
+	mu_check(report.groups == 0 && report.reclaimed == 0);
+	g_free(want);
+	g_free(line1);
+	g_free(line2);
+	g_free(deleted);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+}

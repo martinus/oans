@@ -1,7 +1,7 @@
 /*
- * The command line (cli_parse()) and the config it starts: the replay's
- * fields, the storage defaults, and the slices each layer gets once main()
- * froze it.
+ * The command line (cli_parse()) and the config it starts: the storage
+ * defaults, and the slices each layer gets once main() froze it (the
+ * replay's fields are test_scan_config.c's).
  *
  * Every parse runs through cli(), which captures stdout and stderr at the file
  * descriptors - eprintf(), printf() and getopt's own messages alike - and
@@ -568,96 +568,6 @@ MU_TEST(test_cli_help_version_and_usage) {
 	cli(&r, "--bogus", "--version", NULL);
 	cli_refuses(&r, "oans: unrecognized option '--bogus'\n" CLI_USAGE);
 	cli_done(&r);
-}
-
-/*
- * The stored scan config carries exactly the scan-shaping options. Every field
- * a value no other field has, and every destination starts out holding the
- * opposite of what the copy must put there, so a dropped or crossed copy
- * shows in both directions. The ones it does not carry (threads, -B, the
- * hashfile, --progress) stay as the command line set them, which is why
- * --io-threads and -B still apply on a replay.
- */
-MU_TEST(test_config_the_stored_scan_config_round_trips) {
-	struct options from = {
-		.run_dedupe = 1, .recurse_dirs = true, .skip_zeroes = true,
-		.skip_readonly_subvols = true, .only_whole_files = true,
-		.do_block_hash = true, .dedupe_same_file = false,
-		.min_filesize = 4096, .max_filesize = 8192,
-		.io_threads = 9, .cpu_threads = 10, .batch_size = 11,
-	};
-	/* The opposite of `from` in every field config_to_stored() writes. */
-	struct scan_config sc = {
-		.dedupe_same_file = 1, .min_filesize = 1, .max_filesize = 0,
-	};
-	struct options to = {
-		.run_dedupe = 0, .dedupe_same_file = true,
-		.min_filesize = 1, .max_filesize = 0,
-		.io_threads = 3, .cpu_threads = 4, .batch_size = 5,
-		.hashfile = "h.db", .progress_json = true,
-	};
-
-	config_to_stored(&from, &sc);
-	mu_assert_int_eq(1, sc.run_dedupe);
-	mu_assert_int_eq(1, sc.recurse);
-	mu_assert_int_eq(1, sc.skip_zeroes);
-	mu_assert_int_eq(1, sc.skip_readonly_subvols);
-	mu_assert_int_eq(1, sc.only_whole_files);
-	mu_assert_int_eq(1, sc.do_block_hash);
-	mu_assert_int_eq(0, sc.dedupe_same_file);
-	mu_check(sc.min_filesize == 4096);
-	mu_check(sc.max_filesize == 8192);
-
-	config_from_stored(&to, &sc);
-	mu_assert_int_eq(1, to.run_dedupe);
-	mu_check(to.recurse_dirs);
-	mu_check(to.skip_zeroes);
-	mu_check(to.skip_readonly_subvols);
-	mu_check(to.only_whole_files);
-	mu_check(to.do_block_hash);
-	mu_check(!to.dedupe_same_file);
-	mu_check(to.min_filesize == 4096);
-	mu_check(to.max_filesize == 8192);
-	mu_assert_int_eq(3, to.io_threads);
-	mu_assert_int_eq(4, to.cpu_threads);
-	mu_assert_int_eq(5, to.batch_size);
-	mu_assert_string_eq("h.db", to.hashfile);
-	mu_check(to.progress_json);
-
-	/* And back the other way, every flag the other way round, so a copy
-	 * stuck at a constant fails one of the two directions. `from` holds
-	 * the opposite of the stored values, and so does `sc` again before it
-	 * is written. */
-	memset(&sc, 0, sizeof(sc));
-	sc.dedupe_same_file = 1;
-	sc.min_filesize = 5;
-	sc.max_filesize = 6;
-	config_from_stored(&from, &sc);
-	mu_assert_int_eq(0, from.run_dedupe);
-	mu_check(!from.recurse_dirs);
-	mu_check(!from.skip_zeroes);
-	mu_check(!from.skip_readonly_subvols);
-	mu_check(!from.only_whole_files);
-	mu_check(!from.do_block_hash);
-	mu_check(from.dedupe_same_file);
-	mu_check(from.min_filesize == 5);
-	mu_check(from.max_filesize == 6);
-	sc = (struct scan_config) {
-		.run_dedupe = 1, .recurse = 1, .skip_zeroes = 1,
-		.skip_readonly_subvols = 1, .only_whole_files = 1,
-		.do_block_hash = 1, .dedupe_same_file = 0,
-		.min_filesize = 4096, .max_filesize = 8192,
-	};
-	config_to_stored(&from, &sc);
-	mu_assert_int_eq(0, sc.run_dedupe);
-	mu_assert_int_eq(0, sc.recurse);
-	mu_assert_int_eq(0, sc.skip_zeroes);
-	mu_assert_int_eq(0, sc.skip_readonly_subvols);
-	mu_assert_int_eq(0, sc.only_whole_files);
-	mu_assert_int_eq(0, sc.do_block_hash);
-	mu_assert_int_eq(1, sc.dedupe_same_file);
-	mu_check(sc.min_filesize == 5);
-	mu_check(sc.max_filesize == 6);
 }
 
 /* An explicit --io-threads survives; auto (0) becomes the storage's pick. */
