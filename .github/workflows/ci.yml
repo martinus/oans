@@ -246,9 +246,18 @@ jobs:
   # is why it is one job and not a matrix: the short-count block needs a
   # filesystem that clones and counts short, and on the runner's ext4 root its
   # test skips and the block survives.
+  # Sharded (scripts/mutate/shard.py): one runner replayed the 32 bug files in
+  # a row in ~21 min, ~25 s of each a fixed target check and baseline, while
+  # every other job ends within 4. Six shards of ~3 min keep it level with
+  # valgrind. Each shard lints too: seconds, and no shard can then pass on a
+  # core or adapter the lint refuses.
   mutation:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
     steps:
       - uses: actions/checkout@v4
 
@@ -279,6 +288,8 @@ jobs:
           sudo chmod 1777 /mnt/oans-scratch
 
       - name: Replay known bugs
-        run: make mutation-replay MUTATE_ARGS="--baseline-runs 1"
+        run: >-
+          make mutation-replay MUTATE_SHARD=${{ matrix.shard }}
+          MUTATE_ARGS="--baseline-runs 1"
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch

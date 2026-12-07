@@ -314,10 +314,18 @@ lint: check-headers
 # check that says the tests would still notice #147, #159, #186, #187, #191 and
 # #202. Each bug file names the source it mutates on its own first line, so this
 # loop has nothing to know. Not in `check`: it is minutes rather than seconds,
-# and it is what the CI `mutation` job runs.
+# and it is what the CI `mutation` jobs run, each with MUTATE_SHARD=I/N
+# (scripts/mutate/shard.py). A shard that lists nothing fails: an empty loop
+# would pass having replayed nothing.
 .PHONY: mutation-replay
 mutation-replay:
-	@status=0; for bugs in scripts/mutate/bugs/*.txt; do \
+	@if [ -n "$(MUTATE_SHARD)" ]; then \
+		files=$$(python3 scripts/mutate/shard.py "$(MUTATE_SHARD)") || exit 1; \
+	else \
+		files=$$(ls scripts/mutate/bugs/*.txt); \
+	fi; \
+	[ -n "$$files" ] || { echo "mutation-replay: no bug files"; exit 1; }; \
+	status=0; for bugs in $$files; do \
 		echo "=== $$bugs ==="; \
 		python3 scripts/mutate/mutate.py --bugs "$$bugs" \
 			$(MUTATE_ARGS) || status=1; \

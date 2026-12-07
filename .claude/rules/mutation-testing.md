@@ -34,12 +34,13 @@ Per-subject findings: `dedupe-model-tests.md`, `dbfile-tests.md`, `find-dupes.md
 scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fiemap.txt   # one bug file: seconds
 scripts/gates.sh --legs mutation                        # bug files affected vs the base
 make mutation-replay                                    # every bug file: about 7 minutes on 32 cores
+make mutation-replay MUTATE_SHARD=2/6                   # one CI shard (scripts/mutate/shard.py)
 scripts/mutate/mutate.py --file src/glob.c --diff       # only what you changed
 scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 ```
 
 - Pass `--file`; the default `src/csum.c` is rarely the question.
-- `scripts/gates.sh`'s `mutation` leg replays only the bug files whose `# file:` target (or the bug file itself) changed versus the base; `--full-mutation` replays all. CI's `mutation` job replays all: `make mutation-replay MUTATE_ARGS="--baseline-runs 1"`.
+- `scripts/gates.sh`'s `mutation` leg replays only the bug files whose `# file:` target (or the bug file itself) changed versus the base; `--full-mutation` replays all. CI's `mutation` jobs replay all, six shards of `make mutation-replay MUTATE_SHARD=I/6 MUTATE_ARGS="--baseline-runs 1"`: one runner took ~21 min, ~25 s of each bug file a fixed target check and baseline. `shard.py` deals files by that estimate plus ~1 s per block, deterministically, and fails unless every file lands in exactly one shard. A new bug file needs no CI edit.
 - `bugs/*.txt` are real oans bugs put back (#147, #159, #186, #187, #191, #202, #218, #280, #317), one block each. Add a block with every fix. A block that stops applying means the code was rewritten: re-derive it, don't repair it.
   - Re-derived: the same bug as the new code would spell it, still caught by a named test. If the old spelling became impossible, spell the nearest one: after step 4.4 every batch closes what it opened, so #218 became "the close belongs to the call, not the batch".
   - The first line names the target (`# file: src/util.c`), never the bug file's name (`escape.txt` needed a CI special case). `make lint` refuses a missing `# file:` line or one naming a nonexistent file.
