@@ -6,7 +6,8 @@
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/report.txt
 #
 # A report that is wrong is believed: these are what a dashboard alarms on and
-# what a user reads to decide whether the job works. The tests are in
+# what a user reads to decide whether the job works. Every block is a shipped
+# bug but the one under "not shipped", which says so. The tests are in
 # tests/unit/test_report.c.
 
 # ---------------------------------------------------------------- #145, #149
@@ -106,4 +107,19 @@
 	if (!hashfile_exists(filename, "nothing to prune"))
 		return -1;
 ===
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# The summary credits the copied bytes to the wrong count
+# Not a shipped bug: written for #373, when the copy counters moved into
+# struct layout_copy, to show the Same layout line's test can fail. The line
+# says how much the snapshot-aware scan (#206) did not read; printing the file
+# count as the bytes makes a run that skipped gigabytes look like one that
+# saved nothing. Caught by
+# test_report_scan_skips_error_buckets_always_the_rest_with_v.
+<<<
+			col_dim, human_size(copied->bytes), col_reset);
+===
+			col_dim, human_size(copied->files), col_reset);
 >>>

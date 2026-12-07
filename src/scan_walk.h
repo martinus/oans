@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <sys/stat.h>
 
+#include <glib.h>
+
 /*
  * The parallel directory walk: a pool of walker threads that list the tree
  * (opendir/readdir/statx) and hand every regular file to one consumer.
@@ -31,8 +33,9 @@
  * this way: the walkers pass over the directories still queued instead of
  * listing them, so a stop is never a hang.
  *
- * One walk at a time, finished before the next begins; scan_walk_begin()
- * clears the last one's abort, so a process may walk more than once.
+ * A struct scan_walk holds one walk at a time, finished before the next
+ * begins; scan_walk_begin() clears the last one's abort, so it may walk more
+ * than once.
  */
 
 /* A regular file the walk found, for the consumer. free() it. */
@@ -40,6 +43,8 @@ struct scan_item {
 	struct statx	st;
 	char		path[];		/* NUL-terminated */
 };
+
+struct scan_stats;
 
 struct scan_walk_ops {
 	/*
@@ -59,11 +64,45 @@ struct scan_walk_ops {
 };
 
 /*
+ * One walk, owned by the caller (struct filescan's `walk`) and passed to every
+ * call below. Only scan_walk.c touches the fields.
+ */
+struct scan_walk {
+	GAsyncQueue	*dirq;		/* char* directories to visit */
+	GAsyncQueue	*fileq;		/* struct scan_item* for the consumer */
+	/*
+	 * Outstanding directories, plus a +1 "seeding" token held until
+	 * scan_walk_start() releases it, so the count can't hit zero while
+	 * roots are still being queued. process_dir() enqueues a directory's
+	 * files before dirq_finished() decrements, so when this reaches zero
+	 * every file has been queued: we then stop the walkers and tell the
+	 * consumer no more are coming.
+	 */
+	gint		dir_pending;
+	unsigned int	nthreads;
+	GThread		**threads;
+	const struct scan_walk_ops *ops;
+	void		*ctx;		/* handed to every op */
+	struct scan_stats *stats;	/* the caller's skip counters */
+	bool		recurse;
+	/*
+	 * Stops the walk, not just the hashing. Set by the consumer (once the
+	 * filesystem is proved unusable) and polled by the walker threads, so
+	 * it is atomic for the reason interrupt.c documents: `volatile` orders
+	 * nothing across threads and ThreadSanitizer is right to say so.
+	 * Relaxed on both sides -- the flag carries no data.
+	 */
+	_Atomic bool	abort;
+};
+
+/*
  * Set up a walk of `nthreads` walkers (at least 1). Without `recurse` only the
  * seeded directories are listed, not the directories found in them. `ops` and
- * `ctx`, which is handed to each of them, must outlive the walk.
+ * `ctx`, which is handed to each of them, must outlive the walk, and so must
+ * `stats`, where the walkers count what they skip.
  */
-void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
+void scan_walk_begin(struct scan_walk *w, const struct scan_walk_ops *ops,
+		     void *ctx, struct scan_stats *stats,
 		     unsigned int nthreads, bool recurse);
 
 /*
@@ -71,36 +110,38 @@ void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
  * NULL (a failed strdup()): that is counted as an unreadable directory and
  * skipped (#288).
  */
-void scan_walk_push_dir(char *path);
+void scan_walk_push_dir(struct scan_walk *w, char *path);
 
 /* Hand a regular file to the consumer, behind every file queued before it. */
-void scan_walk_push_file(const char *path, const struct statx *st);
+void scan_walk_push_file(struct scan_walk *w, const char *path,
+			 const struct statx *st);
 
 /* Spawn the walkers. Call once, after seeding. */
-void scan_walk_start(void);
+void scan_walk_start(struct scan_walk *w);
 
 /* The next file the walk found, waiting for it; NULL once the walk is over. */
-struct scan_item *scan_walk_next(void);
+struct scan_item *scan_walk_next(struct scan_walk *w);
 
 /*
  * Like scan_walk_next(), but wait at most `usec`: false if nothing came in
  * time, true with `*it` set otherwise (NULL once the walk is over).
  */
-bool scan_walk_next_within(uint64_t usec, struct scan_item **it);
+bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
+			   struct scan_item **it);
 
 /*
  * Stop the walk: the walkers finish the directories they are listing and pass
  * over every one still queued. The consumer still drains scan_walk_next()
  * to its NULL. Any thread.
  */
-void scan_walk_abort(void);
+void scan_walk_abort(struct scan_walk *w);
 
 /*
  * Join the walkers and free the queues, with any file the consumer did not
  * take. Blocks until the walk is over: to leave early, scan_walk_abort()
  * first.
  */
-void scan_walk_finish(void);
+void scan_walk_finish(struct scan_walk *w);
 
 /*
  * Open a file the walk listed as regular, for reading: never blocks on a FIFO

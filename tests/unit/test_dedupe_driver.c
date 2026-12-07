@@ -6,18 +6,19 @@
  * dedupes, and scan_files() starts the walk, which test_scan_walk.c covers.
  *
  * Compiled as part of tu_dedupe_driver.c, which #includes the source: the
- * watermark's state (dbfile_cfg, g_dedupe_write_db, load_failed_*) is static.
+ * watermark's callback and load_failed() are static.
  */
 
 /* A hashfile in a fresh scratch directory, its config read as main() does. */
-static struct dbhandle *dd_hashfile(char *dir, char **path)
+static struct dbhandle *dd_hashfile(struct dedupe_driver *dd, char *dir,
+				    char **path)
 {
 	struct dbhandle *db;
 
 	scratch_make(dir, "driver");
 	*path = g_strdup_printf("%s/h.db", dir);
 	db = dbfile_open_handle(*path);
-	if (!db || dedupe_driver_load_config(db))
+	if (!db || dedupe_driver_load_config(dd, db))
 		abort();
 	return db;
 }
@@ -40,50 +41,45 @@ static unsigned int dd_stored_seq(struct dbhandle *db)
  */
 MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	char dir[PATH_MAX], *path;
-	struct dbhandle *db = dd_hashfile(dir, &path);
-	unsigned int saved_seq = dbfile_cfg.dedupe_seq, seq[6], stored[6];
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	unsigned int seq[6], stored[6];
 	unsigned int saved_bs = blocksize, stored_bs;
 	struct dbfile_config cfg;
 
-	g_dedupe_write_db = db;
-	load_failed_any = false;
-	load_failed_at = 0;
-	dbfile_cfg.dedupe_seq = 0;		/* a first scan; restored below */
+	dd.write_db = db;
+	dd.config.dedupe_seq = 0;		/* a first scan */
 	blocksize = 8192;
 
-	dedupe_advance_seq(5);
-	seq[0] = dbfile_cfg.dedupe_seq;
+	dedupe_advance_seq(&dd, 5);
+	seq[0] = dd.config.dedupe_seq;
 	stored[0] = dd_stored_seq(db);
 	if (dbfile_get_config(db, &cfg))
 		abort();
 	stored_bs = cfg.blocksize;
 
-	load_failed(7);
-	dedupe_advance_seq(9);
-	seq[1] = dbfile_cfg.dedupe_seq;
+	load_failed(&dd, 7);
+	dedupe_advance_seq(&dd, 9);
+	seq[1] = dd.config.dedupe_seq;
 	stored[1] = dd_stored_seq(db);
 
-	load_failed(8);		/* a later failure moves no bound */
-	dedupe_advance_seq(12);
-	seq[2] = dbfile_cfg.dedupe_seq;
+	load_failed(&dd, 8);		/* a later failure moves no bound */
+	dedupe_advance_seq(&dd, 12);
+	seq[2] = dd.config.dedupe_seq;
 	stored[2] = dd_stored_seq(db);
 
-	dedupe_advance_seq(3);	/* and nothing moves it back */
-	seq[3] = dbfile_cfg.dedupe_seq;
+	dedupe_advance_seq(&dd, 3);	/* and nothing moves it back */
+	seq[3] = dd.config.dedupe_seq;
 
 	/* A first scan whose first window failed. */
-	load_failed_any = false;
-	load_failed_at = 0;
-	dbfile_cfg.dedupe_seq = 0;
-	load_failed(0);
-	dedupe_advance_seq(4);
-	seq[4] = dbfile_cfg.dedupe_seq;
+	dd.load_failed_any = false;
+	dd.load_failed_at = 0;
+	dd.config.dedupe_seq = 0;
+	load_failed(&dd, 0);
+	dedupe_advance_seq(&dd, 4);
+	seq[4] = dd.config.dedupe_seq;
 	stored[4] = dd_stored_seq(db);
 
-	load_failed_any = false;
-	load_failed_at = 0;
-	g_dedupe_write_db = NULL;
-	dbfile_cfg.dedupe_seq = saved_seq;
 	blocksize = saved_bs;
 	dbfile_close_handle(db);
 	scratch_remove(dir);
@@ -124,11 +120,11 @@ static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	char dir[PATH_MAX], f1[PATH_MAX], f2[PATH_MAX], f3[PATH_MAX];
 	char *path, *deleted, *want, *line1, *line2;
-	struct dbhandle *db = dd_hashfile(dir, &path);
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	struct options cfg = { .batch_size = 1024, .dedupe_same_file = true };
 	struct dedupe_report report = { .groups = 77, .reclaimed = 88 };
 	struct filescan fs = {0};	/* no scan ran: the prune stat()s every row */
-	unsigned int saved_seq = dbfile_cfg.dedupe_seq;
 	int saved_q = quiet, saved_v = verbose, ret;
 	struct capture c;
 	char *out, *err;
@@ -144,14 +140,12 @@ MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	dd_file(db, f3, 4, 8192, 4);
 	quiet = 0;
 	verbose = 0;
-	dbfile_cfg.dedupe_seq = 0;
 
 	capture_start(&c);
-	ret = process_duplicates(&fs, &cfg, db, &report);
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
 	capture_stop(&c, &out, &err);
 
 	free_all_filerecs();
-	dbfile_cfg.dedupe_seq = saved_seq;
 	quiet = saved_q;
 	verbose = saved_v;
 	dbfile_close_handle(db);

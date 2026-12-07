@@ -843,12 +843,13 @@ static void sink_commit(struct dbhandle *db, bool whole_file,
 			const struct dedupe_sink_row *rows, unsigned int n,
 			struct sink_locked_probe *probe)
 {
+	struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
 	uint64_t contended, wait_ns;
 
 	*probe = (struct sink_locked_probe){ .db = db };
 	dbfile_get_lock_stats(&probe->locks_before, &contended, &wait_ns);
 	sink_commits = 0;
-	dedupe_sink_hashfile.commit_group(dedupe_sink_hashfile.arg,
+	sink.commit_group(sink.arg,
 		&(struct dedupe_sink_group){ .whole_file = whole_file,
 					     .n = n, .rows = rows,
 					     .locked = sink_locked,
@@ -873,7 +874,6 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 	    dbfile_store_extent_hashes(db, b, 2, ext) ||
 	    dbfile_store_extent_hashes(db, c, 2, ext))
 		abort();
-	dbfile_set_gdb(db);
 	sqlite3_commit_hook(db->db, sink_count_commit, NULL);
 
 	/* Extent group: the rows' poffs, nothing else; one commit for two.
@@ -913,7 +913,11 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 				  "filename like '/sink/%'") == 3);
 
 	/* A member gone: its files row goes, and its extents with it. */
-	dedupe_sink_hashfile.remove_file(dedupe_sink_hashfile.arg, "/sink/c");
+	{
+		struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
+
+		sink.remove_file(sink.arg, "/sink/c");
+	}
 	mu_check(sink_lock_is_free());
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename like '/sink/%'") == 2);
@@ -922,7 +926,6 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 	mu_check(sink_extents_of(db, c) == 0);
 
 	sqlite3_commit_hook(db->db, NULL, NULL);
-	dbfile_set_gdb(NULL);
 	exec(db, "delete from files where filename like '/sink/%'");
 	dbfile_close_handle(db);
 }

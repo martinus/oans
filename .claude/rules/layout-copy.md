@@ -14,6 +14,6 @@ Snapshot-aware scan (#206): files with the same fiemap records (`fe_logical`, `f
 - ENCODED refuses the key (#287): a compressed extent reports its own address whatever offset a file uses, so clones of different halves look identical. `test_layout_copy.py` builds that with `FICLONERANGE`.
 - Donors are this run's files only, so hashing options (`--skip-zeroes`, block size) match. Re-check and copy run on the `scan_writer` connection in the open batch, so an uncommitted donor is visible; another connection would need a fallback.
 - `LAYOUT_COPY_MIN_SIZE = READ_BUF_LEN` (1 MiB), checked before building the key: map RSS on huge trees (#208), and a post-key gate made small files and kill-switch runs pay for a useless hash.
-- Donor table: a `u128set` (layout key -> file id), see `scan-walk.md`.
+- Donor table: a `u128set` (layout key -> file id) in `struct layout_copy`, owned by the scan (`filescan.layout`) and handed to the csum workers in `scan_hash_cfg.layout`; see `scan-walk.md`. Its counters outlive the scan: the summary reads them through `filescan_layout_copied()`.
 - Not gated on `--hashfile` (the in-memory database works the same). A hit needs a finished donor; tests use `--io-threads=1`.
 - `DUPEREMOVE_NO_LAYOUT_COPY=1` is the kill switch. The test gate is byte-identical output against a run with it set (`test_layout_copy.py`), not a counter.

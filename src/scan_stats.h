@@ -1,6 +1,7 @@
 #ifndef	__SCAN_STATS_H__
 #define	__SCAN_STATS_H__
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -39,31 +40,53 @@ const char *scan_skip_key(enum scan_skip_bucket b);
 /* Human phrase for the summary line, e.g. "unreadable (permission denied)". */
 const char *scan_skip_desc(enum scan_skip_bucket b);
 
-void filescan_count_skip(enum scan_skip_bucket b);
+/*
+ * One scan's counters, owned by the scan (struct filescan's `stats`) and
+ * bumped through a pointer by the walkers, the csum workers, the roots, the
+ * filesystem lock and the read-only subvolume cache. Atomic; only the
+ * functions below touch the fields.
+ */
+struct scan_stats {
+	_Atomic uint64_t skips[SCAN_SKIP__COUNT];	/* #145 */
+	/*
+	 * Per-file overhead vs byte-proportional hash time
+	 * (DUPEREMOVE_SCAN_STATS). Their ratio is the ideal ETA file weight
+	 * B = (overhead/file)/(hash/byte), for checking the fixed weight
+	 * against real storage (see report_scan_stats).
+	 */
+	_Atomic uint64_t overhead_ns;
+	_Atomic uint64_t hash_ns;
+	_Atomic uint64_t hashed_files;
+	_Atomic uint64_t hashed_bytes;
+};
+
+void filescan_count_skip(struct scan_stats *s, enum scan_skip_bucket b);
 /* EACCES/EPERM land in PERMISSION, everything else in UNREADABLE. */
-void filescan_count_errno_skip(int err);
+void filescan_count_errno_skip(struct scan_stats *s, int err);
 
 /*
  * Snapshot the counters. Like pscan_files_scanned(), this must be read while
  * still inside scan_files(): the dedupe phase reuses the progress counters, and
  * keeping the two reads in one place stops the same trap being re-learned.
  */
-void filescan_get_skips(uint64_t out[SCAN_SKIP__COUNT]);
+void filescan_get_skips(const struct scan_stats *s,
+			uint64_t out[SCAN_SKIP__COUNT]);
 
 /*
  * Count one file hashed by a csum worker for the ETA calibration below:
  * per-file overhead (setup + finalize + DB write), read+hash time, and the
  * bytes this run read.
  */
-void scan_stats_add_hashed(uint64_t overhead_ns, uint64_t hash_ns,
-			   uint64_t bytes);
+void scan_stats_add_hashed(struct scan_stats *s, uint64_t overhead_ns,
+			   uint64_t hash_ns, uint64_t bytes);
 
 /*
  * Diagnostic ETA-calibration counters (DUPEREMOVE_SCAN_STATS): summed per-file
  * overhead (setup + finalize + DB write) and read+hash time, with their file
  * and byte counts. overhead/file over hash/byte is the ideal ETA file weight.
  */
-void filescan_get_eta_calibration(uint64_t *overhead_ns, uint64_t *hash_ns,
+void filescan_get_eta_calibration(const struct scan_stats *s,
+				  uint64_t *overhead_ns, uint64_t *hash_ns,
 				  uint64_t *files, uint64_t *bytes);
 
 #endif	/* __SCAN_STATS_H__ */

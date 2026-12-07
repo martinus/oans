@@ -78,8 +78,9 @@ struct dedupe_work_item {
 
 /*
  * The pool and the batches in flight, from dedupe_queue_open() to
- * dedupe_queue_close(). Part of the phase (run_dedupe.c); the open resets every
- * field but the locks.
+ * dedupe_queue_close(). Part of the phase (struct dedupe_phase, run_dedupe.h);
+ * the open resets every field but the locks, which dedupe_phase_begin() sets
+ * up.
  */
 struct dedupe_queue {
 	GThreadPool		*dedupe_pool;
@@ -120,15 +121,18 @@ struct dedupe_queue {
 	useconds_t		dedupe_delay_us;
 	/* Called on the producer thread when a batch (and all earlier ones)
 	 * complete, to advance the durable dedupe_seq. Provided by the caller
-	 * of the phase. */
-	void			(*batch_complete_cb)(unsigned int seq_hi);
+	 * of the phase, with its context. */
+	void			(*batch_complete_cb)(void *ctx,
+						     unsigned int seq_hi);
+	void			*batch_complete_ctx;
 	/* What the workers hand each group's dedupe (dedupe_plan.h). */
 	struct dedupe_env	*env;
 };
 
 /* Reset the queue and start its pool of `nthreads` workers. */
 void dedupe_queue_open(struct dedupe_queue *q,
-		       void (*on_complete)(unsigned int seq_hi),
+		       void (*on_complete)(void *ctx, unsigned int seq_hi),
+		       void *on_complete_ctx,
 		       struct dedupe_env *env, unsigned int nthreads);
 /* Drain every in-flight batch, then tear the pool down. */
 void dedupe_queue_close(struct dedupe_queue *q);

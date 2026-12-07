@@ -6,9 +6,15 @@
 #include <stdint.h>
 
 #include "dbfile.h"
+#include "fs_lock.h"
 #include "hash_core.h"
+#include "layout_copy.h"
+#include "scan_hash.h"
 #include "scan_roots.h"
 #include "scan_seen.h"
+#include "scan_stats.h"
+#include "scan_walk.h"
+#include "subvol_cache.h"
 
 struct scan_writer;
 
@@ -43,11 +49,14 @@ struct filescan_params {
  * Nothing here is locked (.claude/rules/scan-walk.md). The consumer thread
  * owns it all; other threads only read fields that do not change while they
  * run:
- * - the walker threads read the roots' filter fields (admit), and `writer`
- *   and `batch_lost` (stopped, through filescan_batch_lost());
- * - the csum workers use `writer`, whose own write lock serializes them.
- * `writer` and the filter are set by filescan_init(), before any of those
- * threads exists. filescan_free() closes the writer and sets `batch_lost`
+ * - the walker threads read the roots' filter fields (admit), `lock` (set
+ *   while seeding; its device cache has a mutex), and `writer` and
+ *   `batch_lost` (stopped, through filescan_batch_lost());
+ * - the csum workers use `writer`, whose own write lock serializes them,
+ *   `layout`, which has its own mutex, `hash` (its queue has a mutex, the
+ *   rest is fixed by scan_hash_start()) and `lock` (is_btrfs).
+ * `writer` and the filter are set by filescan_init(), and the lock by the
+ * seeding, before any of those threads exists. filescan_free() closes the writer and sets `batch_lost`
  * only after scan_walk_finish() has joined the walkers (filescan_walk_run())
  * and scan_hash_drain() the csum workers.
  */
@@ -76,8 +85,20 @@ struct filescan {
 	unsigned int		seq;
 	unsigned int		counter;
 
+	/* The skip counters and ETA calibration; outlive the scan. */
+	struct scan_stats	stats;		/* scan_stats.h */
+	/* Per-device btrfs subvolume ids and read-only answers. */
+	struct subvol_cache	subvols;	/* subvol_cache.h */
+	/* The one filesystem the scan covers; outlives the scan. */
+	struct fs_lock		lock;		/* fs_lock.h */
 	struct scan_rootset	roots;		/* scan_roots.h */
+	/* The directory walk: walker threads and their queues. */
+	struct scan_walk	walk;		/* scan_walk.h */
 	struct scan_seen	seen;		/* scan_seen.h */
+	/* The csum workers' donor table (#206); its counters outlive the scan. */
+	struct layout_copy	layout;		/* layout_copy.h */
+	/* The csum work queue and workers; its counters outlive the scan. */
+	struct scan_hash	hash;		/* scan_hash.h */
 };
 
 /*
@@ -123,5 +144,18 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
  * The scan stops, and the run must fail: the next run rehashes those files.
  */
 bool filescan_batch_lost(const struct filescan *fs);
+
+/* The scan's counters, read after the scan (scan_stats.h). */
+const struct scan_stats *filescan_stats(const struct filescan *fs);
+
+/* The scan's filesystem lock, read after the scan (fs_lock.h). */
+const struct fs_lock *filescan_fs_lock(const struct filescan *fs);
+
+/* Files whose hashes were copied from a same-layout file, after the scan. */
+struct layout_copy_stats filescan_layout_copied(const struct filescan *fs);
+
+/* The csum queue's counters (scan_hash_get_workq_stats()), after the scan. */
+void filescan_get_workq_stats(const struct filescan *fs, uint64_t *pops,
+			      uint64_t *empty_waits);
 
 #endif	/* __FILE_SCAN_H__ */

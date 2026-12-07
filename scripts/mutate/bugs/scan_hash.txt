@@ -1,0 +1,29 @@
+# file: src/scan_hash.c
+#
+# The csum work queue: largest-first dispatch and its DUPEREMOVE_SCAN_STATS
+# counters, which live in the scan's struct scan_hash (#373).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_hash.txt
+#
+# Neither block is a shipped bug: both were written for #373, to show the
+# queue's tests can fail; each says so. The tests are in
+# tests/unit/test_scan_hash.c.
+
+# The smallest bucket goes first
+# Not a shipped bug: the dispatch read from the wrong end. A huge file found
+# late then hashes alone at the end of the scan while the other workers sit
+# idle, the straggler the size buckets exist to avoid.
+# Caught by test_scan_workq_priority.
+<<<
+	b = highest_set_bit(q->occupied);	/* biggest non-empty bucket */
+===
+	b = __builtin_ctzll(q->occupied);
+>>>
+
+# A pop is not counted
+# Not a shipped bug: the counter left out. DUPEREMOVE_SCAN_STATS then reports
+# the workers' starvation against a pop count that does not move. Caught by test_scan_workq_priority.
+<<<
+	atomic_fetch_add_explicit(&q->pops, 1, memory_order_relaxed);
+===
+>>>

@@ -47,3 +47,15 @@
 		return -1;
 ===
 >>>
+
+# ---------------------------------------------------------------- #373
+
+# -R's status outlives the call
+# The status was a file-scope static: a second -R in one process (the unit
+# suite reset it by hand) returned the first one's failure. Caught by
+# test_hashfile_admin_rm_resolves_relative_names_and_reports_misses.
+<<<
+	struct rm_run rm = {0};
+===
+	static struct rm_run rm;
+>>>

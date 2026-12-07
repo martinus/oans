@@ -24,11 +24,46 @@
 #include "run_dedupe.h"
 
 /*
- * Read the hashfile's config (the global handle's) before the run: the scan
- * and the dedupe phase write it back, and the dedupe watermark starts from it.
- * Answers dbfile_get_config()'s status.
+ * What the run's two phases keep between them, owned by main(): the hashfile's
+ * config the run writes back, and the dedupe watermark's bookkeeping. Only the
+ * functions below touch the fields.
  */
-int dedupe_driver_load_config(struct dbhandle *db);
+struct dedupe_driver {
+	/*
+	 * The hashfile's config, which the run writes back: the locked
+	 * filesystem after the scan, and the dedupe watermark (dedupe_seq:
+	 * generations at or below it are deduped) as batches finish.
+	 */
+	struct dbfile_config	config;
+	/*
+	 * The run's handle, which the watermark is written to. The streaming
+	 * dedupe producer loads on a separate read connection, so its per-batch
+	 * loads don't share a sqlite handle with the workers writing on this
+	 * one. In WAL (hashfile) mode readers don't block the writer; the
+	 * in-memory shared-cache db has no WAL, so there the producer reuses
+	 * this handle and serializes loads with dbfile_lock() (worker writes
+	 * take the same lock).
+	 */
+	struct dbhandle		*write_db;
+	/*
+	 * The lower bound of the first generation window whose load failed,
+	 * when one did. A batch whose loader stopped partway still reaps, and
+	 * moving the watermark past it would leave its groups unloaded until
+	 * their files change (#288): the watermark stops at the failed window,
+	 * and the next run loads it again. Producer thread only, like the
+	 * watermark callback. A flag beside the value, because on a first scan
+	 * the bound is generation 0.
+	 */
+	bool			load_failed_any;
+	unsigned int		load_failed_at;
+};
+
+/*
+ * Start `dd` with the hashfile's config (the run's handle's), before the run:
+ * the scan and the dedupe phase write it back, and the dedupe watermark starts
+ * from it. Answers dbfile_get_config()'s status.
+ */
+int dedupe_driver_load_config(struct dedupe_driver *dd, struct dbhandle *db);
 
 /*
  * Scan the roots (or, with stdin_list, the paths on stdin) into the hashfile,
@@ -37,7 +72,8 @@ int dedupe_driver_load_config(struct dbhandle *db);
  * skips[SCAN_SKIP__COUNT] are latched from the scan's counters before they are
  * reused; either may be NULL. Answers 0 or nonzero.
  */
-int scan_files(struct filescan *fs, const struct options *cfg,
+int scan_files(struct dedupe_driver *dd, struct filescan *fs,
+	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
 	       uint64_t *files_scanned, uint64_t *skips);
 
@@ -46,7 +82,8 @@ int scan_files(struct filescan *fs, const struct options *cfg,
  * (-d) or print the duplicates, a window of generations at a time. *report
  * is filled only when the dedupe phase ran. Answers 0, or -1 on a failed load.
  */
-int process_duplicates(struct filescan *fs, const struct options *cfg,
-		       struct dbhandle *db, struct dedupe_report *report);
+int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
+		       const struct options *cfg, struct dbhandle *db,
+		       struct dedupe_report *report);
 
 #endif	/* OANS_DEDUPE_DRIVER_H */

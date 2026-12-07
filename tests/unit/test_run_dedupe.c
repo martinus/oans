@@ -10,10 +10,12 @@
 
 #define	RD_MAX_SEQS	8
 
+/* The phase every test runs: one at a time, reused across tests. */
+static struct dedupe_phase rd_phase;
 static unsigned int rd_seqs[RD_MAX_SEQS];
 static unsigned int rd_nseqs;
 
-static void rd_on_complete(unsigned int seq_hi)
+static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 {
 	if (rd_nseqs < RD_MAX_SEQS)
 		rd_seqs[rd_nseqs] = seq_hi;
@@ -128,7 +130,7 @@ static void rd_begin_io(int *saved_quiet,
 	rd_nseqs = 0;
 	rs_reset();
 	pdedupe_begin(0);
-	dedupe_phase_begin(rd_on_complete, io, &rs_sink, 1);
+	dedupe_phase_begin(&rd_phase, rd_on_complete, NULL, io, &rs_sink, 1);
 }
 
 static void rd_begin(int *saved_quiet)
@@ -138,7 +140,7 @@ static void rd_begin(int *saved_quiet)
 
 static struct dedupe_report rd_end(int saved_quiet)
 {
-	struct dedupe_report r = dedupe_phase_end();
+	struct dedupe_report r = dedupe_phase_end(&rd_phase);
 
 	quiet = saved_quiet;
 	return r;
@@ -154,11 +156,11 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 	struct dedupe_report r;
 
 	rd_begin(&q);
-	phase.env.tally.dest_changed = 3;
-	phase.env.tally.dest_differs = 5;
-	phase.env.tally.dest_errors = 7;
-	phase.env.tally.dest_already_shared = 11;
-	phase.single_groups_skipped = 13;
+	rd_phase.env.tally.dest_changed = 3;
+	rd_phase.env.tally.dest_differs = 5;
+	rd_phase.env.tally.dest_errors = 7;
+	rd_phase.env.tally.dest_already_shared = 11;
+	rd_phase.single_groups_skipped = 13;
 	r = rd_end(q);
 	/* Each field from its own counter: distinct values catch a swap. */
 	mu_check(r.dest_changed == 3);
@@ -193,19 +195,19 @@ MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
 
 	rd_begin(&q);
 
-	b = dedupe_begin_batch(4);
+	b = dedupe_begin_batch(&rd_phase, 4);
 	f = filerec_new("/rd/lone", 4242, 8192);
 	mu_check(f != NULL);
 	mu_check(insert_one_result(dedupe_batch_files(b), digest, f, 0, 8192,
 				   0) == 0);
-	dedupe_push(b, true);
-	dedupe_push(b, false);
+	dedupe_push(&rd_phase, b, true);
+	dedupe_push(&rd_phase, b, false);
 	mu_check(f->refs == 1);		/* the batch's ref */
-	dedupe_seal_batch(b);		/* nothing in flight: reaped at once */
+	dedupe_seal_batch(&rd_phase, b);		/* nothing in flight: reaped at once */
 	mu_check(filerec_find(4242) == NULL);	/* ref dropped, filerec freed */
 
-	b = dedupe_begin_batch(9);
-	dedupe_seal_batch(b);
+	b = dedupe_begin_batch(&rd_phase, 9);
+	dedupe_seal_batch(&rd_phase, b);
 
 	r = rd_end(q);
 	mu_check(r.single_groups_skipped == 1);
@@ -224,17 +226,17 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
 	struct dedupe_batch *b;
 
 	rd_begin(&q);
-	b = dedupe_begin_batch(3);
+	b = dedupe_begin_batch(&rd_phase, 3);
 	b->cut_short = true;	/* as a worker skipping a group on SIGINT */
-	dedupe_seal_batch(b);
-	b = dedupe_begin_batch(5);
-	dedupe_seal_batch(b);
+	dedupe_seal_batch(&rd_phase, b);
+	b = dedupe_begin_batch(&rd_phase, 5);
+	dedupe_seal_batch(&rd_phase, b);
 	rd_end(q);
 	mu_check(rd_nseqs == 0);
 
 	rd_begin(&q);
-	b = dedupe_begin_batch(7);
-	dedupe_seal_batch(b);
+	b = dedupe_begin_batch(&rd_phase, 7);
+	dedupe_seal_batch(&rd_phase, b);
 	rd_end(q);
 	mu_check(rd_nseqs == 1);
 	mu_check(rd_seqs[0] == 7);
@@ -685,7 +687,7 @@ static void fk_begin(struct fk_run *run)
 	rd_begin_io(&run->quiet, &fk_io);
 	/* The net-change figure reads FIEMAP_EXTENT_SHARED, which the fake
 	 * does not model; isatty() would make it depend on the terminal. */
-	phase.env.report_net_shared = false;
+	rd_phase.env.report_net_shared = false;
 }
 
 static struct dedupe_report fk_end(struct fk_run *run)
@@ -731,9 +733,9 @@ static void fk_group(struct dedupe_batch *b, bool whole_file,
 /* Push both trees of `b` and seal it, as stream_duplicates() does. */
 static void fk_push_seal(struct dedupe_batch *b)
 {
-	dedupe_push(b, true);
-	dedupe_push(b, false);
-	dedupe_seal_batch(b);
+	dedupe_push(&rd_phase, b, true);
+	dedupe_push(&rd_phase, b, false);
+	dedupe_seal_batch(&rd_phase, b);
 }
 
 /* One batch holding one group of files idx[0..n), run to the end. */
@@ -744,7 +746,7 @@ static struct dedupe_report fk_dedupe_group(bool whole_file, const int *idx,
 	struct dedupe_batch *b;
 
 	fk_begin(&run);
-	b = dedupe_begin_batch(1);
+	b = dedupe_begin_batch(&rd_phase, 1);
 	fk_group(b, whole_file, 1, idx, n, len);
 	fk_push_seal(b);
 	return fk_end(&run);
@@ -1210,12 +1212,12 @@ MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 		small[i] = fk_add(2 * FK_BS, 2);
 
 	fk_begin(&run);
-	b = dedupe_begin_batch(1);
+	b = dedupe_begin_batch(&rd_phase, 1);
 	fk_group(b, true, 1, big, 3, 4 * FK_BS);
 	fk_group(b, true, 2, small, 2, 2 * FK_BS);
 	rd_hold_pushes = true;
 	rd_nheld = rd_npushed = 0;
-	dedupe_push(b, true);
+	dedupe_push(&rd_phase, b, true);
 	rd_hold_pushes = false;
 
 	/* Largest work first: 4 blocks * 2 copies, then 2 blocks * 1. */
@@ -1229,9 +1231,9 @@ MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 	for (unsigned int i = 0; i < rd_nheld; i++)
 		*rd_held[i].dext = rd_held[i].saved;
 	for (unsigned int i = 0; i < rd_nheld; i++)
-		pool_push(phase.queue.dedupe_pool, rd_held[i].item);
-	dedupe_push(b, false);
-	dedupe_seal_batch(b);
+		pool_push(rd_phase.queue.dedupe_pool, rd_held[i].item);
+	dedupe_push(&rd_phase, b, false);
+	dedupe_seal_batch(&rd_phase, b);
 	r = fk_end(&run);
 
 	mu_check(r.groups == 2);
@@ -2173,7 +2175,7 @@ MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
 	f_phys = fk.files[f].phys[0];
 
 	fk_begin(&run);
-	b = dedupe_begin_batch(1);
+	b = dedupe_begin_batch(&rd_phase, 1);
 	fk_group_at(b, (int[]){ t, m, f }, (uint64_t[]){ 0, 2 * FK_BS, 0 }, 3,
 		    len);
 	fk_push_seal(b);
@@ -2242,7 +2244,7 @@ static struct dedupe_batch *own_batch(void)
 	free_all_filerecs();
 	rd_hold_pushes = true;
 	rd_nheld = 0;
-	b = dedupe_begin_batch(1);
+	b = dedupe_begin_batch(&rd_phase, 1);
 	own_group(b, true, 1, 81000);
 	own_group(b, false, 2, 81002);
 	return b;
@@ -2254,9 +2256,9 @@ static void own_push_twice(void *arg)
 {
 	struct dedupe_batch *b = own_batch();
 
-	dedupe_push(b, true);
+	dedupe_push(&rd_phase, b, true);
 	own_unpoison();
-	dedupe_push(b, *(bool *)arg);
+	dedupe_push(&rd_phase, b, *(bool *)arg);
 }
 
 /*
@@ -2285,7 +2287,7 @@ static void own_insert(void *arg)
 	if (!after_push &&
 	    insert_one_result(dedupe_batch_files(b), digest, f, 0, 4 * FK_BS, 0))
 		abort();
-	dedupe_push(b, true);
+	dedupe_push(&rd_phase, b, true);
 	own_unpoison();
 	if (after_push &&
 	    insert_one_result(dedupe_batch_files(b), digest, f, 0, 4 * FK_BS, 0))
@@ -2322,12 +2324,12 @@ static void own_work(void *arg)
 	fk_reset();
 	idx[0] = fk_add(4 * FK_BS, 1);
 	idx[1] = fk_add(4 * FK_BS, 1);
-	phase.env.io = &fk_io;
-	phase.env.sink = &rs_sink;
-	phase.env.report_net_shared = false;
-	phase.queue.env = &phase.env;
+	rd_phase.env.io = &fk_io;
+	rd_phase.env.sink = &rs_sink;
+	rd_phase.env.report_net_shared = false;
+	rd_phase.queue.env = &rd_phase.env;
 	pdedupe_begin(0);
-	b = dedupe_begin_batch(1);
+	b = dedupe_begin_batch(&rd_phase, 1);
 	fk_group(b, true, 1, idx, 2, 4 * FK_BS);
 	if (!item)
 		abort();
@@ -2356,14 +2358,14 @@ MU_TEST(test_ownership_a_worker_runs_only_a_group_pushed_to_it) {
 /* Begin a batch while one is loading or, legally, once it is sealed. */
 static void own_begin_twice(void *arg)
 {
-	struct dedupe_batch *a = dedupe_begin_batch(1);
+	struct dedupe_batch *a = dedupe_begin_batch(&rd_phase, 1);
 
 	if (*(bool *)arg)
-		dedupe_seal_batch(a);
-	dedupe_begin_batch(2);
+		dedupe_seal_batch(&rd_phase, a);
+	dedupe_begin_batch(&rd_phase, 2);
 }
 
-/* The producer loads one batch, phase.queue.open_batch, at a time. */
+/* The producer loads one batch, rd_phase.queue.open_batch, at a time. */
 MU_TEST(test_ownership_the_producer_loads_one_batch_at_a_time) {
 	bool sealed = false;
 
@@ -2377,12 +2379,12 @@ MU_TEST(test_ownership_the_producer_loads_one_batch_at_a_time) {
 /* Seal a batch with work in flight once, or twice. */
 static void own_seal(void *arg)
 {
-	struct dedupe_batch *b = dedupe_begin_batch(1);
+	struct dedupe_batch *b = dedupe_begin_batch(&rd_phase, 1);
 
 	b->outstanding = 1;	/* a group still running keeps it unreaped */
-	dedupe_seal_batch(b);
+	dedupe_seal_batch(&rd_phase, b);
 	if (*(bool *)arg)
-		dedupe_seal_batch(b);
+		dedupe_seal_batch(&rd_phase, b);
 }
 
 /* LOADING -> SEALED happens once. */
@@ -2400,13 +2402,13 @@ MU_TEST(test_ownership_a_batch_is_sealed_once) {
  * check passes and only its state is wrong), or one sealed. */
 static void own_reap(void *arg)
 {
-	struct dedupe_batch *b = dedupe_begin_batch(1);
+	struct dedupe_batch *b = dedupe_begin_batch(&rd_phase, 1);
 
 	if (*(bool *)arg) {
-		dedupe_seal_batch(b);	/* nothing in flight: reaped here */
+		dedupe_seal_batch(&rd_phase, b);	/* nothing in flight: reaped here */
 		return;
 	}
-	phase.queue.open_batch = NULL;
+	rd_phase.queue.open_batch = NULL;
 	free_batch(b);
 }
 
@@ -2428,21 +2430,21 @@ MU_TEST(test_ownership_a_batch_is_reaped_only_after_its_seal) {
 static void own_reap_during_load(void *arg)
 {
 	bool during = *(bool *)arg;
-	struct dedupe_batch *a = dedupe_begin_batch(1);
+	struct dedupe_batch *a = dedupe_begin_batch(&rd_phase, 1);
 	struct dedupe_batch *b;
 
 	a->outstanding = 1;
-	dedupe_seal_batch(a);
+	dedupe_seal_batch(&rd_phase, a);
 	if (!during) {
 		a->outstanding = 0;
-		dedupe_await_slot();
+		dedupe_await_slot(&rd_phase);
 	}
-	b = dedupe_begin_batch(2);
+	b = dedupe_begin_batch(&rd_phase, 2);
 	if (during) {
 		a->outstanding = 0;
-		dedupe_await_slot();
+		dedupe_await_slot(&rd_phase);
 	}
-	dedupe_seal_batch(b);
+	dedupe_seal_batch(&rd_phase, b);
 }
 
 /*
@@ -2468,11 +2470,11 @@ static void own_drain(void *arg)
 	struct dedupe_batch *b;
 
 	if (!during)
-		dedupe_drain();
-	b = dedupe_begin_batch(1);
+		dedupe_drain(&rd_phase);
+	b = dedupe_begin_batch(&rd_phase, 1);
 	if (during)
-		dedupe_drain();
-	dedupe_seal_batch(b);
+		dedupe_drain(&rd_phase);
+	dedupe_seal_batch(&rd_phase, b);
 }
 
 /* L2, #227 as it shipped: the partial-mode drain sat inside the load. It
@@ -2498,7 +2500,7 @@ static void own_phase_end(void *arg)
 	filerec_get(f);
 	if (!*(bool *)arg)
 		filerec_put(f);
-	dedupe_phase_end();
+	dedupe_phase_end(&rd_phase);
 }
 
 /* Every batch drops its refs at its reap, and the phase reaps every batch. */
@@ -2534,17 +2536,17 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 	y = fk_add(4 * FK_BS, 1);
 
 	fk_begin(&run);
-	a = dedupe_begin_batch(1);
+	a = dedupe_begin_batch(&rd_phase, 1);
 	fk_group(a, true, 1, (int[]){ t, x }, 2, 4 * FK_BS);
 	rd_hold_pushes = true;
 	rd_nheld = 0;
-	dedupe_push(a, true);
-	dedupe_push(a, false);
+	dedupe_push(&rd_phase, a, true);
+	dedupe_push(&rd_phase, a, false);
 	rd_hold_pushes = false;
-	dedupe_seal_batch(a);
+	dedupe_seal_batch(&rd_phase, a);
 	mu_assert_int_eq(1, rd_nheld);
 
-	b = dedupe_begin_batch(2);
+	b = dedupe_begin_batch(&rd_phase, 2);
 	anchor = filerec_find(70000 + t);	/* loaded again, as the anchor */
 	mu_check(anchor != NULL && anchor->refs == 1);
 	mu_check(insert_one_result(dedupe_batch_files(b), digest, anchor, 0,
@@ -2556,17 +2558,17 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 
 	/* A's group runs and finishes; A is complete but not reaped. */
 	own_unpoison();
-	pool_push(phase.queue.dedupe_pool, rd_held[0].item);
-	g_mutex_lock(&phase.queue.producer_mutex);
+	pool_push(rd_phase.queue.dedupe_pool, rd_held[0].item);
+	g_mutex_lock(&rd_phase.queue.producer_mutex);
 	while (a->outstanding)
-		g_cond_wait(&phase.queue.producer_cond,
-			    &phase.queue.producer_mutex);
-	g_mutex_unlock(&phase.queue.producer_mutex);
+		g_cond_wait(&rd_phase.queue.producer_cond,
+			    &rd_phase.queue.producer_mutex);
+	g_mutex_unlock(&rd_phase.queue.producer_mutex);
 
-	dedupe_push(b, true);
+	dedupe_push(&rd_phase, b, true);
 	mu_assert_int_eq(2, anchor->refs);	/* A's and B's */
-	dedupe_push(b, false);
-	dedupe_seal_batch(b);
+	dedupe_push(&rd_phase, b, false);
+	dedupe_seal_batch(&rd_phase, b);
 	r = fk_end(&run);
 
 	mu_check(r.groups == 2);

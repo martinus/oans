@@ -148,17 +148,18 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 				     load_file_row, &l);
 }
 
-static void sink_remove_file(void *arg [[maybe_unused]], const char *filename)
+static void sink_remove_file(void *arg, const char *filename)
 {
+	struct dbhandle *db = arg;
+
 	dbfile_lock();
-	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_remove_file(db, filename);
 	dbfile_unlock();
 }
 
-static void sink_commit_group(void *arg [[maybe_unused]],
-			      const struct dedupe_sink_group *g)
+static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 {
-	struct dbhandle *db = dbfile_get_handle();
+	struct dbhandle *db = arg;
 
 	dbfile_lock();
 	g->locked(g->ctx);
@@ -176,8 +177,11 @@ static void sink_commit_group(void *arg [[maybe_unused]],
 	dbfile_unlock();
 }
 
-const struct dedupe_sink_ops dedupe_sink_hashfile = {
-	.remove_file	= sink_remove_file,
-	.commit_group	= sink_commit_group,
-	.arg		= NULL,
-};
+struct dedupe_sink_ops dedupe_sink_hashfile(struct dbhandle *db)
+{
+	return (struct dedupe_sink_ops){
+		.remove_file	= sink_remove_file,
+		.commit_group	= sink_commit_group,
+		.arg		= db,
+	};
+}

@@ -75,17 +75,17 @@ static const char *path_under_a_root(const struct scan_rootset *r,
 	return NULL;
 }
 
-bool scan_fd_is_readonly_subvol(int fd)
+bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd)
 {
 	struct stat st;
 
-	if (!fs_lock_get()->is_btrfs)
+	if (!fs_lock_get(r->lock)->is_btrfs)
 		return false;
 
 	if (fstat(fd, &st))
 		return false;
 
-	return ro_subvol_lookup(fd, st.st_dev, false);
+	return ro_subvol_lookup(r->subvols, fd, st.st_dev, NULL);
 }
 
 /*
@@ -104,7 +104,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 			const struct statx *st)
 {
 	if (is_excluded(path, S_ISDIR(st->stx_mode))) {
-		filescan_count_skip(SCAN_SKIP_EXCLUDED);
+		filescan_count_skip(r->stats, SCAN_SKIP_EXCLUDED);
 		return false;
 	}
 
@@ -118,7 +118,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 			vprintf("Skipping non-regular/non-directory file %s\n",
 				disp);
 		}
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(r->stats, SCAN_SKIP_NOT_REGULAR);
 		return false;
 	}
 
@@ -130,7 +130,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 				"(%llu < %"PRIu64")\n", disp, st->stx_size,
 				r->min_filesize);
 		}
-		filescan_count_skip(SCAN_SKIP_TOO_SMALL);
+		filescan_count_skip(r->stats, SCAN_SKIP_TOO_SMALL);
 		return false;
 	}
 
@@ -143,7 +143,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 				"(%llu > %"PRIu64")\n", disp, st->stx_size,
 				r->max_filesize);
 		}
-		filescan_count_skip(SCAN_SKIP_TOO_LARGE);
+		filescan_count_skip(r->stats, SCAN_SKIP_TOO_LARGE);
 		return false;
 	}
 
@@ -169,8 +169,9 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 	 * and before the locked-fs probe so a snapshot costs one ioctl rather
 	 * than a full probe. Non-btrfs filesystems have no subvolumes at all.
 	 */
-	if (fs_lock_get()->is_btrfs && r->skip_readonly_subvols &&
-	    dev_is_readonly_subvol(stx_to_dev(st), path)) {
+	if (fs_lock_get(r->lock)->is_btrfs && r->skip_readonly_subvols &&
+	    dev_is_readonly_subvol(r->subvols, stx_to_dev(st), path,
+				   r->stats)) {
 		if (verbose) {
 			declare_display_path(disp, path);
 
@@ -193,7 +194,7 @@ static bool check_child(const struct scan_rootset *r, const char *path,
 {
 	if (!scan_filter(r, path, st))
 		return false;
-	return S_ISREG(st->stx_mode) || fs_lock_same_fs(path, st);
+	return S_ISREG(st->stx_mode) || fs_lock_same_fs(r->lock, path, st);
 }
 
 bool scan_roots_admit(const struct scan_rootset *r, const char *path,
@@ -216,15 +217,15 @@ static bool check_root(const struct scan_rootset *r, struct dbhandle *db,
 	if (!scan_filter(r, path, st))
 		return false;
 
-	if (!fs_lock_pinned()) {
+	if (!fs_lock_pinned(r->lock)) {
 		dprintf("Looking our fs uuid from the hashfile\n");
 		if (dbfile_get_config(db, &cfg)) {
-			fs_lock_root_unlocked();
+			fs_lock_root_unlocked(r->lock);
 			return false;
 		}
-		fs_lock_pin(cfg.fs_uuid);
+		fs_lock_pin(r->lock, cfg.fs_uuid);
 	}
-	return fs_lock_root(path, st);
+	return fs_lock_root(r->lock, path, st);
 }
 
 /*
@@ -312,7 +313,7 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
 		if (!check_child(r, paths[i], &st))
 			continue;
 
-		scan_walk_push_file(paths[i], &st);
+		scan_walk_push_file(r->walk, paths[i], &st);
 		seeded++;
 	}
 
@@ -368,8 +369,8 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 				"only the root itself is limited. Scan a shorter "
 				"ancestor, or bind-mount this directory somewhere "
 				"shorter.\n", disp, PATH_MAX);
-			filescan_count_skip(SCAN_SKIP_PATH_TOO_LONG);
-			fs_lock_root_unusable();
+			filescan_count_skip(r->stats, SCAN_SKIP_PATH_TOO_LONG);
+			fs_lock_root_unusable(r->lock);
 			return 0;
 		}
 		declare_display_path(disp, in_path);
@@ -377,8 +378,8 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 		eprintf("Error %d: %s while getting path to file %s. "
 			"Skipping.\n",
 			errno, strerror(errno), disp);
-		filescan_count_errno_skip(errno);
-		fs_lock_root_unusable();
+		filescan_count_errno_skip(r->stats, errno);
+		fs_lock_root_unusable(r->lock);
 		return 0;
 	}
 
@@ -390,8 +391,8 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 		eprintf("Error %d: %s while stating file %s. "
 			"Skipping.\n",
 			errno, strerror(errno), disp);
-		filescan_count_errno_skip(errno);
-		fs_lock_root_unusable();
+		filescan_count_errno_skip(r->stats, errno);
+		fs_lock_root_unusable(r->lock);
 		return 0;
 	}
 
@@ -407,9 +408,9 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 
 	g_ptr_array_add(r->paths, g_strdup(path));
 	if (S_ISREG(st.stx_mode))
-		scan_walk_push_file(path, &st);
+		scan_walk_push_file(r->walk, path, &st);
 	else
-		scan_walk_push_dir(strdup(path));
-	fs_lock_root_seeded();
+		scan_walk_push_dir(r->walk, strdup(path));
+	fs_lock_root_seeded(r->lock);
 	return 0;
 }

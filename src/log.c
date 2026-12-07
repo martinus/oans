@@ -39,8 +39,8 @@ void log_printf(FILE *stream, const char *fmt, ...)
 	va_list args;
 	/*
 	 * Callers print an error and then count it by errno - `eprintf(...,
-	 * strerror(errno)); filescan_count_errno_skip(errno);` is the idiom in
-	 * two dozen places - and stdio, a sink's redraw buffer and free() are
+	 * strerror(errno)); filescan_count_errno_skip(stats, errno);` is the
+	 * idiom in two dozen places - and stdio, a sink's redraw buffer and free() are
 	 * all free to change errno. A permission error then counted as
 	 * "unreadable".
 	 */

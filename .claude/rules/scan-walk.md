@@ -16,13 +16,14 @@ paths:
   - "scripts/mutate/bugs/scan_seen.txt"
   - "scripts/mutate/bugs/u128set.txt"
   - "scripts/mutate/bugs/scan_walk.txt"
+  - "scripts/mutate/bugs/scan_hash.txt"
 ---
 
 # Walk
 
 - Walker threads (`opendir`/`readdir`/`statx`, `--io-threads` of them) feed one consumer, the main thread in `__scan_file()`. Pool and both queues: `src/scan_walk.c`. Consume loop: `file_scan.c`. Roots, seeding and the per-entry check (`check_child()`, reached through `scan_walk_ops.admit` with the scan as context): `scan_roots.c`. Seen-inode and seen-file sets plus the prune's oracle: `scan_seen.c`. `scan_walk` calls neither by name (no link cycle).
-- The scan's state is a `struct filescan` (`file_scan.h`) owned by `run()` and passed down; `file_scan`, `scan_roots` and `scan_seen` keep no globals (`statics.allow`). A callback that needs it takes a context: `scan_walk_begin(ops, ctx, ...)`, `prune_missing_files(db, seen, seen_ctx, ...)`, `dbfile_each_file_path(db, skip, skip_ctx, ...)`. The csum workers' `readonly_subvol(fd)` takes none: `filescan_init()` picks `scan_fd_is_readonly_subvol()` or a constant false by `--skip-readonly-subvols`.
-- Never move per-file DB state onto walkers: batched writer, generation counter (`filescan.seq`), seen sets, read txn and `subvol_cache` are lock-free because only the consumer touches them. Other threads only read `struct filescan` fields that are fixed while they run: walkers read `roots`' filter fields (`admit`) and `writer`/`batch_lost` (`stopped` via `filescan_batch_lost()`), csum workers use `writer` (its own write lock). All are set in `filescan_init()` before any thread spawns; `filescan_free()` closes the writer and sets `batch_lost` only after `scan_walk_finish()` joined the walkers and `scan_hash_drain()` the workers. Walkers only read the fs lock (`fs_lock.c`, set by seeding before spawn) and its mutex-guarded `verified_devs`, and open no hashfile connection.
+- The scan's state is a `struct filescan` (`file_scan.h`) owned by `run()` and passed down; `file_scan`, `scan_roots`, `scan_seen`, `scan_walk`, `scan_hash`, `scan_stats`, `layout_copy`, `fs_lock` and `subvol_cache` keep no globals (`statics.allow`): their state is a member of `struct filescan` (`walk`, `hash`, `stats`, `layout`, `lock`, `subvols`), and a module that only counts, reads or seeds it holds a pointer set in `filescan_init()` (`scan_rootset.lock`/`.stats`/`.subvols`/`.walk`, `scan_hash_cfg.layout`/`.stats`, `fs_lock.stats`, `scan_walk_begin(w, ..., stats, ...)`). The counters and the lock outlive `filescan_free()`: the summary reads them through `filescan_stats()`, `filescan_fs_lock()`, `filescan_layout_copied()`, `filescan_get_workq_stats()`. A callback that needs it takes a context: `scan_walk_begin(w, ops, ctx, ...)`, `prune_missing_files(db, seen, seen_ctx, ...)`, `dbfile_each_file_path(db, skip, skip_ctx, ...)`. The csum workers' `readonly_subvol(ctx, fd)` gets the scan's `scan_rootset` (fs lock and subvol cache) as `readonly_subvol_ctx`: `filescan_init()` picks `scan_fd_is_readonly_subvol()` or a constant false by `--skip-readonly-subvols`.
+- Never move per-file DB state onto walkers: batched writer, generation counter (`filescan.seq`), seen sets, read txn and `subvol_cache.ids` are lock-free because only the consumer touches them. Other threads only read `struct filescan` fields that are fixed while they run: walkers read `roots`' filter fields (`admit`) and `writer`/`batch_lost` (`stopped` via `filescan_batch_lost()`), csum workers use `writer` (its own write lock), `layout` (its own mutex) and `hash` (`struct scan_hash`: queue under its mutex, the rest fixed by `scan_hash_start()`). All are set in `filescan_init()` before any thread spawns; `filescan_free()` closes the writer and sets `batch_lost` only after `scan_walk_finish()` joined the walkers and `scan_hash_drain()` the workers. Walkers only read the fs lock (`filescan.lock`, set by seeding before spawn) and its mutex-guarded `verified_devs`, and the mutex-guarded `subvols.ro`, and open no hashfile connection.
 - Walkers classify from their own `statx` (`AT_SYMLINK_NOFOLLOW`, `stx_mode`), not `d_type` (#278): a swapped entry queued as a file hit the consumer's `abort_on(!S_ISREG)`. The consumer skips and counts non-regular files; the hashing open adds `O_NOFOLLOW`.
 - Open a listed file with `open_listed_file()`, never bare `open()` (`O_NONBLOCK|O_NOFOLLOW`, refuses non-regular per `fstat`): a swapped-in FIFO otherwise blocks the consumer forever.
 
@@ -30,13 +31,13 @@ paths:
 
 - The walk ends when `dir_pending` reaches zero: queued directories plus a seeding token `scan_walk_start()` releases after spawning. A walker counts a directory done after queuing its files, so the end-of-walk sentinel follows them in the file queue.
 - Every stop (`scan_walk_abort()`, `interrupted()`, `ops->stopped`, i.e. a lost batch) only makes walkers pass over queued directories, still counting each done; the consumer drains to `NULL`. Queues are unbounded: a walker never blocks on the consumer.
-- `scan_walk_begin()` resets the abort flag: a second walk in one process (the unit tests) must not inherit the first one's stop.
+- `scan_walk_begin()` resets the abort flag: a second walk on one `struct scan_walk` (the unit tests reuse `wt_w`) must not inherit the first one's stop.
 - `test_scan_walk.c` walks real trees under `alarm()` (3 s: a hang fails the test by name, below the mutation tool's 20 s timeout, and every hung mutant waits it out); a gated `admit` holds the walkers mid-tree so a stop lands mid-walk. Bug file `scan_walk.txt`.
 
 # `u128set`
 
 - The seen-inode set (`scan_seen.inodes`) and the layout-copy donor table are each a `u128set` (`src/u128set.c`): open addressing, 128-bit keys inline (16 B/slot, 24 with a value, vs ~50 B per `GHashTable` entry), occupancy in a bitmap so no key is a sentinel (`(0, 0)` and an all-zero digest are members). First value wins; grows at 70%.
-- Not locked: the seen set is consumer-only, the donor table takes `donor_lock`.
+- Not locked: the seen set is consumer-only; the donor table (`struct layout_copy`, the scan's `filescan.layout`) takes its own `lock`.
 - Mutation sweep residue: `u128_hash` mixing (correct with any hash) and the grow-OOM branch (needs fault injection).
 
 # Performance

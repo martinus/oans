@@ -3,9 +3,7 @@
  * missing-hashfile check, and the stdin line reader -R and the stdin scan
  * share.
  *
- * Compiled as part of tu_hashfile_admin.c, which #includes the source: each
- * test resets rm_status, the static -R's status collects in (oans runs -R
- * once per process).
+ * Compiled as part of tu_hashfile_admin.c, which #includes the source.
  */
 #include <stdio_ext.h>
 
@@ -106,7 +104,8 @@ MU_TEST(test_hashfile_admin_exists_names_what_is_missing) {
 /*
  * -R resolves a relative name to the absolute one the walk stored (#282): it
  * used to look the name up as typed, say "Removed" and remove nothing. A name
- * with no row is said and makes the status 1; the others still go.
+ * with no row is said and makes the status 1; the others still go. The status
+ * is the call's: a second -R in the process starts from 0.
  */
 MU_TEST(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses) {
 	static const char *const names[] = { "f1", "f2", "f3" };
@@ -127,21 +126,18 @@ MU_TEST(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses) {
 	if (!getcwd(cwd, sizeof(cwd)) || chdir(dir))
 		abort();
 
-	rm_status = 0;
 	capture_start(&c);
 	ret[0] = rm_db_files(path, 3, files);
 	capture_stop(&c, &out[0], &err[0]);
 	left = ha_count(path, NULL);
 	left_f3 = ha_count(path, f3);
 
-	rm_status = 0;
 	verbose = 1;
 	capture_start(&c);
 	ret[1] = rm_db_files(path, 1, files_v);
 	capture_stop(&c, &out[1], &err[1]);
 	verbose = saved_v;
 	left_v = ha_count(path, NULL);
-	rm_status = 0;
 	if (chdir(cwd))
 		abort();
 	scratch_remove(dir);
@@ -184,14 +180,12 @@ MU_TEST(test_hashfile_admin_rm_reads_names_from_stdin) {
 	files[0] = "-";
 	files[1] = c_path;
 
-	rm_status = 0;
 	saved = ha_stdin_from(list);
 	capture_start(&c);
 	ret = rm_db_files(path, 2, files);
 	capture_stop(&c, &out, &err);
 	ha_stdin_restore(saved);
 	left = ha_count(path, NULL);
-	rm_status = 0;
 	scratch_remove(dir);
 
 	mu_assert_int_eq(0, ret);
@@ -217,7 +211,6 @@ MU_TEST(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none) {
 
 	scratch_make(dir, "admin");
 	path = g_strdup_printf("%s/typo.db", dir);
-	rm_status = 0;
 	capture_start(&c);
 	ret = rm_db_files(path, 1, files);
 	capture_stop(&c, &out, &err);

@@ -7,7 +7,11 @@
 #include <sys/types.h>
 #include <uuid/uuid.h>
 
+#include <glib.h>
+
 #include "dedupe.h"
+
+struct scan_stats;
 
 /*
  * The one filesystem a run scans (#282), and whether it can be deduplicated
@@ -16,7 +20,7 @@
  *
  * Thread confinement, by function:
  *
- *   main thread, before any walker exists   fs_lock_init(), fs_lock_reset(),
+ *   main thread, before any walker exists   fs_lock_init(),
  *                                           fs_lock_pin(), fs_lock_root(),
  *                                           fs_lock_root_*()
  *   any thread, once the roots are seeded   fs_lock_same_fs(), fs_lock_get()
@@ -31,6 +35,9 @@
  * Seeding writes the lock and the walkers only read it, so it needs no lock;
  * the walkers' one shared cache (the devices already verified on btrfs) has a
  * mutex. The settle counters belong to the consumer.
+ *
+ * The state is a struct fs_lock the scan owns (struct filescan's `lock`),
+ * which every function below takes.
  */
 struct locked_fs {
 	/* Pinned by the hashfile (a replay) or by the first root. */
@@ -82,42 +89,106 @@ static inline dev_t stx_to_dev(const struct statx *stx)
 	return makedev(stx->stx_dev_major, stx->stx_dev_minor);
 }
 
-/* Read the DUPEREMOVE_FORCE_FS_PROBE hook. Main thread, before the walk. */
-void fs_lock_init(void);
-/* Forget the lock and the root counts. Main thread, before seeding. */
-void fs_lock_reset(void);
-/* Free the walkers' device cache. The lock stays readable: the hashfile
- * config and the dedupe phase read it after the walk. */
-void fs_lock_free(void);
+/* One scan's lock. Only the functions below touch the fields. */
+struct fs_lock {
+	/*
+	 * Set while seeding the roots -- on the main thread, before any
+	 * walker exists -- and thereafter read by the walkers. The dedupe
+	 * verdict and its counters are touched only by the single file
+	 * consumer, so none of it needs a lock.
+	 */
+	struct locked_fs fs;
+	/*
+	 * Test hook (DUPEREMOVE_FORCE_FS_PROBE): drop the allowlist fast path
+	 * so the probe decides for btrfs and XFS too. Without it the accept
+	 * branch is unreachable in tests -- the only filesystems known to
+	 * answer yes are exactly the two that never reach the probe
+	 * (test_fs_probe.py).
+	 *
+	 * Read once in fs_lock_init(), on the main thread: probe_fs() runs on
+	 * the walker threads (the btrfs per-device recheck), and a lazy
+	 * getenv() there would be a race between workers for no reason.
+	 */
+	bool force_probe;
+	/*
+	 * Set when a seeded root is rejected because it could not be locked
+	 * onto a supported filesystem: its UUID could not be read (e.g. XFS on
+	 * a pre-6.4 kernel run without root) or it lives on a different fs
+	 * than the one the hashfile is locked on. Together with a zero seed
+	 * count this turns an otherwise silent "Nothing to deduplicate" no-op
+	 * into a hard error.
+	 */
+	bool seed_failed;
+	unsigned int roots_seeded;
+	/*
+	 * Scan roots named explicitly by the user (argv, or a "-" stdin list)
+	 * that could not be resolved or stat()ed (#146), or live on another
+	 * filesystem (#282).
+	 *
+	 * Distinct from the general skip counters: a root is *user input*, so
+	 * failing to use one is always worth an error, where a file met
+	 * mid-walk that the scanner cannot open is a routine event on a real
+	 * NAS tree. Nothing here counts a root dropped by the user's own
+	 * configuration - an --exclude match, --min-filesize, a read-only
+	 * subvolume - since those are the user asking for the skip.
+	 */
+	unsigned int roots_unusable;
+	/*
+	 * Devices already confirmed to belong to the locked filesystem.
+	 *
+	 * On btrfs, fs_lock_same_fs() verifies each directory lives on the
+	 * locked fs by comparing its fs UUID, because subvolumes have distinct
+	 * st_dev values so a plain device compare can't span them. That costs
+	 * an open()+statfs()+ioctl per directory. Since the answer is stable
+	 * per device, remember each confirmed device and skip the recheck for
+	 * every later directory on the same subvolume. The walker threads
+	 * share it, hence the mutex.
+	 */
+	GHashTable *verified_devs;	/* set of dev_t */
+	GMutex verified_dev_lock;
+	/* Where a refused root or filesystem is counted (scan_stats.h). */
+	struct scan_stats *stats;
+};
+
+/*
+ * Start with no lock, counting refusals in `stats`, and read the
+ * DUPEREMOVE_FORCE_FS_PROBE hook. Main thread, before the walk.
+ */
+void fs_lock_init(struct fs_lock *lock, struct scan_stats *stats);
+/* Free the walkers' device cache and its mutex. The lock stays readable: the
+ * hashfile config and the dedupe phase read it after the walk. */
+void fs_lock_free(struct fs_lock *lock);
 
 /* The lock as it stands. Read-only to everyone but this module. */
-const struct locked_fs *fs_lock_get(void);
+const struct locked_fs *fs_lock_get(const struct fs_lock *lock);
 
 /*
  * Seeding, on the main thread. fs_lock_pinned() is true once the filesystem's
  * UUID is known; until then the caller looks for one in the hashfile and
  * hands it to fs_lock_pin() (a null UUID pins nothing).
  */
-bool fs_lock_pinned(void);
-void fs_lock_pin(const uuid_t uuid);
+bool fs_lock_pinned(const struct fs_lock *lock);
+void fs_lock_pin(struct fs_lock *lock, const uuid_t uuid);
 
 /*
  * A root the user named: lock onto its filesystem, or check it against the
  * lock. False refuses it, having said why and counted it as the case is.
  */
-bool fs_lock_root(const char *path, const struct statx *st);
+bool fs_lock_root(struct fs_lock *lock, const char *path,
+		  const struct statx *st);
 /* A root that could not be locked before fs_lock_root() could ask. */
-void fs_lock_root_unlocked(void);
+void fs_lock_root_unlocked(struct fs_lock *lock);
 /* A root that could not be resolved or stat()ed (#146). */
-void fs_lock_root_unusable(void);
+void fs_lock_root_unusable(struct fs_lock *lock);
 /* A root that was seeded into the walk. */
-void fs_lock_root_seeded(void);
+void fs_lock_root_seeded(struct fs_lock *lock);
 
 /*
  * Whether a directory found below a root lives on the locked filesystem. Safe
  * on the walker threads; the roots must have been seeded (a root locked).
  */
-bool fs_lock_same_fs(const char *path, const struct statx *st);
+bool fs_lock_same_fs(struct fs_lock *lock, const char *path,
+		     const struct statx *st);
 
 /*
  * Settling whether the filesystem can be deduplicated, by asking files (#224),
@@ -127,14 +198,16 @@ bool fs_lock_same_fs(const char *path, const struct statx *st);
  * fs_lock_settle_unasked(): `path` could not host the probe, for reason `why`.
  * fs_lock_settle(): `path` answered `answer`.
  */
-bool fs_lock_settle_unasked(const char *path, const char *why);
-bool fs_lock_settle(const char *path, enum dedupe_support answer);
+bool fs_lock_settle_unasked(struct fs_lock *lock, const char *path,
+			    const char *why);
+bool fs_lock_settle(struct fs_lock *lock, const char *path,
+		    enum dedupe_support answer);
 
 /*
  * Say, once the walk has ended, that it never established this filesystem can
  * be deduplicated; true when it said so (see #224).
  */
-bool fs_lock_report_unusable(void);
+bool fs_lock_report_unusable(const struct fs_lock *lock);
 
 /*
  * How many roots named on the command line (or in a "-" stdin list) the run
@@ -142,7 +215,7 @@ bool fs_lock_report_unusable(void);
  * caller reports it in the exit status instead of exiting 0. Config-driven
  * skips are deliberately excluded.
  */
-unsigned int fs_lock_roots_unusable(void);
+unsigned int fs_lock_roots_unusable(const struct fs_lock *lock);
 
 /*
  * True when no root could be seeded because none could be locked onto a
@@ -150,6 +223,6 @@ unsigned int fs_lock_roots_unusable(void);
  * an old kernel). Lets the caller fail loudly instead of reporting a silent,
  * successful no-op.
  */
-bool fs_lock_seed_failed(void);
+bool fs_lock_seed_failed(const struct fs_lock *lock);
 
 #endif	/* __FS_LOCK_H__ */

@@ -70,11 +70,16 @@ MU_TEST(test_progress_path_two_stage_render) {
 	mu_check(strstr(drawn, "basename.txt") != NULL);
 }
 
+struct pop_one {
+	struct scan_workq *q;
+	struct file_to_scan *got;
+};
+
 static gpointer pop_one(gpointer arg)
 {
-	struct file_to_scan **got = arg;
+	struct pop_one *p = arg;
 
-	*got = scan_workq_pop(&scan_workq);
+	p->got = scan_workq_pop(p->q);
 	return NULL;
 }
 
@@ -87,14 +92,17 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	 * a long enough wait as idle; a short one (the gap between two small
 	 * files) must still show the file's real status, or the line flickers.
 	 */
-	memset(&scan_workq, 0, sizeof(scan_workq));
-
+	struct scan_workq q = {0};
 	struct file_to_scan file = { .filesize = 4096, .file_position = 1 };
-	struct file_to_scan *got = NULL;
+	struct pop_one pop = { .q = &q };
 	struct pscan_thread *slot = pscan_claim_slot(4242, thread_committing);
+	GThread *popper;
 
+	/* On the stack: GLib needs no init only for a zeroed static. */
+	g_mutex_init(&q.lock);
+	g_cond_init(&q.cond);
 	/* Waiting on an empty queue: the worker blocks in the pop. */
-	GThread *popper = g_thread_new("pop", pop_one, &got);
+	popper = g_thread_new("pop", pop_one, &pop);
 
 	pscan_slot_waiting(slot, true);
 	mu_check(!slot_is_idle(slot));			/* just started waiting */
@@ -105,14 +113,15 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	mu_check(pscan_claim_slot(4243, thread_scanning) != slot);
 
 	/* Back to work: the line shows the file again, not idle. */
-	scan_workq_push(&file);
+	scan_workq_push(&q, &file);
 	g_thread_join(popper);
 	pscan_slot_waiting(slot, false);
-	mu_check(got == &file);
+	mu_check(pop.got == &file);
 	mu_check(!slot_is_idle(slot));
+	g_cond_clear(&q.cond);
+	g_mutex_clear(&q.lock);
 
 	pscan_free_threads(&pstate);
-	memset(&scan_workq, 0, sizeof(scan_workq));
 }
 
 /* Within eps of expected. */

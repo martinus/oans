@@ -66,7 +66,8 @@
 
 static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 		       struct statx *st);
-static bool fs_dedupe_probe_settled(const char *path,
+static bool fs_dedupe_probe_settled(struct fs_lock *lock,
+				    struct scan_walk *walk, const char *path,
 				    const struct statx *st);
 
 bool filescan_batch_lost(const struct filescan *fs)
@@ -176,8 +177,8 @@ void filescan_walk_begin(struct filescan *fs)
 			walk_nthreads = (unsigned int)n;
 	}
 	scan_roots_begin(&fs->roots);
-	scan_walk_begin(&walk_ops, fs, walk_nthreads, fs->params.recurse);
-	fs_lock_reset();
+	scan_walk_begin(&fs->walk, &walk_ops, fs, &fs->stats, walk_nthreads,
+			fs->params.recurse);
 }
 
 /* The entry point for files passed by the user */
@@ -198,12 +199,13 @@ static struct scan_item *walk_fileq_pop(struct filescan *fs)
 		double left = MAX(scan_read_left(fs, elapsed_seconds()), 0);
 		struct scan_item *it;
 
-		if (scan_walk_next_within((uint64_t)(left * G_USEC_PER_SEC),
+		if (scan_walk_next_within(&fs->walk,
+					  (uint64_t)(left * G_USEC_PER_SEC),
 					  &it))
 			return it;
 		scan_read_flush(fs);
 	}
-	return scan_walk_next();
+	return scan_walk_next(&fs->walk);
 }
 
 /*
@@ -219,7 +221,7 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	scan_roots_seed_checkpointed(&fs->roots, db);
 
-	scan_walk_start();
+	scan_walk_start(&fs->walk);
 
 	/* Consumer: single-threaded __scan_file() for every file found. */
 	while ((it = walk_fileq_pop(fs))) {
@@ -236,8 +238,11 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 			 * which could never be locked at all, and only fires
 			 * when none was seeded.
 			 */
-			if (fs_lock_get()->dedupe != DEDUPE_SUPPORT_YES &&
-			    !fs_dedupe_probe_settled(it->path, &it->st))
+			const struct locked_fs *lk = fs_lock_get(&fs->lock);
+
+			if (lk->dedupe != DEDUPE_SUPPORT_YES &&
+			    !fs_dedupe_probe_settled(&fs->lock, &fs->walk,
+						     it->path, &it->st))
 				ret = 1;
 			else
 				ret = __scan_file(fs, it->path, db, &it->st);
@@ -249,9 +254,9 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 
 	/* The csum workers may write for hours yet; don't pin the WAL (#261). */
 	scan_read_flush(fs);
-	scan_hash_listing_done();
+	scan_hash_listing_done(&fs->hash);
 
-	scan_walk_finish();
+	scan_walk_finish(&fs->walk);
 	return ret;
 }
 
@@ -344,7 +349,7 @@ static unsigned int scan_next_seq(struct filescan *fs)
  * The locked filesystem is settled as unusable, and fs_lock has said so: stop
  * the walk. Returns false, which fs_dedupe_probe_settled() hands back.
  */
-static bool fs_probe_refused(void)
+static bool fs_probe_refused(struct scan_walk *walk)
 {
 	/*
 	 * The walkers have to stop too. Without this they readdir/statx the
@@ -352,7 +357,7 @@ static bool fs_probe_refused(void)
 	 * metadata I/O on a big one, which reads as a hang - because the
 	 * consumer's error stops the hashing, not the walk that feeds it.
 	 */
-	scan_walk_abort();
+	scan_walk_abort(walk);
 	return false;
 }
 
@@ -360,9 +365,11 @@ static bool fs_probe_refused(void)
  * A file that cannot host the probe: the walk offers the next one, until
  * FS_PROBE_MAX_UNASKED of them have gone by with the question still open.
  */
-static bool fs_probe_not_asked(const char *path, const char *why)
+static bool fs_probe_not_asked(struct fs_lock *lock, struct scan_walk *walk,
+			       const char *path, const char *why)
 {
-	return fs_lock_settle_unasked(path, why) || fs_probe_refused();
+	return fs_lock_settle_unasked(lock, path, why) ||
+	       fs_probe_refused(walk);
 }
 
 /*
@@ -375,7 +382,9 @@ static bool fs_probe_not_asked(const char *path, const char *why)
  * fs_lock_settle() and fs_lock_settle_unasked() keep the verdict and the
  * counters, and word the refusal.
  */
-static bool fs_dedupe_probe_settled(const char *path, const struct statx *st)
+static bool fs_dedupe_probe_settled(struct fs_lock *lock,
+				    struct scan_walk *walk, const char *path,
+				    const struct statx *st)
 {
 	/*
 	 * The ioctl's destination must be writable or the caller's own, so
@@ -411,9 +420,10 @@ static bool fs_dedupe_probe_settled(const char *path, const struct statx *st)
 	if (fd == -1 && not_regular)
 		return true;
 	if (fd == -1 && errno != EROFS)
-		return fs_probe_not_asked(path, "it cannot be opened for it");
+		return fs_probe_not_asked(lock, walk, path,
+					  "it cannot be opened for it");
 	if (fd != -1 && !dedupe_probe_len(fd, st->stx_size))
-		return fs_probe_not_asked(path, "it is too small");
+		return fs_probe_not_asked(lock, walk, path, "it is too small");
 
 	support = fd == -1 ? DEDUPE_SUPPORT_UNKNOWN
 			   : dedupe_probe_fd(fd, st->stx_size);
@@ -422,9 +432,9 @@ static bool fs_dedupe_probe_settled(const char *path, const struct statx *st)
 	 * EINVAL for the file, not the filesystem.
 	 */
 	if (owned_fallback && support == DEDUPE_SUPPORT_UNKNOWN)
-		return fs_probe_not_asked(path, "it is not writable");
+		return fs_probe_not_asked(lock, walk, path, "it is not writable");
 
-	return fs_lock_settle(path, support) || fs_probe_refused();
+	return fs_lock_settle(lock, path, support) || fs_probe_refused(walk);
 }
 
 /* Mark a row this binary has checked; a failure costs one more fiemap. */
@@ -528,21 +538,21 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * the run and lose the open batch (#278).
 	 */
 	if (!S_ISREG(st->stx_mode)) {
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 		return 0;
 	}
 
 	pscan_examined();	/* count every file the listing walk visits */
 	scan_read_tick(fs, db);
 
-	if (fs_lock_get()->is_btrfs &&
-	    !subvol_cache_get(stx_to_dev(st), &dbfile.subvol)) {
+	if (fs_lock_get(&fs->lock)->is_btrfs &&
+	    !subvol_cache_get(&fs->subvols, stx_to_dev(st), &dbfile.subvol)) {
 		_cleanup_(closefd) int fd;
 		bool not_regular;
 
 		fd = open_listed_file(path, &not_regular);
 		if (fd == -1 && not_regular) {
-			filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+			filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 			return 0;
 		}
 		if (fd == -1) {
@@ -551,7 +561,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 			eprintf("Error %d: %s while opening file \"%s\". "
 				"Skipping.\n", errno, strerror(errno),
 				disp);
-			filescan_count_errno_skip(errno);
+			filescan_count_errno_skip(&fs->stats, errno);
 			return 0;
 		}
 
@@ -568,11 +578,11 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 			eprintf("Error %d: %s while finding subvol for file "
 				"\"%s\". Skipping.\n", ret, strerror(ret),
 				disp);
-			filescan_count_errno_skip(ret);
+			filescan_count_errno_skip(&fs->stats, ret);
 			return 0;
 		}
 
-		subvol_cache_put(stx_to_dev(st), dbfile.subvol);
+		subvol_cache_put(&fs->subvols, stx_to_dev(st), dbfile.subvol);
 	}
 
 	/*
@@ -615,7 +625,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 
 		eprintf("Out of memory storing \"%s\". Skipping.\n",
 			disp);
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(&fs->stats, SCAN_SKIP_UNREADABLE);
 		return 0;
 	}
 	dbfile.mtime = timestamp_to_nano(st->stx_mtime);
@@ -629,8 +639,9 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * checkpoint and the hashes already stored straight back out.
 	 */
 	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed)
-		resumed = scan_hash_resume(db, dbfile.id, dbfile.size,
-				      dbfile.mtime, dbfile.filename, &resume);
+		resumed = scan_hash_resume(&fs->hash, db, dbfile.id,
+					   dbfile.size, dbfile.mtime,
+					   dbfile.filename, &resume);
 
 	/*
 	 * Resuming keeps the existing row - replacing it would cascade away the
@@ -657,15 +668,23 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	/* Remember this inode so later hardlinks to it are skipped. */
 	scan_seen_mark_inode(&fs->seen, dbfile.ino, dbfile.subvol);
 
-	scan_hash_queue(path, fileid, st->stx_size, dbfile.mtime, &resume);
+	scan_hash_queue(&fs->hash, path, fileid, st->stx_size, dbfile.mtime,
+			&resume);
 	return 0;
 }
 
 /* Under --skip-readonly-subvols the walk lets no such file in (scan_roots.c). */
-static bool no_readonly_subvol(int fd)
+static bool no_readonly_subvol(const void *ctx, int fd)
 {
+	(void)ctx;
 	(void)fd;
 	return false;
+}
+
+/* The csum workers' check, on the scan's roots (`ctx`): lock and cache. */
+static bool fd_in_readonly_subvol(const void *ctx, int fd)
+{
+	return scan_fd_is_readonly_subvol(ctx, fd);
 }
 
 void filescan_init(struct filescan *fs, const struct filescan_params *p,
@@ -680,9 +699,14 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 			.recurse = p->recurse,
 			.skip_readonly_subvols = p->skip_readonly_subvols,
 			.checkpoints = p->hashfile != NULL,
+			.lock = &fs->lock,
+			.stats = &fs->stats,
+			.subvols = &fs->subvols,
+			.walk = &fs->walk,
 		},
 	};
-	fs_lock_init();
+	g_mutex_init(&fs->subvols.ro_lock);
+	fs_lock_init(&fs->lock, &fs->stats);
 
 	fs->writer = scanw_open(fs->params.hashfile);
 	abort_on(!fs->writer);
@@ -714,9 +738,11 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 	exclude_compile();
 
 	/* Off: DUPEREMOVE_NO_LAYOUT_COPY, the kill switch (layout_copy.c). */
-	layout_copy_init(fs->params.layout_copy);
-	scan_hash_start(&(struct scan_hash_cfg){
+	layout_copy_init(&fs->layout, fs->params.layout_copy);
+	scan_hash_start(&fs->hash, &(struct scan_hash_cfg){
 		.writer = fs->writer,
+		.layout = &fs->layout,
+		.stats = &fs->stats,
 		.nworkers = fs->params.io_threads,
 		.hash = fs->params.hash,
 		.checkpoints = fs->params.hashfile != NULL,
@@ -728,21 +754,23 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 		 */
 		.readonly_subvol = fs->params.skip_readonly_subvols ?
 				   no_readonly_subvol :
-				   scan_fd_is_readonly_subvol,
+				   fd_in_readonly_subvol,
+		.readonly_subvol_ctx = &fs->roots,
 	});
 }
 
 void filescan_free(struct filescan *fs)
 {
-	scan_hash_drain();		/* wait for all queued files to finish */
+	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
-	subvol_cache_free();
+	subvol_cache_free(&fs->subvols);
 	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
-	ro_subvol_cache_free();
-	fs_lock_free();
+	ro_subvol_cache_free(&fs->subvols);
+	g_mutex_clear(&fs->subvols.ro_lock);
+	fs_lock_free(&fs->lock);
 	scan_seen_free_inodes(&fs->seen);
 	scan_roots_free(&fs->roots);
-	layout_copy_free();
+	layout_copy_free(&fs->layout);
 
 	exclude_free();
 }
@@ -751,6 +779,27 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 			       struct prune_report *report)
 {
 	return scan_seen_prune(&fs->seen, db, report);
+}
+
+const struct scan_stats *filescan_stats(const struct filescan *fs)
+{
+	return &fs->stats;
+}
+
+const struct fs_lock *filescan_fs_lock(const struct filescan *fs)
+{
+	return &fs->lock;
+}
+
+struct layout_copy_stats filescan_layout_copied(const struct filescan *fs)
+{
+	return layout_copy_get_stats(&fs->layout);
+}
+
+void filescan_get_workq_stats(const struct filescan *fs, uint64_t *pops,
+			      uint64_t *empty_waits)
+{
+	scan_hash_get_workq_stats(&fs->hash, pops, empty_waits);
 }
 
 void filescan_release(struct filescan *fs)

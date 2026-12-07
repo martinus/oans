@@ -15,6 +15,10 @@
 #include <glib.h>
 
 struct dbhandle;
+struct fs_lock;
+struct scan_stats;
+struct subvol_cache;
+struct scan_walk;
 
 /*
  * Part of struct filescan. The filter's fields are set by filescan_init() and
@@ -28,6 +32,17 @@ struct scan_rootset {
 	bool		recurse;	/* -r: descend below the roots */
 	bool		skip_readonly_subvols;
 	bool		checkpoints;	/* a hashfile, which may hold checkpoints */
+	/*
+	 * The scan's filesystem lock (fs_lock.h): seeding locks it, the
+	 * filter and the walkers read it.
+	 */
+	struct fs_lock	*lock;
+	/* The scan's skip counters (scan_stats.h). */
+	struct scan_stats *stats;
+	/* The scan's read-only subvolume cache (subvol_cache.h). */
+	struct subvol_cache *subvols;
+	/* The walk the roots and checkpointed files are seeded into. */
+	struct scan_walk *walk;
 	/*
 	 * The realpath'd roots, in the order given. Only the checkpoint seeder
 	 * reads them: a hashfile may hold checkpoints for trees this run was
@@ -74,6 +89,6 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
  * walk keeps such files out of the hashfile, so filescan_init() hands the
  * workers a check that answers false without an fstat().
  */
-bool scan_fd_is_readonly_subvol(int fd);
+bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd);
 
 #endif	/* __SCAN_ROOTS_H__ */

@@ -32,10 +32,9 @@
 #include "dbfile.h"
 #include "dbfile_report.h"
 #include "debug.h"
-#include "layout_copy.h"
+#include "file_scan.h"
 #include "results-tree.h"
 #include "progress.h"
-#include "scan_hash.h"
 #include "scan_stats.h"
 #include "term.h"
 #include "test_hooks.h"
@@ -619,7 +618,7 @@ void print_header(const struct options *cfg)
  * a writer had to block on the WAL write lock. Starvation-dominated means the
  * serial producer is the limiter; lock-dominated means the write lock is.
  */
-void report_scan_stats(bool on)
+void report_scan_stats(const struct filescan *fs, bool on)
 {
 	uint64_t pops, empty_waits, lock_total, lock_contended, lock_wait_ns;
 	uint64_t over_ns, hash_ns, cal_files, cal_bytes;
@@ -627,14 +626,13 @@ void report_scan_stats(bool on)
 	if (!on)
 		return;
 
-	scan_hash_get_workq_stats(&pops, &empty_waits);
+	filescan_get_workq_stats(fs, &pops, &empty_waits);
 	dbfile_get_lock_stats(&lock_total, &lock_contended, &lock_wait_ns);
 	{
-		uint64_t copies, saved;
+		struct layout_copy_stats copied = filescan_layout_copied(fs);
 
-		layout_copy_get_stats(&copies, &saved);
 		eprintf("scan-stats: layout-copies files=%"PRIu64" bytes-not-read=%"PRIu64"\n",
-			copies, saved);
+			copied.files, copied.bytes);
 	}
 
 	/* eprintf, not fprintf: this lands while the scan block is still on
@@ -657,7 +655,8 @@ void report_scan_stats(bool on)
 	 * the fixed weight actually used (see progress.c). Handy for tuning the
 	 * weight on real hardware - e.g. a NAS/HDD.
 	 */
-	filescan_get_eta_calibration(&over_ns, &hash_ns, &cal_files, &cal_bytes);
+	filescan_get_eta_calibration(filescan_stats(fs), &over_ns, &hash_ns,
+				     &cal_files, &cal_bytes);
 	if (cal_files && hash_ns) {
 		double over_per_file = (double)over_ns / cal_files;
 		double hash_per_byte = (double)hash_ns / cal_bytes;
@@ -684,7 +683,8 @@ void report_scan_stats(bool on)
  * Assembled into one string and printed in one call: this lands while the live
  * block is still on screen, and each print erases and redraws it (#179).
  */
-void report_scan_skips(const uint64_t *skips)
+void report_scan_skips(const uint64_t *skips,
+		       const struct layout_copy_stats *copied)
 {
 	GString *out = g_string_new(NULL);
 	const char *sep = "";
@@ -743,17 +743,13 @@ void report_scan_skips(const uint64_t *skips)
 	 * less work than the file count suggests, which otherwise looks like
 	 * something went wrong.
 	 */
-	{
-		uint64_t copies, bytes;
-
-		layout_copy_get_stats(&copies, &bytes);
-		if (copies)
-			g_string_append_printf(out,
-				"  %sSame layout%s    %"PRIu64" file%s matched an "
-				"already-hashed layout %s(%s not read)%s\n",
-				col_dim, col_reset, copies, copies == 1 ? "" : "s",
-				col_dim, human_size(bytes), col_reset);
-	}
+	if (copied->files)
+		g_string_append_printf(out,
+			"  %sSame layout%s    %"PRIu64" file%s matched an "
+			"already-hashed layout %s(%s not read)%s\n",
+			col_dim, col_reset, copied->files,
+			copied->files == 1 ? "" : "s",
+			col_dim, human_size(copied->bytes), col_reset);
 
 	if (out->len)
 		log_printf(stdout, "%s", out->str);

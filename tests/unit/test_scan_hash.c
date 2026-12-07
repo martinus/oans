@@ -26,7 +26,7 @@ MU_TEST(test_scan_workq_priority) {
 	 * within a bucket. Drive scan_workq_push/pop directly (no workers): with
 	 * items queued, pop() returns immediately in dispatch order.
 	 */
-	memset(&scan_workq, 0, sizeof(scan_workq));
+	struct scan_workq q = {0};
 
 	struct file_to_scan files[] = {
 		{ .filesize = 512u << 10, .file_position = 1 },	/* 512 KiB -> b0 */
@@ -35,20 +35,26 @@ MU_TEST(test_scan_workq_priority) {
 		{ .filesize = 8u << 20,   .file_position = 4 },	/* 8 MiB   -> b4 */
 		{ .filesize = 100u << 20, .file_position = 5 },	/* 100 MiB -> b7 */
 	};
+	/* On the stack: GLib needs no init only for a zeroed static. */
+	g_mutex_init(&q.lock);
+	g_cond_init(&q.cond);
 	for (unsigned int i = 0; i < G_N_ELEMENTS(files); i++)
-		scan_workq_push(&files[i]);
+		scan_workq_push(&q, &files[i]);
 
 	/* Biggest bucket first; within b4, FIFO keeps pos2 before pos4. */
 	struct file_to_scan *f;
-	f = scan_workq_pop(&scan_workq); mu_check(f->file_position == 5);	/* b7 */
-	f = scan_workq_pop(&scan_workq); mu_check(f->file_position == 2);	/* b4 */
-	f = scan_workq_pop(&scan_workq); mu_check(f->file_position == 4);	/* b4 */
-	f = scan_workq_pop(&scan_workq); mu_check(f->file_position == 3);	/* b2 */
-	f = scan_workq_pop(&scan_workq); mu_check(f->file_position == 1);	/* b0 */
+	f = scan_workq_pop(&q); mu_check(f->file_position == 5);	/* b7 */
+	f = scan_workq_pop(&q); mu_check(f->file_position == 2);	/* b4 */
+	f = scan_workq_pop(&q); mu_check(f->file_position == 4);	/* b4 */
+	f = scan_workq_pop(&q); mu_check(f->file_position == 3);	/* b2 */
+	f = scan_workq_pop(&q); mu_check(f->file_position == 1);	/* b0 */
 
 	/* Empty + draining => pop returns NULL (worker would exit). */
-	scan_workq.draining = true;
-	mu_check(scan_workq_pop(&scan_workq) == NULL);
-
-	memset(&scan_workq, 0, sizeof(scan_workq));
+	q.draining = true;
+	mu_check(scan_workq_pop(&q) == NULL);
+	/* Five files popped, none after a wait; the NULL is not a pop. */
+	mu_check(q.pops == 5);
+	mu_check(q.empty_waits == 0);
+	g_cond_clear(&q.cond);
+	g_mutex_clear(&q.lock);
 }

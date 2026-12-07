@@ -563,9 +563,11 @@ MU_TEST(test_report_prune_block_hashes_measures_after_closing) {
 MU_TEST(test_report_scan_skips_error_buckets_always_the_rest_with_v) {
 	uint64_t skips[SCAN_SKIP__COUNT] = {0};
 	uint64_t none[SCAN_SKIP__COUNT] = {0};
-	uint64_t copies, bytes;
+	const struct layout_copy_stats no_copies = {0};
+	const struct layout_copy_stats copies = { .files = 2,
+						  .bytes = 3ull << 20 };
 	int saved_v = verbose;
-	char *out[3], *err[3];
+	char *out[4], *err[4];
 	struct capture c;
 	const char *want_quiet =
 		"  Skipped        2 permission denied, 1 path too long "
@@ -583,30 +585,29 @@ MU_TEST(test_report_scan_skips_error_buckets_always_the_rest_with_v) {
 
 	verbose = 0;
 	capture_start(&c);
-	report_scan_skips(skips);
+	report_scan_skips(skips, &no_copies);
 	capture_stop(&c, &out[0], &err[0]);
 	verbose = 1;
 	capture_start(&c);
-	report_scan_skips(skips);
+	report_scan_skips(skips, &no_copies);
 	capture_stop(&c, &out[1], &err[1]);
 	verbose = 0;
 	capture_start(&c);
-	report_scan_skips(none);
+	report_scan_skips(none, &no_copies);
 	capture_stop(&c, &out[2], &err[2]);
+	capture_start(&c);
+	report_scan_skips(none, &copies);
+	capture_stop(&c, &out[3], &err[3]);
 	verbose = saved_v;
-	/* Earlier tests may have copied layouts; that line comes last. */
-	layout_copy_get_stats(&copies, &bytes);
 
-	mu_check(!strncmp(out[0], want_quiet, strlen(want_quiet)));
-	mu_check(!strstr(out[0], "Not scanned"));
+	mu_assert_string_eq(want_quiet, out[0]);
 	mu_check(!strncmp(out[1], want_quiet, strlen(want_quiet)));
-	mu_check(!strncmp(out[1] + strlen(want_quiet), want_v_tail,
-			  strlen(want_v_tail)));
-	if (!copies)
-		mu_assert_string_eq("", out[2]);
-	else
-		mu_check(!strncmp(out[2], "  Same layout    ", 17));
-	for (int i = 0; i < 3; i++) {
+	mu_assert_string_eq(want_v_tail, out[1] + strlen(want_quiet));
+	mu_assert_string_eq("", out[2]);
+	/* The colours are off: stdout is captured, not a terminal. */
+	mu_assert_string_eq("  Same layout    2 files matched an already-hashed "
+			    "layout (3.0 MiB not read)\n", out[3]);
+	for (int i = 0; i < 4; i++) {
 		mu_assert_string_eq("", err[i]);
 		g_free(out[i]);
 		g_free(err[i]);

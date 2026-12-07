@@ -1,7 +1,7 @@
 /*
  * The hashfile layer's primitives, which the other src/dbfile_*.c build on and
- * which call none of them: the process-wide handle and write lock, closing a
- * handle, transactions, and the one-integer query. Opening a handle is
+ * which call none of them: the process-wide write lock, closing a handle,
+ * transactions, and the one-integer query. Opening a handle is
  * dbfile_schema.c.
  */
 
@@ -17,7 +17,6 @@
 #include "dbfile.h"
 #include "dbfile_int.h"
 
-static struct dbhandle *gdb = NULL;
 int file_set_filename(struct file *f, const char *name)
 {
 	char *dup = NULL;
@@ -51,11 +50,6 @@ static GMutex io_mutex; /* Locks db writes */
  * the total thread-time lost to the lock across the scan.
  */
 static _Atomic uint64_t iolock_total, iolock_contended, iolock_wait_ns;
-
-struct dbhandle *dbfile_get_handle(void)
-{
-	return gdb;
-}
 
 void dbfile_lock(void)
 {
@@ -220,9 +214,4 @@ void dbfile_memory_usage(uint64_t *used, uint64_t *highwater)
 {
 	*highwater = sqlite3_memory_highwater(0);
 	*used = sqlite3_memory_used();
-}
-
-void dbfile_set_gdb(struct dbhandle *db)
-{
-	gdb = db;
 }
