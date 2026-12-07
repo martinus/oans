@@ -74,18 +74,10 @@ void fs_lock_init(struct fs_lock *lock, struct scan_stats *stats)
 	g_mutex_init(&lock->verified_dev_lock);
 }
 
-void fs_lock_reset(struct fs_lock *lock)
-{
-	memset(&lock->fs, 0, sizeof(lock->fs));
-	lock->seed_failed = false;
-	lock->roots_seeded = 0;
-	lock->roots_unusable = 0;
-	fs_lock_free(lock);
-}
-
 void fs_lock_free(struct fs_lock *lock)
 {
 	g_clear_pointer(&lock->verified_devs, g_hash_table_destroy);
+	g_mutex_clear(&lock->verified_dev_lock);
 }
 
 const struct locked_fs *fs_lock_get(const struct fs_lock *lock)

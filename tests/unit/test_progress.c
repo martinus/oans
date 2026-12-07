@@ -96,9 +96,13 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	struct file_to_scan file = { .filesize = 4096, .file_position = 1 };
 	struct pop_one pop = { .q = &q };
 	struct pscan_thread *slot = pscan_claim_slot(4242, thread_committing);
+	GThread *popper;
 
+	/* On the stack: GLib needs no init only for a zeroed static. */
+	g_mutex_init(&q.lock);
+	g_cond_init(&q.cond);
 	/* Waiting on an empty queue: the worker blocks in the pop. */
-	GThread *popper = g_thread_new("pop", pop_one, &pop);
+	popper = g_thread_new("pop", pop_one, &pop);
 
 	pscan_slot_waiting(slot, true);
 	mu_check(!slot_is_idle(slot));			/* just started waiting */
@@ -114,6 +118,8 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	pscan_slot_waiting(slot, false);
 	mu_check(pop.got == &file);
 	mu_check(!slot_is_idle(slot));
+	g_cond_clear(&q.cond);
+	g_mutex_clear(&q.lock);
 
 	pscan_free_threads(&pstate);
 }

@@ -3,8 +3,10 @@
  * static lock_root() and same_fs() with a stand-in probe, so no filesystem is
  * needed and every branch is reachable. Compiled as part of tu_fs_lock.c.
  *
- * Each test starts and ends with fs_lock_reset(&fl_lock), and reads what it needs into
- * locals before checking, so a failed check leaves no sink installed.
+ * Each test starts with fl_begin() (fs_lock_init(), which zeroes the lock) and
+ * ends with fl_end() (fs_lock_free()), and reads what it needs into locals
+ * before checking, so a failed check leaves no sink installed. fl_restart()
+ * starts over on a fresh lock within a test.
  */
 
 #define FL_UUID_A "11111111-2222-3333-4444-555555555555"
@@ -68,8 +70,15 @@ static void fl_begin(void)
 static char *fl_end(void)
 {
 	log_set_sink(NULL);
-	fs_lock_reset(&fl_lock);
+	fs_lock_free(&fl_lock);
 	return g_string_free(fl_err, FALSE);
+}
+
+/* A fresh lock in the middle of a test, keeping the capture. */
+static void fl_restart(void)
+{
+	fs_lock_free(&fl_lock);
+	fs_lock_init(&fl_lock, &fl_stats);
 }
 
 static struct statx fl_dir(unsigned int major, unsigned int minor)
@@ -116,7 +125,7 @@ MU_TEST(test_fs_lock_the_first_root_locks_its_filesystem) {
 	calls = fl_calls;
 	asked_btrfs_only = fl_btrfs_only;
 
-	fs_lock_reset(&fl_lock);
+	fl_restart();
 	st = fl_dir(0, 40);
 	fl_answers(FL_UUID_B, true, false);
 	taken_other = lock_root(&fl_lock, fl_probe, "/b", &st);
@@ -348,7 +357,7 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	struct statx st = fl_dir(8, 1);
 	bool unpinned, pinned_probe, then_ok, failed, failed_pinned, failed_after;
 	unsigned int unusable, unusable_pinned;
-	bool pinned_after, unlocked_failed, counted, failed_reset;
+	bool pinned_after, unlocked_failed, counted;
 	uuid_t a;
 	char *err;
 
@@ -361,8 +370,7 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	unusable = fs_lock_roots_unusable(&fl_lock);
 	pinned_after = fs_lock_pinned(&fl_lock);
 
-	fs_lock_reset(&fl_lock);
-	failed_reset = fs_lock_seed_failed(&fl_lock);
+	fl_restart();
 	fs_lock_pin(&fl_lock, a);
 	pinned_probe = lock_root(&fl_lock, fl_probe, "/a", &st);
 	failed_pinned = fs_lock_seed_failed(&fl_lock);
@@ -373,7 +381,7 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	fs_lock_root_seeded(&fl_lock);
 	failed_after = fs_lock_seed_failed(&fl_lock);
 
-	fs_lock_reset(&fl_lock);
+	fl_restart();
 	fs_lock_root_unlocked(&fl_lock);
 	unlocked_failed = fs_lock_seed_failed(&fl_lock);
 	fs_lock_root_unusable(&fl_lock);
@@ -384,7 +392,6 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	mu_check(failed);
 	mu_check(unusable == 0);
 	mu_check(!pinned_after);
-	mu_check(!failed_reset);
 	mu_check(!pinned_probe);
 	mu_check(failed_pinned);
 	mu_check(unusable_pinned == 0);
@@ -429,7 +436,7 @@ MU_TEST(test_fs_lock_a_files_answer_settles_the_filesystem) {
 	reported_yes = fs_lock_report_unusable(&fl_lock);
 	err_yes = g_strdup(fl_err->str);
 
-	fs_lock_reset(&fl_lock);
+	fl_restart();
 	fl_lock_unknown();
 	no = fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_NO);
 	after_no = fs_lock_get(&fl_lock)->dedupe;

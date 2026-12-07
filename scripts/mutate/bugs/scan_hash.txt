@@ -5,11 +5,14 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_hash.txt
 #
-# The tests are in tests/unit/test_scan_hash.c.
+# Neither block is a shipped bug: both were written for #373, to show the
+# queue's tests can fail; each says so. The tests are in
+# tests/unit/test_scan_hash.c.
 
 # The smallest bucket goes first
-# A huge file found late then hashes alone at the end of the scan while the
-# other workers sit idle, the straggler the size buckets exist to avoid.
+# Not a shipped bug: the dispatch read from the wrong end. A huge file found
+# late then hashes alone at the end of the scan while the other workers sit
+# idle, the straggler the size buckets exist to avoid.
 # Caught by test_scan_workq_priority.
 <<<
 	b = highest_set_bit(q->occupied);	/* biggest non-empty bucket */
@@ -18,8 +21,8 @@
 >>>
 
 # A pop is not counted
-# DUPEREMOVE_SCAN_STATS then reports the workers' starvation against a pop
-# count that does not move. Caught by test_scan_workq_priority.
+# Not a shipped bug: the counter left out. DUPEREMOVE_SCAN_STATS then reports
+# the workers' starvation against a pop count that does not move. Caught by test_scan_workq_priority.
 <<<
 	atomic_fetch_add_explicit(&q->pops, 1, memory_order_relaxed);
 ===

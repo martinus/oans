@@ -20,7 +20,7 @@ struct scan_stats;
  *
  * Thread confinement, by function:
  *
- *   main thread, before any walker exists   fs_lock_init(), fs_lock_reset(),
+ *   main thread, before any walker exists   fs_lock_init(),
  *                                           fs_lock_pin(), fs_lock_root(),
  *                                           fs_lock_root_*()
  *   any thread, once the roots are seeded   fs_lock_same_fs(), fs_lock_get()
@@ -155,10 +155,8 @@ struct fs_lock {
  * DUPEREMOVE_FORCE_FS_PROBE hook. Main thread, before the walk.
  */
 void fs_lock_init(struct fs_lock *lock, struct scan_stats *stats);
-/* Forget the lock and the root counts. Main thread, before seeding. */
-void fs_lock_reset(struct fs_lock *lock);
-/* Free the walkers' device cache. The lock stays readable: the hashfile
- * config and the dedupe phase read it after the walk. */
+/* Free the walkers' device cache and its mutex. The lock stays readable: the
+ * hashfile config and the dedupe phase read it after the walk. */
 void fs_lock_free(struct fs_lock *lock);
 
 /* The lock as it stands. Read-only to everyone but this module. */

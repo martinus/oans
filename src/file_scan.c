@@ -179,7 +179,6 @@ void filescan_walk_begin(struct filescan *fs)
 	scan_roots_begin(&fs->roots);
 	scan_walk_begin(&fs->walk, &walk_ops, fs, &fs->stats, walk_nthreads,
 			fs->params.recurse);
-	fs_lock_reset(&fs->lock);
 }
 
 /* The entry point for files passed by the user */

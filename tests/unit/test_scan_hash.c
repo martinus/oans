@@ -35,6 +35,9 @@ MU_TEST(test_scan_workq_priority) {
 		{ .filesize = 8u << 20,   .file_position = 4 },	/* 8 MiB   -> b4 */
 		{ .filesize = 100u << 20, .file_position = 5 },	/* 100 MiB -> b7 */
 	};
+	/* On the stack: GLib needs no init only for a zeroed static. */
+	g_mutex_init(&q.lock);
+	g_cond_init(&q.cond);
 	for (unsigned int i = 0; i < G_N_ELEMENTS(files); i++)
 		scan_workq_push(&q, &files[i]);
 
@@ -52,4 +55,6 @@ MU_TEST(test_scan_workq_priority) {
 	/* Five files popped, none after a wait; the NULL is not a pop. */
 	mu_check(q.pops == 5);
 	mu_check(q.empty_waits == 0);
+	g_cond_clear(&q.cond);
+	g_mutex_clear(&q.lock);
 }

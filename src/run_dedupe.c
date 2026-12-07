@@ -271,7 +271,7 @@ void dedupe_drain(struct dedupe_phase *ph)
 }
 
 /*
- * Open the streaming dedupe phase: one pool for the whole ph-> on_complete is
+ * Open the streaming dedupe phase: one pool for the whole phase. on_complete is
  * invoked (producer thread) as each batch is reaped, in generation order, to
  * advance the durable dedupe_seq watermark.
  */
@@ -312,7 +312,7 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 /*
  * Close the dedupe phase: drain every in-flight batch (reaping in generation
  * order so the watermark lands on the last completed generation), tear down the
- * pool, and return the figures for one summary spanning the whole ph-> This
+ * pool, and return the figures for one summary spanning the whole phase. This
  * prints nothing; the front end prints the report (dedupe_report_print()).
  */
 struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)
