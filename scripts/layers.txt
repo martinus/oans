@@ -48,4 +48,5 @@ layer engines
 # main() and the command line.
 layer front
   modules: oans cli opt dedupe_report
+  modules: report scan_config hashfile_admin dedupe_driver
   uses: engines model hashfile platform base

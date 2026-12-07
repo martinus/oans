@@ -1,0 +1,762 @@
+/*
+ * report.c - what oans prints on stdout with stdio: the read-only report
+ * modes (-L, --stats, --history, --json), --prune-block-hashes, the help, the
+ * version, the run's header and its scan summary.
+ *
+ * Copyright (C) 2013 SUSE.  All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * Authors: Mark Fasheh <mfasheh@suse.de>
+ */
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+
+#include <glib.h>
+
+#include "csum.h"
+#include "dbfile.h"
+#include "dbfile_report.h"
+#include "debug.h"
+#include "file_scan.h"
+#include "layout_copy.h"
+#include "memstats.h"
+#include "progress.h"
+#include "scan_hash.h"
+#include "scan_stats.h"
+#include "term.h"
+#include "test_hooks.h"
+#include "util.h"
+
+#include "hashfile_admin.h"
+#include "scan_config.h"
+
+#include "report.h"
+
+static void print_file(char *filename, char *ino, char *subvol)
+{
+	declare_display_path(disp, filename);
+
+	if (verbose)
+		printf("%s\t%s\t%s\n", disp, ino, subvol);
+	else
+		printf("%s\n", disp);
+}
+
+/* Human duration for the timing lines: ms under a second, else seconds. */
+static const char *fmt_dur(char *buf, size_t n, double s)
+{
+	if (s < 1.0)
+		snprintf(buf, n, "%.0f ms", s * 1000.0);
+	else
+		snprintf(buf, n, "%.2f s", s);
+	return buf;
+}
+
+/* print_mem_stats() with SQLite's heap figures, which base cannot ask for. */
+void show_mem_stats(void)
+{
+	uint64_t sq_used, sq_highwater;
+
+	dbfile_memory_usage(&sq_used, &sq_highwater);
+	print_mem_stats(sq_used, sq_highwater);
+}
+
+/* Format a unix timestamp as local time with strftime(3). */
+static void fmt_localtime(int64_t ts, const char *fmt, char *buf, size_t n)
+{
+	time_t t = (time_t)ts;
+	struct tm tm;
+
+	localtime_r(&t, &tm);
+	strftime(buf, n, fmt, &tm);
+}
+
+/*
+ * Print a human-readable report about a hashfile (folds in the old hashstats
+ * tool): identity, contents, how much whole-file duplication it records, and
+ * how long the load and the duplicate-analysis queries took on this hashfile.
+ */
+int print_hashfile_stats(char *filename)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct dbfile_config cfg;
+	struct dbfile_stats st = {0};
+	struct dbfile_identity id;
+	struct dbfile_size_summary sz;
+	struct stat sb;
+	struct dbfile_dup_group top[10];
+	char uuid_str[37] = "";
+	char htype[9] = "", b1[16], b2[16];
+	int k, ntop = 0, i;
+	uint64_t files, hashed, unhashed, logical;
+	uint64_t groups = 0, dupfiles = 0, reclaim = 0;
+	double t0, t_load, t_analysis;
+
+	db = dbfile_open_handle_ro(filename);
+	if (!db) {
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+		return -1;
+	}
+	if (dbfile_get_config(db, &cfg))
+		return -1;
+
+	/*
+	 * Print each section as its data becomes ready, so on a large hashfile
+	 * the identity shows instantly instead of after the whole (seconds-long)
+	 * analysis. --- identity: config + a few pragmas, effectively free. ---
+	 */
+	uuid_unparse(cfg.fs_uuid, uuid_str);
+	memcpy(htype, cfg.hash_type, 8);
+	for (k = 7; k >= 0 && (htype[k] == ' ' || htype[k] == '\0'); k--)
+		htype[k] = '\0';
+	dbfile_get_identity(db, &id);
+
+	/* escape-ok: oans's own --hashfile argument. */
+	printf("%s%soans hashfile%s  %s", col_bold, col_blue, col_reset, filename);
+	/* longpath-ok: the hashfile, named by the user, never scanned. */
+	if (stat(filename, &sb) == 0)
+		printf("  %s(%s on disk)%s", col_dim, human_size(sb.st_size), col_reset);
+	printf("\n");
+	printf("  %sformat%s          %d.%d%s\n", col_dim, col_reset, cfg.major,
+	       cfg.minor, id.app_id == OANS_APP_ID ? "  (oans)" : "");
+	printf("  %shashing%s         %s, %s blocks\n", col_dim, col_reset,
+	       htype, human_size(cfg.blocksize));
+	printf("  %sfilesystem%s      %s\n", col_dim, col_reset, uuid_str);
+	if (id.page_count > 0)
+		printf("  %sfree space%s      %s   %s(%.1f%% of the file, reclaimed by a VACUUM)%s\n",
+		       col_dim, col_reset, human_size(id.freelist * id.page_size),
+		       col_dim, 100.0 * id.freelist / id.page_count, col_reset);
+	fflush(stdout);
+
+	/* --- stored scan config (self-describing hashfile), if any --- */
+	{
+		struct scan_config sc;
+		int have = dbfile_load_scan_config(db, &sc);
+
+		/* The load printed why; a report must not read it as "none". */
+		if (have < 0)
+			return -1;
+		if (have > 0) {
+			char *opts = scan_config_options_str(&sc);
+
+			/* escape-ok: the hashfile is oans's own --hashfile
+			 * argument, not a name found in a scanned tree. */
+			printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
+			       col_bold, col_blue, col_reset, col_dim, filename, col_reset);
+			printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
+			free(opts);
+			for (i = 0; i < sc.nroots; i++) {
+				declare_display_path(disp, sc.roots[i]);
+
+				printf("  %s%s%s %s\n", col_dim,
+				       i == 0 ? "paths      " : "           ",
+				       col_reset, disp);
+			}
+			for (i = 0; i < sc.nexcludes; i++) {
+				declare_display_path(disp, sc.excludes[i]);
+
+				printf("  %s%s%s %s\n", col_dim,
+				       i == 0 ? "excludes   " : "           ",
+				       col_reset, disp);
+			}
+			fflush(stdout);
+			scan_config_free(&sc);
+		}
+	}
+
+	/* files: count/hashed/logical/largest/median, one scan of the sizes. */
+	t0 = g_get_monotonic_time() / 1e6;
+	dbfile_get_stats(db, &st);
+	files = st.num_files;
+	dbfile_get_size_summary(db, files, &sz);
+	hashed = sz.hashed;
+	logical = sz.logical;
+	unhashed = files - hashed;
+	t_load = g_get_monotonic_time() / 1e6 - t0;
+
+	printf("\n%s%sfiles%s\n", col_bold, col_blue, col_reset);
+	printf("  %stracked%s         %"PRIu64"\n", col_dim, col_reset, files);
+	printf("  %shashed%s          %"PRIu64"\n", col_dim, col_reset, hashed);
+	if (unhashed)
+		printf("  %sunread%s          %"PRIu64"   %s(no file digest: unique size, or hashing not finished)%s\n",
+		       col_dim, col_reset, unhashed, col_dim, col_reset);
+	printf("  %sextent hashes%s   %"PRIu64"\n", col_dim, col_reset, st.num_e_hashes);
+	printf("  %sblock hashes%s    %"PRIu64, col_dim, col_reset, st.num_b_hashes);
+	/*
+	 * Block hashes only serve --dedupe-options=partial. If the stored scan
+	 * config no longer uses it they are dead weight that no future run will
+	 * read, and nothing reclaims them: they are dropped per file only when a
+	 * file is re-hashed, which on a stable tree never happens (#160). Say so
+	 * here, where the user is already looking at what the hashfile costs.
+	 */
+	if (st.num_b_hashes) {
+		struct scan_config sc = {0};
+		int have = dbfile_load_scan_config(db, &sc);
+
+		/* >0 means a config was loaded, 0 that none is stored. */
+		if (have < 0)
+			return -1;
+		if (have > 0 && !sc.do_block_hash)
+			printf("   %s(unused by the stored config; "
+			       "--prune-block-hashes reclaims them)%s",
+			       col_yellow, col_reset);
+		scan_config_free(&sc);
+	}
+	printf("\n");
+	printf("  %slogical data%s    %s\n", col_dim, col_reset, human_size(logical));
+	printf("  %sfile sizes%s      avg %s", col_dim, col_reset,
+	       human_size(files ? logical / files : 0));
+	printf(" %s·%s median %s", col_dim, col_reset, human_size(sz.median));
+	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(sz.largest));
+	fflush(stdout);
+
+	/* --- whole-file duplicates: ONE group-by feeds every figure below --- */
+	t0 = g_get_monotonic_time() / 1e6;
+	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 10, &ntop);
+	t_analysis = g_get_monotonic_time() / 1e6 - t0;
+
+	printf("\n%s%swhole-file duplicates%s\n", col_bold, col_blue, col_reset);
+	printf("  %sgroups%s          %"PRIu64"\n", col_dim, col_reset, groups);
+	printf("  %sfiles in groups%s %"PRIu64"\n", col_dim, col_reset, dupfiles);
+	printf("  %sduplicated%s      %s%s%s   %s(%.1f%% of tracked data; logical - already"
+	       " freed if deduped, see --history)%s\n",
+	       col_dim, col_reset, col_green, human_size(reclaim), col_reset,
+	       col_dim, logical ? 100.0 * reclaim / logical : 0.0, col_reset);
+	if (ntop)
+		printf("  %stop groups%s      %ssize x copies · duplicated · example%s\n",
+		       col_dim, col_reset, col_dim, col_reset);
+	for (i = 0; i < ntop; i++) {
+		char szb[48], wb[32];
+
+		snprintf(szb, sizeof(szb), "%s x %"PRIu64, human_size(top[i].size),
+			 top[i].count);
+		snprintf(wb, sizeof(wb), "%s", human_size(top[i].waste));
+		const char *raw = top[i].path ? top[i].path : "";
+		declare_display_path(example, raw);
+
+		printf("    %-18s %s%10s%s  %s\n", szb, col_dim, wb, col_reset,
+		       example);
+		free(top[i].path);
+	}
+	fflush(stdout);
+
+	printf("\n%s%stiming%s\n", col_bold, col_blue, col_reset);
+	printf("  %sload%s            %s\n", col_dim, col_reset,
+	       fmt_dur(b1, sizeof(b1), t_load));
+	printf("  %sdup analysis%s    %s   %s(the group-by over %"PRIu64" files)%s\n",
+	       col_dim, col_reset, fmt_dur(b2, sizeof(b2), t_analysis),
+	       col_dim, hashed, col_reset);
+	return 0;
+}
+
+/*
+ * Print s as a JSON string literal (quotes + minimal escaping).
+ *
+ * JSON text is UTF-8, and a path is any bytes: a byte that starts no valid
+ * UTF-8 sequence (a Latin-1 name, say) is written as \u00NN of the byte, as if
+ * it were Latin-1. Lossy - a real U+00E9 and a raw 0xE9 byte print the same -
+ * but the output stays valid JSON, where passing the byte through made every
+ * consumer reject the whole object.
+ */
+static void print_json_str(const char *s)
+{
+	putchar('"');
+	for (; *s; s++) {
+		const unsigned char *p = (const unsigned char *)s;
+		unsigned char c = *p, cp;
+		/* Same policy as sanitize_ctrl(), a different rendering: JSON
+		 * spells a dangerous byte \u00NN. Asking one classifier keeps
+		 * the two from drifting apart. */
+		size_t n = ctrl_seq_len(p, &cp);
+
+		if (n) {
+			printf("\\u%04x", cp);
+			s += n - 1;
+		} else if (c == '"' || c == '\\') {
+			printf("\\%c", c);
+		} else if ((n = utf8_seq_len(p))) {
+			fwrite(s, 1, n, stdout);
+			s += n - 1;
+		} else {
+			printf("\\u%04x", c);
+		}
+	}
+	putchar('"');
+}
+
+/* One --history timeline row. */
+static void print_history_row(const struct dbfile_run_row *row,
+			      void *arg [[maybe_unused]])
+{
+	char when[32];
+
+	fmt_localtime(row->ts, "%Y-%m-%d %H:%M", when, sizeof(when));
+	printf("    %s  %10s  %7.1fs  %9"PRIu64"  %s", when,
+	       human_size(row->reclaimed), row->duration_ms / 1000.0,
+	       row->files_scanned, row->deduped ? "dedupe" : "scan");
+	/*
+	 * A degraded run must be visible in the timeline, not only in --json:
+	 * "0 B reclaimed" looks identical to a healthy run on a clean tree
+	 * (#145).
+	 */
+	if (row->skipped)
+		printf("  %s(%"PRId64" skipped)%s",
+		       col_yellow, row->skipped, col_reset);
+	printf("\n");
+}
+
+int print_hashfile_history(char *filename)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct run_summary sum;
+	char since[32];
+
+	db = dbfile_open_handle_ro(filename);
+	if (!db) {
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+		return -1;
+	}
+	if (dbfile_get_run_summary(db, &sum))
+		return -1;
+
+	/* escape-ok: oans's own --hashfile argument. */
+	printf("%s%soans history%s  %s\n", col_bold, col_blue, col_reset, filename);
+	if (sum.runs == 0) {
+		printf("  %sno runs recorded yet%s\n", col_dim, col_reset);
+		return 0;
+	}
+
+	fmt_localtime(sum.first_ts, "%Y-%m-%d", since, sizeof(since));
+	printf("  %ssince%s        %s  %s(%"PRIu64" run%s)%s\n", col_dim, col_reset,
+	       since, col_dim, sum.runs, sum.runs == 1 ? "" : "s", col_reset);
+	printf("  %sreclaimed%s    %s%s%s total\n", col_dim, col_reset, col_green,
+	       human_size(sum.total_reclaimed), col_reset);
+	printf("  %sfiles hashed%s %"PRIu64" %s(cumulative)%s\n", col_dim, col_reset,
+	       sum.total_files, col_dim, col_reset);
+
+	printf("\n  %srecent%s   %sdate · reclaimed · elapsed · files · mode%s\n",
+	       col_dim, col_reset, col_dim, col_reset);
+	dbfile_iter_recent_runs(db, print_history_row, NULL);
+	return 0;
+}
+
+int print_metrics_json(char *filename)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct dbfile_config cfg;
+	struct dbfile_stats st = {0};
+	struct run_summary sum;
+	struct scan_config sc = {0};
+	uint64_t logical, hashed, groups, dupfiles, reclaimable;
+	int have_sc;
+
+	db = dbfile_open_handle_ro(filename);
+	if (!db) {
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+		return -1;
+	}
+	if (dbfile_get_config(db, &cfg) || dbfile_get_run_summary(db, &sum))
+		return -1;
+	/* Before the first byte of output, so a failure leaves no half object. */
+	have_sc = dbfile_load_scan_config(db, &sc);
+	if (have_sc < 0)
+		return -1;
+	dbfile_get_stats(db, &st);
+
+	dbfile_get_file_totals(db, &logical, &hashed);
+	dbfile_dup_summary(db, &groups, &dupfiles, &reclaimable, NULL, 0, NULL);
+
+	printf("{\n  \"hashfile\": ");
+	print_json_str(filename);
+	printf(",\n");
+	printf("  \"format\": \"%d.%d\",\n", cfg.major, cfg.minor);
+	printf("  \"block_size\": %u,\n", cfg.blocksize);
+	printf("  \"files_tracked\": %"PRIu64",\n", st.num_files);
+	printf("  \"files_hashed\": %"PRIu64",\n", hashed);
+	printf("  \"extent_hashes\": %"PRIu64",\n", st.num_e_hashes);
+	printf("  \"block_hashes\": %"PRIu64",\n", st.num_b_hashes);
+	printf("  \"logical_bytes\": %"PRIu64",\n", logical);
+	printf("  \"dup_groups\": %"PRIu64",\n", groups);
+	printf("  \"dup_files\": %"PRIu64",\n", dupfiles);
+	/* Logical upper bound; real disk freed is smaller on compressed fs. */
+	printf("  \"reclaimable_logical_bytes\": %"PRIu64",\n", reclaimable);
+	printf("  \"runs\": %"PRIu64",\n", sum.runs);
+	printf("  \"reclaimed_total_bytes\": %"PRIu64",\n", sum.total_reclaimed);
+	/*
+	 * Split so a dashboard can alarm on the latest run rather than on a
+	 * lifetime total, which only ever grows and so cannot distinguish "last
+	 * night lost a subtree" from "one run did, months ago" (#145).
+	 */
+	printf("  \"scan_skipped_last_run\": {\n");
+	printf("    \"permission\": %"PRIu64",\n", sum.last_skip_permission);
+	printf("    \"unreadable\": %"PRIu64",\n", sum.last_skip_unreadable);
+	printf("    \"path_too_long\": %"PRIu64",\n", sum.last_skip_path_too_long);
+	printf("    \"unsupported_fs\": %"PRIu64"\n", sum.last_skip_unsupported_fs);
+	printf("  },\n");
+	printf("  \"scan_skipped_errors_total\": %"PRIu64",\n", sum.total_skip_errors);
+	/*
+	 * Whether the stored config deduplicates at all. A job seeded without -d
+	 * reports 0 reclaimed forever, which is also what a healthy job on a
+	 * clean tree reports - this is what tells them apart (#149). null, not
+	 * absent, when no run has stored a configuration: a consumer can test
+	 * the key without guarding for it.
+	 */
+	printf("  \"scan_configured_dedupe\": %s,\n",
+	       have_sc == 0 ? "null" : sc.run_dedupe ? "true" : "false");
+	scan_config_free(&sc);
+	/*
+	 * Deliberately outside the error object: a skipped snapshot is a saving,
+	 * not a fault, but it does mean the run covered less than the tree (#156).
+	 */
+	printf("  \"readonly_subvols_skipped_last_run\": %"PRIu64",\n",
+	       sum.last_readonly_subvols);
+	printf("  \"last_run_ts\": %"PRId64"\n", sum.last_ts);
+	printf("}\n");
+	return 0;
+}
+
+/*
+ * --prune-block-hashes: drop the blocks table and compact (#160).
+ *
+ * Block hashes serve only --dedupe-options=partial. They are removed per file
+ * by dbfile_remove_hashes() when a file is re-hashed, but a hashfile's whole
+ * point is that unchanged files are *not* re-hashed - so on a stable tree, a
+ * user who ran partial once carries those rows forever, and they can be the
+ * bulk of the file (a fully-mapped 1 TiB at -b 4K stores ~8 GiB of digests).
+ *
+ * Explicit rather than automatic: dropping them silently on any non-partial run
+ * would make the next partial run re-hash the whole tree, which is exactly the
+ * kind of invisible cost the hashfile exists to avoid.
+ */
+int prune_block_hashes(char *filename)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct stat sb;
+	uint64_t before_bytes = 0, after_bytes = 0;
+	int64_t dropped;
+
+	if (!hashfile_exists(filename, "nothing to prune"))
+		return -1;
+	db = dbfile_open_handle(filename);
+	if (!db) {
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+		return -1;
+	}
+
+	/* longpath-ok: the hashfile, named by the user, never scanned. */
+	if (stat(filename, &sb) == 0)
+		before_bytes = sb.st_size;
+
+	dropped = dbfile_drop_block_hashes(db);
+	if (dropped < 0)
+		return -1;
+
+	if (dropped == 0) {
+		printf("No block hashes stored; nothing to prune.\n");
+		return 0;
+	}
+
+	/*
+	 * Unconditional, unlike the scan path's dbfile_maybe_vacuum(): we just
+	 * freed the pages the user asked us to reclaim, so deferring compaction
+	 * behind a 25%-free threshold would report a saving that has not
+	 * happened yet.
+	 */
+	printf("Dropped %"PRId64" block hash%s; compacting ... ", dropped,
+	       dropped == 1 ? "" : "es");
+	fflush(stdout);
+	if (dbfile_vacuum(db)) {
+		printf("\n");
+		return -1;
+	}
+	printf("done\n");
+
+	/*
+	 * Close before measuring: in WAL mode VACUUM writes through the WAL and
+	 * the main database file does not shrink until the checkpoint that
+	 * closing performs. stat()ing here instead reports the pre-VACUUM size
+	 * and cheerfully claims "0 B freed" after reclaiming most of the file.
+	 */
+	dbfile_close_handle(db);
+	db = NULL;
+
+	/* longpath-ok: the hashfile, named by the user, never scanned. */
+	if (stat(filename, &sb) == 0)
+		after_bytes = sb.st_size;
+
+	if (before_bytes && after_bytes && after_bytes <= before_bytes)
+		printf("Hashfile %s -> %s (%s freed)\n",
+		       human_size(before_bytes), human_size(after_bytes),
+		       human_size(before_bytes - after_bytes));
+
+	printf("Note: a later --dedupe-options=partial run will re-hash the "
+	       "tree to rebuild them.\n");
+	return 0;
+}
+
+int list_db_files(char *filename)
+{
+	int ret;
+
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = dbfile_open_handle_ro(filename);
+	if (!db) {
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+		return -1;
+	}
+
+	ret = dbfile_iter_files(db, &print_file);
+	return ret;
+}
+
+void print_version(void)
+{
+	char *s = NULL;
+#ifdef	DEBUG_BUILD
+	s = " (debug build)";
+#endif
+	/* The integration suite reads this to skip what needs a hook (#295). */
+	printf("oans %s%s%s\n", VERSTRING, s ? s : "",
+	       OANS_TEST_HOOKS ? "" : " (without test hooks)");
+}
+
+/*
+ * Full help text, printed for -h/--help. Self-contained (the man page is not
+ * consulted, so this works from an uninstalled build); points at 'man 8 oans'
+ * for the complete reference.
+ */
+void help(void)
+{
+	printf(
+"Usage: oans [options] <file|dir>...\n"
+"\n"
+"Find duplicate data across files and, with -d, ask the kernel to make them\n"
+"share storage - reclaiming duplicated space without changing file contents.\n"
+"Works on btrfs and xfs. Pass files/directories to scan, or a single '-' to\n"
+"read the list from standard input.\n"
+"\n"
+"Operation:\n"
+"  -d                          deduplicate: submit matching extents to the kernel\n"
+"  -r                          recurse into subdirectories\n"
+"      --hashfile=FILE         store hashes in FILE (SQLite) for incremental runs;\n"
+"                              a bare 'oans --hashfile=FILE' replays the last run\n"
+"\n"
+"Scan tuning:\n"
+"  -b SIZE                     hashing block size, a multiple of 4K from 4K\n"
+"                              to 1M (default 128K)\n"
+"  -B, --batchsize=N           files per scan generation (default 1024)\n"
+"  -m, --min-filesize=SIZE     skip files smaller than SIZE (default 1)\n"
+"      --max-filesize=SIZE     skip files larger than SIZE (default: no limit)\n"
+"      --skip-zeroes           detect and skip all-zero blocks\n"
+"      --exclude=PATTERN       exclude matching paths (may be repeated)\n"
+"      --dedupe-options=OPT    [no]same, [no]partial, [no]only_whole_files\n"
+"\n"
+"Threads:\n"
+"      --io-threads=N          threads for the I/O-bound stages (auto by default)\n"
+"      --cpu-threads=N         threads for duplicate-finding (default nproc, cap 8)\n"
+"\n"
+"Reporting and maintenance (require --hashfile; each exits after running):\n"
+"      --stats                 summarize the hashfile\n"
+"      --history               show the run history and lifetime totals\n"
+"      --json                  print hashfile metrics as JSON\n"
+"  -L                          list files tracked in the hashfile\n"
+"  -R <file>...                remove the named paths from the hashfile\n"
+"      --prune-block-hashes    drop stored block hashes and compact the\n"
+"                              hashfile (only used by --dedupe-options=partial)\n"
+"\n"
+"Other:\n"
+"  -q, --quiet                 print only errors and a one-line summary\n"
+"  -v                          verbose output\n"
+"      --progress=json         stream machine-readable progress (JSONL) to stderr\n"
+"      --skip-readonly-subvols\n"
+"                              keep read-only subvolumes (snapshots) out of\n"
+"                              the scan; off by default\n"
+"      --no-color              disable colored output\n"
+"      --debug                 print debug messages (implies -v)\n"
+"      --version               print version and exit\n"
+"  -h, --help                  show this help and exit\n"
+"\n"
+"Full reference: man 8 oans (or docs/man/oans.md in the source tree).\n");
+}
+
+void print_header(const struct options *cfg)
+{
+	vprintf("Using %uK blocks\n", blocksize / 1024);
+	vprintf("Using %s hashing\n", cfg->do_block_hash ? "block+extent" : "extent");
+#ifdef	DEBUG_BUILD
+	printf("Debug build, performance may be impacted.\n");
+#endif
+	/*
+	 * No "Scanning files..." banner: the live stage line (scanning / hashing
+	 * / dedupe / done) is the single source of phase truth now, and a banner
+	 * left above the worker block contradicts that unified view.
+	 */
+}
+
+/*
+ * Print the scan contention diagnostics gathered this run, gated on
+ * DUPEREMOVE_SCAN_STATS so a benchmark run can ask for the hard numbers without
+ * the timing distortion of full -v output. empty_waits/pops says how often the
+ * csum workers starved for the single producer; contended/total says how often
+ * a writer had to block on the WAL write lock. Starvation-dominated means the
+ * serial producer is the limiter; lock-dominated means the write lock is.
+ */
+void report_scan_stats(void)
+{
+	uint64_t pops, empty_waits, lock_total, lock_contended, lock_wait_ns;
+	uint64_t over_ns, hash_ns, cal_files, cal_bytes;
+
+	if (!getenv("DUPEREMOVE_SCAN_STATS"))
+		return;
+
+	scan_hash_get_workq_stats(&pops, &empty_waits);
+	dbfile_get_lock_stats(&lock_total, &lock_contended, &lock_wait_ns);
+	{
+		uint64_t copies, saved;
+
+		layout_copy_get_stats(&copies, &saved);
+		eprintf("scan-stats: layout-copies files=%"PRIu64" bytes-not-read=%"PRIu64"\n",
+			copies, saved);
+	}
+
+	/* eprintf, not fprintf: this lands while the scan block is still on
+	 * screen, and an unrouted line strands a row of it (#179). */
+	eprintf(
+		"scan-stats: csum-queue pops=%" PRIu64 " empty-waits=%" PRIu64
+		" (%.1f%% starved); write-lock acquisitions=%" PRIu64
+		" contended=%" PRIu64 " (%.1f%%); lock-wait total=%.2fs"
+		" avg=%.1fus\n",
+		pops, empty_waits,
+		pops ? 100.0 * empty_waits / pops : 0.0,
+		lock_total, lock_contended,
+		lock_total ? 100.0 * lock_contended / lock_total : 0.0,
+		lock_wait_ns / 1e9,
+		lock_contended ? lock_wait_ns / 1e3 / lock_contended : 0.0);
+
+	/*
+	 * ETA calibration: the ratio of measured per-file overhead to per-byte
+	 * hash time is the ideal ETA file weight for this storage; compare it to
+	 * the fixed weight actually used (see progress.c). Handy for tuning the
+	 * weight on real hardware - e.g. a NAS/HDD.
+	 */
+	filescan_get_eta_calibration(&over_ns, &hash_ns, &cal_files, &cal_bytes);
+	if (cal_files && hash_ns) {
+		double over_per_file = (double)over_ns / cal_files;
+		double hash_per_byte = (double)hash_ns / cal_bytes;
+
+		eprintf(
+			"eta-calibration: overhead=%.1fus/file hash=%.2fs/GiB"
+			" -> ideal weight %.0f KiB/file (using %" PRIu64 " KiB)\n",
+			over_per_file / 1e3,
+			hash_per_byte * (double)(1ULL << 30) / 1e9,
+			over_per_file / hash_per_byte / 1024.0,
+			pscan_eta_file_weight() / 1024);
+	}
+}
+
+/*
+ * Report the walk's skip counters (#145).
+ *
+ * Printed even under -q: quiet's contract is "errors and a one-line summary",
+ * and an unattended run that lost a whole subtree to a permissions change is
+ * exactly the error a journal must carry. The config-driven buckets are
+ * verbose-only - they are the user's own --exclude and --min-filesize doing
+ * their job, and 812 of them read as alarming next to the one that matters.
+ *
+ * Assembled into one string and printed in one call: this lands while the live
+ * block is still on screen, and each print erases and redraws it (#179).
+ */
+void report_scan_skips(const uint64_t *skips)
+{
+	GString *out = g_string_new(NULL);
+	const char *sep = "";
+	unsigned int i;
+
+	for (i = 0; i < SCAN_SKIP__COUNT; i++) {
+		if (!skips[i] || !scan_skip_is_error(i))
+			continue;
+		if (!*sep)
+			g_string_append_printf(out, "  %sSkipped%s        ",
+					       col_dim, col_reset);
+		g_string_append_printf(out, "%s%"PRIu64" %s", sep, skips[i],
+				       scan_skip_desc(i));
+		sep = ", ";
+	}
+	if (*sep)
+		g_string_append_printf(out, " %s(rerun with -v for detail)%s\n",
+				       col_dim, col_reset);
+
+	/*
+	 * Read-only subvolumes are reported outside -v, unlike the other
+	 * config-driven buckets: this is the one that *shrinks the scan the user
+	 * asked for*, so it says plainly how much of the tree went unlooked-at.
+	 * Only reachable via --skip-readonly-subvols now that including them is
+	 * the default (#182), but a scan that quietly covers less is worth a
+	 * line either way.
+	 */
+	if (skips[SCAN_SKIP_READONLY_SUBVOL])
+		g_string_append_printf(out,
+			"  %sSnapshots%s      %"PRIu64" read-only subvolume%s skipped "
+			"%s(--skip-readonly-subvols)%s\n",
+			col_dim, col_reset, skips[SCAN_SKIP_READONLY_SUBVOL],
+			skips[SCAN_SKIP_READONLY_SUBVOL] == 1 ? "" : "s",
+			col_dim, col_reset);
+
+	if (verbose) {
+		sep = "";
+		for (i = 0; i < SCAN_SKIP__COUNT; i++) {
+			if (!skips[i] || scan_skip_is_error(i) ||
+			    i == SCAN_SKIP_READONLY_SUBVOL)
+				continue;
+			if (!*sep)
+				g_string_append_printf(out, "  %sNot scanned%s    ",
+						       col_dim, col_reset);
+			g_string_append_printf(out, "%s%"PRIu64" %s", sep,
+					       skips[i], scan_skip_desc(i));
+			sep = ", ";
+		}
+		if (*sep)
+			g_string_append_c(out, '\n');
+	}
+
+	/*
+	 * Snapshot-aware scan (#206). Worth a line outside -v for the same
+	 * reason the read-only-subvolume count is: it says the run did much
+	 * less work than the file count suggests, which otherwise looks like
+	 * something went wrong.
+	 */
+	{
+		uint64_t copies, bytes;
+
+		layout_copy_get_stats(&copies, &bytes);
+		if (copies)
+			g_string_append_printf(out,
+				"  %sSame layout%s    %"PRIu64" file%s matched an "
+				"already-hashed layout %s(%s not read)%s\n",
+				col_dim, col_reset, copies, copies == 1 ? "" : "s",
+				col_dim, human_size(bytes), col_reset);
+	}
+
+	if (out->len)
+		log_printf(stdout, "%s", out->str);
+	g_string_free(out, TRUE);
+}

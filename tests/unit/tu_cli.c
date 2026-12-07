@@ -8,5 +8,6 @@
 #include "suite.h"
 
 #include "cli.c"
+#include "scan_config.h"	/* the replay the slices are taken after */
 
 #include "test_cli.c"

@@ -1,0 +1,623 @@
+/*
+ * dedupe_driver.c - the run's two phases: the scan of the roots, and the
+ * dedupe (or, without -d, the report) of what it found, generation window by
+ * generation window.
+ *
+ * Copyright (C) 2013 SUSE.  All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * Authors: Mark Fasheh <mfasheh@suse.de>
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include <glib.h>
+
+#include "csum.h"
+#include "dbfile.h"
+#include "debug.h"
+#include "dedupe_io.h"
+#include "dedupe_load.h"
+#include "exclude.h"
+#include "file_scan.h"
+#include "filerec.h"
+#include "find_dupes.h"
+#include "fs_lock.h"
+#include "hash-tree.h"
+#include "interrupt.h"
+#include "progress.h"
+#include "prune.h"
+#include "results-tree.h"
+#include "run_dedupe.h"
+#include "scan_stats.h"
+#include "term.h"
+#include "test_hooks.h"
+#include "util.h"
+
+#include "cli.h"
+#include "dedupe_report.h"
+#include "hashfile_admin.h"
+#include "report.h"
+
+#include "dedupe_driver.h"
+
+static struct dbfile_config dbfile_cfg;
+
+/*
+ * Read the hashfile's config into the copy the run writes back (the locked
+ * filesystem after the scan, the watermark as batches finish), and start the
+ * dedupe watermark where the last run left it.
+ */
+int dedupe_driver_load_config(struct dbhandle *db)
+{
+	int ret = dbfile_get_config(db, &dbfile_cfg);
+
+	if (ret)
+		return ret;
+	dedupe_seq = dbfile_cfg.dedupe_seq;
+	return 0;
+}
+
+static int add_one_stdin_file(char *path, void *db)
+{
+	if (scan_file(path, db)) {
+		declare_display_path(disp, path);
+
+		eprintf("Error: cannot add %s into the lookup list\n",
+			disp);
+		return 1;
+	}
+	return 0;
+}
+
+static int add_files_from_stdin(struct dbhandle *db)
+{
+	return for_each_stdin_line(add_one_stdin_file, db);
+}
+
+static int scan_files_from_cmdline(int numfiles, char **files, struct dbhandle *db)
+{
+	int i;
+
+	for (i = 0; i < numfiles; i++) {
+		char *name = files[i];
+
+		if (scan_file(name, db)) {
+			/* escape-ok: a command-line argument, typed by whoever runs oans. */
+			eprintf("Error: cannot scan %s\n", name);
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+int scan_files(const struct options *cfg, bool stdin_list,
+		      char **roots, int nroots, struct dbhandle *db,
+		      uint64_t *files_scanned, uint64_t *skips)
+{
+	int ret;
+	struct filescan_params params = config_scan_params(cfg);
+	/* Run the progress thread whenever there's an output to feed - the live
+	 * display (unless -q) or the JSON stream. The run/join calls must gate on
+	 * the same thing, so decide once. */
+	bool want_progress = !quiet || cfg->progress_json;
+
+	filescan_init(&params);
+	filescan_walk_begin();
+	if (want_progress)
+		pscan_run();
+
+	/* Seed the walk with the roots (this only queues them). */
+	if (stdin_list)
+		ret = add_files_from_stdin(db);
+	else
+		ret = scan_files_from_cmdline(nroots, roots, db);
+
+	/* Run the parallel walk + scan over everything seeded above. */
+	if (!ret)
+		ret = filescan_walk_run(db);
+	if (filescan_batch_lost())
+		ret = 1;
+
+	/*
+	 * Nothing could be locked onto a usable filesystem, so the walk saw no
+	 * files. Fail loudly rather than printing a misleading "Nothing to
+	 * deduplicate" and exiting 0. The most common cause is XFS on a kernel
+	 * older than 6.4 scanned without root (its UUID needs libblkid).
+	 */
+	if (!ret && fs_lock_seed_failed()) {
+		eprintf("Error: none of the given paths are on a filesystem oans "
+			"can deduplicate. It needs FIDEDUPERANGE, which btrfs "
+			"and XFS provide; for XFS on a kernel older than 6.4, "
+			"run oans as root.\n");
+		ret = 1;
+	}
+
+	/*
+	 * The walk ended without establishing that this filesystem supports
+	 * FIDEDUPERANGE. Nothing was proved, so say so rather than exiting 0 on
+	 * a filesystem that may well be unusable.
+	 */
+	if (!ret && fs_lock_report_unusable())
+		ret = 1;
+
+	/* Only once the walk actually ran: after a failure every pattern would
+	 * trivially have "matched nothing" and would bury the real error. */
+	if (!ret)
+		filescan_report_excludes();
+
+	pscan_finish_listing();
+	filescan_free();
+	/* The csum workers write until filescan_free() has drained them (#274). */
+	if (filescan_batch_lost())
+		ret = 1;
+	if (want_progress) {
+		/*
+		 * A live dedupe phase (the only one that keeps drawing the block)
+		 * runs when deduping on an interactive, non-verbose tty. Tell the
+		 * scan to leave its worker block in place for it; otherwise (incl.
+		 * JSON mode) the area is wiped clean.
+		 *
+		 * An interrupted run has no dedupe phase to hand the block to
+		 * (process_duplicates returns before pdedupe_begin), so it must be
+		 * wiped here or the worker rows are stranded on screen - the #179
+		 * failure, which is what "a live block" and "a live printer" being
+		 * different things keeps producing.
+		 */
+		bool dedupe_live = cfg->run_dedupe && !verbose &&
+				   !cfg->progress_json && !interrupted() &&
+				   !ret && isatty(STDOUT_FILENO);
+
+		pscan_join(dedupe_live);
+	}
+
+	/*
+	 * Latch the per-run file count here, while the scan owns the progress
+	 * counters: the dedupe phase reuses them, so a later read would be 0.
+	 */
+	if (files_scanned)
+		*files_scanned = pscan_files_scanned();
+
+	/*
+	 * Same latch point, same reason (#145): read the walk's skip counters
+	 * here, while the scan still owns them.
+	 */
+	if (skips)
+		filescan_get_skips(skips);
+
+	report_scan_stats();
+
+	if (ret)
+		return ret;
+
+	/*
+	 * Note: the find-dupes indexes are built later, in process_duplicates(),
+	 * so the (deferred, potentially slow) build happens under the live dedupe
+	 * block rather than during a frozen gap after hashing.
+	 *
+	 * Sync the locked filesystem informations in the hashfile
+	 */
+	uuid_copy(dbfile_cfg.fs_uuid, fs_lock_get()->uuid);
+	ret = dbfile_sync_config(db, &dbfile_cfg);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+/*
+ * Report-only path (no -d): load the dupe groups for generations (seq_lo,
+ * seq_hi] and print them. The dedupe path uses the streaming pipeline below.
+ */
+static void report_duplicates(const struct options *cfg, struct dbhandle *db,
+			      unsigned int seq_lo, unsigned int seq_hi,
+			      unsigned int first_seq)
+{
+	int ret;
+	struct results_tree res;
+	struct hash_tree dups_tree;
+
+	init_results_tree(&res);
+	init_hash_tree(&dups_tree);
+
+	vprintf("Loading identical files...\n");
+	ret = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
+	if (ret)
+		goto out;
+
+	print_dupes_table(&res, true);
+	free_results_tree(&res);
+
+	if (!cfg->only_whole_files) {
+		init_results_tree(&res);
+
+		vprintf("Loading duplicated hashes...\n");
+		ret = dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+		if (ret)
+			goto out;
+
+		vprintf("Found %llu identical extents\n", res.num_extents);
+		if (cfg->do_block_hash) {
+			ret = dedupe_load_block_hashes(db, &dups_tree,
+						       seq_lo, seq_hi);
+			if (ret)
+				goto out;
+
+			ret = find_additional_dedupe(&res);
+			if (ret)
+				goto out;
+		}
+
+		print_dupes_table(&res, false);
+	}
+
+out:
+	free_results_tree(&res);
+	free_hash_tree(&dups_tree);
+}
+
+/*
+ * The streaming dedupe producer uses a separate read connection so its per-batch
+ * loads don't share a sqlite handle with the workers writing on the global
+ * handle. In WAL (hashfile) mode readers don't block the writer; the in-memory
+ * shared-cache db has no WAL, so there we reuse the global handle and serialize
+ * loads with dbfile_lock() (worker writes take the same lock).
+ */
+static struct dbhandle *g_dedupe_write_db;	/* global handle, for the watermark */
+
+/* Reaped-batch callback (producer thread): advance the durable dedupe_seq once a
+ * batch and all earlier generations are done. Serialized against worker writes
+ * on the shared write handle via dbfile_lock(). */
+/*
+ * The lower bound of the first generation window whose load failed, or 0. A
+ * batch whose loader stopped partway still reaps, and moving the watermark
+ * past it would leave its groups unloaded until their files change (#288):
+ * the watermark stops at the failed window, and the next run loads it again.
+ * Producer thread only, like the callback.
+ */
+static bool load_failed_any;
+static unsigned int load_failed_at;
+
+static void dedupe_advance_seq(unsigned int seq_hi)
+{
+	if (load_failed_any && seq_hi > load_failed_at)
+		seq_hi = load_failed_at;
+	if (seq_hi <= dedupe_seq)
+		return;
+	dedupe_seq = seq_hi;
+	dbfile_cfg.dedupe_seq = dedupe_seq;
+	dbfile_cfg.blocksize = blocksize;
+	dbfile_lock();
+	dbfile_sync_config(g_dedupe_write_db, &dbfile_cfg);
+	dbfile_unlock();
+}
+
+/*
+ * The in-memory shared-cache db (no WAL) shares its handle with the dedupe
+ * workers, so the producer must serialize its loads against worker writes with
+ * dbfile_lock(); the hashfile path loads on a separate WAL read connection that
+ * doesn't block the writer, so there these are no-ops.
+ */
+static void load_lock(bool inmem)   { if (inmem) dbfile_lock(); }
+static void load_unlock(bool inmem) { if (inmem) dbfile_unlock(); }
+
+static void load_failed(unsigned int seq_lo)
+{
+	if (!load_failed_any || seq_lo < load_failed_at)
+		load_failed_at = seq_lo;
+	load_failed_any = true;
+}
+
+/* Load one generation window's groups into a batch and submit them. */
+static void stream_load_batch(const struct options *cfg,
+			      struct dbhandle *pdb, bool inmem,
+			      struct dedupe_batch *batch,
+			      unsigned int seq_lo, unsigned int seq_hi,
+			      unsigned int first_seq)
+{
+	int ret;
+
+	pdedupe_set_activity("loading identical files");
+	load_lock(inmem);
+	ret = dedupe_load_same_files(pdb, dedupe_batch_files(batch),
+				     seq_lo, seq_hi, first_seq);
+	load_unlock(inmem);
+	if (ret) {
+		eprintf("Error loading whole-file duplicates for generations "
+			"(%u, %u]; deduping what was loaded\n", seq_lo, seq_hi);
+		load_failed(seq_lo);
+	}
+	dedupe_push(batch, true);
+
+	if (cfg->only_whole_files)
+		return;
+
+	pdedupe_set_activity("loading duplicate extents");
+	load_lock(inmem);
+	ret = dedupe_load_extent_hashes(pdb, dedupe_batch_extents(batch),
+					seq_lo, seq_hi);
+	load_unlock(inmem);
+	if (ret) {
+		eprintf("Error loading duplicate extents for generations "
+			"(%u, %u]; deduping what was loaded\n", seq_lo, seq_hi);
+		load_failed(seq_lo);
+	}
+
+	if (cfg->do_block_hash) {
+		struct hash_tree dups_tree;
+
+		/*
+		 * The previous window's batches were already reaped before this
+		 * one was begun (see stream_duplicates), and the filerecs no
+		 * batch held were freed at the end of the previous load (below),
+		 * so the global filerec list holds only this window's files.
+		 */
+		init_hash_tree(&dups_tree);
+		pdedupe_set_activity("loading duplicate blocks");
+		load_lock(inmem);
+		ret = dedupe_load_block_hashes(pdb, &dups_tree, seq_lo, seq_hi);
+		load_unlock(inmem);
+		if (ret) {
+			eprintf("Error loading block hashes for generations "
+				"(%u, %u]; partial dedupe may be incomplete\n",
+				seq_lo, seq_hi);
+			load_failed(seq_lo);
+		} else
+			find_additional_dedupe(dedupe_batch_extents(batch));
+		free_hash_tree(&dups_tree);
+	}
+	dedupe_push(batch, false);
+
+	/*
+	 * A file with a duplicate block that the search matched to nothing is
+	 * in no group, so no batch holds it. Left on the global list, every
+	 * later window's search would walk it again, and the list would grow
+	 * for the whole run. Every filerec this batch references holds its ref
+	 * now that it is pushed.
+	 */
+	if (cfg->do_block_hash)
+		filerec_free_unreferenced();
+}
+
+/*
+ * Streaming dedupe: one persistent pool for the whole phase; the main thread is
+ * a bounded producer that loads batch i+1 while batch i dedupes (at most two
+ * batches in flight), so the pool never drains between generations or between
+ * the whole-file and extent passes. dedupe_seq advances in generation order as
+ * batches complete (see dedupe_advance_seq), preserving the Ctrl+C invariant.
+ */
+static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
+			     unsigned int first_seq, unsigned int max,
+			     unsigned int stride, struct dedupe_report *report)
+{
+	bool inmem = !cfg->hashfile;
+	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
+	unsigned int pass = 0;
+
+	/*
+	 * Nothing is deduped without it, so the run fails (#284); and the
+	 * progress block process_duplicates() started is ended here, since the
+	 * dedupe phase that would end it never begins (#286).
+	 */
+	if (!pdb) {
+		eprintf("Unable to open a read handle for the dedupe phase\n");
+		pdedupe_end();
+		return -1;
+	}
+
+	g_dedupe_write_db = dbfile_get_handle();
+	dedupe_phase_begin(dedupe_advance_seq, &dedupe_io_sys,
+			   &dedupe_sink_hashfile, cfg->io_threads);
+
+	for (unsigned int i = first_seq; i < max; i += stride) {
+		unsigned int hi = i + stride < max ? i + stride : max;
+		struct dedupe_batch *batch;
+
+		/*
+		 * Interrupted: load no further batches. Groups already running
+		 * finish - FIDEDUPERANGE is atomic, and stopping a worker
+		 * mid-group would buy nothing - while queued ones are skipped
+		 * and keep their batch from moving the watermark (see
+		 * dedupe_worker_body()). dedupe_phase_end() reaps in generation
+		 * order, so the durable dedupe_seq still names only
+		 * fully-processed generations.
+		 */
+		if (interrupted()) {
+			interrupt_report();
+			break;
+		}
+
+		dedupe_await_slot();		/* bound to 2 batches in flight */
+
+		/*
+		 * The block-hash search (--dedupe-options=partial) walks the
+		 * GLOBAL filerec list, so the previous window's batches must be
+		 * reaped (their filerecs freed) before this one runs, or it
+		 * would rescan those files. It has to happen here, before the
+		 * batch is begun: reaping drops the refs that keep filerecs
+		 * alive, and a batch takes its own refs only once its loaded
+		 * groups are pushed. Draining between this batch's load and its
+		 * push - where this used to sit - freed a filerec that the
+		 * groups just loaded still pointed at (a cross-window anchor is
+		 * the same filerec in both windows), and push_results() then
+		 * dereferenced it: issue #227. This gives up cross-batch
+		 * pipelining in partial mode; the default mode keeps the full
+		 * overlap.
+		 */
+		if (cfg->do_block_hash)
+			dedupe_drain();
+
+		pdedupe_set_batch(++pass);
+		batch = dedupe_begin_batch(hi);
+		stream_load_batch(cfg, pdb, inmem, batch, i, hi, first_seq);
+		dedupe_seal_batch(batch);
+		interrupt_test_batch_tick();
+	}
+
+	*report = dedupe_phase_end();
+	dedupe_report_print(report, elapsed_seconds());
+
+	if (!inmem)
+		dbfile_close_handle(pdb);
+	/* A database error while loading is a failed run (#288). */
+	return load_failed_any ? -1 : 0;
+}
+
+/*
+ * How many files' worth of dedupe generations to process per pass. The scan
+ * seals a generation every --batchsize (default 1024) files, and processing
+ * one generation per pass made each pass a barrier: the thread pool drained
+ * at every 1024 files, so one large group regularly left every other worker
+ * idle, thousands of times over on a big hashfile. Merging generations keeps
+ * the pool full; the cap keeps the per-pass filerec/results memory bounded.
+ */
+#define DEDUPE_FILES_PER_PASS	(64 * 1024)
+
+/*
+ * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
+ * no -d, an interrupted scan, or a failed read handle dedupe nothing.
+ */
+int process_duplicates(const struct options *cfg, struct dbhandle *db,
+			      struct dedupe_report *report)
+{
+	unsigned int max = get_max_dedupe_seq(db);
+	unsigned int first_seq = dedupe_seq;	/* bumped inside the loop */
+	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
+	unsigned int stride, passes;
+	int ret = 0;
+	/* Tests force many small passes to exercise the cross-generation path. */
+	const char *env = test_hook(HOOK_FILES_PER_PASS);
+	int env_val = env ? atoi(env) : 0;
+
+	if (env_val > 0)
+		files_per_pass = (unsigned int)env_val;
+	stride = files_per_pass / cfg->batch_size;
+
+	if (stride < 1)
+		stride = 1;
+	passes = max > first_seq ? (max - first_seq + stride - 1) / stride : 0;
+
+	/*
+	 * Start the live dedupe block first, then do the deferred post-scan prep
+	 * under it so the seconds it can take on a big hashfile animate instead of
+	 * freezing the display. With the printer running, qprintf() routes these
+	 * status lines above the block (see progress_log_sink). The prep:
+	 *   - drop rows for files deleted from disk since they were scanned, so a
+	 *     stale hashfile does not grow and the dedupe phase does not load
+	 *     phantom groups (must precede the count and the per-pass loads);
+	 *   - build the find-dupes indexes (deferred from the scan so it is not
+	 *     maintained per row). Best-effort: the lookups are correct without
+	 *     them, so a failure here (e.g. a read-only hashfile) must not abort;
+	 *   - estimate the dup-group total so the bar and ETA have a scale.
+	 * The pdedupe_set_activity() calls are harmless no-ops without a live block.
+	 */
+	if (cfg->hashfile)
+		qprintf("Hashfile \"%s\" written\n", cfg->hashfile);
+
+	/*
+	 * An interrupted scan stops here. The batch is already committed
+	 * (filescan_free, on the way out of scan_files), so everything below is
+	 * work for a run that is going to continue - and none of it is cheap on
+	 * a large hashfile: the prune walks every row, the index build is the
+	 * one deferred from the scan, and the group analysis is the query that
+	 * measured ~9 s on 2M files. Doing it anyway made Ctrl-C look ignored,
+	 * because the run visibly moved on to the dedupe phase and then claimed
+	 * "Nothing to deduplicate" when it had simply stopped looking.
+	 */
+	if (interrupted())
+		return 0;
+
+	if (cfg->run_dedupe)
+		pdedupe_begin(passes);
+
+	pdedupe_set_activity("checking for deleted files");
+	{
+		struct prune_report pr = {0};
+		int64_t pruned = filescan_prune_deleted(db, &pr);
+
+		if (pruned > 0)
+			qprintf("Pruned %lld deleted file%s from the hashfile\n",
+				(long long)pruned, pruned == 1 ? "" : "s");
+		/*
+		 * Not only -v: the prune is by existence, so a filesystem that
+		 * is not mounted right now loses its rows, and they are hashed
+		 * again once it is back (#288).
+		 */
+		if (pr.in_gone_dirs && pr.gone_dir) {
+			declare_display_path(dir, pr.gone_dir);
+
+			eprintf("Note: %lld of them were in directories that are "
+				"gone too, such as %s. If that is a filesystem "
+				"that is not mounted right now, its files are "
+				"hashed again once it is back.\n",
+				(long long)pr.in_gone_dirs, dir);
+		}
+		free(pr.gone_dir);
+	}
+
+	pdedupe_set_activity("building search indexes");
+	(void)dbfile_create_search_indexes(db);
+
+	/* Spawn a dedicated thread pool for block-based lookup */
+	if (cfg->do_block_hash) {
+		struct search_params sp = config_search_params(cfg);
+
+		extents_search_init(&sp);
+	}
+
+	/*
+	 * Scale the bar. first_seq (the phase-start dedupe_seq) is the "old"
+	 * watermark, so both figures match exactly what the per-pass loaders
+	 * hand the workers however the generations split across passes. Skipped
+	 * when there are no passes: it is pure display, and there would be
+	 * nothing to describe.
+	 */
+	if (cfg->run_dedupe && passes) {
+		uint64_t groups, bytes;
+
+		pdedupe_set_activity("analyzing duplicates");
+		dbfile_count_dupe_work(db, first_seq, cfg->only_whole_files,
+				       &groups, &bytes);
+		pdedupe_set_estimate(groups);
+		pdedupe_set_work_total(bytes);
+	}
+
+	if (cfg->run_dedupe) {
+		/*
+		 * Streaming producer: it owns the per-batch loads, advances
+		 * dedupe_seq as batches complete (in generation order), and
+		 * prints the summary. Filerecs are held per batch and released
+		 * at batch completion - no free_all_filerecs() between batches.
+		 */
+		ret = stream_duplicates(cfg, db, first_seq, max, stride, report);
+	} else {
+		for (unsigned int i = first_seq; i < max; i += stride) {
+			unsigned int hi = i + stride < max ? i + stride : max;
+
+			if (interrupted())
+				break;
+
+			/* Report path is sequential; drop the previous window's
+			 * filerecs, which report_duplicates() recreates. */
+			free_all_filerecs();
+			report_duplicates(cfg, db, i, hi, first_seq);
+		}
+	}
+
+	if (cfg->do_block_hash)
+		extents_search_free();
+	return ret;
+}

@@ -1,7 +1,7 @@
 /*
  * The report modes' queries (--stats, --history, --json, -R). Moved out of
- * oans.c so only the hashfile layer speaks SQL; oans.c prints what these
- * return. The SQL is unchanged from there: the report modes meet old hashfiles
+ * oans.c so only the hashfile layer speaks SQL; report.c and hashfile_admin.c
+ * print what these return. The SQL is unchanged from there: the report modes meet old hashfiles
  * (tests/integration/test_hashfile_compat.py), so a reworded query can name a
  * column one of them lacks. The row counts (dbfile_get_stats()) and the -L
  * listing (dbfile_iter_files()) came here from dbfile.c.
