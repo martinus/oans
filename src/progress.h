@@ -25,7 +25,7 @@ struct pscan_thread {
 
 	/* Tracks data for the entire thread lifetime */
 	/* Summed by the progress thread while their owning worker updates them
-	 * (sum_scanned), so they are atomic rather than plain. Per-file
+	 * (progress_sum_scanned()), so they are atomic rather than plain. Per-file
 	 * granularity, so the default ordering costs nothing measurable. */
 	_Atomic uint64_t		total_scanned_files;
 	_Atomic uint64_t		total_scanned_bytes;
@@ -48,20 +48,6 @@ struct pscan_thread {
 	 * unit of work, or 0 while it has work. Set by the worker, read by the
 	 * renderer every redraw - hence atomic. See pscan_slot_waiting(). */
 	_Atomic gint64			waiting_since;
-};
-
-struct pscan_global {
-	/* Written by the listing/scan producer and read concurrently by the
-	 * progress thread to render the bar, so these are atomic too. */
-	_Atomic uint64_t	total_files_count;
-	_Atomic uint64_t	total_bytes_count;
-	_Atomic uint64_t	files_examined;	/* visited during listing */
-	_Atomic bool		listing_completed;
-
-	/* Each thread tracks its own progress separately */
-	GMutex			mutex;
-	unsigned int		thread_count;
-	struct pscan_thread	**threads;
 };
 
 void pscan_finish_listing(void);
@@ -149,7 +135,7 @@ void pscan_slot_waiting(struct pscan_thread *slot, bool waiting);
  * The log sink (log.h) that prints above the live progress block, which owns
  * the bottom of the screen. main() installs it with log_set_sink(); everything
  * then prints through the dprintf/vprintf/qprintf/eprintf macros, never by
- * calling this. One call per whole line; see progress.c for why.
+ * calling this. One call per whole line; see progress_printer.c for why.
  */
 void progress_log_sink(FILE *stream, const char *fmt, va_list args);
 

@@ -70,28 +70,10 @@ log log_sink 1
 log quiet 1
 log verbose 1
 oans stdbuf 1	# stdout's buffer outlives main(): exit() flushes it after return
-progress _gu 10
-progress _hd 1
-progress _hs 4
-progress bytes_scanned 1
-progress cursor_hidden 1
-progress drawn_lines 1
-progress eta_file_weight 1
-progress files_scanned 1
-progress pdd 1
-progress printer 1
-progress printer_running 1
-progress progress_json 1
-progress pscan 1
-progress rout 1
-progress search_last_pos 1
-progress search_processed 1
-progress search_total 1
-progress spin_frame 1
-progress stages 1
-progress tty 1
-progress w_col 1
-progress w_row 1
+progress pstate 1	# the one progress state: progress.h calls and the log sink take no context
+progress_tty _gu 10
+progress_tty _hd 1
+progress_tty _hs 4
 report _hs 16
 results-tree allocs_dupe_extents 1
 results-tree allocs_extent 1

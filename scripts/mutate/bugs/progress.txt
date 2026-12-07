@@ -1,0 +1,16 @@
+# file: src/progress.c
+#
+# The progress state the renderers read (#371).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/progress.txt
+
+# the dedupe byte total ignores work pushed after the upfront count
+# Groups the block-hash search finds mid-phase are not in the SQL total; without
+# max(upfront, pushed) the bar passes 100% and JSON reports done > total
+# (dedupe-progress.md). Caught by
+# test_progress_json_dedupe_record_from_a_fixed_state.
+<<<
+	return pushed > total ? pushed : total;
+===
+	return total;
+>>>

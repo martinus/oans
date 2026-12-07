@@ -23,7 +23,7 @@ extern int quiet;
 
 /*
  * Where a message goes. Without a sink, straight to `stream`. The front end
- * installs progress.c's sink, which prints above the live progress block
+ * installs progress_printer.c's sink, which prints above the live progress block
  * when one is up (#179); this layer cannot know about the block, and must not:
  * everything prints through it, the progress code included.
  */

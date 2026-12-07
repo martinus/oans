@@ -520,7 +520,7 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	 * count gives two; deleting the `continue` gives four, because the
 	 * worker counts it as well.
 	 */
-	mu_assert(search_processed == 3,
+	mu_assert(pstate.search_processed == 3,
 		  "an empty file was not counted as processed exactly once");
 
 	/*
@@ -538,7 +538,7 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	mu_check(find_additional_dedupe(&s.fd.res) == 0);
 	mu_assert(s.fd.res.num_dupes == 1, "a blockless file disturbed the search");
 	mu_check(extents_search_idle());
-	mu_assert(search_processed == 3,
+	mu_assert(pstate.search_processed == 3,
 		  "a file with no duplicate block was not counted as processed");
 
 	/*

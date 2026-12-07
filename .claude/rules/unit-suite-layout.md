@@ -12,7 +12,7 @@ paths:
 ## Translation units
 
 - `#include` a source, don't link it, when a test reaches a `static` (25 of 236 when counted, e.g. `compare_extents()`, `record_match()`). List it in the `Makefile`'s `TEST_INLINED` so it is not also linked; a mistake fails the link with `multiple definition`.
-- A source goes into exactly one TU, so tests reaching each other's statics share one: progress and search tests (`scan_hash`'s work queue, `progress.c`'s counters) are `tu_scan`; dbfile loader tests (via `find_dupe_extents()`, static in `results-tree.c`) are `tu_dbfile`. Tests needing no static go in `tu_plain`, which includes no source.
+- A source goes into exactly one TU, so tests reaching each other's statics share one: progress and search tests (`scan_hash`'s work queue, `progress.c`'s counters, the progress renderers) are `tu_scan`; dbfile loader tests (via `find_dupe_extents()`, static in `results-tree.c`) are `tu_dbfile`. Tests needing no static go in `tu_plain`, which includes no source.
 - The split exists for mutation testing: `mutate.py` reuses lanes, so a mutant rebuilds one TU (`dbfile` 0.71 s, `fiemap` 0.41 s, `storage` 0.23 s at `-O0`) instead of 1.49 s for all 20,600 lines. A full build is slower (~3 s); break-even is two mutants.
 - `filerec.c` is `#include`d by `tu_filerec.c` (it was linked): the unit objects carry the ownership checks (`build-flags.md`), linked ones do not.
 - Adding a subject is two edits: the `test_*.c` and its `#include` in the right `tu_*.c` (plus `TEST_INLINED` if it needs a static).

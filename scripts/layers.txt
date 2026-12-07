@@ -18,6 +18,7 @@ exclude: minunit proptest
 # Reporting, formatting, counters: what every other module prints through.
 layer base
   modules: debug log term util progress memstats test_hooks tsan ownership
+  modules: progress_int progress_tty progress_json progress_printer
   uses:
 
 # Wrappers around the kernel, libc and GLib, and generic data structures.

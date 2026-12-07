@@ -111,7 +111,7 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	mu_check(got == &file);
 	mu_check(!slot_is_idle(slot));
 
-	pscan_free_threads();
+	pscan_free_threads(&pstate);
 	memset(&scan_workq, 0, sizeof(scan_workq));
 }
 
@@ -164,3 +164,142 @@ MU_TEST(test_ellipsize_path_stays_inside_the_path) {
 	mu_check(strstr(out, "\xe2\x80\xa6") != NULL);	/* the ellipsis */
 }
 
+
+/*
+ * The renderers read the state they are handed (#371), so a fixed state pins
+ * what they print, with no terminal and no printer thread. The phase starts
+ * now, so no ETA (and no time-dependent field) is drawn.
+ */
+static void dedupe_state(struct progress_state *ps, struct pscan_thread **slots,
+			 struct pscan_thread *slot)
+{
+	memset(ps, 0, sizeof(*ps));
+	memset(slot, 0, sizeof(*slot));
+	ps->dd.phase = true;
+	ps->dd.start_us = g_get_monotonic_time();
+	ps->dd.done = 5;
+	ps->dd.queued = 7;
+	ps->dd.estimate = 9;		/* groups_total: max(estimate, queued) */
+	ps->dd.work_done_bytes = 300;
+	ps->dd.work_total_bytes = 200;
+	ps->dd.pushed_bytes = 300;	/* clamps the total up to 300 */
+	ps->dd.reclaimed = 4096;
+	ps->dd.batch = 2;
+	ps->dd.batches = 3;
+	ps->dd.activity = "deduping";
+	ps->stages[STAGE_SCAN] = ST_DONE;
+	ps->stages[STAGE_HASH] = ST_DONE;
+	ps->stages[STAGE_DEDUPE] = ST_RUNNING;
+	ps->term.w_col = ps->term.w_row = UINT_MAX;
+
+	slot->status = thread_deduping;
+	slot->file_scanned_bytes = 512;
+	slot->file_total_bytes = 1024;
+	strcpy(slot->file_path, "/tree/a");
+	slots[0] = slot;
+	ps->scan.threads = slots;
+	ps->scan.thread_count = 1;
+}
+
+MU_TEST(test_progress_json_dedupe_record_from_a_fixed_state) {
+	struct progress_state ps;
+	struct pscan_thread slot, *slots[1];
+	struct capture cap;
+	char *out, *err;
+
+	dedupe_state(&ps, slots, &slot);
+	capture_start(&cap);
+	progress_json_emit(&ps, progress_json_phase(&ps));
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "{\"phase\":\"dedupe\",\"elapsed_sec\":"));
+	mu_check(g_str_has_suffix(err,
+		",\"groups\":5,\"groups_total\":9,\"work_done_bytes\":300,"
+		"\"work_total_bytes\":300,\"reclaimed_bytes\":4096,"
+		"\"activity\":\"deduping\"}\n"));
+	mu_check(strchr(err, '\n') == err + strlen(err) - 1);	/* one record */
+	g_free(out);
+	g_free(err);
+}
+
+MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
+	struct progress_state ps;
+	struct pscan_thread slot, *slots[1];
+	struct capture cap;
+	char *out, *err;
+
+	/*
+	 * Not a tty: no escapes, the plain bar. Work done equals the clamped
+	 * total, yet the bar reads 99% while the phase runs.
+	 */
+	dedupe_state(&ps, slots, &slot);
+	capture_start(&cap);
+	progress_tty_render(&ps);
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_string_eq(
+		"  1  deduping   /tree/a  512 B/1.0 KiB (50.00%)\n"
+		"\n"
+		"x scanning   x hashing   * dedupe   - done\n"
+		"dedupe    [########################################]  99%\n"
+		"          5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n",
+		out);
+	mu_assert_string_eq("", err);
+	mu_check(ps.term.drawn_lines == 5);
+	mu_check(ps.dd.shown_pct == 99);
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * #353 on the fixed-state path: a file name is untrusted, so a control byte in
+ * a worker's path reaches the block escaped, never raw. An ESC here would let
+ * whoever named the file clear the screen or rewrite the summary.
+ */
+MU_TEST(test_progress_tty_worker_row_escapes_a_crafted_name) {
+	struct progress_state ps;
+	struct pscan_thread slot, *slots[1];
+	struct capture cap;
+	char *out, *err;
+
+	dedupe_state(&ps, slots, &slot);
+	strcpy(slot.file_path, "/tree/\x1b[2Jx");
+	capture_start(&cap);
+	progress_tty_render(&ps);
+	capture_stop(&cap, &out, &err);
+
+	mu_check(strchr(out, '\x1b') == NULL);
+	mu_check(g_str_has_prefix(out,
+		"  1  deduping   /tree/\\x1b[2Jx  512 B/1.0 KiB (50.00%)\n"));
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * A hashing record before the first byte is hashed: no rate and no ETA, not a
+ * rate of 0 B/s. The unit suite never calls start_timer(), so elapsed is the
+ * system's uptime here, well past the one-second guard on the rate.
+ */
+MU_TEST(test_progress_json_hash_record_before_the_first_byte) {
+	struct progress_state ps;
+	struct capture cap;
+	char *out, *err;
+
+	memset(&ps, 0, sizeof(ps));
+	ps.scan.listing_completed = true;
+	ps.scan.total_files_count = 4;
+	ps.scan.total_bytes_count = 4096;
+	ps.eta_file_weight = 32 << 10;
+	capture_start(&cap);
+	progress_json_emit(&ps, progress_json_phase(&ps));
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "{\"phase\":\"hashing\",\"elapsed_sec\":"));
+	mu_check(g_str_has_suffix(err,
+		",\"files\":0,\"files_total\":4,\"bytes\":0,"
+		"\"bytes_total\":4096}\n"));
+	g_free(out);
+	g_free(err);
+}
