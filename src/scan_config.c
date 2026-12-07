@@ -227,7 +227,7 @@ static int drop_missing_roots(struct scan_config *sc, int *dropped)
  * a failure only means the next run needs its arguments again.
  */
 void persist_scan_config(const struct run_request *req,
-				struct dbhandle *db, char **roots, int nroots)
+			 struct dbhandle *db, char **roots, int nroots)
 {
 	struct scan_config sc = {0};
 	char **abs = calloc(nroots, sizeof(*abs));

@@ -105,8 +105,8 @@ static int scan_files_from_cmdline(int numfiles, char **files, struct dbhandle *
 }
 
 int scan_files(const struct options *cfg, bool stdin_list,
-		      char **roots, int nroots, struct dbhandle *db,
-		      uint64_t *files_scanned, uint64_t *skips)
+	       char **roots, int nroots, struct dbhandle *db,
+	       uint64_t *files_scanned, uint64_t *skips)
 {
 	int ret;
 	struct filescan_params params = config_scan_params(cfg);
@@ -491,7 +491,7 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
  */
 int process_duplicates(const struct options *cfg, struct dbhandle *db,
-			      struct dedupe_report *report)
+		       struct dedupe_report *report)
 {
 	unsigned int max = get_max_dedupe_seq(db);
 	unsigned int first_seq = dedupe_seq;	/* bumped inside the loop */

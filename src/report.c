@@ -32,7 +32,6 @@
 #include "dbfile.h"
 #include "dbfile_report.h"
 #include "debug.h"
-#include "file_scan.h"
 #include "layout_copy.h"
 #include "memstats.h"
 #include "progress.h"

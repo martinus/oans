@@ -60,7 +60,9 @@ manifests that `#include` the sources they need plus their `test_*.c`.
   `capture_stop()`** (`fixtures.h`, step 5.2): it redirects the file
   descriptors, so `printf()` and the `log.h` macros land alike (the suite
   installs no log sink). Decide inside, assert after: minunit prints its
-  verdicts on stdout. Files and on-disk hashfiles go in `scratch_make()`'s
+  verdicts on stdout. **fd 2 goes to a tmpfile too**, so a sanitizer report
+  or an ownership abort inside a captured call is lost with it: to see one,
+  rerun without the capture, or run the call in `in_child()`. Files and on-disk hashfiles go in `scratch_make()`'s
   directory under `test_scratch_dir()`, never `/tmp` (no fiemap there), and
   `scratch_remove()` takes it away. Keep such fixtures small: 20,000
   stored blocks doubled the suite's run time (`proptest.md`).
