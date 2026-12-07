@@ -173,7 +173,9 @@ src/oans.o: .version-stamp
 # the sources and always has them. The stamp rebuilds every object when the
 # value changes, as .version-stamp does for the version.
 TEST_HOOKS ?= 1
-$(OBJECTS): override CPPFLAGS += -DOANS_TEST_HOOKS=$(TEST_HOOKS)
+# private: not inherited by prerequisites, or .build-flags-stamp would record
+# it when a src/ object reaches the stamp first and not when a unit object does.
+$(OBJECTS): private override CPPFLAGS += -DOANS_TEST_HOOKS=$(TEST_HOOKS)
 $(OBJECTS): .test-hooks-stamp
 .test-hooks-stamp: force-version
 	@printf '%s\n' '$(TEST_HOOKS)' | cmp -s - $@ 2>/dev/null || printf '%s\n' '$(TEST_HOOKS)' > $@
@@ -215,6 +217,11 @@ oans: $(OBJECTS)
 # the recipe out of `make --dry-run` (mutation-testing.md).
 tests/unit/%.o: tests/unit/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(OWNERSHIP_CHECKS) -Isrc -Itests/unit -c $< -o $@
+
+# Compiled with the build's flags, so rebuilt when they change, as $(OBJECTS)
+# are: after a release build, `make DEBUG=1 test-build` linked the release
+# unit objects against ASAN src/ objects.
+$(TEST_OBJECTS): .build-flags-stamp
 
 #
 # Building and running are separate targets because a harness that reads the
