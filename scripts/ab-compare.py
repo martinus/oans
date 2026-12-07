@@ -9,13 +9,32 @@ masked) and a path-keyed dump of every hashfile table.
     scripts/ab-compare.py seq-main rd-partial    # only these cases
     scripts/ab-compare.py --list
 
-Each case runs A, B, A again on a freshly built tree at the same path. A
+Each case runs A, B and A again (A'), each on a freshly built tree at the
+same path, and reruns them while the trees' layouts disagree (below). A
 difference counts only where A agrees with itself; where A disagrees with
 itself the case is compared order-free (thread interleaving). Exit 1 if any
 step differs. Trees live under $DUPEREMOVE_TEST_DIR (reflink fs; never /tmp).
 A change meant to alter output shows up here as DIFF: read each one.
+
+Run-to-run noise of one binary, and what removes it (#380):
+- The extent layout of a freshly written file depends on writeback and free
+  space (btrfs compress: z1's four 128 KiB extents merge or not; big2 is one
+  or two extents). oans reads it as nr_extents, elects the group target by it,
+  rescans by it (dedupe_seq), and the dupes table orders by the target. So the
+  three runs compared are runs whose fresh trees had the same layout:
+  runs go A, B, A, B, ... (up to LAYOUT_RUNS) until A twice and B once agree.
+  The key is the tree as fresh() wrote it, before any oans run: nothing a
+  binary does can choose which of its runs gets compared.
+- Walker threads interleave directories, and walk order assigns file ids,
+  which order a group's members and break target ties: one walker
+  (DUPEREMOVE_WALK_THREADS=1, a test hook: both binaries must have them).
+- The non-tty progress frames are timer snapshots: PROGRESS_FRAME.
+- `rdv` and `debug` print from parallel dedupe workers (line order, and the
+  filerec_token peak): they run with --io-threads=1.
+So no case exercises several walkers or parallel -v/--debug output; TSAN and
+the integration suite cover those.
 """
-import argparse, difflib, os, random, re, shutil, sqlite3, subprocess, sys
+import argparse, difflib, fcntl, os, random, re, shutil, sqlite3, struct, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bench import build_ref  # noqa: E402
@@ -86,16 +105,41 @@ TIME_RES = [
 ]
 
 
-# --progress=json ticks taken before any work is counted: which activity a
-# tick catches depends on timing alone.
-IDLE_TICK = re.compile(r'(?m)^\{"phase":"\w+","elapsed_sec":<T>,'
-                       r'(?:"files_examined":0,"files_to_hash":0|"groups":0,[^\n]*)\}\n?')
+# The non-tty scan frame (progress_tty_render()): worker rows, a spacer, the
+# stage line, the bar and the detail line. The printer thread draws one when
+# it first runs and one per REDRAW_LOG_MS after, so the worker rows, counts,
+# glyphs, bar fill, detail form, number of frames and where they fall among
+# the other stdout lines all depend on when it ticks. Frames are cut out by
+# their exact shape, so a changed format still shows as a difference, and one
+# marker line says that a frame was drawn (every scan draws at least one).
+PROGRESS_FRAME = re.compile(
+    r"(?m)(?:^ {0,2}\d+  (?:idle|mapping|hashing|wait lock|commit|deduping)\b.*\n)*"
+    r"^\n"
+    r"^[x*-] scanning   [x*-] hashing   [x*-] dedupe   [x*-] done\n"
+    r"^hashing   \[[#-]{40}\](?:  \d+%(?: · ETA ~\S+)?)?\n"
+    r"^ {10}(?:[\d,]+ files · [\d,]+ need hashing|[\d,]+ / [\d,]+ files · \S+ \S+ / \S+ \S+)"
+    r"(?: · <RATE>)?\n")
+
+# --progress=json records. The printer thread emits one on each phase change
+# and about one a second, so which phases it catches and with what counts
+# depends on timing alone (#380: a hashing record at files 0 of 18 came and
+# went). Only pdedupe_end()'s record is settled: it is emitted after the
+# printer joins, so it is the last one, and the only one kept.
+JSON_TICK = re.compile(r'(?m)^\{"phase":"\w+","elapsed_sec":<T>,[^\n]*\}\n?')
+SETTLED_TICK = re.compile(r'\{"phase":"dedupe",[^\n]*\}\n?')
+
+
+def drop_json_ticks(s):
+    ticks = list(JSON_TICK.finditer(s))
+    keep = ticks[-1] if ticks and SETTLED_TICK.fullmatch(ticks[-1].group()) else None
+    return JSON_TICK.sub(lambda m: m.group() if keep and m.start() == keep.start() else "", s)
 
 
 def mask(s):
     for r, rep in TIME_RES:
         s = r.sub(rep, s)
-    return IDLE_TICK.sub("", s)
+    s, frames = PROGRESS_FRAME.subn("", s)
+    return drop_json_ticks(s) + ("<progress frame>\n" if frames else "")
 
 
 def dump(path):
@@ -128,6 +172,53 @@ def dump(path):
     return "\n".join(out)
 
 
+FS_IOC_FIEMAP = 0xC020660B       # _IOWR('f', 11, struct fiemap)
+FIEMAP_HDR = struct.Struct("<QQLLLL")      # start, length, flags, mapped, count, reserved
+FIEMAP_EXT = struct.Struct("<QQQQQLLLL")   # logical, physical, length, resv[2], flags, resv[3]
+
+
+def fiemap_extents(path):
+    """[(logical, length, flags)] of path's data, synced first. A copy of
+    tests/integration/harness.py's, whose import probes the scratch dir."""
+    with open(path, "rb") as f:
+        hdr = bytearray(FIEMAP_HDR.size)
+        FIEMAP_HDR.pack_into(hdr, 0, 0, 0xFFFFFFFFFFFFFFFF, 1, 0, 0, 0)  # FIEMAP_FLAG_SYNC
+        fcntl.ioctl(f.fileno(), FS_IOC_FIEMAP, hdr, True)
+        count = FIEMAP_HDR.unpack_from(hdr, 0)[3]
+        buf = bytearray(FIEMAP_HDR.size + count * FIEMAP_EXT.size)
+        FIEMAP_HDR.pack_into(buf, 0, 0, 0xFFFFFFFFFFFFFFFF, 1, 0, count, 0)
+        fcntl.ioctl(f.fileno(), FS_IOC_FIEMAP, buf, True)
+    out = []
+    for i in range(FIEMAP_HDR.unpack_from(buf, 0)[3]):
+        lo, _, ln, _, _, fl, *_ = FIEMAP_EXT.unpack_from(buf, FIEMAP_HDR.size + i * FIEMAP_EXT.size)
+        out.append((lo, ln, fl))
+    return tuple(out)
+
+
+def uses_tree(steps, k):
+    """Does a case touch tree k ("T", "T2")? seq-relative-R names T as "t"."""
+    text = repr(steps)
+    return "{%s}" % k in text or (k == "T" and re.search(r"'t(/[^']*)?'", text) is not None)
+
+
+def layout(P, steps):
+    """The extents (offset, length, flags; not where they sit) of every file in
+    the trees the case touches: what oans sees of the layout. Called on the
+    fresh trees only. An `sh` step's writes are not keyed: by then the tree
+    holds what the binary under test deduped, and keying on that let a run
+    where B misbehaved be skipped for one where it did not."""
+    out = []
+    for k in ("T", "T2"):
+        if not uses_tree(steps, k):
+            continue
+        for d, dirs, files in os.walk(P[k]):
+            dirs.sort()
+            for f in sorted(files):
+                p = os.path.join(d, f)
+                out.append((os.path.relpath(p, P["BASE"]), fiemap_extents(p)))
+    return tuple(out)
+
+
 def sub(s, P):
     for k in ("T2", "H2", "T", "H", "M"):
         s = s.replace("{%s}" % k, P[k])
@@ -136,7 +227,7 @@ def sub(s, P):
 
 def run_case(binary, steps, P):
     fresh(P)
-    res = []
+    res, lay = [], layout(P, steps)
     for step in steps:
         if isinstance(step, tuple) and step[0] == "sh":
             subprocess.run(sub(step[1], P), shell=True, check=True)
@@ -145,12 +236,12 @@ def run_case(binary, steps, P):
         p = subprocess.run(["oans"] + [sub(a, P) for a in argv], executable=binary,
                            input=None if stdin is None else sub(stdin, P).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=P["BASE"],
-                           env=dict(os.environ, TZ="UTC", LC_ALL="C"))
+                           env=dict(os.environ, TZ="UTC", LC_ALL="C", DUPEREMOVE_WALK_THREADS="1"))
         res.append((" ".join(argv), p.returncode,
                     mask(p.stdout.decode("utf-8", "surrogateescape")),
                     mask(p.stderr.decode("utf-8", "surrogateescape")),
                     dump(P["H"]) + "\n--h2--\n" + dump(P["H2"])))
-    return res
+    return res, lay
 
 
 def sortedlines(r):
@@ -176,7 +267,7 @@ CASES = {
     "stdin-and-roots": [(["-", "{T}"], "{T}/a1\n")],
     # scans
     "scan-flat": [["{T}"]], "scan-r": [["-r", "{T}"]], "rd": [["-rd", "{T}"]],
-    "rdq": [["-rdq", "{T}"]], "rdv": [["-rdv", "{T}"]],
+    "rdq": [["-rdq", "{T}"]], "rdv": [["-rdv", "--io-threads=1", "{T}"]],
     "r-partial": [["-r", "--dedupe-options=partial", "{T}"]],
     "rd-partial": [["-rd", "--dedupe-options=partial", "{T}"]],
     "rd-skip-zeroes": [["-rd", "--skip-zeroes", "{T}"]], "rd-b4k": [["-rd", "-b", "4k", "{T}"]],
@@ -186,7 +277,7 @@ CASES = {
     "rd-size-bounds": [["-rd", "-m", "300k", "--max-filesize=2M", "{T}"]],
     "r-missing-root": [["-r", "{M}"]], "r-one-missing": [["-rd", "{T}", "{M}"]],
     "stdin-d": [(["-d", "-"], "{T}/a1\n{T}/a2\n{T}/b1\n{T}/b2\n{T}/c\n")],
-    "files-d": [["-d", "{T}/a1", "{T}/a2"]], "debug": [["-rd", "--debug", "{T}"]],
+    "files-d": [["-d", "{T}/a1", "{T}/a2"]], "debug": [["-rd", "--debug", "--io-threads=1", "{T}"]],
     "progress-json": [["-rd", "--progress=json", "{T}"]],
     "two-roots": [["-rd", "{T}", "{T2}"]],
     # hashfile sequences
@@ -244,6 +335,12 @@ if args.list:
     sys.exit(0)
 A = build_ref(args.base[len("build:"):]) if args.base.startswith("build:") else os.path.abspath(args.base)
 B = os.path.abspath(args.new)
+for binary in sorted({A, B}):
+    # DUPEREMOVE_WALK_THREADS is a test hook: a TEST_HOOKS=0 build ignores it
+    # and walks with several threads (the check harness._has_test_hooks does).
+    if "without test hooks" in subprocess.run([binary, "--version"], capture_output=True, text=True).stdout:
+        sys.exit(f"ab-compare: {binary} was built without test hooks (make TEST_HOOKS=0); "
+                 "the comparison needs DUPEREMOVE_WALK_THREADS")
 os.makedirs(scratch, exist_ok=True)
 if subprocess.run(["stat", "-f", "-c", "%T", scratch], capture_output=True, text=True).stdout.strip() == "tmpfs":
     sys.exit(f"ab-compare: {scratch} is tmpfs; set DUPEREMOVE_TEST_DIR to a btrfs/xfs dir")
@@ -251,12 +348,26 @@ only = args.cases
 unknown = [c for c in only if c not in CASES]
 if unknown:
     sys.exit(f"ab-compare: unknown case(s) {' '.join(unknown)}; --list shows them")
-steps_total = same = noisy_same = differ = 0
+steps_total = same = noisy_same = differ = reruns = 0
 report = []
+LAYOUT_RUNS = 9
+
+
 def triple(name):
+    """A, B, A' on trees laid out alike: runs A, B, A, B, ... until one layout
+    has two A runs and one B run. Else the first three, and False. Last: the
+    number of runs."""
     P = paths(name)
+    first, by_layout = [], {}
     try:
-        return run_case(A, CASES[name], P), run_case(B, CASES[name], P), run_case(A, CASES[name], P)
+        for i in range(LAYOUT_RUNS):
+            res, lay = run_case((A, B)[i % 2], CASES[name], P)
+            first.append(res)
+            runs = by_layout.setdefault(lay, ([], []))
+            runs[i % 2].append(res)
+            if len(runs[0]) >= 2 and runs[1]:
+                return runs[0][0], runs[1][0], runs[0][1], True, i + 1
+        return first[0], first[1], first[2], False, LAYOUT_RUNS
     finally:
         shutil.rmtree(P["BASE"], ignore_errors=True)
 
@@ -266,7 +377,11 @@ names = [n for n in CASES if not only or n in only]
 with ThreadPoolExecutor(max_workers=8) as pool:
     results = dict(zip(names, pool.map(triple, names)))
 for name in names:
-    ra, rb, ra2 = results[name]
+    ra, rb, ra2, same_layout, nruns = results[name]
+    reruns += nruns - 3
+    if not same_layout:
+        report.append(f"LAYOUT {name}: the fresh trees' extent layout did not repeat for A twice "
+                      f"and B once in {LAYOUT_RUNS} builds; A, B, A' ran on differently laid out inputs")
     for i, (x, y, x2) in enumerate(zip(ra, rb, ra2)):
         steps_total += 1
         if x == y:
@@ -288,6 +403,6 @@ for name in names:
                         report.append("  A vs A':\n" + "\n".join(list(d)[:20]))
 shutil.rmtree(ROOT, ignore_errors=True)
 print(f"ab-compare: A={A} B={B}\ncases {len(only) or len(CASES)} steps {steps_total} identical {same} "
-      f"order-only-noise {noisy_same} differ {differ}")
+      f"order-only-noise {noisy_same} differ {differ} layout-reruns {reruns}")
 print("\n".join(report))
 sys.exit(1 if differ else 0)

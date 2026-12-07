@@ -24,3 +24,21 @@
 ===
 		if (elapsed > 1.0) {
 >>>
+
+# the scanning record renames files_to_hash
+# A consumer keys on the field names; no integration run pins this record,
+# since it appears only when the printer ticks mid-walk. Caught by
+# test_progress_json_scanning_record_from_a_fixed_state.
+<<<
+			"\"files_examined\":%" PRIu64 ",\"files_to_hash\":%" PRIu64,
+===
+			"\"files_examined\":%" PRIu64 ",\"to_hash\":%" PRIu64,
+>>>
+
+# the scanning record reports the hashed count as files_to_hash
+# Caught by test_progress_json_scanning_record_from_a_fixed_state.
+<<<
+			elapsed, ps->scan.files_examined, ps->scan.total_files_count);
+===
+			elapsed, ps->scan.files_examined, ps->files_scanned);
+>>>
