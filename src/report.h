@@ -38,12 +38,15 @@ void print_header(const struct options *cfg);
 /* model_mem_stats() with SQLite's heap figures. */
 void show_mem_stats(void);
 
-/* The scan's contention diagnostics; prints nothing unless `on`
+/* Scan `fs`'s contention diagnostics; prints nothing unless `on`
  * (DUPEREMOVE_SCAN_STATS set: struct options' scan_stats). */
-void report_scan_stats(bool on);
+struct filescan;
+void report_scan_stats(const struct filescan *fs, bool on);
 
 /* The walk's skip counters (#145), SCAN_SKIP__COUNT of them, and the
  * snapshot-aware scan's savings: the lines under the scan's summary. */
-void report_scan_skips(const uint64_t *skips);
+struct layout_copy_stats;
+void report_scan_skips(const uint64_t *skips,
+		       const struct layout_copy_stats *copied);
 
 #endif	/* OANS_REPORT_H */

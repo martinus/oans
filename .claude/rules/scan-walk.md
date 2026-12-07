@@ -36,7 +36,7 @@ paths:
 # `u128set`
 
 - The seen-inode set (`scan_seen.inodes`) and the layout-copy donor table are each a `u128set` (`src/u128set.c`): open addressing, 128-bit keys inline (16 B/slot, 24 with a value, vs ~50 B per `GHashTable` entry), occupancy in a bitmap so no key is a sentinel (`(0, 0)` and an all-zero digest are members). First value wins; grows at 70%.
-- Not locked: the seen set is consumer-only, the donor table takes `donor_lock`.
+- Not locked: the seen set is consumer-only; the donor table (`struct layout_copy`, the scan's `filescan.layout`) takes its own `lock`.
 - Mutation sweep residue: `u128_hash` mixing (correct with any hash) and the grow-OOM branch (needs fault injection).
 
 # Performance

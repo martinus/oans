@@ -48,11 +48,6 @@ interrupt reported 1
 interrupt test_signal 1
 interrupt tick_batches 1
 interrupt tick_files 1
-layout_copy donor_lock 1
-layout_copy donors 1
-layout_copy donors_on 1
-layout_copy layout_copied_bytes 1
-layout_copy layout_copied_files 1
 log debug 1
 log log_sink 1
 log quiet 1

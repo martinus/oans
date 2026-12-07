@@ -55,24 +55,6 @@
  */
 #define LAYOUT_COPY_MIN_SIZE	READ_BUF_LEN
 
-/*
- * Layout key -> file id, a u128set: one entry per large file in the tree, so
- * inline slots rather than a GHashTable, like the seen-inode set (scan_seen.c).
- * Guarded by a mutex because the csum workers share it, unlike that set,
- * which the single consumer owns.
- */
-static struct u128set		donors;
-/*
- * Whether the table is in use, for layout_copy_wanted() on the csum workers.
- * Set before any worker starts and cleared after they stop, where the table's
- * capacity is rewritten under donor_lock when it grows - reading that unlocked
- * was a race (#288).
- */
-static bool			donors_on;
-static GMutex			donor_lock;
-static _Atomic uint64_t		layout_copied_files;
-static _Atomic uint64_t		layout_copied_bytes;
-
 _Static_assert(DIGEST_LEN == sizeof(struct u128),
 	       "a layout key is one u128set key");
 
@@ -84,8 +66,11 @@ static inline struct u128 donor_key(const unsigned char *key)
 	return k;
 }
 
-void layout_copy_init(bool on)
+void layout_copy_init(struct layout_copy *lc, bool on)
 {
+	*lc = (struct layout_copy){0};
+	g_mutex_init(&lc->lock);
+
 	/*
 	 * DUPEREMOVE_NO_LAYOUT_COPY (`on` false) is the kill switch a bisect or
 	 * an A/B measurement needs: with it set, every file is hashed the old
@@ -97,14 +82,15 @@ void layout_copy_init(bool on)
 		return;
 
 	/* An optimisation, not state: on OOM, run on without it. */
-	donors_on = u128set_init(&donors, 1024, true);
-	donors.lossy = true;
+	lc->on = u128set_init(&lc->donors, 1024, true);
+	lc->donors.lossy = true;
 }
 
-void layout_copy_free(void)
+void layout_copy_free(struct layout_copy *lc)
 {
-	donors_on = false;
-	u128set_free(&donors);
+	lc->on = false;
+	u128set_free(&lc->donors);
+	g_mutex_clear(&lc->lock);
 }
 
 /*
@@ -112,35 +98,39 @@ void layout_copy_free(void)
  * donors are only registered at LAYOUT_COPY_MIN_SIZE and the size is part of
  * the key - pays one compare rather than a hash of the record array.
  */
-bool layout_copy_wanted(uint64_t filesize)
+bool layout_copy_wanted(const struct layout_copy *lc, uint64_t filesize)
 {
-	return donors_on && filesize >= LAYOUT_COPY_MIN_SIZE;
+	return lc->on && filesize >= LAYOUT_COPY_MIN_SIZE;
 }
 
-void layout_copy_add(const unsigned char *key, int64_t fileid)
+void layout_copy_add(struct layout_copy *lc, const unsigned char *key,
+		     int64_t fileid)
 {
-	g_mutex_lock(&donor_lock);
+	g_mutex_lock(&lc->lock);
 	/* The first donor wins. If the table cannot grow it stops taking
 	 * donors (lossy), which costs hashing and nothing else. */
-	u128set_add(&donors, donor_key(key), fileid);
-	g_mutex_unlock(&donor_lock);
+	u128set_add(&lc->donors, donor_key(key), fileid);
+	g_mutex_unlock(&lc->lock);
 }
 
 /* The file id registered for `key`, or 0 if none. */
-static int64_t layout_donor_find(const unsigned char *key)
+static int64_t layout_donor_find(struct layout_copy *lc,
+				 const unsigned char *key)
 {
 	int64_t found = 0;
 
-	g_mutex_lock(&donor_lock);
-	u128set_find(&donors, donor_key(key), &found);
-	g_mutex_unlock(&donor_lock);
+	g_mutex_lock(&lc->lock);
+	u128set_find(&lc->donors, donor_key(key), &found);
+	g_mutex_unlock(&lc->lock);
 	return found;
 }
 
-void layout_copy_get_stats(uint64_t *files, uint64_t *bytes)
+struct layout_copy_stats layout_copy_get_stats(const struct layout_copy *lc)
 {
-	*files = atomic_load(&layout_copied_files);
-	*bytes = atomic_load(&layout_copied_bytes);
+	return (struct layout_copy_stats){
+		.files = atomic_load(&lc->copied_files),
+		.bytes = atomic_load(&lc->copied_bytes),
+	};
 }
 
 /*
@@ -176,13 +166,13 @@ static int layout_copy_work(struct dbhandle *wdb, void *arg)
 	return dbfile_copy_scanned_file(wdb, u->f->fileid, u->donor, u->flags);
 }
 
-bool layout_copy_try(const struct layout_copy_file *f,
+bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 		     const unsigned char *key)
 {
 	static const struct scanw_ops ops = { .locked = layout_copy_check,
 					      .work = layout_copy_work };
 	struct layout_copy_unit u = { .f = f,
-				      .donor = layout_donor_find(key) };
+				      .donor = layout_donor_find(lc, key) };
 
 	if (!u.donor || u.donor == f->fileid)
 		return false;
@@ -201,8 +191,8 @@ bool layout_copy_try(const struct layout_copy_file *f,
 	 * otherwise fake-fill it, and the per-file row would sit at 0%.
 	 */
 	f->tprogress->file_scanned_bytes = f->filesize;
-	atomic_fetch_add(&layout_copied_files, 1);
-	atomic_fetch_add(&layout_copied_bytes, f->filesize);
+	atomic_fetch_add(&lc->copied_files, 1);
+	atomic_fetch_add(&lc->copied_bytes, f->filesize);
 	/* Not counted as hashed: it took no hash time, and the rate
 	 * DUPEREMOVE_SCAN_STATS derives would be skewed (#288). */
 	return true;

@@ -999,10 +999,10 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * rows to reconcile, and the case this exists for - a fresh snapshot -
 	 * never has either.
 	 */
-	has_layout_key = layout_copy_wanted(hc.filesize) &&
+	has_layout_key = layout_copy_wanted(cfg.layout, hc.filesize) &&
 			 fiemap_layout_key(hc.fiemap, hc.filesize, layout_key);
 	if (has_layout_key && !file->resume &&
-	    layout_copy_try(&(struct layout_copy_file){
+	    layout_copy_try(cfg.layout, &(struct layout_copy_file){
 				.writer = cfg.writer,
 				.fiemap = hc.fiemap,
 				.filesize = hc.filesize,
@@ -1116,7 +1116,7 @@ static void csum_whole_file(struct file_to_scan *file,
 	 * declines.
 	 */
 	if (has_layout_key)
-		layout_copy_add(layout_key, file->fileid);
+		layout_copy_add(cfg.layout, layout_key, file->fileid);
 
 	/* Calibration: overhead is everything but the byte-proportional read+hash
 	 * loop (setup + finalize + DB write). */

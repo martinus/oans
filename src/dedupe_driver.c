@@ -208,7 +208,7 @@ int scan_files(struct filescan *fs, const struct options *cfg,
 	if (skips)
 		filescan_get_skips(skips);
 
-	report_scan_stats(cfg->scan_stats);
+	report_scan_stats(fs, cfg->scan_stats);
 
 	if (ret)
 		return ret;

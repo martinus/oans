@@ -118,7 +118,11 @@ static int run(const struct run_request *req, struct dbhandle *db,
 	if (ret)
 		return ret;
 
-	report_scan_skips(scan_skips);
+	{
+		struct layout_copy_stats copied = filescan_layout_copied(&fs);
+
+		report_scan_skips(scan_skips, &copied);
+	}
 
 	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
 	if (!sr->replaying && !req->stdin_list && cfg->hashfile)

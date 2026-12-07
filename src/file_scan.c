@@ -714,9 +714,10 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 	exclude_compile();
 
 	/* Off: DUPEREMOVE_NO_LAYOUT_COPY, the kill switch (layout_copy.c). */
-	layout_copy_init(fs->params.layout_copy);
+	layout_copy_init(&fs->layout, fs->params.layout_copy);
 	scan_hash_start(&(struct scan_hash_cfg){
 		.writer = fs->writer,
+		.layout = &fs->layout,
 		.nworkers = fs->params.io_threads,
 		.hash = fs->params.hash,
 		.checkpoints = fs->params.hashfile != NULL,
@@ -742,7 +743,7 @@ void filescan_free(struct filescan *fs)
 	fs_lock_free();
 	scan_seen_free_inodes(&fs->seen);
 	scan_roots_free(&fs->roots);
-	layout_copy_free();
+	layout_copy_free(&fs->layout);
 
 	exclude_free();
 }
@@ -751,6 +752,11 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 			       struct prune_report *report)
 {
 	return scan_seen_prune(&fs->seen, db, report);
+}
+
+struct layout_copy_stats filescan_layout_copied(const struct filescan *fs)
+{
+	return layout_copy_get_stats(&fs->layout);
 }
 
 void filescan_release(struct filescan *fs)

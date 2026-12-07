@@ -7,6 +7,7 @@
 
 #include "dbfile.h"
 #include "hash_core.h"
+#include "layout_copy.h"
 #include "scan_roots.h"
 #include "scan_seen.h"
 
@@ -45,7 +46,8 @@ struct filescan_params {
  * run:
  * - the walker threads read the roots' filter fields (admit), and `writer`
  *   and `batch_lost` (stopped, through filescan_batch_lost());
- * - the csum workers use `writer`, whose own write lock serializes them.
+ * - the csum workers use `writer`, whose own write lock serializes them, and
+ *   `layout`, which has its own mutex.
  * `writer` and the filter are set by filescan_init(), before any of those
  * threads exists. filescan_free() closes the writer and sets `batch_lost`
  * only after scan_walk_finish() has joined the walkers (filescan_walk_run())
@@ -78,6 +80,8 @@ struct filescan {
 
 	struct scan_rootset	roots;		/* scan_roots.h */
 	struct scan_seen	seen;		/* scan_seen.h */
+	/* The csum workers' donor table (#206); its counters outlive the scan. */
+	struct layout_copy	layout;		/* layout_copy.h */
 };
 
 /*
@@ -123,5 +127,8 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
  * The scan stops, and the run must fail: the next run rehashes those files.
  */
 bool filescan_batch_lost(const struct filescan *fs);
+
+/* Files whose hashes were copied from a same-layout file, after the scan. */
+struct layout_copy_stats filescan_layout_copied(const struct filescan *fs);
 
 #endif	/* __FILE_SCAN_H__ */
