@@ -35,6 +35,13 @@ Examples
   # Sweep io-threads and also capture peak RSS.
   scripts/bench.py -p many --io-threads 2,4,8,16 --rss
 
+  # The binary's own storage-derived defaults (no --io-threads/--cpu-threads)
+  # against fixed counts; --walk-threads still pins the walkers (an env var).
+  scripts/bench.py -p many --io-threads auto,8,32 --walk-threads 8
+
+  # Print each cell's command line and environment; run nothing.
+  scripts/bench.py -p many --io-threads auto,8 --dry-run
+
   # Compare an env-gated code experiment against the baseline.
   scripts/bench.py -p git --variant pipe: --variant sep:DUPEREMOVE_SEPARATE_PHASES=1
 """
@@ -56,6 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_IO = 8       # io-threads when the user doesn't sweep --io-threads
+AUTO = None          # an io-threads cell that passes no thread flags
 DROP_CACHES = "echo 3 | sudo -n tee /proc/sys/vm/drop_caches"
 
 
@@ -347,13 +355,14 @@ def run_once(cmd: list[str], env: dict[str, str], cold: bool) -> Sample:
 class Cell:
     label: str
     binary: str
-    io_threads: int
+    io_threads: int | None   # AUTO: the binary picks every thread count
     env: dict[str, str] = field(default_factory=dict)
     samples: list[Sample] = field(default_factory=list)
 
     def cmd(self, tree: Path, db: str) -> list[str]:
-        return [self.binary, "-rq", f"--io-threads={self.io_threads}",
-                f"--cpu-threads={self.io_threads}", f"--hashfile={db}", str(tree)]
+        threads = ([] if self.io_threads is AUTO else
+                   [f"--io-threads={self.io_threads}", f"--cpu-threads={self.io_threads}"])
+        return [self.binary, "-rq", *threads, f"--hashfile={db}", str(tree)]
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -428,9 +437,24 @@ def parse_variants(specs: list[str]) -> list[tuple[str, dict[str, str]]]:
     return out
 
 
+def parse_io_threads(spec: str | None) -> list[int | None]:
+    """Comma-separated counts, each a positive integer or `auto` (AUTO)."""
+    if not spec:
+        return [DEFAULT_IO]
+    out = []
+    for x in spec.split(","):
+        if x == "auto":
+            out.append(AUTO)
+        elif x.isdigit() and int(x) > 0:
+            out.append(int(x))
+        else:
+            sys.exit(f"--io-threads: '{x}' is neither a positive count nor 'auto'")
+    return out
+
+
 def build_cells(args) -> list[Cell]:
     bins = parse_bins(args.bin or ["./oans"])
-    ios = [int(x) for x in args.io_threads.split(",")] if args.io_threads else [DEFAULT_IO]
+    ios = parse_io_threads(args.io_threads)
     walks = [int(x) for x in args.walk_threads.split(",")] if args.walk_threads else [None]
     variants = parse_variants(args.variant) if args.variant else [("", {})]
 
@@ -448,7 +472,7 @@ def build_cells(args) -> list[Cell]:
                     if multi["var"] and vlabel:
                         parts.append(vlabel)
                     if multi["io"]:
-                        parts.append(f"io={io}")
+                        parts.append(f"io={'auto' if io is AUTO else io}")
                     if multi["walk"]:
                         parts.append(f"walk={wk}")
                     cells.append(Cell(" ".join(parts) or blabel, bpath, io, env))
@@ -525,7 +549,10 @@ def main() -> None:
     ap.add_argument("--variant", action="append",
                     help="env variant LABEL:VAR=val,VAR2=val (repeatable), "
                          "e.g. sep:DUPEREMOVE_SEPARATE_PHASES=1")
-    ap.add_argument("--io-threads", help="comma-separated io-threads to sweep (default: profile default)")
+    ap.add_argument("--io-threads",
+                    help=f"comma-separated io-threads to sweep, each N or 'auto' (pass no "
+                         f"--io-threads/--cpu-threads: the binary's storage defaults); "
+                         f"N also sets --cpu-threads (default {DEFAULT_IO})")
     ap.add_argument("--walk-threads", help="comma-separated DUPEREMOVE_WALK_THREADS to sweep (decoupled walkers)")
     ap.add_argument("-r", "--rounds", type=int, default=5, help="rounds (default 5)")
     ap.add_argument("--warm", dest="cold", action="store_false", help="run warm (default: cold if available)")
@@ -533,6 +560,8 @@ def main() -> None:
     ap.add_argument("--workdir", default="~/.oans-bench", help="where trees + hashfile live")
     ap.add_argument("--external", help="path for the 'git' profile's external tree (default ~/git)")
     ap.add_argument("--list", action="store_true", help="list profiles and exit")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="print each cell's environment and command line, run nothing")
     ap.set_defaults(cold=True)
     args = ap.parse_args()
 
@@ -543,11 +572,17 @@ def main() -> None:
     if args.external:
         PROFILES["git"].external = args.external
 
-    Path(args.workdir).expanduser().mkdir(parents=True, exist_ok=True)
     names = args.profile.split(",")
     for n in names:
         if n not in PROFILES:
             sys.exit(f"unknown profile '{n}' (choices: {', '.join(PROFILES)})")
+    if args.dry_run:
+        for c in build_cells(args):
+            env = " ".join(f"{k}={v}" for k, v in c.env.items())
+            print(f"{c.label}: {env + ' ' if env else ''}"
+                  f"{' '.join(c.cmd(Path('TREE'), 'HASHFILE'))}")
+        return
+    Path(args.workdir).expanduser().mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     for n in names:
         run_profile(n, PROFILES[n], build_cells(args), args)
