@@ -229,6 +229,16 @@
 	o->max_filesize = sc->min_filesize;
 >>>
 
+# a run stores no `nosame`
+# The replay then dedupes a file against itself again although the run that
+# stored the config said not to. Caught by
+# test_config_the_stored_scan_config_round_trips, whose destination starts out
+# holding the opposite value.
+<<<
+	sc->dedupe_same_file = o->dedupe_same_file;
+===
+>>>
+
 # a run stores no --skip-readonly-subvols
 # A replay then hashes every snapshot again. Caught by
 # test_config_the_stored_scan_config_round_trips.
@@ -287,4 +297,60 @@
 		.same_file = cfg->dedupe_same_file,
 ===
 		.same_file = true,
+>>>
+
+# ---------------------------------------------------------------- one option
+
+# -d falls through into -r
+# A lost `break` makes one option set the next case's field as well: here
+# every -d run also recursed. Passing every option at once hides it. Caught by
+# test_cli_one_option_sets_only_its_field, which parses one option at a time.
+<<<
+			o->run_dedupe = 1;
+			break;
+===
+			o->run_dedupe = 1;
+			[[fallthrough]];
+>>>
+
+# -m falls through into --max-filesize
+# -m 2K then also set --max-filesize=2K, so only files of exactly 2 KiB were
+# scanned. Caught by test_cli_one_option_sets_only_its_field.
+<<<
+					   &o->min_filesize))
+				return CLI_EXIT_FAILURE;
+			break;
+===
+					   &o->min_filesize))
+				return CLI_EXIT_FAILURE;
+			[[fallthrough]];
+>>>
+
+# --progress=json falls through into -q
+# A JSON consumer then lost every message that -q drops. Caught by
+# test_cli_one_option_sets_only_its_field.
+<<<
+			o->progress_json = true;
+			break;
+===
+			o->progress_json = true;
+			[[fallthrough]];
+>>>
+
+# a size of 1 is refused
+# The bound is inclusive: -m 1, -B 1 and --max-filesize=1 are valid. Caught by
+# test_cli_one_is_the_smallest_size_and_count.
+<<<
+	if (*out < 1 || *out > max) {
+===
+	if (*out <= 1 || *out > max) {
+>>>
+
+# --quiet takes an argument
+# The operand after it is swallowed: `oans --quiet dir` scans nothing and asks
+# for a file list. Caught by test_cli_one_option_sets_only_its_field.
+<<<
+		{ "quiet", 0, NULL, QUIET_OPTION },
+===
+		{ "quiet", 1, NULL, QUIET_OPTION },
 >>>
