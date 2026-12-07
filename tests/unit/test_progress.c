@@ -286,6 +286,32 @@ MU_TEST(test_progress_tty_worker_row_escapes_a_crafted_name) {
 }
 
 /*
+ * A scanning record (the listing still running), field names and values. A
+ * --progress=json run prints it only when the printer ticks mid-walk, so
+ * scripts/ab-compare.py drops it with the other timing-bound records and this
+ * test is what pins its shape.
+ */
+MU_TEST(test_progress_json_scanning_record_from_a_fixed_state) {
+	struct progress_state ps;
+	struct capture cap;
+	char *out, *err;
+
+	memset(&ps, 0, sizeof(ps));
+	ps.scan.files_examined = 7;
+	ps.scan.total_files_count = 3;
+	capture_start(&cap);
+	progress_json_emit(&ps, progress_json_phase(&ps));
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "{\"phase\":\"scanning\",\"elapsed_sec\":"));
+	mu_check(g_str_has_suffix(err,
+		",\"files_examined\":7,\"files_to_hash\":3}\n"));
+	g_free(out);
+	g_free(err);
+}
+
+/*
  * A hashing record before the first byte is hashed: no rate and no ETA, not a
  * rate of 0 B/s. The unit suite never calls start_timer(), so elapsed is the
  * system's uptime here, well past the one-second guard on the rate.
