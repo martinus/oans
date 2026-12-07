@@ -370,6 +370,25 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_ownership_no_drain_while_a_batch_loads);
 	MU_RUN(test_ownership_no_filerec_is_referenced_at_the_phase_end);
 	MU_RUN(test_dedupe_push_reaps_no_batch_while_one_loads);
+	MU_RUN(test_cli_defaults);
+	MU_RUN(test_cli_each_option_sets_its_field);
+	MU_RUN(test_cli_short_forms_and_verbosity);
+	MU_RUN(test_cli_no_skip_readonly_subvols_undoes_the_skip);
+	MU_RUN(test_cli_dedupe_options);
+	MU_RUN(test_cli_thread_counts);
+	MU_RUN(test_cli_size_options);
+	MU_RUN(test_cli_blocksize);
+	MU_RUN(test_cli_progress_takes_only_json);
+	MU_RUN(test_cli_a_bad_exclude_stops_the_run);
+	MU_RUN(test_cli_the_hashfile_and_its_sidecars_are_excluded);
+	MU_RUN(test_cli_report_modes);
+	MU_RUN(test_cli_file_list_and_replay);
+	MU_RUN(test_cli_help_version_and_usage);
+	MU_RUN(test_config_the_stored_scan_config_round_trips);
+	MU_RUN(test_config_storage_defaults_keep_an_explicit_io_threads);
+	MU_RUN(test_config_each_slice_comes_from_the_frozen_config);
+	MU_RUN(test_config_slice_flags_follow_their_options);
+	MU_RUN(test_dbfile_a_handle_knows_whether_it_is_in_memory);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {

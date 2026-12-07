@@ -1,0 +1,12 @@
+/*
+ * The command line and the run's config: cli_parse(), the stored-config
+ * fields, the storage defaults and the slices each layer gets.
+ *
+ * Its own translation unit so a mutation of src/cli.c rebuilds only this; the
+ * tests reach no static, but a source must be #included to be swept.
+ */
+#include "suite.h"
+
+#include "cli.c"
+
+#include "test_cli.c"
