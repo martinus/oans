@@ -57,8 +57,27 @@ struct results_tree {
 	unsigned long long	num_extents;	/* tree_mutex: members, all groups */
 };
 
+/*
+ * Which party a group belongs to (L1): whoever fills the tree - the loaders on
+ * the producer, the partial-mode search workers - until push_results() hands it
+ * to a dedupe worker, then that worker, until the reap frees what is left.
+ * Written and checked only in a build with ownership checks (ownership.h);
+ * release builds leave it 0.
+ */
+enum dext_owner {
+	DEXT_PRODUCER = 0,
+	DEXT_WORKER,
+};
+
 struct dupe_extents {
 	unsigned int	de_num_dupes;	/* de_mutex, then the owning worker */
+	/*
+	 * enum dext_owner. Present in every build, though only a checking
+	 * build writes it: it sits in the padding after de_num_dupes, so the
+	 * struct keeps its size and layout whether or not the checks are
+	 * compiled in (the unit suite links objects built both ways).
+	 */
+	unsigned char	de_owner;
 	uint64_t	de_len;		/* fixed at creation */
 	unsigned char		de_hash[DIGEST_LEN];	/* fixed at creation */
 

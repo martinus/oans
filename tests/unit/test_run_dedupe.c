@@ -2160,3 +2160,382 @@ MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
 	mu_check(f_phys != tgt_phys);
 	mu_check(fk_all_closed());
 }
+
+/*
+ * ---------------------------------------------------------------------------
+ * The ownership checks (src/ownership.h) on groups and batches, each tripped
+ * in a child (in_child(), fixtures.h) and then shown silent on the same body
+ * made legal. The children run on this thread and begin no phase: a child
+ * must start no thread, so whatever would be pushed is held (rd_pool_push()).
+ * ---------------------------------------------------------------------------
+ */
+
+/* A group of two fresh filerecs in one of b's trees; `tag` tells groups of a
+ * batch apart, `id` their files. */
+static void own_group(struct dedupe_batch *b, bool whole_file,
+		      unsigned char tag, int64_t id)
+{
+	unsigned char digest[DIGEST_LEN] = { tag };
+	struct results_tree *res = whole_file ? dedupe_batch_files(b)
+					      : dedupe_batch_extents(b);
+
+	for (int64_t i = id; i < id + 2; i++) {
+		char name[32];
+		struct filerec *f;
+
+		snprintf(name, sizeof(name), "/own/%lld", (long long)i);
+		f = filerec_new(name, i, 4 * FK_BS);
+		if (!f || insert_one_result(res, digest, f, 0, 4 * FK_BS, 0))
+			abort();
+	}
+}
+
+/* Put back every group rd_pool_push() held (and poisoned). */
+static void own_unpoison(void)
+{
+	for (unsigned int i = 0; i < rd_nheld; i++)
+		*rd_held[i].dext = rd_held[i].saved;
+}
+
+/* A batch with a whole-file and an extent group, nothing pushed yet. */
+static struct dedupe_batch *own_batch(void)
+{
+	struct dedupe_batch *b;
+
+	free_all_filerecs();
+	rd_hold_pushes = true;
+	rd_nheld = 0;
+	b = dedupe_begin_batch(1);
+	own_group(b, true, 1, 81000);
+	own_group(b, false, 2, 81002);
+	return b;
+}
+
+/* Push the whole-file tree, then the whole-file tree again or, legally, the
+ * extent tree. */
+static void own_push_twice(void *arg)
+{
+	struct dedupe_batch *b = own_batch();
+
+	dedupe_push(b, true);
+	own_unpoison();
+	dedupe_push(b, *(bool *)arg);
+}
+
+/*
+ * L1: a pushed group is its worker's, which may free it at once; the producer
+ * reads it no more. Pushing one tree twice would walk every pushed group of it
+ * (and hand each to a second worker).
+ */
+MU_TEST(test_ownership_the_producer_reads_no_group_it_pushed) {
+	bool again = true;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_push_twice, &again,
+				  "L1: the producer reads no group it pushed"));
+	again = false;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_push_twice, &again, NULL));
+}
+
+/* Add a third member to the whole-file group, after its push or before. */
+static void own_insert(void *arg)
+{
+	bool after_push = *(bool *)arg;
+	unsigned char digest[DIGEST_LEN] = { 1 };
+	struct dedupe_batch *b = own_batch();
+	struct filerec *f = filerec_new("/own/late", 81009, 4 * FK_BS);
+
+	if (!after_push &&
+	    insert_one_result(dedupe_batch_files(b), digest, f, 0, 4 * FK_BS, 0))
+		abort();
+	dedupe_push(b, true);
+	own_unpoison();
+	if (after_push &&
+	    insert_one_result(dedupe_batch_files(b), digest, f, 0, 4 * FK_BS, 0))
+		abort();
+}
+
+/* L1: the worker changes a pushed group's members without a lock, so an
+ * insert into it (the partial-mode search, a late loader) races the worker. */
+MU_TEST(test_ownership_nothing_inserts_into_a_pushed_group) {
+	bool after_push = true;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_insert, &after_push,
+				  "L1: nothing inserts into a group once it "
+				  "is pushed"));
+	after_push = false;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_insert, &after_push, NULL));
+}
+
+/*
+ * Run one worker on this thread over a fake two-member group, which push
+ * handed over or, broken, which it never did. The phase's io and sink are set
+ * by hand: no phase is begun, so no pool exists.
+ */
+static void own_work(void *arg)
+{
+	bool handed_over = *(bool *)arg;
+	struct dedupe_work_item *item = malloc(sizeof(*item));
+	struct dedupe_batch *b;
+	int idx[2];
+
+	free_all_filerecs();
+	quiet = 1;
+	fk_reset();
+	idx[0] = fk_add(4 * FK_BS, 1);
+	idx[1] = fk_add(4 * FK_BS, 1);
+	phase.io = &fk_io;
+	phase.sink = &rs_sink;
+	phase.report_net_shared = false;
+	pdedupe_begin(0);
+	b = dedupe_begin_batch(1);
+	fk_group(b, true, 1, idx, 2, 4 * FK_BS);
+	if (!item)
+		abort();
+	item->dext = only_group(dedupe_batch_files(b));
+	item->batch = b;
+	item->whole_file = true;
+	if (handed_over)
+		item->dext->de_owner = DEXT_WORKER;
+	atomic_fetch_add(&b->outstanding, 1);
+	dedupe_worker_body(item);
+	if (fk.ncalls != 1)
+		abort();	/* the legal run deduped the pair */
+}
+
+/* L1, the worker's side: it starts only on a group the producer gave up. */
+MU_TEST(test_ownership_a_worker_runs_only_a_group_pushed_to_it) {
+	bool handed_over = false;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_work, &handed_over,
+				  "L1: a worker runs only a group pushed to it"));
+	handed_over = true;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_work, &handed_over, NULL));
+}
+
+/* Begin a batch while one is loading or, legally, once it is sealed. */
+static void own_begin_twice(void *arg)
+{
+	struct dedupe_batch *a = dedupe_begin_batch(1);
+
+	if (*(bool *)arg)
+		dedupe_seal_batch(a);
+	dedupe_begin_batch(2);
+}
+
+/* The in-flight FIFO holds at most one loading batch, its newest. */
+MU_TEST(test_ownership_the_producer_loads_one_batch_at_a_time) {
+	bool sealed = false;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_begin_twice, &sealed,
+				  "the producer loads one batch at a time"));
+	sealed = true;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_begin_twice, &sealed, NULL));
+}
+
+/* Seal a batch with work in flight once, or twice. */
+static void own_seal(void *arg)
+{
+	struct dedupe_batch *b = dedupe_begin_batch(1);
+
+	b->outstanding = 1;	/* a group still running keeps it unreaped */
+	dedupe_seal_batch(b);
+	if (*(bool *)arg)
+		dedupe_seal_batch(b);
+}
+
+/* LOADING -> SEALED happens once. */
+MU_TEST(test_ownership_a_batch_is_sealed_once) {
+	bool twice = true;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_seal, &twice,
+				  "a batch is sealed once, after its begin"));
+	twice = false;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_seal, &twice, NULL));
+}
+
+/* Reap a batch that is still loading (taken off the FIFO by hand, so only the
+ * transition is wrong), or one sealed. */
+static void own_reap(void *arg)
+{
+	struct dedupe_batch *b = dedupe_begin_batch(1);
+
+	if (*(bool *)arg) {
+		dedupe_seal_batch(b);	/* nothing in flight: reaped here */
+		return;
+	}
+	g_mutex_lock(&phase.producer_mutex);
+	list_del(&b->list);
+	phase.inflight_count--;
+	g_mutex_unlock(&phase.producer_mutex);
+	free_batch(b);
+}
+
+/* SEALED -> REAPED, never LOADING -> REAPED. */
+MU_TEST(test_ownership_a_batch_is_reaped_only_after_its_seal) {
+	bool sealed = false;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_reap, &sealed,
+				  "a batch is reaped once, after its seal"));
+	sealed = true;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_reap, &sealed, NULL));
+}
+
+/*
+ * Batch a finishes (its last group done) while b loads, or before b begins;
+ * then the producer reaps.
+ */
+static void own_reap_during_load(void *arg)
+{
+	bool during = *(bool *)arg;
+	struct dedupe_batch *a = dedupe_begin_batch(1);
+	struct dedupe_batch *b;
+
+	a->outstanding = 1;
+	dedupe_seal_batch(a);
+	if (!during) {
+		a->outstanding = 0;
+		dedupe_await_slot();
+	}
+	b = dedupe_begin_batch(2);
+	if (during) {
+		a->outstanding = 0;
+		dedupe_await_slot();
+	}
+	dedupe_seal_batch(b);
+}
+
+/*
+ * L2, #227: between a batch's load and its push, its groups point at filerecs
+ * only earlier batches' refs keep alive (a cross-window anchor); a reap then
+ * frees them under the loading batch.
+ */
+MU_TEST(test_ownership_no_batch_is_reaped_while_one_loads) {
+	bool during = true;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_reap_during_load, &during,
+				  "L2: no batch is reaped while one is loading"));
+	during = false;
+	mu_assert_int_eq(CHILD_EXITED,
+			 in_child(own_reap_during_load, &during, NULL));
+}
+
+/* Drain during a load or, legally, before it. */
+static void own_drain(void *arg)
+{
+	bool during = *(bool *)arg;
+	struct dedupe_batch *b;
+
+	if (!during)
+		dedupe_drain();
+	b = dedupe_begin_batch(1);
+	if (during)
+		dedupe_drain();
+	dedupe_seal_batch(b);
+}
+
+/* L2, #227 as it shipped: the partial-mode drain sat inside the load. It
+ * would also wait for a batch only its caller can seal. */
+MU_TEST(test_ownership_no_drain_while_a_batch_loads) {
+	bool during = true;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_drain, &during,
+				  "L2: no drain while a batch is loading"));
+	during = false;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_drain, &during, NULL));
+}
+
+/* End a phase with a filerec still referenced, or with its ref dropped. */
+static void own_phase_end(void *arg)
+{
+	struct filerec *f;
+
+	free_all_filerecs();
+	quiet = 1;
+	f = filerec_new("/own/held", 81020, FK_BS);
+	filerec_get(f);
+	if (!*(bool *)arg)
+		filerec_put(f);
+	dedupe_phase_end();
+}
+
+/* Every batch drops its refs at its reap, and the phase reaps every batch. */
+MU_TEST(test_ownership_no_filerec_is_referenced_at_the_phase_end) {
+	bool leaked = true;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_phase_end, &leaked,
+				  "a filerec is still referenced when the "
+				  "dedupe phase ends"));
+	leaked = false;
+	mu_assert_int_eq(CHILD_EXITED, in_child(own_phase_end, &leaked, NULL));
+}
+
+/*
+ * #227's shape, on the real pool: batch A holds a group with anchor file t,
+ * and A's last group finishes while batch B, which loads t again, is still
+ * loading. Nothing may reap A until B is pushed, when B holds its own ref on
+ * t: dropping A's refs first frees t under B's group. A's group is held at
+ * its push (rd_pool_push()) and released once B has begun.
+ */
+MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
+	unsigned char digest[DIGEST_LEN] = { 2 };
+	int t, x, y;
+	struct fk_run run;
+	struct dedupe_batch *a, *b;
+	struct filerec *anchor;
+	struct dedupe_report r;
+
+	fk_reset();
+	t = fk_add(4 * FK_BS, 1);
+	x = fk_add(4 * FK_BS, 1);
+	y = fk_add(4 * FK_BS, 1);
+
+	fk_begin(&run);
+	a = dedupe_begin_batch(1);
+	fk_group(a, true, 1, (int[]){ t, x }, 2, 4 * FK_BS);
+	rd_hold_pushes = true;
+	rd_nheld = 0;
+	dedupe_push(a, true);
+	dedupe_push(a, false);
+	rd_hold_pushes = false;
+	dedupe_seal_batch(a);
+	mu_assert_int_eq(1, rd_nheld);
+
+	b = dedupe_begin_batch(2);
+	anchor = filerec_find(70000 + t);	/* loaded again, as the anchor */
+	mu_check(anchor != NULL && anchor->refs == 1);
+	mu_check(insert_one_result(dedupe_batch_files(b), digest, anchor, 0,
+				   4 * FK_BS, 0) == 0);
+	mu_check(insert_one_result(dedupe_batch_files(b), digest,
+				   filerec_new(fk.files[y].path, 70000 + y,
+					       4 * FK_BS),
+				   0, 4 * FK_BS, 0) == 0);
+
+	/* A's group runs and finishes; A is complete but not reaped. */
+	own_unpoison();
+	pool_push(phase.dedupe_pool, rd_held[0].item);
+	g_mutex_lock(&phase.producer_mutex);
+	while (a->outstanding)
+		g_cond_wait(&phase.producer_cond, &phase.producer_mutex);
+	g_mutex_unlock(&phase.producer_mutex);
+
+	dedupe_push(b, true);
+	mu_assert_int_eq(2, anchor->refs);	/* A's and B's */
+	dedupe_push(b, false);
+	dedupe_seal_batch(b);
+	r = fk_end(&run);
+
+	mu_check(r.groups == 2);
+	mu_check(fk_same_storage(x, t, 4 * FK_BS));
+	mu_check(fk_same_storage(y, t, 4 * FK_BS));
+	mu_check(fk_all_closed());
+	fk_reset();
+}

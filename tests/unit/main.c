@@ -333,6 +333,16 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_ownership_filerec_free_on_another_thread_aborts);
 	MU_RUN(test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed);
 	MU_RUN(test_ownership_freed_model_objects_read_as_poison);
+	MU_RUN(test_ownership_the_producer_reads_no_group_it_pushed);
+	MU_RUN(test_ownership_nothing_inserts_into_a_pushed_group);
+	MU_RUN(test_ownership_a_worker_runs_only_a_group_pushed_to_it);
+	MU_RUN(test_ownership_the_producer_loads_one_batch_at_a_time);
+	MU_RUN(test_ownership_a_batch_is_sealed_once);
+	MU_RUN(test_ownership_a_batch_is_reaped_only_after_its_seal);
+	MU_RUN(test_ownership_no_batch_is_reaped_while_one_loads);
+	MU_RUN(test_ownership_no_drain_while_a_batch_loads);
+	MU_RUN(test_ownership_no_filerec_is_referenced_at_the_phase_end);
+	MU_RUN(test_dedupe_push_reaps_no_batch_while_one_loads);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {

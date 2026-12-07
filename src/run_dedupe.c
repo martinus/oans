@@ -49,6 +49,7 @@
 #include "threads.h"
 #include "tsan.h"
 #include "interrupt.h"
+#include "ownership.h"
 
 #include "run_dedupe.h"
 
@@ -68,13 +69,28 @@
  */
 #define DEDUPE_MAX_INFLIGHT	2
 
+/*
+ * A batch's life, one way only. LOADING from dedupe_begin_batch() while the
+ * producer loads and pushes its groups; SEALED from dedupe_seal_batch(), once
+ * every item is pushed; REAPED in free_batch(), once every item finished. The
+ * in-flight FIFO holds a batch from its begin to its reap, so at most its last
+ * batch is LOADING, and a reap while it is (#227) is visible there.
+ */
+enum batch_state {
+	BATCH_LOADING,
+	BATCH_SEALED,
+	BATCH_REAPED,
+};
+
 struct dedupe_batch {
 	struct results_tree	res_files;	/* whole-file groups */
 	struct results_tree	res_extents;	/* extent groups */
 	GPtrArray		*held;		/* filerecs to put at completion */
 	unsigned int		seq_hi;		/* generation watermark on completion */
 	_Atomic int		outstanding;	/* work items not yet finished */
-	bool			fully_pushed;	/* producer has pushed every item */
+	/* Written by the producer under producer_mutex; workers read it
+	 * there (batch_maybe_complete_locked()). */
+	enum batch_state	state;
 	bool			cut_short;	/* a group was skipped on a signal */
 	struct list_head	list;		/* in-flight FIFO, generation order */
 };
@@ -129,14 +145,9 @@ static struct dedupe_phase {
 	char			dedupe_pool_token;
 	GMutex			producer_mutex;	/* guards the in-flight list + counts */
 	GCond			producer_cond;	/* producer waits; workers/seal signal */
+	/* Every batch from its begin to its reap, the one loading last. */
 	struct list_head	inflight_batches;
 	unsigned int		inflight_count;
-	/*
-	 * The batch the producer is loading into, between dedupe_begin_batch()
-	 * and dedupe_seal_batch(); NULL the rest of the time. Producer thread
-	 * only, and only ever read by the assert in free_batch().
-	 */
-	struct dedupe_batch	*open_batch;
 	/*
 	 * Set when a reaped batch was cut short by a signal: from then on no
 	 * batch moves the watermark, not even a later one that did finish,
@@ -1086,10 +1097,10 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 
 /* Signal the producer when a batch has no work left to run. Caller must hold
  * producer_mutex. A batch is complete only once every item finished AND the
- * producer finished pushing (so an all-fast batch isn't reaped early). */
+ * producer sealed it (so an all-fast batch isn't reaped early). */
 static void batch_maybe_complete_locked(struct dedupe_batch *batch)
 {
-	if (batch->outstanding == 0 && batch->fully_pushed)
+	if (batch->outstanding == 0 && batch->state == BATCH_SEALED)
 		g_cond_signal(&phase.producer_cond);
 }
 
@@ -1101,6 +1112,10 @@ static void dedupe_worker_body(void *priv)
 	struct dupe_extents *dext = item->dext;
 	struct dedupe_batch *batch = item->batch;
 	bool whole_file = item->whole_file;
+
+	/* Before anything below reads the group. */
+	ownership_check(dext->de_owner == DEXT_WORKER,
+			"L1: a worker runs only a group pushed to it");
 	struct results_tree *res = whole_file ? &batch->res_files
 					      : &batch->res_extents;
 	_cleanup_(pscan_reset_thread) struct pscan_thread *slot =
@@ -1205,6 +1220,17 @@ static int cmp_dext_work(const void *pa, const void *pb)
 }
 
 /*
+ * The producer's read of a group: one it has not pushed (L1). A pushed group is
+ * its worker's, which may already have freed it.
+ */
+static inline struct dupe_extents *producer_dext(struct dupe_extents *dext)
+{
+	ownership_check(dext->de_owner == DEXT_PRODUCER,
+			"L1: the producer reads no group it pushed");
+	return dext;
+}
+
+/*
  * Hold one lifetime ref on every filerec this tree references (released when the
  * batch is reaped), then LPT-sort the groups and push one work item each. The
  * tree is stable here: this runs on the producer thread before any of this
@@ -1228,7 +1254,8 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 	 * groups to sort and push.
 	 */
 	for (node = rb_first(&res->root); node; node = rb_next(node)) {
-		dext = rb_entry(node, struct dupe_extents, de_node);
+		dext = producer_dext(rb_entry(node, struct dupe_extents,
+					      de_node));
 
 		list_for_each_entry(extent, &dext->de_extents, e_list) {
 			filerec_get(extent->e_file);
@@ -1264,7 +1291,7 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 		 * blowing the progress denominator up to ~2^59 (a frozen bar
 		 * and a multi-thousand-year ETA).
 		 */
-		uint64_t w0 = dext_work(sorted[i]);
+		uint64_t w0 = dext_work(producer_dext(sorted[i]));
 
 		/* A single group can't verify a pebibyte; a value this big is
 		 * a corrupt dext, not work. (The freed-dext read this guards
@@ -1280,10 +1307,14 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 		/*
 		 * Reserve the slot before the push so a fast worker can't drive
 		 * outstanding to 0 (and race completion) before its item is
-		 * counted. Completion is still gated on fully_pushed, so the
+		 * counted. Completion is still gated on the seal, so the
 		 * count only matters once the producer has sealed the batch.
 		 */
 		atomic_fetch_add(&batch->outstanding, 1);
+#ifdef OANS_OWNERSHIP_CHECKS
+		/* The worker's from here on: the pool may run it at once. */
+		sorted[i]->de_owner = DEXT_WORKER;
+#endif
 		pool_push(phase.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		/* Byte analog of add_queued: lets the renderer clamp the total
@@ -1302,17 +1333,30 @@ struct results_tree *dedupe_batch_extents(struct dedupe_batch *b)
 	return &b->res_extents;
 }
 
+/* Whether the producer is loading a batch: only the newest one can be. */
+static bool batch_loading(void)
+{
+	return !list_empty(&phase.inflight_batches) &&
+	       list_last_entry(&phase.inflight_batches, struct dedupe_batch,
+			       list)->state == BATCH_LOADING;
+}
+
 struct dedupe_batch *dedupe_begin_batch(unsigned int seq_hi)
 {
 	struct dedupe_batch *b = calloc(1, sizeof(*b));
 
-	abort_on(!b);	/* OOM; calloc zeroed outstanding/fully_pushed */
+	abort_on(!b);	/* OOM; calloc zeroed outstanding */
 	init_results_tree(&b->res_files);
 	init_results_tree(&b->res_extents);
 	b->held = g_ptr_array_new();
 	b->seq_hi = seq_hi;
-	INIT_LIST_HEAD(&b->list);
-	phase.open_batch = b;
+	b->state = BATCH_LOADING;
+	g_mutex_lock(&phase.producer_mutex);
+	ownership_check(!batch_loading(),
+			"the producer loads one batch at a time");
+	list_add_tail(&b->list, &phase.inflight_batches);
+	phase.inflight_count++;
+	g_mutex_unlock(&phase.producer_mutex);
 	return b;
 }
 
@@ -1357,16 +1401,21 @@ static void free_batch(struct dedupe_batch *b)
 	abort_on(!extents_search_idle());
 
 	/*
-	 * Nor may a batch be reaped while another one is being loaded. A batch
-	 * takes its filerec refs in push_results(), so between a load and its
-	 * push the open batch's groups point at filerecs kept alive only by the
-	 * refs of the batches reaped here - and a group spanning two windows
-	 * (the anchor member) is exactly that shape. Dropping those refs here
-	 * frees the filerec out from under the open batch, which then walks
-	 * into it: issue #227, where dedupe_drain() for the block-hash search
-	 * sat in the middle of the load. Reaps belong before dedupe_begin_batch.
+	 * Nor may a batch be reaped while another one is being loaded (L2). A
+	 * batch takes its filerec refs in push_results(), so between a load and
+	 * its push the loading batch's groups point at filerecs kept alive only
+	 * by the refs of the batches reaped here - and a group spanning two
+	 * windows (the anchor member) is exactly that shape. Dropping those
+	 * refs here frees the filerec out from under the loading batch, which
+	 * then walks into it: issue #227, where dedupe_drain() for the
+	 * block-hash search sat in the middle of the load. Reaps belong before
+	 * dedupe_begin_batch.
 	 */
-	abort_on(phase.open_batch != NULL);
+	rule_check(!batch_loading(),
+		   "L2: no batch is reaped while one is loading (#227)");
+	ownership_check(b->state == BATCH_SEALED,
+			"a batch is reaped once, after its seal");
+	b->state = BATCH_REAPED;
 
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
@@ -1380,6 +1429,7 @@ static void free_batch(struct dedupe_batch *b)
 	for (i = 0; i < b->held->len; i++)
 		filerec_put(g_ptr_array_index(b->held, i));
 	g_ptr_array_free(b->held, TRUE);
+	ownership_poison(b, sizeof(*b));	/* a stale seal sees no state */
 	free(b);
 }
 
@@ -1396,7 +1446,7 @@ static void reap_ready_locked(void)
 							  struct dedupe_batch,
 							  list);
 
-		if (b->outstanding != 0 || !b->fully_pushed)
+		if (b->outstanding != 0 || b->state != BATCH_SEALED)
 			break;	/* front not done; FIFO order => stop here */
 
 		list_del(&b->list);
@@ -1420,15 +1470,14 @@ void dedupe_await_slot(void)
 	g_mutex_unlock(&phase.producer_mutex);
 }
 
-/* Finish a batch: mark it fully pushed, enqueue it in generation order, and
- * reap it (and any earlier ready batch) if it is already complete. */
+/* Finish a batch: every item is pushed. Reap it (and any earlier ready batch)
+ * if it is already complete. */
 void dedupe_seal_batch(struct dedupe_batch *b)
 {
-	phase.open_batch = NULL;
 	g_mutex_lock(&phase.producer_mutex);
-	b->fully_pushed = true;
-	list_add_tail(&b->list, &phase.inflight_batches);
-	phase.inflight_count++;
+	ownership_check(b->state == BATCH_LOADING,
+			"a batch is sealed once, after its begin");
+	b->state = BATCH_SEALED;
 	reap_ready_locked();
 	g_mutex_unlock(&phase.producer_mutex);
 }
@@ -1462,7 +1511,6 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 	phase.total_dedupe_passes = 0;
 	phase.leading_spaces = 0;
 	phase.single_groups_skipped = 0;
-	phase.open_batch = NULL;
 	phase.watermark_frozen = false;
 	phase.inflight_count = 0;
 	INIT_LIST_HEAD(&phase.inflight_batches);
@@ -1501,6 +1549,11 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 void dedupe_drain(void)
 {
 	g_mutex_lock(&phase.producer_mutex);
+	/* It would wait for a batch only the caller can seal, and reap the
+	 * ones before it mid-load (#227): a drain belongs before
+	 * dedupe_begin_batch(). */
+	rule_check(!batch_loading(),
+		   "L2: no drain while a batch is loading (#227)");
 	while (phase.inflight_count > 0) {
 		reap_ready_locked();
 		if (phase.inflight_count > 0)
@@ -1526,6 +1579,9 @@ struct dedupe_report dedupe_phase_end(void)
 		phase.dedupe_pool = NULL;
 		oans_tsan_work_collect(&phase.dedupe_pool_token);
 	}
+
+	/* Every batch was reaped, and with it every ref. */
+	filerec_check_unreferenced();
 
 	pdedupe_end();
 	pdedupe_counters(&r.groups, &r.reclaimed, &r.net_shared);
