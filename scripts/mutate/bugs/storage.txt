@@ -65,3 +65,54 @@
 	const char *disk = p->rotational ? "rotational (HDD)" :
 					   "non-rotational (SSD)";
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# storage_recommend_hash_threads(), the csum pool's default. These blocks never
+# shipped: they guard test_storage_recommend_hash_threads and the property
+# written with it.
+
+# the csum pool stays at the walker cap on an SSD
+# Caught by test_storage_recommend_hash_threads (16 cores answer 16, not 8).
+<<<
+	if (!p->rotational_known || p->rotational)
+		return storage_recommend_io_threads(p, ncpus);
+===
+	return storage_recommend_io_threads(p, ncpus);
+>>>
+
+# unknown media gets the SSD hasher count
+# A failed detect would then run 32 readers against what may be a spindle.
+# Caught by test_storage_recommend_hash_threads and the property.
+<<<
+	if (!p->rotational_known || p->rotational)
+===
+	if (p->rotational_known && p->rotational)
+>>>
+
+# a spinning disk gets the SSD hasher count
+# Caught by test_storage_recommend_hash_threads and the property.
+<<<
+	if (!p->rotational_known || p->rotational)
+===
+	if (!p->rotational_known)
+>>>
+
+# the csum pool is not capped
+# A 128-core box would start 128 hashers. Caught by
+# test_storage_recommend_hash_threads and the property.
+<<<
+	if (ncpus > HASH_THREADS_CAP)
+		return HASH_THREADS_CAP;
+===
+>>>
+
+# zero CPUs recommend zero hashers
+# get_num_cpus() never answers 0, but the io-threads answer has the same floor
+# and the property holds both. Caught by test_storage_recommend_hash_threads
+# and the property.
+<<<
+	return ncpus ? ncpus : 1;
+===
+	return ncpus;
+>>>

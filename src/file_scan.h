@@ -26,7 +26,8 @@ struct filescan_params {
 	char		*hashfile;	/* NULL: in memory, so no checkpoints */
 	uint64_t	min_filesize;	/* skip regular files smaller than this */
 	uint64_t	max_filesize;	/* ... and larger than this; 0: no limit */
-	unsigned int	io_threads;	/* walkers and csum workers (0: one walker) */
+	unsigned int	io_threads;	/* walkers (0: one walker) */
+	unsigned int	hash_threads;	/* csum workers (0: one) */
 	unsigned int	batch_size;	/* files per generation (-B) */
 	bool		recurse;	/* -r */
 	bool		skip_readonly_subvols;

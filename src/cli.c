@@ -491,43 +491,57 @@ void run_request_free(struct run_request *req)
 }
 
 /*
+ * The thread counts for a storage profile. An explicit --io-threads
+ * (io_threads != 0) sizes all three pools, so the csum pool copies it. Auto
+ * (0) splits: walkers and the dedupe pool get the io-threads recommendation,
+ * capped where btrfs metadata contention plateaus; the csum pool gets its own,
+ * larger on known non-rotational storage. A zeroed profile (failed detect)
+ * reads as unknown media, which both recommendations handle.
+ */
+static void resolve_thread_defaults(struct options *o,
+				    const struct storage_profile *p,
+				    unsigned int ncpus)
+{
+	if (o->io_threads) {		/* explicit --io-threads (0 == auto) */
+		o->hash_threads = o->io_threads;
+		return;
+	}
+	o->io_threads = storage_recommend_io_threads(p, ncpus);
+	o->hash_threads = storage_recommend_hash_threads(p, ncpus);
+}
+
+/*
  * Apply the storage-derived defaults from the backing storage of the first scan
  * target: the scan-ETA rotational weight, and (unless the user passed
- * --io-threads) the io-threads default. Spinning disks are seek-bound and want
+ * --io-threads) the thread defaults. Spinning disks are seek-bound and want
  * fewer concurrent readers than SSDs; a multi-device btrfs pool scales with its
  * spindle count. One storage_detect() serves both, so the weight is set before
- * the io-threads early return.
+ * the thread counts.
  */
 void apply_storage_defaults(struct options *o, const char *root)
 {
 	struct storage_profile p = {0};
+	bool automatic = !o->io_threads;
 
 	/*
-	 * Detect the backing storage once: it sizes both the io-threads default
-	 * and the scan-ETA per-file weight. The weight must be set even when
-	 * io-threads is fixed below by an explicit flag, so a NAS/HDD still gets
-	 * the rotational weight.
+	 * Detect the backing storage once: it sizes the thread defaults and
+	 * the scan-ETA per-file weight. The weight must be set even when
+	 * io-threads is fixed by an explicit flag, so a NAS/HDD still gets the
+	 * rotational weight.
 	 */
 	if (root)
 		storage_detect(root, &p);
 	pscan_set_storage_rotational(p.rotational && p.rotational_known);
 
-	if (o->io_threads)		/* explicit --io-threads (0 == auto) */
-		return;
+	resolve_thread_defaults(o, &p, get_num_cpus());
 
-	/*
-	 * storage_recommend_io_threads() returns the plain CPU-count default for
-	 * unknown media, so a failed detect (zeroed profile) still yields a sane
-	 * value.
-	 */
-	o->io_threads = storage_recommend_io_threads(&p, get_num_cpus());
-
-	if (verbose) {
+	if (automatic && verbose) {
 		char desc[96];
 
 		storage_describe(&p, desc, sizeof(desc));
-		vprintf("Storage: %s; using --io-threads=%u (override to change)\n",
-			desc, o->io_threads);
+		vprintf("Storage: %s; using --io-threads=%u, %u hashing threads "
+			"(--io-threads=N sets both)\n",
+			desc, o->io_threads, o->hash_threads);
 	}
 }
 
@@ -542,6 +556,7 @@ struct filescan_params config_scan_params(const struct options *cfg)
 		.min_filesize = cfg->min_filesize,
 		.max_filesize = cfg->max_filesize,
 		.io_threads = cfg->io_threads,
+		.hash_threads = cfg->hash_threads,
 		.batch_size = cfg->batch_size,
 		.recurse = cfg->recurse_dirs,
 		.skip_readonly_subvols = cfg->skip_readonly_subvols,

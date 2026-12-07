@@ -268,8 +268,8 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	}
 
 	/*
-	 * Pick io-threads to suit the target's storage (unless set explicitly).
-	 * A file list on stdin names no root up front - roots[0] is "-", which
+	 * Pick the thread counts to suit the target's storage (unless set
+	 * explicitly). A file list on stdin names no root up front - roots[0] is "-", which
 	 * would probe whatever happens to be called that in the cwd - so it
 	 * gets the default for unknown media.
 	 */

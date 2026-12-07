@@ -1136,7 +1136,7 @@ static gpointer scan_worker(gpointer arg)
 	 * files; owned here so it is freed when the worker exits. */
 	struct hash_buffer buffer = {0,};
 	/*
-	 * These csum workers are persistent (one per --io-threads, alive for the
+	 * These csum workers are persistent (nworkers of them, alive for the
 	 * whole scan - not a churning glib pool), so each holds a single progress
 	 * slot for its lifetime and rolls it from file to file. That avoids the
 	 * per-file claim/release that made the display flash "idle" in the

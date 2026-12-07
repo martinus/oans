@@ -33,9 +33,13 @@ struct options {
 	 * it reads the options; io_threads stays 0 (== auto) until
 	 * apply_storage_defaults() resolves it from the scan target's storage
 	 * once the roots are known. A non-zero value here means the user set it
-	 * explicitly and auto-tuning is skipped.
+	 * explicitly and auto-tuning is skipped. io_threads sizes the walkers
+	 * and the dedupe pool, hash_threads the csum pool; there is no option
+	 * for hash_threads: apply_storage_defaults() sets it, to io_threads
+	 * when --io-threads was given.
 	 */
 	unsigned int io_threads;
+	unsigned int hash_threads;
 	unsigned int cpu_threads;
 	bool skip_zeroes : 1;
 	/*

@@ -622,20 +622,92 @@ MU_TEST(test_cli_help_version_and_usage) {
 	cli_done(&r);
 }
 
-/* An explicit --io-threads survives; auto (0) becomes the storage's pick. */
+/*
+ * An explicit --io-threads survives and sizes the csum pool too; auto (0)
+ * becomes the storage's pick, each pool its own. The -v line is printed only
+ * for the auto pick, and names both counts.
+ */
 MU_TEST(test_config_storage_defaults_keep_an_explicit_io_threads) {
 	struct storage_profile unknown = {0};
-	struct options o = { .io_threads = 3 };
+	struct options o = { .io_threads = 3 }, explicit;
+	char want[160], *out;
+	long explicit_out;
+	int saved_v = verbose, so;
+	FILE *f = tmpfile();
 
+	if (!f)
+		abort();
+	verbose = 1;
+	fflush(stdout);
+	so = dup(STDOUT_FILENO);
+	if (so < 0 || dup2(fileno(f), STDOUT_FILENO) < 0)
+		abort();
+
+	/* No assertion until stdout is back: minunit prints to it. */
 	apply_storage_defaults(&o, NULL);
-	mu_assert_int_eq(3, o.io_threads);
+	fflush(stdout);
+	explicit_out = ftell(f);
+	explicit = o;
 
 	o.io_threads = 0;
+	o.hash_threads = 0;
 	apply_storage_defaults(&o, NULL);
+	fflush(stdout);
+	if (dup2(so, STDOUT_FILENO) < 0)
+		abort();
+	close(so);
+	verbose = saved_v;
+	out = cli_slurp(f);
+
+	mu_assert_int_eq(3, explicit.io_threads);
+	mu_assert_int_eq(3, explicit.hash_threads);
+	mu_check(explicit_out == 0);	/* explicit: no Storage line */
 	mu_assert_int_eq(storage_recommend_io_threads(&unknown,
 						      get_num_cpus()),
 			 o.io_threads);
+	mu_assert_int_eq(storage_recommend_hash_threads(&unknown,
+							get_num_cpus()),
+			 o.hash_threads);
 	mu_check(o.io_threads > 0);
+	snprintf(want, sizeof(want),
+		 "Storage: single device, unknown media; using --io-threads=%u, "
+		 "%u hashing threads (--io-threads=N sets both)\n",
+		 o.io_threads, o.hash_threads);
+	mu_assert_string_eq(want, out);
+	free(out);
+}
+
+/*
+ * The split itself, on a profile apply_storage_defaults() cannot be handed
+ * (it detects its own): on known non-rotational storage with many cores the
+ * walkers and the dedupe pool stay at the io-threads cap while the csum pool
+ * grows; an explicit count gives every pool the same, on any storage.
+ */
+MU_TEST(test_config_auto_threads_split_only_without_io_threads) {
+	struct storage_profile ssd = { .rotational = false,
+		.rotational_known = true, .num_devices = 1 };
+	struct storage_profile hdd = { .rotational = true,
+		.rotational_known = true, .num_devices = 1 };
+	struct options o = {0};
+
+	resolve_thread_defaults(&o, &ssd, 64);
+	mu_assert_int_eq(AUTO_THREADS_CAP, o.io_threads);
+	mu_assert_int_eq(HASH_THREADS_CAP, o.hash_threads);
+
+	o = (struct options){0};
+	resolve_thread_defaults(&o, &hdd, 64);
+	mu_assert_int_eq(4, o.io_threads);
+	mu_assert_int_eq(4, o.hash_threads);
+
+	o = (struct options){ .io_threads = 5, .hash_threads = 77 };
+	resolve_thread_defaults(&o, &ssd, 64);
+	mu_assert_int_eq(5, o.io_threads);
+	mu_assert_int_eq(5, o.hash_threads);
+
+	o = (struct options){ .io_threads = 40 };
+	resolve_thread_defaults(&o, &hdd, 2);
+	mu_assert_int_eq(40, o.io_threads);
+	mu_assert_int_eq(40, o.hash_threads);
 }
 
 /*
@@ -672,6 +744,7 @@ MU_TEST(test_config_each_slice_comes_from_the_frozen_config) {
 	mu_check(sp.min_filesize == 3000);
 	mu_check(sp.max_filesize == 7000);
 	mu_assert_int_eq(r.req.opts.io_threads, sp.io_threads);
+	mu_assert_int_eq(r.req.opts.hash_threads, sp.hash_threads);
 	mu_assert_int_eq(13, sp.batch_size);
 	mu_check(sp.recurse);
 	mu_check(sp.skip_readonly_subvols);
@@ -711,6 +784,7 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	o.only_whole_files = true;
 	o.run_dedupe = 1;
 	o.io_threads = 2;
+	o.hash_threads = 9;
 	o.cpu_threads = 7;
 	o.no_layout_copy = true;
 	sp = config_scan_params(&o);
@@ -718,6 +792,7 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	mu_check(!sp.hash.extent_hashes);
 	mu_check(sp.keep_cached);
 	mu_assert_int_eq(2, sp.io_threads);
+	mu_assert_int_eq(9, sp.hash_threads);
 	se = config_search_params(&o);
 	mu_assert_int_eq(7, se.nthreads);
 }

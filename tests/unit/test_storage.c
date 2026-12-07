@@ -1,5 +1,5 @@
 /*
- * The io-threads heuristic and the line describing it.
+ * The io-threads and hash-threads heuristics and the line describing them.
  *
  * Compiled as part of tu_plain.c, which #includes no source at all: nothing
  * here reaches a static, so it links against them like any consumer.
@@ -63,6 +63,54 @@ MU_TEST(test_storage_recommend_io_threads) {
 	mu_check(storage_recommend_io_threads(&p, 3) == 3);
 }
 
+/*
+ * The csum pool's own default. Only known non-rotational storage gets more
+ * hashers than the io-threads default: they are read-latency bound, so more
+ * of them deepen the SSD's queue, where a spindle would seek between them.
+ * Every other profile must answer exactly what storage_recommend_io_threads()
+ * does, since nothing more was measured there.
+ */
+MU_TEST(test_storage_recommend_hash_threads) {
+	struct storage_profile p;
+
+	/* SSD: the cores, past the walker cap of 8, up to HASH_THREADS_CAP. */
+	p = (struct storage_profile){ .rotational = false,
+		.rotational_known = true, .num_devices = 1 };
+	mu_assert_int_eq(4, storage_recommend_hash_threads(&p, 4));
+	mu_assert_int_eq(16, storage_recommend_hash_threads(&p, 16));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 32));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 33));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 256));
+	mu_assert_int_eq(1, storage_recommend_hash_threads(&p, 0));
+
+	/* An SSD pool: the device count plays no part. */
+	p.num_devices = 3;
+	mu_assert_int_eq(12, storage_recommend_hash_threads(&p, 12));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 64));
+
+	/*
+	 * Unknown media, whatever the stale rotational flag says: the
+	 * io-threads default, 8 on a big machine, not 32.
+	 */
+	p = (struct storage_profile){ .rotational = false,
+		.rotational_known = false, .num_devices = 1 };
+	mu_assert_int_eq(8, storage_recommend_hash_threads(&p, 64));
+	mu_assert_int_eq(3, storage_recommend_hash_threads(&p, 3));
+	p.rotational = true;
+	mu_assert_int_eq(8, storage_recommend_hash_threads(&p, 64));
+	p = (struct storage_profile){0};	/* a failed detect */
+	mu_assert_int_eq(8, storage_recommend_hash_threads(&p, 64));
+
+	/* Spinning disks: the seek-bound io-threads answer, single and pool. */
+	p = (struct storage_profile){ .rotational = true,
+		.rotational_known = true, .num_devices = 1 };
+	mu_assert_int_eq(4, storage_recommend_hash_threads(&p, 64));
+	mu_assert_int_eq(3, storage_recommend_hash_threads(&p, 3));
+	p.num_devices = 3;
+	mu_assert_int_eq(6, storage_recommend_hash_threads(&p, 64));
+	mu_assert_int_eq(1, storage_recommend_hash_threads(&p, 0));
+}
+
 MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 	declare_prop(p, 20000);
 
@@ -82,7 +130,7 @@ MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 	while (prop_next(&p)) {
 		struct storage_profile sp;
 		unsigned int ncpus = (unsigned int)prop_below(&p, 260);
-		unsigned int got, ceiling;
+		unsigned int got, hash, ceiling;
 
 		sp.rotational_known = prop_bool(&p);
 		sp.rotational = prop_bool(&p);
@@ -108,6 +156,20 @@ MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 
 		prop_check(&p, got >= 1);
 		prop_check(&p, got <= ceiling);
+
+		/*
+		 * The csum pool: never below the io-threads answer (it only
+		 * ever adds hashers), never zero, never over its own cap or
+		 * the cores, and equal to it off known non-rotational media.
+		 */
+		hash = storage_recommend_hash_threads(&sp, ncpus);
+		ceiling = ncpus < HASH_THREADS_CAP ? ncpus : HASH_THREADS_CAP;
+		if (ceiling < 1)
+			ceiling = 1;
+		prop_check(&p, hash >= got);
+		prop_check(&p, hash <= ceiling);
+		if (!sp.rotational_known || sp.rotational)
+			prop_check(&p, hash == got);
 	}
 }
 

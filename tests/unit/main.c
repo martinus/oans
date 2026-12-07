@@ -117,6 +117,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
+	MU_RUN(test_storage_recommend_hash_threads);
 	MU_RUN(test_storage_describe);
 	MU_RUN(test_read_rotational_reads_what_sysfs_says);
 	MU_RUN(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap);
@@ -398,6 +399,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_help_version_and_usage);
 	MU_RUN(test_config_the_stored_scan_config_round_trips);
 	MU_RUN(test_config_storage_defaults_keep_an_explicit_io_threads);
+	MU_RUN(test_config_auto_threads_split_only_without_io_threads);
 	MU_RUN(test_config_each_slice_comes_from_the_frozen_config);
 	MU_RUN(test_config_slice_flags_follow_their_options);
 	MU_RUN(test_cli_environment);
