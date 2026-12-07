@@ -45,6 +45,7 @@ layer engines
   modules: scan_stats subvol_cache exclude fs_lock scan_walk scan_hash
   modules: layout_copy
   modules: dedupe_plan dedupe_queue dedupe_sink
+  modules: scan_roots scan_seen
   uses: model hashfile platform base
 
 # main() and the command line.

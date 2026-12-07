@@ -1,5 +1,6 @@
 ---
 paths:
+  - "src/scan_roots.{c,h}"
   - "src/file_scan.c"
   - "src/scan_hash.c"
   - "src/layout_copy.c"

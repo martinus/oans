@@ -24,7 +24,7 @@ paths:
 ## The frozen config (step 5.1)
 
 - `cli_parse()` (`src/cli.c`) turns argv into a `struct run_request`: the `struct options`, the mode, the operands, the user's excludes. `main()` (`open_scan()`) applies the replay (`replay_scan_config()`, `scan_config.c`) and `apply_storage_defaults()`, then calls `run()`, which takes it `const`. There is no global `options`.
-- Each layer gets a slice built from the frozen config, passed as an argument and kept beside the state it already had (`scan.params`, `search.params`), so no new global:
+- Each layer gets a slice built from the frozen config, passed as an argument and kept beside the state it already had (`struct filescan`'s `params`, `search.params`), so no new global:
   - `config_scan_params()` → `filescan_init()` (`struct filescan_params`, whose `hash` is the `struct hash_params` `scan_hash_start()` takes);
   - `config_search_params()` → `extents_search_init()` (`struct search_params`);
   - `cfg->io_threads` → `dedupe_phase_begin()`;

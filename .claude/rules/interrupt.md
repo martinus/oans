@@ -1,7 +1,7 @@
 ---
 paths:
   - "src/interrupt.{c,h}"
-  - "src/file_scan.c"
+  - "src/file_scan.{c,h}"
   - "src/scan_hash.c"
   - "src/scan_walk.c"
   - "src/dedupe_queue.c"

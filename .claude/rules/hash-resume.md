@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/file_scan.c"
+  - "src/scan_roots.{c,h}"
   - "src/scan_hash.c"
   - "src/hash_core.{c,h}"
   - "src/csum.{c,h}"
@@ -23,13 +24,13 @@ paths:
 
 # Seeding checkpointed files
 
-`seed_checkpointed_files()` (`file_scan.c`, from `filescan_walk_run()`) hands checkpointed files to the pool before the walk (resume in 0.02 s instead of 0.73 s on 120k files). Each constraint has a test:
+`scan_roots_seed_checkpointed()` (`scan_roots.c`, from `filescan_walk_run()`) hands checkpointed files to the pool before the walk (resume in 0.02 s instead of 0.73 s on 120k files). Each constraint has a test:
 
-- Only under this run's roots and only if `check_child()` accepts it, because one hashfile may cover several trees. `scan_root_paths` exists for this; prefix match guards `/data` vs `/database`.
+- Only under this run's roots and only if `check_child()` accepts it, because one hashfile may cover several trees. `scan_rootset.paths` exists for this; prefix match guards `/data` vs `/database`.
 - Only if the walk would reach it (#281): `walk_would_reach()` walks down from the root (`-r` below it, each directory stat'ed without following symlinks and put through `check_child()`). A bare prefix match seeded files under `--exclude`d directories, without `-r`, or behind a symlink.
 - `adopt_resume()` (`scan_hash.c`) refuses a checkpoint without extent state past the start of a data extent (#281): an `only_whole_files` checkpoint resumed by a default run stored a partial extent digest.
-- Mark it seen (`mark_inode_seen` + `mark_file_seen`) or two workers hash it. Pinned via `run_history.files_scanned` (2 instead of 1).
-- Seed after the roots, before the walkers and the consume loop. `scan_file()` seeds every root first, and `check_root()` locks the filesystem there, so `walk_would_reach()`'s `fs_lock_same_fs()` has a lock to check against (it aborts on none). Queued then, they precede everything the walkers find (only regular-file roots come earlier). The walkers start next and open no hashfile connection: they never read it.
+- Mark it seen (`scan_seen_mark_inode` + `scan_seen_mark_file`, done by `__scan_file()`) or two workers hash it. Pinned via `run_history.files_scanned` (2 instead of 1).
+- Seed after the roots, before the walkers and the consume loop. `scan_file()` (`scan_roots_add()`) seeds every root first, and `check_root()` locks the filesystem there, so `walk_would_reach()`'s `fs_lock_same_fs()` has a lock to check against (it aborts on none). Queued then, they precede everything the walkers find (only regular-file roots come earlier). The walkers start next and open no hashfile connection: they never read it.
 - Open no handle while a write transaction is held: `dbfile_open_handle()` (`CREATE TABLE IF NOT EXISTS`) then cannot get the write lock and aborts.
 
 # Interrupts and hooks

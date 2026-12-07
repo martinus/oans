@@ -1,0 +1,58 @@
+# file: src/scan_seen.c
+#
+# The scan's seen-sets, broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_seen.txt
+#
+# Both sets fail silently in a run. An inode set that misses a hardlink lets
+# it re-store a pending filerec, whose REPLACE cascade aborts the write batch;
+# a file set that answers "seen" for the wrong id keeps a deleted file's row
+# for good, since the prune never stat()s it. The tests are in
+# tests/unit/test_scan_seen.c.
+
+# the inode lookup swaps ino and subvol
+# The add keys (ino, subvol) and the lookup asks (subvol, ino): every
+# hardlink is a stranger.
+<<<
+	return u128set_find(&s->inodes,
+			    (struct u128){ .lo = ino, .hi = subvol }, NULL);
+===
+	return u128set_find(&s->inodes,
+			    (struct u128){ .lo = subvol, .hi = ino }, NULL);
+>>>
+
+# the file lookup reads the wrong bit
+# Id 40 marked, id 8 asked: a deleted file's row would be kept without a
+# stat().
+<<<
+	return (s->files[word] >> ((size_t)id % 64)) & 1;
+===
+	return (s->files[word] >> ((size_t)id % 32)) & 1;
+>>>
+
+# marking an id twice unmarks it
+# Two hardlinks to an up-to-date file both mark its one row; a toggle leaves
+# it unmarked, and the prune stat()s it again.
+<<<
+	s->files[word] |= (uint64_t)1 << ((size_t)id % 64);
+===
+	s->files[word] ^= (uint64_t)1 << ((size_t)id % 64);
+>>>
+
+# the set does not grow for an id at exactly twice its capacity
+# Id 1024*64*2 is word 2048; growing only while ncap < word stops at 2048
+# words and writes one past the end.
+<<<
+		while (ncap <= word)
+===
+		while (ncap < word)
+>>>
+
+# a freed file set keeps its size
+# The prune frees the set; a later lookup then reads freed memory.
+<<<
+	s->files = NULL;
+	s->files_nwords = 0;
+===
+	s->files = NULL;
+>>>

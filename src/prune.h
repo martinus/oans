@@ -24,14 +24,15 @@ struct prune_report {
  * ENOENT or ENOTDIR, so scanning a subset of the tree (or sharing one hashfile
  * across several trees) never prunes files that are merely out of scope.
  *
- * seen(id) is an optional "this row's file was confirmed on disk this run"
- * oracle (the scan's seen-set): rows it accepts are skipped without a stat(),
+ * seen(id, seen_ctx) is an optional "this row's file was confirmed on disk this
+ * run" oracle (the scan's seen-set): rows it accepts are skipped without a stat(),
  * so the common nothing-deleted case does no stat()s at all. NULL stat()s
  * every row. report may be NULL.
  *
  * Returns the number of files pruned, or -1 on error.
  */
-int64_t prune_missing_files(struct dbhandle *db, bool (*seen)(int64_t),
+int64_t prune_missing_files(struct dbhandle *db,
+			    bool (*seen)(int64_t id, void *ctx), void *seen_ctx,
 			    struct prune_report *report);
 
 #endif	/* __PRUNE_H__ */

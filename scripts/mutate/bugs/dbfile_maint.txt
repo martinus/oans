@@ -23,9 +23,17 @@
 # nothing deleted costs no stat() at all. Ignored, every row is stat'd: not
 # wrong, only one extra stat per file on a tree the walk just finished.
 <<<
-		if (skip && skip(row.fileid))
+		if (skip && skip(row.fileid, skip_ctx))
 			continue;
 ===
+>>>
+
+# the file walk asks its skip oracle without the context
+# The prune's oracle is the scan's seen-set, handed over as skip_ctx.
+<<<
+		if (skip && skip(row.fileid, skip_ctx))
+===
+		if (skip && skip(row.fileid, NULL))
 >>>
 
 # the removal always deletes row by row (#334)

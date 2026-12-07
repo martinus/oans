@@ -13,7 +13,7 @@
  * a file means to the scan is the consumer's business (file_scan.c), which is
  * single-threaded so that its write batch, seen-inode set and read
  * transaction need no lock. The walk only asks the caller, through
- * scan_walk_ops, whether to take an entry.
+ * scan_walk_ops, whether to take an entry (scan_roots.c answers for the scan).
  *
  * The protocol, all of it on one thread except where noted:
  *
@@ -46,24 +46,25 @@ struct scan_walk_ops {
 	 * Whether to take an entry met below a root: a directory it takes is
 	 * listed in turn, a regular file is handed to the consumer. Called on
 	 * the walker threads, once per regular file or directory, with the
-	 * entry's absolute path and its own statx (never d_type, #278).
+	 * entry's absolute path and its own statx (never d_type, #278), and
+	 * the context scan_walk_begin() was given.
 	 */
-	bool (*admit)(const char *path, const struct statx *st);
+	bool (*admit)(const char *path, const struct statx *st, void *ctx);
 	/*
 	 * Whether the caller wants the walk stopped, beside interrupted() and
 	 * scan_walk_abort(). Polled on the walker threads before each
 	 * directory. May be NULL.
 	 */
-	bool (*stopped)(void);
+	bool (*stopped)(void *ctx);
 };
 
 /*
  * Set up a walk of `nthreads` walkers (at least 1). Without `recurse` only the
- * seeded directories are listed, not the directories found in them. `ops` must
- * outlive the walk.
+ * seeded directories are listed, not the directories found in them. `ops` and
+ * `ctx`, which is handed to each of them, must outlive the walk.
  */
-void scan_walk_begin(const struct scan_walk_ops *ops, unsigned int nthreads,
-		     bool recurse);
+void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
+		     unsigned int nthreads, bool recurse);
 
 /*
  * Queue a directory to be listed. Takes ownership of `path`, which may be

@@ -229,8 +229,8 @@ static int abort_query_cb(void *unused [[maybe_unused]])
  *
  * What this deliberately does *not* assert is that a second link destroys the
  * first row. That is true today - storing one is an INSERT OR REPLACE - but it
- * is the hazard, not the contract: the protection is an in-memory seen_inodes
- * set in file_scan.c, pinned end-to-end by tests/integration/test_hardlinks.py.
+ * is the hazard, not the contract: the protection is the scan's in-memory
+ * seen-inode set (scan_seen.c), pinned end-to-end by tests/integration/test_hardlinks.py.
  * A test demanding the destructive behaviour would go red on the day someone
  * makes the write safe, and read as a regression while the tests that actually
  * guard it stayed green. If that day comes, delete this comment rather than

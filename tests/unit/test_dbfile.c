@@ -775,9 +775,12 @@ static int log_path_row(const struct dbfile_path_row *row, void *priv)
 	return 0;
 }
 
-static bool skip_odd_ids(int64_t id)
+/* skip() with its context: the modulus whose multiples it lets through. */
+static bool skip_odd_ids(int64_t id, void *ctx)
 {
-	return id % 2;
+	const int *mod = ctx;
+
+	return mod && id % *mod;
 }
 
 static int stop_at_second_row(const struct dbfile_path_row *row, void *priv)
@@ -798,7 +801,7 @@ static int stop_at_second_row(const struct dbfile_path_row *row, void *priv)
 MU_TEST(test_dbfile_each_file_path_hands_every_row_in_table_order) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	g_autoptr(GString) log = g_string_new("");
-	int calls = 0;
+	int calls = 0, two = 2;
 	int64_t z = put_file(db, "/tree/z", 1, 1);
 	int64_t a = put_file(db, "/tree/a", 2, 1);
 	int64_t m = put_file(db, "/tree/m", 3, 1);
@@ -806,7 +809,7 @@ MU_TEST(test_dbfile_each_file_path_hands_every_row_in_table_order) {
 						"%lld:/tree/m;", (long long)z,
 						(long long)a, (long long)m);
 
-	mu_check(dbfile_each_file_path(db, NULL, log_path_row, log) == 0);
+	mu_check(dbfile_each_file_path(db, NULL, NULL, log_path_row, log) == 0);
 	mu_assert_string_eq(want, log->str);
 
 	/* A row skip() accepts is not handed over: the prune's seen-oracle. */
@@ -814,11 +817,12 @@ MU_TEST(test_dbfile_each_file_path_hands_every_row_in_table_order) {
 	want = g_strdup_printf("%lld:/tree/a;", (long long)a);
 	mu_check(z % 2 == 1 && a % 2 == 0 && m % 2 == 1);
 	g_string_truncate(log, 0);
-	mu_check(dbfile_each_file_path(db, skip_odd_ids, log_path_row, log) == 0);
+	mu_check(dbfile_each_file_path(db, skip_odd_ids, &two, log_path_row,
+				       log) == 0);
 	mu_assert_string_eq(want, log->str);
 
 	/* A nonzero return stops the walk and comes back as is. */
-	mu_check(dbfile_each_file_path(db, NULL, stop_at_second_row,
+	mu_check(dbfile_each_file_path(db, NULL, NULL, stop_at_second_row,
 				       &calls) == 7);
 	mu_check(calls == 2);
 }

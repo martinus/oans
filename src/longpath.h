@@ -25,7 +25,7 @@
  *
  * Deliberate, documented exceptions -- all operate on things the user names,
  * not on scanned files:
- *   - scan_file()'s realpath() on a scan root (src/file_scan.c): a root's own
+ *   - scan_roots_add()'s realpath() on a scan root (src/scan_roots.c): a root's
  *     absolute path must fit PATH_MAX. Everything *below* it may be any depth.
  *     Reported with an explicit message; see NOTES in docs/man/oans.md.
  *   - the hashfile, /proc, and device nodes, which are never scan targets.

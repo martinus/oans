@@ -127,7 +127,7 @@
 # the listing.
 <<<
 	return atomic_load_explicit(&walk.abort, memory_order_relaxed) ||
-	       (walk.ops->stopped && walk.ops->stopped());
+	       (walk.ops->stopped && walk.ops->stopped(walk.ctx));
 ===
 	return atomic_load_explicit(&walk.abort, memory_order_relaxed);
 >>>
@@ -159,4 +159,12 @@
 	if (reg || (dir && walk.recurse))
 ===
 	if (reg || dir)
+>>>
+
+# the walk forgets its caller's context
+# Every admit() and stopped() gets the context scan_walk_begin() was handed:
+# the scan's filter and its writer. Without it the filter reads a NULL scan.
+<<<
+	walk.ctx = ctx;
+===
 >>>

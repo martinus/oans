@@ -137,11 +137,14 @@ static bool wt_below_root(const char *path)
 	return strchr(path + wt_rootlen + 1, '/') != NULL;
 }
 
-static bool wt_admit(const char *path, const struct statx *st)
+/* Counts the directories it admits in its context, &wt_admitted_dirs. */
+static bool wt_admit(const char *path, const struct statx *st, void *ctx)
 {
+	_Atomic unsigned int *admitted_dirs = ctx;
+
 	(void)path;
 	if (S_ISDIR(st->stx_mode))
-		atomic_fetch_add(&wt_admitted_dirs, 1);
+		atomic_fetch_add(admitted_dirs, 1);
 	return true;
 }
 
@@ -149,16 +152,18 @@ static bool wt_admit(const char *path, const struct statx *st)
  * Holds every walker that reaches a file below the root until the test opens
  * the gate, so a stop lands while the walkers are mid-walk, not after.
  */
-static bool wt_admit_gated(const char *path, const struct statx *st)
+static bool wt_admit_gated(const char *path, const struct statx *st,
+			   void *ctx)
 {
 	if (S_ISREG(st->stx_mode) && wt_below_root(path))
 		while (!atomic_load(&wt_gate_open))
 			sched_yield();
-	return wt_admit(path, st);
+	return wt_admit(path, st, ctx);
 }
 
-static bool wt_stopped(void)
+static bool wt_stopped(void *ctx)
 {
+	(void)ctx;
 	return atomic_load(&wt_stop_flag);
 }
 
@@ -209,7 +214,7 @@ static struct wt_seen wt_walk(const char *root, unsigned int nthreads,
 	struct scan_item *it;
 
 	wt_reset(root);
-	scan_walk_begin(&wt_ops, nthreads, recurse);
+	scan_walk_begin(&wt_ops, &wt_admitted_dirs, nthreads, recurse);
 	scan_walk_push_dir(strdup(root));
 	scan_walk_start();
 	while ((it = scan_walk_next()))
@@ -298,13 +303,13 @@ MU_TEST(test_walk_of_nothing_ends)
 	dirs = atomic_load(&wt_admitted_dirs);
 
 	wt_reset(NULL);
-	scan_walk_begin(&wt_ops, 4, true);
+	scan_walk_begin(&wt_ops, &wt_admitted_dirs, 4, true);
 	scan_walk_start();
 	c = scan_walk_next();
 	scan_walk_finish();
 
 	filescan_get_skips(before);
-	scan_walk_begin(&wt_ops, 4, true);
+	scan_walk_begin(&wt_ops, &wt_admitted_dirs, 4, true);
 	scan_walk_push_dir(NULL);
 	scan_walk_start();
 	d = scan_walk_next();
@@ -355,7 +360,7 @@ MU_TEST(test_walk_hands_files_over_in_order)
 
 	wt_reset(root);
 	wt_guard(__func__);
-	scan_walk_begin(&wt_ops, 1, true);
+	scan_walk_begin(&wt_ops, &wt_admitted_dirs, 1, true);
 	for (unsigned int i = 0; i < 3; i++)
 		scan_walk_push_file(seeds[i], &st);
 	scan_walk_push_dir(strdup(root));
@@ -415,7 +420,7 @@ static void wt_stop_mid_walk(enum wt_stop how, unsigned int nthreads,
 	}
 
 	wt_reset(root);
-	scan_walk_begin(&wt_gated_ops, nthreads, true);
+	scan_walk_begin(&wt_gated_ops, &wt_admitted_dirs, nthreads, true);
 	scan_walk_push_dir(strdup(root));
 	scan_walk_start();
 
@@ -527,7 +532,7 @@ MU_TEST(test_walk_a_timed_wait_is_not_the_end)
 
 	wt_reset(root);
 	wt_guard(__func__);
-	scan_walk_begin(&wt_gated_ops, 2, true);
+	scan_walk_begin(&wt_gated_ops, &wt_admitted_dirs, 2, true);
 	scan_walk_push_dir(strdup(root));
 	scan_walk_start();
 	/* Every file is behind the gate, so nothing can come in time. */
@@ -565,7 +570,7 @@ MU_TEST(test_walk_after_an_aborted_walk_lists_everything)
 
 	wt_reset(root);
 	wt_guard(__func__);
-	scan_walk_begin(&wt_gated_ops, 4, true);
+	scan_walk_begin(&wt_gated_ops, &wt_admitted_dirs, 4, true);
 	scan_walk_push_dir(strdup(root));
 	scan_walk_start();
 	scan_walk_abort();

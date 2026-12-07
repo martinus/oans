@@ -63,7 +63,7 @@ void subvol_cache_free(void)
  * btrfs gives every subvolume its own anonymous st_dev, so read-only-ness is a
  * per-device fact and one ioctl answers it for every file below. Like
  * fs_lock.c's verified_devs (and unlike subvol_cache, which is consumer-thread
- * only) this is read from file_scan.c's scan_filter() on the walker threads,
+ * only) this is read from scan_roots.c's scan_filter() on the walker threads,
  * so it is mutex-guarded.
  *
  * Detected by property rather than by directory name: a name list would be
@@ -138,7 +138,7 @@ bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip)
 /*
  * True when `path` (on device `dev`) lives in a read-only btrfs subvolume.
  * One ioctl per device; the answer is cached for every later path on it, and
- * for the dedupe phase (see filescan_fd_is_readonly_subvol).
+ * for the csum workers (see scan_fd_is_readonly_subvol).
  */
 bool dev_is_readonly_subvol(dev_t dev, const char *path)
 {

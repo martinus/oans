@@ -79,7 +79,7 @@ MU_TEST(test_prune_only_enoent_and_enotdir_mean_gone) {
 	put_file(db, "/t/io", 5, 1);
 	put_file(db, "/t/loop", 6, 1);
 
-	mu_check(prune_missing(db, NULL, fake_stat, NULL) == 2);
+	mu_check(prune_missing(db, NULL, NULL, fake_stat, NULL) == 2);
 	mu_check(rows(db, "files") == 4);
 	mu_check(!has_file(db, "/t/noent"));
 	mu_check(!has_file(db, "/t/notdir"));
@@ -89,14 +89,16 @@ MU_TEST(test_prune_only_enoent_and_enotdir_mean_gone) {
 	mu_check(has_file(db, "/t/loop"));
 }
 
-static bool saw_only_the_first(int64_t id)
+static bool saw_only_the_first(int64_t id, void *ctx)
 {
+	(void)ctx;
 	return id == 1;
 }
 
-static bool saw_everything(int64_t id)
+static bool saw_everything(int64_t id, void *ctx)
 {
 	(void)id;
+	(void)ctx;
 	return true;
 }
 
@@ -117,13 +119,13 @@ MU_TEST(test_prune_asks_no_stat_for_what_the_walk_saw) {
 	mu_check(put_file(db, "/t/a", 1, 1) == 1);
 	put_file(db, "/t/b", 2, 1);
 
-	mu_check(prune_missing(db, saw_everything, fake_stat, NULL) == 0);
+	mu_check(prune_missing(db, saw_everything, NULL, fake_stat, NULL) == 0);
 	mu_check(stat_calls == 0);
 	mu_check(rows(db, "files") == 2);
 
 	/* b's own stat, then its parent's: is the whole of /t gone? */
 	stat_log = log;
-	mu_check(prune_missing(db, saw_only_the_first, fake_stat, NULL) == 1);
+	mu_check(prune_missing(db, saw_only_the_first, NULL, fake_stat, NULL) == 1);
 	stat_log = NULL;
 	mu_assert_string_eq("/t/b /t ", log->str);
 	mu_check(has_file(db, "/t/a"));
@@ -159,7 +161,7 @@ MU_TEST(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file) {
 	put_file(db, "/top/keep", 7, 1);		/* exists */
 
 	stat_log = log;
-	mu_check(prune_missing(db, NULL, fake_stat, &pr) == 5);
+	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr) == 5);
 	stat_log = NULL;
 	mu_assert_string_eq("/g/a /g /g-here/c /g-here/d /g-here "
 			    "/top/x/y/z/f /top/x/y/z /top/x/y /top/x /top "
@@ -195,16 +197,17 @@ MU_TEST(test_prune_grows_past_its_initial_capacity) {
 	mu_check(dbfile_commit_trans(db->db) == 0);
 	mu_check(rows(db, "files") == n + 1);
 
-	mu_check(prune_missing(db, NULL, fake_stat, NULL) == (int64_t)n);
+	mu_check(prune_missing(db, NULL, NULL, fake_stat, NULL) == (int64_t)n);
 	mu_check(rows(db, "files") == 1);
 	mu_check(has_file(db, "/keep"));
 }
 
-static int64_t seen_oracle_id;
-
-static bool claims_seen(int64_t id)
+/* The id the walk claims it confirmed on disk, handed over as the context. */
+static bool claims_seen(int64_t id, void *ctx)
 {
-	return id == seen_oracle_id;
+	const int64_t *seen_id = ctx;
+
+	return seen_id && id == *seen_id;
 }
 
 /* A file that exists for the length of a test; the prune keeps its row. */
@@ -238,20 +241,20 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 	mu_check(rows(db, "files") == 2);
 
 	/* One gone, one still there. */
-	mu_check(prune_missing_files(db, NULL, NULL) == 1);
+	mu_check(prune_missing_files(db, NULL, NULL, NULL) == 1);
 	mu_check(rows(db, "files") == 1);
 	mu_check(dbfile_query_u64(db->db, "select ino from files") == 1);
 
 	/* A missing file the walk claims to have seen survives... */
 	int64_t ghost = put_file(db, "/tmp/oans-prune-also-not-here", 3, 1);
 
-	seen_oracle_id = ghost;
-	mu_check(prune_missing_files(db, claims_seen, NULL) == 0);
+	mu_check(prune_missing_files(db, claims_seen, &ghost, NULL) == 0);
 	mu_check(rows(db, "files") == 2);
 
 	/* ...and goes once the claim is withdrawn. */
-	seen_oracle_id = 0;
-	mu_check(prune_missing_files(db, claims_seen, NULL) == 1);
+	int64_t none = 0;
+
+	mu_check(prune_missing_files(db, claims_seen, &none, NULL) == 1);
 	mu_check(rows(db, "files") == 1);
 
 	/*
@@ -263,7 +266,7 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 	snprintf(under, sizeof(under), "%s/child", present);
 	put_file(db, under, 4, 1);
 	mu_check(rows(db, "files") == 2);
-	mu_check(prune_missing_files(db, NULL, NULL) == 1);
+	mu_check(prune_missing_files(db, NULL, NULL, NULL) == 1);
 	mu_check(dbfile_query_u64(db->db, "select ino from files") == 1);
 
 	/*
@@ -280,7 +283,7 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 		abort();
 	put_file(db, loop, 5, 1);
 	mu_check(rows(db, "files") == 2);
-	mu_check(prune_missing_files(db, NULL, NULL) == 0);
+	mu_check(prune_missing_files(db, NULL, NULL, NULL) == 0);
 	mu_check(rows(db, "files") == 2);
 	unlink(loop);
 
