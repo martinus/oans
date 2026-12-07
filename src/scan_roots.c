@@ -85,7 +85,7 @@ bool scan_fd_is_readonly_subvol(const struct fs_lock *lock, int fd)
 	if (fstat(fd, &st))
 		return false;
 
-	return ro_subvol_lookup(fd, st.st_dev, false);
+	return ro_subvol_lookup(fd, st.st_dev, NULL);
 }
 
 /*
@@ -104,7 +104,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 			const struct statx *st)
 {
 	if (is_excluded(path, S_ISDIR(st->stx_mode))) {
-		filescan_count_skip(SCAN_SKIP_EXCLUDED);
+		filescan_count_skip(r->stats, SCAN_SKIP_EXCLUDED);
 		return false;
 	}
 
@@ -118,7 +118,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 			vprintf("Skipping non-regular/non-directory file %s\n",
 				disp);
 		}
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(r->stats, SCAN_SKIP_NOT_REGULAR);
 		return false;
 	}
 
@@ -130,7 +130,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 				"(%llu < %"PRIu64")\n", disp, st->stx_size,
 				r->min_filesize);
 		}
-		filescan_count_skip(SCAN_SKIP_TOO_SMALL);
+		filescan_count_skip(r->stats, SCAN_SKIP_TOO_SMALL);
 		return false;
 	}
 
@@ -143,7 +143,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 				"(%llu > %"PRIu64")\n", disp, st->stx_size,
 				r->max_filesize);
 		}
-		filescan_count_skip(SCAN_SKIP_TOO_LARGE);
+		filescan_count_skip(r->stats, SCAN_SKIP_TOO_LARGE);
 		return false;
 	}
 
@@ -170,7 +170,7 @@ static bool scan_filter(const struct scan_rootset *r, const char *path,
 	 * than a full probe. Non-btrfs filesystems have no subvolumes at all.
 	 */
 	if (fs_lock_get(r->lock)->is_btrfs && r->skip_readonly_subvols &&
-	    dev_is_readonly_subvol(stx_to_dev(st), path)) {
+	    dev_is_readonly_subvol(stx_to_dev(st), path, r->stats)) {
 		if (verbose) {
 			declare_display_path(disp, path);
 
@@ -368,7 +368,7 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 				"only the root itself is limited. Scan a shorter "
 				"ancestor, or bind-mount this directory somewhere "
 				"shorter.\n", disp, PATH_MAX);
-			filescan_count_skip(SCAN_SKIP_PATH_TOO_LONG);
+			filescan_count_skip(r->stats, SCAN_SKIP_PATH_TOO_LONG);
 			fs_lock_root_unusable(r->lock);
 			return 0;
 		}
@@ -377,7 +377,7 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 		eprintf("Error %d: %s while getting path to file %s. "
 			"Skipping.\n",
 			errno, strerror(errno), disp);
-		filescan_count_errno_skip(errno);
+		filescan_count_errno_skip(r->stats, errno);
 		fs_lock_root_unusable(r->lock);
 		return 0;
 	}
@@ -390,7 +390,7 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 		eprintf("Error %d: %s while stating file %s. "
 			"Skipping.\n",
 			errno, strerror(errno), disp);
-		filescan_count_errno_skip(errno);
+		filescan_count_errno_skip(r->stats, errno);
 		fs_lock_root_unusable(r->lock);
 		return 0;
 	}

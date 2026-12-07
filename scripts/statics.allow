@@ -49,11 +49,6 @@ results-tree allocs_dupe_extents 1
 results-tree allocs_extent 1
 run_dedupe _str 2
 run_dedupe phase 1
-scan_stats scan_hash_ns 1
-scan_stats scan_hashed_bytes 1
-scan_stats scan_hashed_files 1
-scan_stats scan_overhead_ns 1
-scan_stats scan_skips 1
 scan_walk walk 1
 subvol_cache ro_subvol_lock 1
 subvol_cache ro_subvols 1

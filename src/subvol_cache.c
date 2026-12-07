@@ -98,12 +98,12 @@ static bool ro_subvol_cached(dev_t dev, bool *rdonly)
  * Core lookup: is `fd`'s subvolume read-only? `fd` must be open on a file or
  * directory inside it, and `dev` is its device, used as the cache key.
  *
- * count_skip belongs to the walk: it reports "N read-only subvolumes skipped",
+ * count_in belongs to the walk: it reports "N read-only subvolumes skipped",
  * which must be counted once per subvolume rather than once per query, so only
  * the call that actually resolves the device counts. The dedupe phase asks the
  * same question about the same devices and must not inflate that number.
  */
-bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip)
+bool ro_subvol_lookup(int fd, dev_t dev, struct scan_stats *count_in)
 {
 	gpointer key = GSIZE_TO_POINTER((gsize)dev), val;
 	bool rdonly = false;
@@ -127,8 +127,8 @@ bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip)
 	} else {
 		g_hash_table_insert(ro_subvols, key,
 				    GINT_TO_POINTER((int)rdonly));
-		if (rdonly && count_skip)
-			filescan_count_skip(SCAN_SKIP_READONLY_SUBVOL);
+		if (rdonly && count_in)
+			filescan_count_skip(count_in, SCAN_SKIP_READONLY_SUBVOL);
 	}
 	g_mutex_unlock(&ro_subvol_lock);
 
@@ -140,7 +140,8 @@ bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip)
  * One ioctl per device; the answer is cached for every later path on it, and
  * for the csum workers (see scan_fd_is_readonly_subvol).
  */
-bool dev_is_readonly_subvol(dev_t dev, const char *path)
+bool dev_is_readonly_subvol(dev_t dev, const char *path,
+			    struct scan_stats *count_in)
 {
 	bool rdonly;
 	int fd;
@@ -153,7 +154,7 @@ bool dev_is_readonly_subvol(dev_t dev, const char *path)
 	fd = longpath_open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
 	if (fd == -1)
 		return false;	/* unreadable is someone else's error to report */
-	rdonly = ro_subvol_lookup(fd, dev, true);
+	rdonly = ro_subvol_lookup(fd, dev, count_in);
 	close(fd);
 
 	return rdonly;

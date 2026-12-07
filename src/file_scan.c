@@ -176,7 +176,8 @@ void filescan_walk_begin(struct filescan *fs)
 			walk_nthreads = (unsigned int)n;
 	}
 	scan_roots_begin(&fs->roots);
-	scan_walk_begin(&walk_ops, fs, walk_nthreads, fs->params.recurse);
+	scan_walk_begin(&walk_ops, fs, &fs->stats, walk_nthreads,
+			fs->params.recurse);
 	fs_lock_reset(&fs->lock);
 }
 
@@ -534,7 +535,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * the run and lose the open batch (#278).
 	 */
 	if (!S_ISREG(st->stx_mode)) {
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 		return 0;
 	}
 
@@ -548,7 +549,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 
 		fd = open_listed_file(path, &not_regular);
 		if (fd == -1 && not_regular) {
-			filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+			filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 			return 0;
 		}
 		if (fd == -1) {
@@ -557,7 +558,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 			eprintf("Error %d: %s while opening file \"%s\". "
 				"Skipping.\n", errno, strerror(errno),
 				disp);
-			filescan_count_errno_skip(errno);
+			filescan_count_errno_skip(&fs->stats, errno);
 			return 0;
 		}
 
@@ -574,7 +575,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 			eprintf("Error %d: %s while finding subvol for file "
 				"\"%s\". Skipping.\n", ret, strerror(ret),
 				disp);
-			filescan_count_errno_skip(ret);
+			filescan_count_errno_skip(&fs->stats, ret);
 			return 0;
 		}
 
@@ -621,7 +622,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 
 		eprintf("Out of memory storing \"%s\". Skipping.\n",
 			disp);
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(&fs->stats, SCAN_SKIP_UNREADABLE);
 		return 0;
 	}
 	dbfile.mtime = timestamp_to_nano(st->stx_mtime);
@@ -696,9 +697,10 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 			.skip_readonly_subvols = p->skip_readonly_subvols,
 			.checkpoints = p->hashfile != NULL,
 			.lock = &fs->lock,
+			.stats = &fs->stats,
 		},
 	};
-	fs_lock_init(&fs->lock);
+	fs_lock_init(&fs->lock, &fs->stats);
 
 	fs->writer = scanw_open(fs->params.hashfile);
 	abort_on(!fs->writer);
@@ -734,6 +736,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 	scan_hash_start(&fs->hash, &(struct scan_hash_cfg){
 		.writer = fs->writer,
 		.layout = &fs->layout,
+		.stats = &fs->stats,
 		.nworkers = fs->params.io_threads,
 		.hash = fs->params.hash,
 		.checkpoints = fs->params.hashfile != NULL,
@@ -769,6 +772,11 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 			       struct prune_report *report)
 {
 	return scan_seen_prune(&fs->seen, db, report);
+}
+
+const struct scan_stats *filescan_stats(const struct filescan *fs)
+{
+	return &fs->stats;
 }
 
 const struct fs_lock *filescan_fs_lock(const struct filescan *fs)

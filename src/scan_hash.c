@@ -952,7 +952,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 	/* Whatever is at the name now, a FIFO above all (see the helper). */
 	job.fd = open_listed_file(file->path, &not_regular);
 	if (job.fd == -1 && not_regular) {
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(cfg->stats, SCAN_SKIP_NOT_REGULAR);
 		return;
 	}
 	if (job.fd == -1) {
@@ -961,7 +961,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 		eprintf("csum_whole_file: Error %d: %s while opening file \"%s\". "
 			"Skipping.\n", errno, strerror(errno),
 			disp);
-		filescan_count_errno_skip(errno);
+		filescan_count_errno_skip(cfg->stats, errno);
 		return;
 	}
 
@@ -976,7 +976,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 			eprintf("%s: extents changed while mapping it. "
 				"Skipped - it is probably still being written; "
 				"the next run will hash it.\n", disp);
-			filescan_count_skip(SCAN_SKIP_CHANGED);
+			filescan_count_skip(cfg->stats, SCAN_SKIP_CHANGED);
 		}
 		return;
 	}
@@ -1027,7 +1027,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 
 		eprintf("Unable to read file %s: %s\n",
 			disp, strerror(hc.error));
-		filescan_count_errno_skip(hc.error);
+		filescan_count_errno_skip(cfg->stats, hc.error);
 		return;
 	}
 	case HASH_BLOCKS_FAILED:
@@ -1055,7 +1055,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 			"being written; the next run will hash it.\n",
 			disp, (uint64_t)hc.off,
 			(uint64_t)hc.filesize);
-		filescan_count_skip(SCAN_SKIP_CHANGED);
+		filescan_count_skip(cfg->stats, SCAN_SKIP_CHANGED);
 		return;
 	}
 
@@ -1116,7 +1116,8 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 
 	/* Calibration: overhead is everything but the byte-proportional read+hash
 	 * loop (setup + finalize + DB write). */
-	scan_stats_add_hashed((t_hash - t_start) + (mono_ns() - t_done),
+	scan_stats_add_hashed(cfg->stats,
+			      (t_hash - t_start) + (mono_ns() - t_done),
 			      t_done - t_hash,
 			      /* The bytes this run read: a resumed file's
 			       * head was hashed before. */

@@ -20,5 +20,5 @@ Nothing prints past the live progress block (#179):
 - #286: redraw only if `progress_block_live()` held before the message (pipes got a block dump per `-v` line; the search printer redrew a dead block).
 - #286: `progress_tty_render()` renders into a buffer; `put_fitted()` cuts each line to visible columns (escapes 0, UTF-8 glyph 1) and excess workers fold into "… N more", because wrapped rows make `drawn_lines` undercount. `test_a_narrow_short_terminal_strands_nothing` needs both geometries.
   - Render into `render_to(ps)` (`term.rout`), never a swapped `stdout` (unlocked writers; TSan).
-  - `log_printf()` preserves `errno` around any sink, because callers count by it (`filescan_count_errno_skip(errno)`) and `open_memstream()`/`free()` clobbered it.
+  - `log_printf()` preserves `errno` around any sink, because callers count by it (`filescan_count_errno_skip(stats, errno)`) and `open_memstream()`/`free()` clobbered it.
 - #286: `main()` calls `progress_abandon()` on exit to restore the cursor a failed scan or signal left hidden; it writes nothing after a finished block.

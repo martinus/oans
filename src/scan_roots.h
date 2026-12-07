@@ -16,6 +16,7 @@
 
 struct dbhandle;
 struct fs_lock;
+struct scan_stats;
 
 /*
  * Part of struct filescan. The filter's fields are set by filescan_init() and
@@ -34,6 +35,8 @@ struct scan_rootset {
 	 * filter and the walkers read it.
 	 */
 	struct fs_lock	*lock;
+	/* The scan's skip counters (scan_stats.h). */
+	struct scan_stats *stats;
 	/*
 	 * The realpath'd roots, in the order given. Only the checkpoint seeder
 	 * reads them: a hashfile may hold checkpoints for trees this run was

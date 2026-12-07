@@ -655,7 +655,8 @@ void report_scan_stats(const struct filescan *fs, bool on)
 	 * the fixed weight actually used (see progress.c). Handy for tuning the
 	 * weight on real hardware - e.g. a NAS/HDD.
 	 */
-	filescan_get_eta_calibration(&over_ns, &hash_ns, &cal_files, &cal_bytes);
+	filescan_get_eta_calibration(filescan_stats(fs), &over_ns, &hash_ns,
+				     &cal_files, &cal_bytes);
 	if (cal_files && hash_ns) {
 		double over_per_file = (double)over_ns / cal_files;
 		double hash_per_byte = (double)hash_ns / cal_bytes;

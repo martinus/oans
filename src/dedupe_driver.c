@@ -201,7 +201,7 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 * here, while the scan still owns them.
 	 */
 	if (skips)
-		filescan_get_skips(skips);
+		filescan_get_skips(filescan_stats(fs), skips);
 
 	report_scan_stats(fs, cfg->scan_stats);
 

@@ -1,27 +1,27 @@
 /*
  * The scan's skip counters (src/scan_stats.c).
  *
- * Linked, not #included: reaches only scan_stats.h. The counters are global
- * and other tests bump them, so these assert on differences.
+ * Linked, not #included: reaches only scan_stats.h. Each test counts into a
+ * struct scan_stats of its own.
  */
 
 MU_TEST(test_scan_stats_an_errno_lands_in_its_bucket) {
-	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
+	struct scan_stats s = {0};
+	uint64_t after[SCAN_SKIP__COUNT];
 
-	filescan_get_skips(before);
-	filescan_count_errno_skip(EACCES);
-	filescan_count_errno_skip(EPERM);
-	filescan_count_errno_skip(EIO);
-	filescan_count_skip(SCAN_SKIP_EXCLUDED);
-	filescan_get_skips(after);
+	filescan_count_errno_skip(&s, EACCES);
+	filescan_count_errno_skip(&s, EPERM);
+	filescan_count_errno_skip(&s, EIO);
+	filescan_count_skip(&s, SCAN_SKIP_EXCLUDED);
+	filescan_get_skips(&s, after);
 
-	mu_check(after[SCAN_SKIP_PERMISSION] - before[SCAN_SKIP_PERMISSION] == 2);
-	mu_check(after[SCAN_SKIP_UNREADABLE] - before[SCAN_SKIP_UNREADABLE] == 1);
-	mu_check(after[SCAN_SKIP_EXCLUDED] - before[SCAN_SKIP_EXCLUDED] == 1);
+	mu_check(after[SCAN_SKIP_PERMISSION] == 2);
+	mu_check(after[SCAN_SKIP_UNREADABLE] == 1);
+	mu_check(after[SCAN_SKIP_EXCLUDED] == 1);
 	for (unsigned int i = 0; i < SCAN_SKIP__COUNT; i++)
 		if (i != SCAN_SKIP_PERMISSION && i != SCAN_SKIP_UNREADABLE &&
 		    i != SCAN_SKIP_EXCLUDED)
-			mu_check(after[i] == before[i]);
+			mu_check(after[i] == 0);
 }
 
 MU_TEST(test_scan_stats_every_bucket_is_named_and_classed) {
@@ -39,12 +39,12 @@ MU_TEST(test_scan_stats_every_bucket_is_named_and_classed) {
 }
 
 MU_TEST(test_scan_stats_the_eta_calibration_sums_per_file) {
-	uint64_t o0, h0, f0, b0, o1, h1, f1, b1;
+	struct scan_stats s = {0};
+	uint64_t o, h, f, b;
 
-	filescan_get_eta_calibration(&o0, &h0, &f0, &b0);
-	scan_stats_add_hashed(10, 200, 4096);
-	scan_stats_add_hashed(5, 100, 1);
-	filescan_get_eta_calibration(&o1, &h1, &f1, &b1);
-	mu_check(o1 - o0 == 15 && h1 - h0 == 300);
-	mu_check(f1 - f0 == 2 && b1 - b0 == 4097);
+	scan_stats_add_hashed(&s, 10, 200, 4096);
+	scan_stats_add_hashed(&s, 5, 100, 1);
+	filescan_get_eta_calibration(&s, &o, &h, &f, &b);
+	mu_check(o == 15 && h == 300);
+	mu_check(f == 2 && b == 4097);
 }

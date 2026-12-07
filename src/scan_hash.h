@@ -26,6 +26,7 @@
 
 struct dbhandle;
 struct layout_copy;
+struct scan_stats;
 struct scan_writer;
 
 /*
@@ -83,6 +84,7 @@ struct file_to_scan {
 struct scan_hash_cfg {
 	struct scan_writer	*writer;	/* the scan's batched writer */
 	struct layout_copy	*layout;	/* the scan's donor table (#206) */
+	struct scan_stats	*stats;		/* the scan's skip counters */
 	unsigned int		nworkers;	/* --io-threads; at least 1 runs */
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test

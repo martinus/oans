@@ -10,8 +10,9 @@
 #define FL_UUID_A "11111111-2222-3333-4444-555555555555"
 #define FL_UUID_B "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
-/* The lock under test. */
+/* The lock under test, and the counters it counts refusals in. */
 static struct fs_lock fl_lock;
+static struct scan_stats fl_stats;
 
 /* What the stand-in probe answers, and what it was asked. */
 static int fl_ret;
@@ -54,7 +55,7 @@ static void fl_sink(FILE *stream, const char *fmt, va_list args)
 
 static void fl_begin(void)
 {
-	fs_lock_init(&fl_lock);
+	fs_lock_init(&fl_lock, &fl_stats);
 	fl_ret = 0;
 	fl_calls = 0;
 	fl_btrfs_only = false;
@@ -91,7 +92,7 @@ static uint64_t fl_unsupported_skips(void)
 {
 	uint64_t skips[SCAN_SKIP__COUNT];
 
-	filescan_get_skips(skips);
+	filescan_get_skips(&fl_stats, skips);
 	return skips[SCAN_SKIP_UNSUPPORTED_FS];
 }
 

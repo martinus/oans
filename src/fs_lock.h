@@ -11,6 +11,8 @@
 
 #include "dedupe.h"
 
+struct scan_stats;
+
 /*
  * The one filesystem a run scans (#282), and whether it can be deduplicated
  * (#224): the lock, the roots that could not be used, and the wording of every
@@ -144,13 +146,15 @@ struct fs_lock {
 	 */
 	GHashTable *verified_devs;	/* set of dev_t */
 	GMutex verified_dev_lock;
+	/* Where a refused root or filesystem is counted (scan_stats.h). */
+	struct scan_stats *stats;
 };
 
 /*
- * Start with no lock, and read the DUPEREMOVE_FORCE_FS_PROBE hook. Main
- * thread, before the walk.
+ * Start with no lock, counting refusals in `stats`, and read the
+ * DUPEREMOVE_FORCE_FS_PROBE hook. Main thread, before the walk.
  */
-void fs_lock_init(struct fs_lock *lock);
+void fs_lock_init(struct fs_lock *lock, struct scan_stats *stats);
 /* Forget the lock and the root counts. Main thread, before seeding. */
 void fs_lock_reset(struct fs_lock *lock);
 /* Free the walkers' device cache. The lock stays readable: the hashfile

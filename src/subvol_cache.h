@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+struct scan_stats;
+
 /*
  * The btrfs subvolume id of each device the scan has met. Consumer thread
  * only, so not locked: a walker must not touch it.
@@ -20,11 +22,13 @@ void subvol_cache_free(void);
  *
  * ro_subvol_lookup() asks about the open `fd` on device `dev`;
  * dev_is_readonly_subvol() opens `path` only for a device not yet asked.
- * count_skip (and dev_is_readonly_subvol(), always) counts a newly found
- * read-only device as SCAN_SKIP_READONLY_SUBVOL, once per device.
+ * Both count a newly found read-only device as SCAN_SKIP_READONLY_SUBVOL in
+ * `count_in`, once per device; ro_subvol_lookup() counts nothing when it is
+ * NULL.
  */
-bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip);
-bool dev_is_readonly_subvol(dev_t dev, const char *path);
+bool ro_subvol_lookup(int fd, dev_t dev, struct scan_stats *count_in);
+bool dev_is_readonly_subvol(dev_t dev, const char *path,
+			    struct scan_stats *count_in);
 /* filescan_free(), once the walkers and csum workers that ask are gone. */
 void ro_subvol_cache_free(void);
 

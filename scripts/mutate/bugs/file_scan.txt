@@ -15,7 +15,7 @@
 # directory. Aborting loses the open write batch - up to ten seconds of hashes.
 <<<
 	if (!S_ISREG(st->stx_mode)) {
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 		return 0;
 	}
 ===

@@ -114,11 +114,13 @@
 
 # a root refused against the hashfile's UUID is not counted as uncovered
 <<<
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			lock->roots_unusable++;
 			return seed_reject(lock);
 ===
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return seed_reject(lock);
 >>>
 
@@ -214,7 +216,7 @@ static bool seed_reject(struct fs_lock *lock)
 # a refusal is not counted as an unsupported filesystem
 <<<
 	report_fs_unusable(lock);
-	filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+	filescan_count_skip(lock->stats, SCAN_SKIP_UNSUPPORTED_FS);
 	return false;
 ===
 	report_fs_unusable(lock);

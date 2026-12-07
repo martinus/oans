@@ -21,7 +21,7 @@
 <<<
 	if (!path) {
 		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
 	g_atomic_int_inc(&walk.dir_pending);
@@ -29,7 +29,7 @@
 	g_atomic_int_inc(&walk.dir_pending);
 	if (!path) {
 		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
 >>>

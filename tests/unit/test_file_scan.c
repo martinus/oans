@@ -14,9 +14,9 @@ MU_TEST(test_a_file_that_became_a_directory_is_skipped) {
 	struct filescan fs = {0};
 	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
 
-	filescan_get_skips(before);
+	filescan_get_skips(&fs.stats, before);
 	mu_check(__scan_file(&fs, "/nowhere", NULL, &st) == 0);
-	filescan_get_skips(after);
+	filescan_get_skips(&fs.stats, after);
 	mu_check(after[SCAN_SKIP_NOT_REGULAR] ==
 		 before[SCAN_SKIP_NOT_REGULAR] + 1);
 }
@@ -36,6 +36,7 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 			    .stx_uid = geteuid() };
 	struct sigaction sa = { .sa_handler = probe_alarm }, old;
 	struct fs_lock lock;
+	struct scan_stats stats = {0};
 	struct locked_fs before;
 	char path[PATH_MAX];
 	bool settled;
@@ -47,7 +48,7 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 	if (mkfifo(path, 0444))
 		abort();
 
-	fs_lock_init(&lock);
+	fs_lock_init(&lock, &stats);
 	before = *fs_lock_get(&lock);
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGALRM, &sa, &old);

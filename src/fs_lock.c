@@ -65,10 +65,11 @@ static void verified_dev_put(struct fs_lock *lock, dev_t dev)
 	g_mutex_unlock(&lock->verified_dev_lock);
 }
 
-void fs_lock_init(struct fs_lock *lock)
+void fs_lock_init(struct fs_lock *lock, struct scan_stats *stats)
 {
 	*lock = (struct fs_lock){
 		.force_probe = test_hook(HOOK_FORCE_FS_PROBE) != NULL,
+		.stats = stats,
 	};
 	g_mutex_init(&lock->verified_dev_lock);
 }
@@ -178,14 +179,14 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 
 	if (fd == -1) {
 		eprintf("Cannot open %s: %s\n", dpath, strerror(errno));
-		filescan_count_errno_skip(errno);
+		filescan_count_errno_skip(lock->stats, errno);
 		return 1;
 	}
 
 	if (fstatfs(fd, &fs)) {
 		eprintf("Error %d: %s while checking fs type on %s\n",
 			errno, strerror(errno), dpath);
-		filescan_count_errno_skip(errno);
+		filescan_count_errno_skip(lock->stats, errno);
 		return 1;
 	}
 	probe->is_btrfs = fs.f_type == BTRFS_SUPER_MAGIC;
@@ -197,7 +198,8 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 		if (ret) {
 			eprintf("%s: btrfs_get_fsuuid failed\n",
 				dpath);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
 	} else if (btrfs_only) {
@@ -231,7 +233,7 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 		if (ret) {
 			eprintf("Failed to stat %s: %s\n",
 					dpath, strerror(errno));
-			filescan_count_errno_skip(errno);
+			filescan_count_errno_skip(lock->stats, errno);
 			return 1;
 		}
 
@@ -239,7 +241,8 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 			dprintf("%s lives on an unsupported filesystem, skipping. "
 				"Please fill a bug if you think this is a mistake.\n",
 					dpath);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
 
@@ -250,7 +253,8 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 			/* perror()'s text, through the log sink (live-block.md) */
 			eprintf("unable to read and parse /proc/self/mountinfo: "
 				"%s\n", strerror(err));
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
 
@@ -258,7 +262,8 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 		if (!dev) {
 			eprintf("%s: unable to find the mount infos\n",
 					dpath);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
 
@@ -267,7 +272,7 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 
 		if (!first_device) {
 			eprintf("Memory allocation failed\n");
-			filescan_count_skip(SCAN_SKIP_UNREADABLE);
+			filescan_count_skip(lock->stats, SCAN_SKIP_UNREADABLE);
 			return 1;
 		}
 
@@ -278,7 +283,8 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 					"device %s. Run blkid as root to "
 					"populate the cache.\n",
 					mnt_fs_get_source(dev));
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
 
@@ -291,7 +297,8 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 			eprintf("libblkid gave \"%s\" as the UUID of device "
 				"%s, which is not one\n", uuid_found,
 				mnt_fs_get_source(dev));
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
 	}
@@ -426,7 +433,8 @@ static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
 			uuid_unparse(lock->fs.uuid, locked);
 			eprintf("%s lives on fs %s while the hashfile is locked "
 				"on fs %s.\n", disp, found, locked);
-			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+			filescan_count_skip(lock->stats,
+					    SCAN_SKIP_UNSUPPORTED_FS);
 			lock->roots_unusable++;
 			return seed_reject(lock);
 		}
@@ -535,7 +543,7 @@ static void report_fs_unusable(const struct fs_lock *lock)
 static bool settle_refuse(const struct fs_lock *lock)
 {
 	report_fs_unusable(lock);
-	filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
+	filescan_count_skip(lock->stats, SCAN_SKIP_UNSUPPORTED_FS);
 	return false;
 }
 

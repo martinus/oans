@@ -61,6 +61,7 @@ static struct {
 	GThread		**threads;
 	const struct scan_walk_ops *ops;
 	void		*ctx;		/* handed to every op */
+	struct scan_stats *stats;	/* the caller's skip counters */
 	bool		recurse;
 	/*
 	 * Stops the walk, not just the hashing. Set by the consumer (once the
@@ -94,7 +95,7 @@ static bool walk_takes(bool reg, bool dir)
 	if (reg || (dir && walk.recurse))
 		return true;
 	if (!dir)
-		filescan_count_skip(SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(walk.stats, SCAN_SKIP_NOT_REGULAR);
 	return false;
 }
 
@@ -116,7 +117,7 @@ void scan_walk_push_dir(char *path)
 	 */
 	if (!path) {
 		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
 	g_atomic_int_inc(&walk.dir_pending);
@@ -162,7 +163,7 @@ static void process_dir(const char *path)
 
 		eprintf("Error %d: %s while opening directory %s\n",
 			errno, strerror(errno), disp);
-		filescan_count_errno_skip(errno);
+		filescan_count_errno_skip(walk.stats, errno);
 		return;
 	}
 
@@ -188,7 +189,7 @@ static void process_dir(const char *path)
 
 		eprintf("Out of memory while scanning directory %s\n",
 			disp);
-		filescan_count_skip(SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
 
@@ -209,7 +210,7 @@ static void process_dir(const char *path)
 				eprintf("Error %d: %s while reading directory %s\n",
 					errno, strerror(errno),
 					disp);
-				filescan_count_errno_skip(errno);
+				filescan_count_errno_skip(walk.stats, errno);
 			}
 			break;
 		}
@@ -239,7 +240,7 @@ static void process_dir(const char *path)
 			eprintf("Skipping \"%s/%s\": name length %zu exceeds NAME_MAX (%d)\n",
 				disp,
 				dname, namelen, NAME_MAX);
-			filescan_count_skip(SCAN_SKIP_PATH_TOO_LONG);
+			filescan_count_skip(walk.stats, SCAN_SKIP_PATH_TOO_LONG);
 			continue;
 		}
 		/* memcpy, not strcpy: namelen is already known, so this avoids a
@@ -265,7 +266,7 @@ static void process_dir(const char *path)
 
 			eprintf("Failed to stat %s: %s\n",
 				disp, strerror(errno));
-			filescan_count_errno_skip(errno);
+			filescan_count_errno_skip(walk.stats, errno);
 			continue;
 		}
 
@@ -310,10 +311,12 @@ static gpointer walk_thread(gpointer arg)
 }
 
 void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
+		     struct scan_stats *stats,
 		     unsigned int nthreads, bool recurse)
 {
 	walk.ops = ops;
 	walk.ctx = ctx;
+	walk.stats = stats;
 	walk.nthreads = nthreads ? nthreads : 1;
 	walk.recurse = recurse;
 	walk.threads = NULL;

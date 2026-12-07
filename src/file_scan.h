@@ -12,6 +12,7 @@
 #include "scan_hash.h"
 #include "scan_roots.h"
 #include "scan_seen.h"
+#include "scan_stats.h"
 
 struct scan_writer;
 
@@ -82,6 +83,8 @@ struct filescan {
 	unsigned int		seq;
 	unsigned int		counter;
 
+	/* The skip counters and ETA calibration; outlive the scan. */
+	struct scan_stats	stats;		/* scan_stats.h */
 	/* The one filesystem the scan covers; outlives the scan. */
 	struct fs_lock		lock;		/* fs_lock.h */
 	struct scan_rootset	roots;		/* scan_roots.h */
@@ -135,6 +138,9 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
  * The scan stops, and the run must fail: the next run rehashes those files.
  */
 bool filescan_batch_lost(const struct filescan *fs);
+
+/* The scan's counters, read after the scan (scan_stats.h). */
+const struct scan_stats *filescan_stats(const struct filescan *fs);
 
 /* The scan's filesystem lock, read after the scan (fs_lock.h). */
 const struct fs_lock *filescan_fs_lock(const struct filescan *fs);

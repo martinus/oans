@@ -41,6 +41,8 @@ struct scan_item {
 	char		path[];		/* NUL-terminated */
 };
 
+struct scan_stats;
+
 struct scan_walk_ops {
 	/*
 	 * Whether to take an entry met below a root: a directory it takes is
@@ -61,9 +63,11 @@ struct scan_walk_ops {
 /*
  * Set up a walk of `nthreads` walkers (at least 1). Without `recurse` only the
  * seeded directories are listed, not the directories found in them. `ops` and
- * `ctx`, which is handed to each of them, must outlive the walk.
+ * `ctx`, which is handed to each of them, must outlive the walk, and so must
+ * `stats`, where the walkers count what they skip.
  */
 void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
+		     struct scan_stats *stats,
 		     unsigned int nthreads, bool recurse);
 
 /*
