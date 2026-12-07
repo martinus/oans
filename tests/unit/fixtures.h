@@ -424,4 +424,73 @@ struct fm_file {
  * walks fm_mapped_extents believing it.
  */
 
+/*
+ * Run body(arg) in a forked child and say how it ended: it returned
+ * (CHILD_EXITED), it died of SIGABRT having written `needle` (NULL: anything)
+ * to stdout or stderr (CHILD_ABORTED), or anything else (CHILD_OTHER: another
+ * signal, an abort without the needle, a hang the alarm ended). An ownership
+ * check (src/ownership.h) names its rule on stderr before abort_at(); stdout
+ * is made unbuffered so abort_at()'s own "ERROR: file:line" line is kept too.
+ * A test asserts both sides: the broken call aborts naming its rule, and the
+ * same body with the call made legal exits, so the abort is that check's.
+ *
+ * The child must start no thread: ThreadSanitizer kills a child of a
+ * multithreaded parent that does (die_after_fork), and the suite's parent has
+ * GLib's idle pool threads. A check about "another thread" plants that
+ * thread's id instead (registry_owner, test_filerec.c). Under ASAN and LSAN
+ * the child's abort() skips the leak check, as _exit() does.
+ */
+enum child_end { CHILD_EXITED, CHILD_ABORTED, CHILD_OTHER };
+
+[[maybe_unused]] static enum child_end in_child(void (*body)(void *),
+						void *arg, const char *needle)
+{
+	char out[8192], scratch[512];
+	size_t len = 0;
+	int pipefd[2], status;
+	pid_t pid;
+	ssize_t n;
+
+	if (pipe(pipefd))
+		return CHILD_OTHER;
+	fflush(NULL);
+	pid = fork();
+	if (pid < 0)
+		return CHILD_OTHER;
+	if (pid == 0) {
+		close(pipefd[0]);
+		prctl(PR_SET_DUMPABLE, 0);	/* no core file */
+		dup2(pipefd[1], STDOUT_FILENO);
+		dup2(pipefd[1], STDERR_FILENO);
+		setvbuf(stdout, NULL, _IONBF, 0);
+		log_set_sink(NULL);
+		alarm(10);
+		body(arg);
+		_exit(0);
+	}
+	close(pipefd[1]);
+	for (;;) {
+		bool full = len == sizeof(out) - 1;
+
+		n = read(pipefd[0], full ? scratch : out + len,
+			 full ? sizeof(scratch) : sizeof(out) - 1 - len);
+		if (n <= 0)
+			break;
+		if (!full)
+			len += (size_t)n;
+	}
+	out[len] = '\0';
+	close(pipefd[0]);
+	if (waitpid(pid, &status, 0) != pid)
+		return CHILD_OTHER;
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		return CHILD_EXITED;
+	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT &&
+	    (!needle || strstr(out, needle)))
+		return CHILD_ABORTED;
+	printf("\nchild ended with status %#x, without \"%s\":\n%s\n",
+	       status, needle ? needle : "", out);
+	return CHILD_OTHER;
+}
+
 #endif /* OANS_TEST_FIXTURES_H */

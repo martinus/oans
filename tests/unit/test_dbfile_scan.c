@@ -70,8 +70,9 @@ static void scanw_cleanup(struct scan_writer **w)
 
 /*
  * The write lock is not recursive, so a unit opened inside another would hang
- * the scan for good. It aborts instead; in a child, so the abort is the
- * child's. The alarm turns a hang (the guard gone) into a different signal.
+ * the scan for good. It aborts instead; in a child (in_child()), so the
+ * abort is the child's, and its alarm turns a hang (the guard gone) into a
+ * different signal.
  */
 static int scanw_nested_work(struct dbhandle *wdb, void *arg)
 {
@@ -81,36 +82,20 @@ static int scanw_nested_work(struct dbhandle *wdb, void *arg)
 	return 0;
 }
 
+static void scanw_nest(void *unused [[maybe_unused]])
+{
+	static const struct scanw_ops outer = { .work = scanw_nested_work };
+	/* Not scanw_memdb(): its abort() on a failed open would pass this
+	 * test without reaching the guard. */
+	struct scan_writer *w = scanw_open(NULL);
+
+	if (w)
+		scanw_unit(w, &outer, w);
+}
+
 MU_TEST(test_scanw_a_unit_inside_a_unit_aborts)
 {
-	int status;
-	pid_t pid;
-
-	fflush(NULL);
-	pid = fork();
-	mu_check(pid >= 0);
-	if (pid == 0) {
-		static const struct scanw_ops outer = {
-			.work = scanw_nested_work };
-		int null = open("/dev/null", O_WRONLY);
-		struct scan_writer *w;
-
-		/* No core file, and no stack trace in the suite's output. */
-		prctl(PR_SET_DUMPABLE, 0);
-		dup2(null, STDOUT_FILENO);
-		dup2(null, STDERR_FILENO);
-		alarm(5);
-		/* Not scanw_memdb(): its abort() on a failed open would pass
-		 * this test without reaching the guard. */
-		w = scanw_open(NULL);
-		if (!w)
-			_exit(2);
-		scanw_unit(w, &outer, w);
-		_exit(0);
-	}
-	mu_check(waitpid(pid, &status, 0) == pid);
-	mu_check(WIFSIGNALED(status));
-	mu_assert_int_eq(SIGABRT, WTERMSIG(status));
+	mu_assert_int_eq(CHILD_ABORTED, in_child(scanw_nest, NULL, NULL));
 }
 
 /*

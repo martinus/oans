@@ -60,7 +60,7 @@ DEPENDS := $(CFILES:.c=.d)
 # a test #includes to reach a `static` function; they must not *also* be linked,
 # or every symbol in them is defined twice. Everything else the suite needs is
 # an ordinary object it shares with the binary.
-TEST_INLINED := file_scan.c progress.c find_dupes.c dbfile_core.c \
+TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
 		dbfile_schema.c dbfile_store.c dbfile_load.c dbfile_history.c \
 		dbfile_maint.c dbfile_report.c dbfile_scan.c dedupe_load.c \
 		hash-tree.c results-tree.c fiemap.c \
@@ -76,10 +76,17 @@ TEST_DEPENDS := $(TEST_SOURCES:.c=.d)
 EXTRA_CFLAGS = $(shell $(PKG_CONFIG) --cflags glib-2.0,sqlite3,blkid,mount,uuid,libbsd)
 EXTRA_LIBS   = $(shell $(PKG_CONFIG) --libs glib-2.0,sqlite3,blkid,mount,uuid)
 
+# The ownership checks (src/ownership.h): who may touch a filerec, a group, a
+# batch; poison on free. On in the DEBUG and SANITIZE builds and in the unit
+# suite's own objects (below), off in a release build, where they compile to
+# nothing.
+OWNERSHIP_CHECKS = -DOANS_OWNERSHIP_CHECKS
+
 ifdef DEBUG
 	# We link the system libsqlite3, so SQLITE_* build defines don't apply here.
 	DEBUG_FLAGS = -ggdb3 -fsanitize=address -fno-omit-frame-pointer -O0 \
-		-DDEBUG_BUILD -fsanitize-address-use-after-scope
+		-DDEBUG_BUILD -fsanitize-address-use-after-scope \
+		$(OWNERSHIP_CHECKS)
 else ifdef SANITIZE
 	# Sanitizer build, e.g. `make SANITIZE=address,undefined CC=clang`. The
 	# flags land in CFLAGS, which the link rules also use, so -fsanitize
@@ -90,7 +97,7 @@ else ifdef SANITIZE
 	# interceptors clash with ASAN's and only warn under these options.
 	DEBUG_FLAGS = -ggdb3 -O1 -fno-omit-frame-pointer \
 		-fsanitize=$(SANITIZE) -fno-sanitize-recover=all \
-		-DSANITIZER_BUILD
+		-DSANITIZER_BUILD $(OWNERSHIP_CHECKS)
 	# Env for running the instrumented `./test` and `./oans`: abort on any
 	# finding (so a suite fails on it), print UBSAN stacks, and point
 	# LeakSanitizer at the suppressions for GLib's cached idle-thread residue
@@ -198,8 +205,16 @@ oans: $(OBJECTS)
 # TEST_INLINED are the sources a test #includes to reach a `static` function.
 # They must not *also* be linked: every symbol in them would be defined twice.
 # Everything else the suite needs is an ordinary object, shared with the binary.
+#
+# The suite's own objects always have the ownership checks, whatever the build:
+# a unit test that trips one is how each check is known to work. The sources a
+# test #includes (TEST_INLINED, the model and the dedupe phase among them) get
+# them with it; the linked objects stay as the build made them, so a check
+# belongs in a source the suite #includes. A struct a check adds to must keep
+# its layout either way (de_owner, results-tree.h). One line: mutate.py reads
+# the recipe out of `make --dry-run` (mutation-testing.md).
 tests/unit/%.o: tests/unit/%.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests/unit -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OWNERSHIP_CHECKS) -Isrc -Itests/unit -c $< -o $@
 
 #
 # Building and running are separate targets because a harness that reads the
@@ -264,13 +279,14 @@ integration-valgrind: oans
 # Every header compiles on its own, so what a file includes is what it uses and
 # a header can move without its includers' include order holding it up.
 # -fsyntax-only, minus the dependency-file flags, which would write a "-.d".
+# Twice, with and without the ownership checks: they change what a header uses.
 .PHONY: check-headers
 check-headers:
-	@status=0; for h in src/*.h; do \
+	@status=0; for h in src/*.h; do for o in "" $(OWNERSHIP_CHECKS); do \
 		printf '#include "%s"\n' "$$(basename $$h)" | \
-		$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) -Werror -Isrc \
-			-fsyntax-only -x c - || { echo "$$h is not self-contained"; status=1; }; \
-	done; exit $$status
+		$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $$o -Werror -Isrc \
+			-fsyntax-only -x c - || { echo "$$h is not self-contained $$o"; status=1; }; \
+	done; done; exit $$status
 
 .PHONY: lint
 lint: check-headers

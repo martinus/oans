@@ -326,11 +326,19 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
+	MU_RUN(test_ownership_filerec_new_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_find_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_get_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_put_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_free_on_another_thread_aborts);
+	MU_RUN(test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed);
+	MU_RUN(test_ownership_freed_model_objects_read_as_poison);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
+	init_filerec();		/* this thread owns the filerec registry */
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();

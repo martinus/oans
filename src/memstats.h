@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "ownership.h"
+
 /*
  * Rudimentary tracking of object allocation. Use this within a c file
  * to declare the tracking variable and the print function body.
@@ -32,6 +34,10 @@
  *
  * The producer allocates what dedupe workers free, so the counters are
  * atomics. Relaxed: they are statistics and order nothing else.
+ *
+ * free_<type>() poisons the object with 0xdb first in a build with ownership
+ * checks (ownership.h): a filerec, group or extent read after its free then
+ * holds garbage rather than its old, plausible fields.
  */
 static inline void increment_counters(_Atomic unsigned long long *num_type,
 				      _Atomic unsigned long long *max_type,
@@ -74,6 +80,7 @@ static inline void free_##_type(struct _type *t)			\
 {									\
 	if (t) {							\
 		decrement_counters(&num_##_type);			\
+		ownership_poison(t, sizeof(struct _type));		\
 		free(t);						\
 	}								\
 }									\

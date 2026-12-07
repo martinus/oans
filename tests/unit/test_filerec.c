@@ -1,8 +1,8 @@
 /*
  * The filerec registry and its descriptor refcount.
  *
- * Compiled as part of tu_plain.c, which #includes no source at all: nothing
- * here reaches a static, so it links against them like any consumer.
+ * Compiled as part of tu_filerec.c, which #includes filerec.c: the tests at
+ * the end trip its ownership checks and plant its registry_owner.
  */
 
 MU_TEST(test_filerec_the_registry_finds_what_was_put_in_it) {
@@ -271,23 +271,215 @@ MU_TEST(test_prop_a_filerec_token_is_found_by_its_filerec) {
 
 /*
  * ---------------------------------------------------------------------------
- * The dedupe-phase loaders
+ * The ownership checks (src/ownership.h), which every test TU compiles in.
  *
- * Where the hashfile meets the in-memory model: five functions turning rows
- * into filerecs, hash trees and results trees. They were 155 mutants with a 0%
- * kill rate, and they need both fixtures at once - memdb() from the hashfile
- * tests, mkfilerec()/free_all_filerecs() from the model ones - which is why
- * they waited until both existed.
- *
- * What they get wrong fails silently in the usual way: a target elected
- * differently in two overlapping windows deduplicates into a file the other
- * window is still relocating, and the summary looks exactly the same.
- *
- * Note when reading these: the mutation tool does not mutate string literals,
- * so the GET_DUPLICATE_* queries themselves cannot be mutated. Assertions that
- * only exercise SQL filtering guard against hand edits but move no kill rate;
- * the ones that matter are on the C around them.
+ * Each test runs the broken call in a child (in_child(), fixtures.h) and
+ * expects an abort naming the rule, then the same body with the call made
+ * legal, which must exit: the abort is that check's and no other.
  * ---------------------------------------------------------------------------
  */
 
-/* A scanned row with every column the whole-file loader ranks on. */
+static void *own_record_self(void *out)
+{
+	*(pthread_t *)out = pthread_self();
+	return NULL;
+}
+
+/*
+ * The id of a thread that is not this one. Started and joined in the parent:
+ * a child must start no thread (in_child()).
+ */
+static pthread_t own_another_thread(void)
+{
+	pthread_t t, id;
+
+	if (pthread_create(&t, NULL, own_record_self, &id) ||
+	    pthread_join(t, NULL))
+		abort();
+	return id;
+}
+
+enum own_call { OWN_NEW, OWN_FIND, OWN_GET, OWN_PUT, OWN_FREE };
+
+struct own_registry_case {
+	enum own_call	call;
+	bool		elsewhere;	/* the registry belongs to `other` */
+	pthread_t	other;
+};
+
+/* One registry call, made by a thread that owns the registry or not. */
+static void own_registry_call(void *arg)
+{
+	struct own_registry_case *c = arg;
+	struct filerec *f;
+
+	free_all_filerecs();
+	f = mkfilerec(1);
+	filerec_get(f);
+	if (c->elsewhere) {
+		registry_owner.thread = c->other;
+		registry_owner.claimed = true;
+	}
+	switch (c->call) {
+	case OWN_NEW:
+		mkfilerec(2);
+		break;
+	case OWN_FIND:
+		filerec_find(1);
+		break;
+	case OWN_GET:
+		filerec_get(f);
+		break;
+	case OWN_PUT:
+		filerec_put(f);
+		break;
+	case OWN_FREE:
+		free_all_filerecs();
+		break;
+	}
+}
+
+static enum child_end own_registry(enum own_call call, bool elsewhere)
+{
+	struct own_registry_case c = {
+		.call = call, .elsewhere = elsewhere,
+		.other = own_another_thread(),
+	};
+
+	return in_child(own_registry_call, &c, "L6: only the producer thread");
+}
+
+/*
+ * L6: the registry has no lock, because one thread - the producer - uses it.
+ * A worker creating, finding, refing or freeing a filerec would race the
+ * producer on the tree, the list and the counts, silently.
+ */
+MU_TEST(test_ownership_filerec_new_on_another_thread_aborts) {
+	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_NEW, true));
+	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_NEW, false));
+}
+
+MU_TEST(test_ownership_filerec_find_on_another_thread_aborts) {
+	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_FIND, true));
+	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_FIND, false));
+}
+
+MU_TEST(test_ownership_filerec_get_on_another_thread_aborts) {
+	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_GET, true));
+	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_GET, false));
+}
+
+MU_TEST(test_ownership_filerec_put_on_another_thread_aborts) {
+	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_PUT, true));
+	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_PUT, false));
+}
+
+MU_TEST(test_ownership_filerec_free_on_another_thread_aborts) {
+	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_FREE, true));
+	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_FREE, false));
+}
+
+/* Free a filerec whose block is in a hash tree, before or after the tree. */
+static void own_free_linked(void *arg)
+{
+	bool tree_first = *(bool *)arg;
+	unsigned char digest[DIGEST_LEN] = { 0x4c };
+	struct hash_tree tree;
+	struct filerec *f;
+
+	free_all_filerecs();
+	init_hash_tree(&tree);
+	f = mkfilerec(1);
+	if (insert_hashed_block(&tree, digest, f, 0))
+		abort();
+	if (tree_first)
+		free_hash_tree(&tree);
+	free_all_filerecs();
+	if (!tree_first)
+		free_hash_tree(&tree);
+}
+
+/*
+ * L4: the hash tree owns the file_blocks, which are linked into their
+ * filerec's block_tree too. A filerec freed first leaves the tree pointing
+ * into it, and free_hash_tree() then erases nodes from a freed rbtree.
+ */
+MU_TEST(test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed) {
+	bool tree_first = false;
+
+	mu_assert_int_eq(CHILD_ABORTED,
+			 in_child(own_free_linked, &tree_first,
+				  "L4: free the hash tree before its filerecs"));
+	tree_first = true;
+	mu_assert_int_eq(CHILD_EXITED,
+			 in_child(own_free_linked, &tree_first, NULL));
+}
+
+/* Whether this build can read freed memory without reporting it. */
+static bool own_may_read_freed_memory(void)
+{
+	const char *preload = getenv("LD_PRELOAD");
+
+#if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer) || \
+	defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
+	return false;	/* ASAN and TSAN both report the read */
+#endif
+	/* Valgrind's memcheck reports it too, and exits 42 (the CI leg). */
+	return !(preload && strstr(preload, "vgpreload"));
+}
+
+/* Read a freed object's bytes at `off` through a pointer the compiler cannot
+ * follow back to the free. */
+static uint64_t own_read_freed(const void *p, size_t off)
+{
+	uint64_t v;
+
+	__asm__ volatile("" : "+r"(p));
+	memcpy(&v, (const char *)p + off, sizeof(v));
+	return v;
+}
+
+#define	OWN_POISON	0xdbdbdbdbdbdbdbdbULL
+
+/*
+ * Poison on free: a filerec, a group or an extent read after its free holds
+ * 0xdb, not its old fields, so a stale reader in a build without a sanitizer
+ * computes nonsense (a pushed group's work read after its worker freed it is
+ * ~2^63) instead of plausible numbers. Read past the first 16 bytes, which the
+ * allocator reuses for its free lists. Skipped where the read itself is
+ * reported: ASAN quarantines the object and poisons its shadow, TSAN
+ * reports a heap-use-after-free, valgrind flags the read.
+ */
+MU_TEST(test_ownership_freed_model_objects_read_as_poison) {
+	unsigned char digest[DIGEST_LEN] = { 0x50 };
+	struct results_tree res;
+	struct dupe_extents *dext;
+	struct extent *e;
+	struct filerec *a, *b;
+
+	if (!own_may_read_freed_memory()) {
+		printf("\n[skipped: freed memory is not readable here]\n");
+		return;
+	}
+	free_all_filerecs();
+	a = mkfilerec(1);
+	b = mkfilerec(2);
+	init_results_tree(&res);
+	mu_check(insert_one_result(&res, digest, a, 0, 4096, 1 << 20) == 0);
+	mu_check(insert_one_result(&res, digest, b, 0, 4096, 2 << 20) == 0);
+	dext = only_group(&res);
+	e = list_first_entry(&dext->de_extents, struct extent, e_list);
+
+	free_results_tree(&res);
+	free_all_filerecs();
+
+	_Static_assert(offsetof(struct filerec, size) >= 16, "");
+	_Static_assert(offsetof(struct extent, e_poff) >= 16, "");
+	_Static_assert(offsetof(struct dupe_extents, de_hash) >= 16, "");
+	mu_check(own_read_freed(a, offsetof(struct filerec, size)) ==
+		 OWN_POISON);
+	mu_check(own_read_freed(e, offsetof(struct extent, e_poff)) ==
+		 OWN_POISON);
+	mu_check(own_read_freed(dext, offsetof(struct dupe_extents, de_hash)) ==
+		 OWN_POISON);
+}
