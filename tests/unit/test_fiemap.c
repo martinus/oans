@@ -849,8 +849,13 @@ MU_TEST(test_fiemap_map_never_claims_more_than_it_holds) {
  * deduplicated file, and a 50 GiB VM image was skipped as "extents changed
  * while mapping it" on every run.
  *
- * Each donor is written and fsynced in turn, which on btrfs lays some of them
- * out back to back, and the pair is found by asking fiemap rather than assumed.
+ * Where an extent lands is up to the allocator, so the pair is found by asking
+ * fiemap rather than assumed. The donors are chunks of one file with a hole
+ * between each, written back by one fsync: each chunk is its own extent, and
+ * the allocations follow each other within one writeback. Separate donor
+ * files, each fsynced in turn, left an I/O wait between two allocations, and
+ * under a mutation replay's load (64 suites on one btrfs) other writers took
+ * the space in between: 16% of the builds found no pair (#385).
  * Incompressible, since a compressed extent never merges with its neighbour.
  * Skipped where no pair turns up, and where the count is right (XFS).
  */
@@ -859,7 +864,7 @@ MU_TEST(test_fiemap_map_never_claims_more_than_it_holds) {
 
 struct adj_file {
 	int fd;			/* the file with the two extents */
-	int keep;		/* the donor whose extent stays shared */
+	int keep;		/* the donor, still holding the first extent */
 	char path[PATH_MAX];
 	char keep_path[PATH_MAX];
 };
@@ -876,21 +881,6 @@ static void adj_close(struct adj_file *f)
 		unlink(f->keep_path);
 }
 
-/* The one record a donor maps to, or false when it is not one plain record. */
-static bool adj_record(int fd, struct fiemap_extent *rec)
-{
-	struct {
-		struct fiemap fm;
-		struct fiemap_extent ext[2];
-	} m = { .fm = { .fm_length = ~0ULL, .fm_extent_count = 2 } };
-
-	if (ioctl(fd, FS_IOC_FIEMAP, &m.fm) < 0 || m.fm.fm_mapped_extents != 1)
-		return false;
-	*rec = m.ext[0];
-	return rec->fe_logical == 0 && rec->fe_length == ADJ_LEN &&
-	       !(rec->fe_flags & ~FIEMAP_EXTENT_LAST);
-}
-
 static int adj_mkstemp(char *path)
 {
 	int fd;
@@ -904,74 +894,80 @@ static int adj_mkstemp(char *path)
 	return fd;
 }
 
+/* A donor chunk: one plain record of exactly one chunk. */
+static bool adj_chunk(const struct fiemap_extent *rec)
+{
+	return rec->fe_length == ADJ_LEN && rec->fe_logical % (2 * ADJ_LEN) == 0 &&
+	       !(rec->fe_flags & ~FIEMAP_EXTENT_LAST);
+}
+
+static const char ADJ_NO_PAIR[] = "no two donor chunks were allocated back to back";
+
 /*
  * One round of donors. Returns why the layout could not be built, or NULL
- * with f->fd holding it.
+ * with f->fd holding it and f->keep the donor.
  */
 static const char *adj_try(struct adj_file *f, uint64_t *seed)
 {
-	char paths[ADJ_DONORS][PATH_MAX];
-	int fds[ADJ_DONORS];
-	struct fiemap_extent recs[ADJ_DONORS];
-	bool mapped[ADJ_DONORS];
+	struct {
+		struct fiemap fm;
+		struct fiemap_extent ext[ADJ_DONORS + 1];
+	} m = { .fm = { .fm_length = ~0ULL, .fm_extent_count = ADJ_DONORS + 1 } };
+	struct fiemap_extent *recs = m.ext;
 	_cleanup_(freep) uint64_t *buf = malloc(ADJ_LEN);
-	int first = -1, second = -1;
-	const char *why = NULL;
+	const struct fiemap_extent *first = NULL, *second = NULL;
 
 	if (!buf)
 		abort();
+	f->keep = adj_mkstemp(f->keep_path);
 	for (int i = 0; i < ADJ_DONORS; i++) {
-		fds[i] = adj_mkstemp(paths[i]);
 		for (size_t w = 0; w < ADJ_LEN / sizeof(*buf); w++) {
 			*seed ^= *seed << 13;
 			*seed ^= *seed >> 7;
 			*seed ^= *seed << 17;
 			buf[w] = *seed;
 		}
-		if (pwrite(fds[i], buf, ADJ_LEN, 0) != ADJ_LEN || fsync(fds[i]))
+		if (pwrite(f->keep, buf, ADJ_LEN, (off_t)i * 2 * ADJ_LEN) != ADJ_LEN)
 			abort();
 	}
-	for (int i = 0; i < ADJ_DONORS; i++)
-		mapped[i] = adj_record(fds[i], &recs[i]);
-	for (int i = 0; i < ADJ_DONORS && first < 0; i++)
-		for (int j = 0; j < ADJ_DONORS && mapped[i]; j++)
-			if (mapped[j] && recs[i].fe_physical + ADJ_LEN ==
-			    recs[j].fe_physical) {
-				first = i;
-				second = j;
+	/* Punched, not skipped over: XFS reports a skipped gap as DELALLOC.
+	 * Before the fsync, so the chunks still go out in one writeback. */
+	for (int i = 1; i < ADJ_DONORS; i++)
+		(void)fallocate(f->keep, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+				(off_t)(2 * i - 1) * ADJ_LEN, ADJ_LEN);
+	if (ftruncate(f->keep, (off_t)(2 * ADJ_DONORS - 1) * ADJ_LEN) ||
+	    fsync(f->keep))
+		abort();
+	if (ioctl(f->keep, FS_IOC_FIEMAP, &m.fm) < 0)
+		return "the filesystem has no FIEMAP";
+	for (uint32_t i = 0; i < m.fm.fm_mapped_extents && !first; i++)
+		for (uint32_t j = 0; j < m.fm.fm_mapped_extents; j++)
+			if (adj_chunk(&recs[i]) && adj_chunk(&recs[j]) &&
+			    recs[i].fe_physical + ADJ_LEN == recs[j].fe_physical) {
+				first = &recs[i];
+				second = &recs[j];
 				break;
 			}
-	if (first < 0) {
-		why = "no two donors were allocated back to back";
-		goto out;
-	}
+	if (!first)
+		return ADJ_NO_PAIR;
 
 	f->fd = adj_mkstemp(f->path);
 	for (int k = 0; k < 2; k++) {
 		struct file_clone_range r = {
-			.src_fd = fds[k ? second : first],
+			.src_fd = f->keep,
+			.src_offset = (k ? second : first)->fe_logical,
 			.src_length = ADJ_LEN,
 			.dest_offset = (uint64_t)k * ADJ_LEN,
 		};
 
-		if (ioctl(f->fd, FICLONERANGE, &r) < 0) {
-			why = "the filesystem cannot clone";
-			goto out;
-		}
+		if (ioctl(f->fd, FICLONERANGE, &r) < 0)
+			return "the filesystem cannot clone";
 	}
-	/* Only `first` survives, so only the first extent is still shared. */
-	f->keep = fds[first];
-	fds[first] = -1;
-	memcpy(f->keep_path, paths[first], PATH_MAX);
-	paths[first][0] = '\0';
-out:
-	for (int i = 0; i < ADJ_DONORS; i++) {
-		if (fds[i] >= 0)
-			close(fds[i]);
-		if (paths[i][0])
-			unlink(paths[i]);
-	}
-	return why;
+	/* The donor lets go of the second, so only the first is still shared. */
+	if (fallocate(f->keep, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+		      (off_t)second->fe_logical, ADJ_LEN))
+		return "the filesystem cannot punch a hole";
+	return NULL;
 }
 
 static struct adj_file adj_open(const char *name)
@@ -983,8 +979,10 @@ static struct adj_file adj_open(const char *name)
 	/* Where the allocator puts a donor is up to it, so try a few rounds. */
 	for (int round = 0; round < 8; round++) {
 		why = adj_try(&f, &seed);
-		if (!why || f.fd >= 0)
+		if (why != ADJ_NO_PAIR)
 			break;
+		adj_close(&f);
+		f = (struct adj_file){ .fd = -1, .keep = -1 };
 	}
 	if (!why) {
 		struct {
