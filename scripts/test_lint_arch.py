@@ -2,12 +2,13 @@
 """Hermetic tests for lint-arch.py: a tiny tree, compiled with $CC.
 
 A lint that cannot fail reads exactly like a clean tree, so every check gets a
-planted violation here. Each test writes a four-module fixture into a temp dir,
+planted violation here. Each test writes a six-module fixture into a temp dir,
 plants one thing, compiles it (the link, symbol and statics checks read `nm`,
 so the objects must be real), and runs the script on it as `make lint-arch`
 does.
 
-Fixture layers: base {util, util2, test_hooks} <- hashfile {db} <- front {app}.
+Fixture layers: base {util, util2, test_hooks} <- hashfile {db} <-
+front {app, cli}.
 """
 
 import os
@@ -32,7 +33,7 @@ layer hashfile
   modules: db
   uses: base
 layer front
-  modules: app
+  modules: app cli
   uses: hashfile base
 """
 
@@ -48,6 +49,9 @@ CLEAN = {
     # The one object allowed getenv, as src/test_hooks.c is.
     "test_hooks.c": ("#include <stdlib.h>\nconst char *test_hook_getenv"
                      "(const char *n) { return getenv(n); }\n"),
+    # The other one, as src/cli.c's cli_parse() is: a front module.
+    "cli.c": ("#include <stdlib.h>\nconst char *cli_getenv"
+              "(const char *n) { return getenv(n); }\n"),
     # Excluded, so no module: its upward include is no edge.
     "minunit.h": '#include "db.h"\n',
 }
@@ -89,7 +93,8 @@ class Fixture:
         cmd = [sys.executable, str(LINT), "--src", str(self.src),
                "--layers", str(self.dir / "layers.txt"),
                "--violations", str(self.dir / "violations.txt"),
-               "--statics", str(self.dir / "statics.allow")]
+               "--statics", str(self.dir / "statics.allow"),
+               "--accepted", str(self.dir / "accepted.txt")]
         if min_seen is not None:
             cmd += ["--min-seen", str(min_seen)]
         env = {k: v for k, v in os.environ.items()
@@ -261,6 +266,54 @@ class LintArchTest(unittest.TestCase):
         self.passes()
         (self.f.dir / "statics.allow").write_text("db counter\n")
         self.fails_with("`db counter` is not `<object> <name> <count>`")
+
+    def test_getenv_outside_cli_and_test_hooks_is_flagged_in_front_too(self):
+        self.f.append("app.c", "#include <stdlib.h>\n"
+                               'char *g(void) { return getenv("X"); }\n')
+        self.fails_with("`symbol app getenv 1`")
+
+    def test_an_accepted_violation_passes_and_update_leaves_it_out(self):
+        # util2 -> db closes no cycle: db includes util, not util2.
+        self.f.append("util2.c", '#include "db.h"\n')
+        accepted = self.f.dir / "accepted.txt"
+        accepted.write_text("include util2 -> db  # planted on purpose\n")
+        self.passes()
+        rc, out = self.f.lint("--update")
+        self.assertEqual(0, rc, out)
+        self.assertNotIn("util2 -> db",
+                         (self.f.dir / "violations.txt").read_text())
+        self.passes()
+        self.assertIn("planted", accepted.read_text())  # never rewritten
+
+        # Gone from the code: the accepted line is stale, like a listed one.
+        (self.f.src / "util2.c").write_text(CLEAN["util2.c"])
+        self.fails_with("fixed: delete this line from accepted.txt: "
+                        "`include util2 -> db`")
+
+    def test_an_accepted_violation_needs_its_reason(self):
+        self.f.append("util2.c", '#include "db.h"\n')
+        accepted = self.f.dir / "accepted.txt"
+        accepted.write_text("include util2 -> db  #  \n")
+        self.fails_with("`include util2 -> db` needs its reason")
+
+    def test_a_violation_in_both_lists_is_an_error(self):
+        self.f.append("util2.c", '#include "db.h"\n')
+        (self.f.dir / "accepted.txt").write_text(
+            "include util2 -> db  # planted\n")
+        with open(self.f.dir / "violations.txt", "a") as v:
+            v.write("include util2 -> db\n")
+        self.fails_with("is in violations.txt and in accepted.txt")
+
+    def test_an_accepted_count_may_not_grow(self):
+        self.f.append("app.c", "extern int sqlite3_a(void);\n"
+                               "extern int sqlite3_b(void);\n"
+                               "int a(void) { return sqlite3_a(); }\n")
+        (self.f.dir / "accepted.txt").write_text(
+            "symbol app sqlite3_* 1  # planted\n")
+        self.passes()
+        self.f.append("app.c", "int b(void) { return sqlite3_b(); }\n")
+        self.fails_with("`symbol app sqlite3_* 2`, but accepted.txt "
+                        "allows 1")
 
     def test_getenv_in_test_hooks_is_allowed(self):
         rc, out = self.f.lint("--update")

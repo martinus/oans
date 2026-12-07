@@ -389,6 +389,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_config_storage_defaults_keep_an_explicit_io_threads);
 	MU_RUN(test_config_each_slice_comes_from_the_frozen_config);
 	MU_RUN(test_config_slice_flags_follow_their_options);
+	MU_RUN(test_cli_environment);
 	MU_RUN(test_dbfile_a_handle_knows_whether_it_is_in_memory);
 	MU_RUN(test_cli_one_option_sets_only_its_field);
 	MU_RUN(test_cli_one_is_the_smallest_size_and_count);

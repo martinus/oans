@@ -57,6 +57,12 @@ struct options {
 	uint64_t min_filesize;	/* skip regular files smaller than this */
 	uint64_t max_filesize;	/* skip regular files larger than this; 0 = no limit */
 	bool progress_json : 1;	/* stream JSONL progress to stderr, no ANSI UI */
+	/*
+	 * From the environment, which cli_parse() alone reads (`make
+	 * lint-arch`), in every build: not test hooks (test_hooks.h).
+	 */
+	bool scan_stats : 1;	 /* DUPEREMOVE_SCAN_STATS: contention counters */
+	bool no_layout_copy : 1; /* DUPEREMOVE_NO_LAYOUT_COPY: hash every file */
 };
 
 #endif	/* __OPT_H__ */

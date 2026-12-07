@@ -742,6 +742,23 @@ summary lines and exported by \f[B]\-\-json\f[R]; use those, or
 \f[B]NO_COLOR\f[R]
 If set (to any value), disables colored output, as
 \f[B]\-\-no\-color\f[R] does.
+.TP
+\f[B]DUPEREMOVE_SCAN_STATS\f[R]
+If set (to any value), prints scan diagnostics to stderr when the scan
+ends: files whose hashes were taken over from a file with the same
+layout, how often the hashing threads waited for work, how often a
+writer waited for the hashfile\(cqs write lock and for how long, and how
+the per\-file and per\-byte hashing costs compare with the weights the
+scan ETA uses.
+For telling a slow disk from lock contention; the lines may change
+between releases.
+.TP
+\f[B]DUPEREMOVE_NO_LAYOUT_COPY\f[R]
+If set (to any value), reads and hashes every file, never taking hashes
+over from a file with the same extent layout (\f[I]Same layout\f[R] in
+the summary).
+The hashes come out the same either way; this is for measuring the
+difference, or ruling the layout copy out when chasing a problem.
 .SH FILES
 .TP
 \f[I]hashfile\f[R]

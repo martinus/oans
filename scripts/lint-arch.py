@@ -11,8 +11,9 @@ layer may use only the layers layers.txt lets it. Checked here:
            goes through a show_allocs_*() macro), the linker sees it.
   cycle    strongly connected components (Tarjan) of either graph.
   symbol   undefined symbols per object that only some layers may reference:
-           sqlite3_* (hashfile only), getenv/secure_getenv (test_hooks.c
-           only: test_hooks_load()), stdio output (base only).
+           sqlite3_* (hashfile only), getenv/secure_getenv (test_hooks.c's
+           test_hooks_load() and cli.c's cli_parse() only), stdio output
+           (base only).
   options  `options.` reads in src/ outside the front layer, per file.
   statics  mutable globals (nm types b, d, B, D) per object, counted by name.
 
@@ -20,6 +21,12 @@ The violations that exist today are listed in scripts/arch-violations.txt
 (include .. options) and scripts/statics.allow (statics). A new one fails, and
 so does a listed one that no longer occurs, so the lists can only shrink.
 `--update` rewrites both from the current tree for an intended change.
+
+scripts/arch-accepted.txt holds the violations that are no debt, each with its
+reason as a comment on its line (a vendored header pair that includes itself
+by design). They are checked like listed ones, a stale one fails too, but
+`--update` never writes them, so arch-violations.txt is debt only and can
+reach zero lines.
 
 Needs a fresh build (`make`); `make lint-arch` builds first. The ratchet is
 taken from the default build (TEST_HOOKS=1, -O2, FORTIFY), and holds under
@@ -58,10 +65,12 @@ BOUNDARY = (
     ("sqlite3_*", lambda s: s.startswith("sqlite3_"), {"hashfile"}, True,
      "only the hashfile layer talks to SQLite: add a dbfile function and "
      "call that"),
-    # test_hooks.c is test_hooks_load()'s getenv(), and nothing else's.
-    ("getenv", lambda s: s in ("getenv", "secure_getenv"), {"test_hooks"},
-     True, "no new environment reads: a DUPEREMOVE_* hook goes in "
-     "OANS_TEST_HOOK_LIST (test_hooks.h), configuration through cli.c"),
+    # test_hooks.c is test_hooks_load()'s getenv(), cli.c cli_parse()'s
+    # (NO_COLOR and the two always-on DUPEREMOVE_* into struct options).
+    ("getenv", lambda s: s in ("getenv", "secure_getenv"),
+     {"test_hooks", "cli"}, True, "no new environment reads: a DUPEREMOVE_* "
+     "hook goes in OANS_TEST_HOOK_LIST (test_hooks.h), configuration is "
+     "read in cli_parse() (cli.c) and passed down"),
     ("stdio", lambda s: s in STDIO, {"base"}, False,
      "print through log.h's macros (eprintf, vprintf, qprintf, dprintf) "
      "or a base-layer function instead"),
@@ -444,14 +453,23 @@ def tarjan(nodes, graph):
 
 # --- ratchet files --------------------------------------------------------------
 
-def read_violations(path):
-    """{key: count or None} from arch-violations.txt."""
+def read_violations(path, reasons=False):
+    """{key: count or None} from arch-violations.txt.
+
+    With reasons (arch-accepted.txt), each line must carry a `# why` comment:
+    an exception nobody can explain is debt.
+    """
     listed, errors = {}, []
     if not path.exists():
         return listed
     for n, raw in enumerate(path.read_text().splitlines(), 1):
-        line = raw.split("#", 1)[0].strip()
+        line, _, why = raw.partition("#")
+        line = line.strip()
         if not line:
+            continue
+        if reasons and not why.strip():
+            errors.append(f"{path.name}:{n}: `{line}` needs its reason as a "
+                          f"`# ...` comment on the same line")
             continue
         parts = line.split()
         if parts[0] not in KINDS:
@@ -499,28 +517,43 @@ def format_violation(key, count):
     return key if count is None else f"{key} {count}"
 
 
-def check(tree, vpath, spath):
+def read_listed(vpath, apath):
+    """{key: (count or None, the file listing it)}: debt and accepted."""
+    listed = {k: (c, vpath) for k, c in read_violations(vpath).items()}
+    both = []
+    for k, c in read_violations(apath, reasons=True).items():
+        if k in listed:
+            both.append(f"`{k}` is in {vpath.name} and in {apath.name}: "
+                        f"delete it from {vpath.name}")
+        listed[k] = (c, apath)
+    if both:
+        raise Fatal(joined(both))
+    return listed
+
+
+def check(tree, vpath, spath, apath):
     """Every problem, as a message telling what to do."""
     problems = []
     current = tree.violations()
-    listed = read_violations(vpath)
+    listed = read_listed(vpath, apath)
     for key, (count, message) in sorted(current.items()):
         if key not in listed:
             problems.append(f"{message}\n    (not in {vpath.name}: "
                             f"`{format_violation(key, count)}`)")
             continue
-        was = listed[key]
+        was, where = listed[key]
         if count is None or was is None or count == was:
             continue
         if count > was:
             problems.append(f"{message}\n    (`{format_violation(key, count)}"
-                            f"`, but {vpath.name} allows {was})")
+                            f"`, but {where.name} allows {was})")
         else:
             problems.append(f"improved: `{key}` is down to {count}: lower it "
-                            f"to {count} in {vpath.name}")
+                            f"to {count} in {where.name}")
     for key in sorted(set(listed) - set(current)):
-        problems.append(f"fixed: delete this line from {vpath.name}: "
-                        f"`{format_violation(key, listed[key])}`")
+        was, where = listed[key]
+        problems.append(f"fixed: delete this line from {where.name}: "
+                        f"`{format_violation(key, was)}`")
 
     statics = tree.static_counts()
     allowed = read_statics(spath)
@@ -545,9 +578,11 @@ def check(tree, vpath, spath):
     return problems
 
 
-def update(tree, vpath, spath):
+def update(tree, vpath, spath, apath):
+    accepted = read_violations(apath, reasons=True)
     lines = sorted(format_violation(k, c)
-                   for k, (c, _m) in tree.violations().items())
+                   for k, (c, _m) in tree.violations().items()
+                   if k not in accepted)
     vpath.write_text(VIOLATIONS_HEADER + "".join(l + "\n" for l in lines))
     statics = sorted(f"{k} {c}" for k, c in tree.static_counts().items())
     spath.write_text(STATICS_HEADER + "".join(l + "\n" for l in statics))
@@ -582,6 +617,8 @@ def main(argv=None):
     ap.add_argument("--violations", type=Path,
                     default=HERE / "arch-violations.txt")
     ap.add_argument("--statics", type=Path, default=HERE / "statics.allow")
+    ap.add_argument("--accepted", type=Path,
+                    default=HERE / "arch-accepted.txt")
     ap.add_argument("--min-seen", type=int, default=MIN_SEEN,
                     help=argparse.SUPPRESS)  # the self-test's tiny tree
     args = ap.parse_args(argv)
@@ -591,9 +628,9 @@ def main(argv=None):
         if args.verbose:
             report(tree)
         if args.update:
-            update(tree, args.violations, args.statics)
+            update(tree, args.violations, args.statics, args.accepted)
             return 0
-        problems = check(tree, args.violations, args.statics)
+        problems = check(tree, args.violations, args.statics, args.accepted)
     except Fatal as e:
         print(f"lint-arch: {e}", file=sys.stderr)
         return 1
@@ -616,8 +653,9 @@ def main(argv=None):
               f"fix each kind.", file=sys.stderr)
         return 1
     listed = len(read_violations(args.violations))
+    accepted = len(read_violations(args.accepted, reasons=True))
     print(f"lint-arch: {len(tree.modules)} modules, {len(tree.objects)} "
-          f"objects; {listed} listed violations and "
+          f"objects; {listed} listed violations, {accepted} accepted, and "
           f"{sum(read_statics(args.statics).values())} globals, nothing new")
     return 0
 

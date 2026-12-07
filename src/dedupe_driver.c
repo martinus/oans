@@ -198,7 +198,7 @@ int scan_files(const struct options *cfg, bool stdin_list,
 	if (skips)
 		filescan_get_skips(skips);
 
-	report_scan_stats();
+	report_scan_stats(cfg->scan_stats);
 
 	if (ret)
 		return ret;

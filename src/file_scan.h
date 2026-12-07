@@ -21,6 +21,7 @@ struct filescan_params {
 	bool		recurse;	/* -r */
 	bool		skip_readonly_subvols;
 	bool		keep_cached;	/* -d follows: leave files in the page cache */
+	bool		layout_copy;	/* false: DUPEREMOVE_NO_LAYOUT_COPY */
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test hooks'
 	 * block_batch_max and old_hole_digests are scan_hash_start()'s.

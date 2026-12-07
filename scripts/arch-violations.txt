@@ -3,15 +3,10 @@
 # longer occurs: this list only shrinks. A count may only go down, and the lint
 # says when to lower it. After a deliberate change, regenerate with
 # `scripts/lint-arch.py --update` and review the diff.
-cycle include: rbtree rbtree_augmented
 link memstats -> filerec
 link memstats -> hash-tree
 link memstats -> results-tree
-symbol file_scan getenv 1
 symbol filerec stdio
 symbol fs_lock stdio
 symbol hash-tree stdio
-symbol report getenv 1
-symbol report stdio
 symbol results-tree stdio
-symbol term getenv 1
