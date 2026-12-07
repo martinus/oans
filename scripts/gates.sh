@@ -63,6 +63,9 @@ done
 key=$(basename "$top")-$(printf '%s' "$top" | sha1sum | cut -c1-8)
 root=${OANS_GATES_DIR:-$HOME/.cache/oans-gates}/$key
 mkdir -p "$root"
+# Two runs on one worktree would share the mirrors and result files.
+exec 9>"$root/lock"
+flock -n 9 || { echo "gates: another run holds $root/lock; wait for it" >&2; exit 2; }
 
 # The tree id of the working tree as `git add -A` would stage it.
 idx=$(mktemp)

@@ -56,9 +56,20 @@ def strip_code(body):
     return re.sub(r"`[^`\n]*`", "", body)
 
 
+def tracked_files():
+    """git's view of the tree, or a walk of it where there is no .git (the
+    gates.sh mirrors)."""
+    git = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT,
+                         capture_output=True, text=True)
+    if git.returncode == 0:
+        return git.stdout.split()
+    skip = {".git", "worktrees", ".itest-scratch", "__pycache__"}
+    return [str(p.relative_to(ROOT)) for p in ROOT.rglob("*")
+            if p.is_file() and not skip & set(p.relative_to(ROOT).parts)]
+
+
 def main():
-    files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT,
-                           capture_output=True, text=True, check=True).stdout.split()
+    files = tracked_files()
     errors = []
     rules = sorted((ROOT / ".claude/rules").glob("*.md"))
     for rule in rules:
