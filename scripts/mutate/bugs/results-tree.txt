@@ -9,8 +9,7 @@
 # count that drifts or a group that collapses early just means a run that
 # deduplicates less than it should and says nothing at all.
 #
-# Pure memory, no filesystem - except the two file-descriptor blocks, which use
-# a temp file the test makes for itself.
+# Pure memory, no filesystem.
 
 # ---------------------------------------------------------------- grouping
 
@@ -41,7 +40,6 @@
 	}
 ===
 >>>
-
 
 # ---------------------------------------------------------------- one lock per tree
 
@@ -80,6 +78,10 @@
 # the cascade's group count is settled after the unlock
 # The group leaves root under the lock, but num_dupes catches up only once the
 # lock is gone: a reader under the lock sees one group more than root holds.
+# Moving the decrement out of remove_extent_locked() also loses it on the
+# free paths (results_tree_free_group, free_results_tree), which never return
+# through results_tree_remove_extent; plain count checks catch that half, the
+# lock check catches the move itself on the pair-cascade remove.
 <<<
 	if (p->de_num_dupes == 0) {
 		rb_erase(&p->de_node, &res->root);
