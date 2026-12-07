@@ -2,7 +2,7 @@
 paths:
   - "tests/valgrind*"
   - "scripts/verify.sh"
-  - "src/run_dedupe.c"
+  - "src/{run_dedupe,dedupe_queue}.c"
   - "src/dedupe.c"
   - "src/memstats.h"
   - "tests/unit/fixtures.h"

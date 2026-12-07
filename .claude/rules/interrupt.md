@@ -4,7 +4,7 @@ paths:
   - "src/file_scan.c"
   - "src/scan_hash.c"
   - "src/scan_walk.c"
-  - "src/run_dedupe.c"
+  - "src/dedupe_queue.c"
   - "src/dedupe_driver.c"
   - "tests/unit/test_interrupt.c"
   - "tests/integration/test_signal_flush.py"

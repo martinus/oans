@@ -66,6 +66,7 @@ TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
 		hash-tree.c results-tree.c fiemap.c \
 		glob.c csum.c interrupt.c longpath.c storage.c prune.c u128set.c \
 		fs_lock.c scan_walk.c hash_core.c scan_hash.c run_dedupe.c \
+		dedupe_plan.c dedupe_queue.c \
 		dedupe.c cli.c report.c scan_config.c hashfile_admin.c \
 		dedupe_driver.c
 TEST_SKIP    := $(addprefix src/,$(TEST_INLINED:.c=.o)) src/oans.o

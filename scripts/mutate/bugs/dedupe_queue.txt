@@ -1,0 +1,135 @@
+# file: src/dedupe_queue.c
+#
+# The dedupe workers' bugs, put back, and the unit test that notices each: what
+# a worker reports for its group, and the refs it must not take. The tests run
+# the real workers against the in-memory filesystem in
+# tests/unit/test_run_dedupe.c. One group's plan is dedupe_plan.txt's, the
+# phase's push run_dedupe.txt's.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_queue.txt
+#
+# A snapshot against the code as it was: a block that stops applying means that
+# part has been rewritten and the question wants re-deriving rather than
+# repairing.
+
+# ---------------------------------------------------------------- ownership (step 4.7)
+
+# a worker pins its members with refs of its own (L6)
+# filerec refs have no lock: the producer gets and puts them, for every batch
+# at once, so a worker's ++ races the producer's on a filerec two batches
+# share. The put is missing too, as such a pin's often is. Caught by the
+# registry's owner check in the first test whose worker runs on the pool,
+# test_dedupe_push_reads_no_group_after_pushing_it among them.
+<<< additive
+	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
+				 fiemap_bytes, freed_bytes, passno);
+===
+	{
+		struct extent *pin;
+
+		list_for_each_entry(pin, &dext->de_extents, e_list)
+			filerec_get(pin->e_file);
+	}
+	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
+				 fiemap_bytes, freed_bytes, passno);
+>>>
+
+# ---------------------------------------------------------------- the sink (step 4.5)
+#
+# What a worker reports for the hashfile goes through env->sink
+# (struct dedupe_sink_ops); the unit tests record it (rs in
+# test_run_dedupe.c). None of these blocks is a shipped bug: each is a way the
+# reports could go wrong, and before step 4.5 the unit suite saw none of them,
+# since the workers wrote the hashfile themselves. The SQL behind the real sink
+# is dedupe_load.txt's.
+
+# a member whose rescan failed still gets its poff written
+# A member whose FIEMAP fails after the dedupe keeps the offset loaded from
+# the hashfile, so its row would be rewritten with what it already says, or
+# with whatever a partial answer left behind. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member and
+# test_dedupe_sink_forgets_a_member_that_is_gone.
+<<<
+		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
+			continue;
+===
+		if (!whole_file_dedup)
+			fiemap_scan_extent(env->io, extent);
+>>>
+
+# the rows carry the poff loaded from the hashfile, not the rescanned one
+# The destinations now sit on the target's storage; storing where the scan
+# found them puts the stale address back, and the next run's cull compares
+# against it. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+	list_for_each_entry(extent, &dext->de_extents, e_list) {
+		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
+			continue;
+		rows[n++] = (struct dedupe_sink_row){
+			.fileid	= extent->e_file->fileid,
+			.loff	= extent->e_loff,
+			.poff	= extent->e_poff,
+		};
+	}
+===
+	list_for_each_entry(extent, &dext->de_extents, e_list) {
+		uint64_t loaded = extent->e_poff;
+
+		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
+			continue;
+		rows[n++] = (struct dedupe_sink_row){
+			.fileid	= extent->e_file->fileid,
+			.loff	= extent->e_loff,
+			.poff	= loaded,
+		};
+	}
+>>>
+
+# the rows carry the target's poff, not each member's rescanned one
+# Right for every member the kernel moved onto the target's storage, wrong for
+# one it refused: that member keeps its own storage, and the row would claim
+# it shares the target's, which the next run's cull then believes. Caught by
+# test_dedupe_sink_reports_each_members_own_offsets.
+<<<
+			.poff	= extent->e_poff,
+===
+			.poff	= list_first_entry(&dext->de_extents,
+						   struct extent,
+						   e_list)->e_poff,
+>>>
+
+# the rows carry the target's offset, not each member's
+# The poff lands on the wrong extent row (or none) of every member whose
+# duplicate extent starts elsewhere in its file. Caught by
+# test_dedupe_sink_reports_each_members_own_offsets.
+<<<
+			.loff	= extent->e_loff,
+===
+			.loff	= list_first_entry(&dext->de_extents,
+						   struct extent,
+						   e_list)->e_loff,
+>>>
+
+# an extent group is reported as a whole-file one
+# The sink then drops the members' extent hashes instead of updating their
+# poff: every extent group would be forgotten after its dedupe. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+		.whole_file	= whole_file_dedup,
+		.n		= n,
+===
+		.whole_file	= true,
+		.n		= n,
+>>>
+
+# the progress line says "commit" while the worker still waits for the lock
+# Caught by test_dedupe_sink_drops_every_whole_file_members_hashes and
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+	slot->status = thread_waiting_lock;
+	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
+===
+	slot->status = thread_committing;
+	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
+>>>

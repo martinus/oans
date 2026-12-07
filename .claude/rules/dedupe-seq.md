@@ -4,7 +4,7 @@ paths:
   - "src/dbfile_int.h"
   - "src/dedupe_load.c"
   - "src/dedupe_driver.c"
-  - "src/run_dedupe.c"
+  - "src/{run_dedupe,dedupe_queue}.c"
   - "tests/integration/test_cross_pass.py"
   - "tests/integration/test_pass_stride.py"
 ---

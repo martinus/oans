@@ -15,7 +15,7 @@
 #include "hash-tree.h"
 #include "results-tree.h"
 #include "dbfile.h"
-#include "run_dedupe.h"
+#include "dedupe_sink.h"
 #include "dedupe_load.h"
 
 static int new_filerec_row(const struct dbfile_file_row *row, void *priv)

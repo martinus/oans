@@ -46,7 +46,7 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
 			    struct filerec **file);
 
 /*
- * The workers' reports (struct dedupe_sink_ops, run_dedupe.h) written to the
+ * The workers' reports (struct dedupe_sink_ops, dedupe_sink.h) written to the
  * global hashfile (dbfile_get_handle()), each under dbfile_lock(): a gone
  * member's files row deleted; a group's rows in one transaction. A failed
  * statement is not reported back: the next scan corrects the row.

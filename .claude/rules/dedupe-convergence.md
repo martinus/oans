@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/run_dedupe.c"
+  - "src/dedupe_plan.c"
   - "src/dedupe.{c,h}"
   - "src/fiemap.{c,h}"
   - "tests/integration/test_dedupe_idempotent.py"
