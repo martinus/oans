@@ -37,6 +37,8 @@
  *   only thread that touches its members, and it does so without de_mutex:
  *   every insert into the tree happened before its first group was pushed
  *   (the loaders fill a tree completely, then dedupe_push() hands it out).
+ *   The locks would let an insert into another group of the tree run beside
+ *   the workers; an insert into a pushed group would race its worker.
  *   Removing a member still changes the tree's counters and can erase the
  *   group from root, so results_tree_remove_extent() and
  *   results_tree_free_group() hold tree_mutex for the whole removal.
