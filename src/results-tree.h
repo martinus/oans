@@ -23,22 +23,49 @@
 #include "list.h"
 #include "rbtree.h"
 
+/*
+ * The locking, one policy per tree:
+ *
+ * - tree_mutex guards the tree's structure and counters: root (and with it
+ *   every group's de_node), num_dupes and num_extents. Every function below
+ *   that changes them takes it itself, inserts and removes alike; no caller
+ *   wraps a call in a lock of its own.
+ * - de_mutex guards one group's members (de_extents, de_extents_root,
+ *   de_num_dupes) while the group is being filled, when several threads may
+ *   insert into it (the partial-mode extent search).
+ * - Once the producer pushes a group to a dedupe worker, that worker is the
+ *   only thread that touches its members, and it does so without de_mutex:
+ *   every insert into the tree happened before its first group was pushed
+ *   (the loaders fill a tree completely, then dedupe_push() hands it out).
+ *   The locks would let an insert into another group of the tree run beside
+ *   the workers; an insert into a pushed group would race its worker.
+ *   Removing a member still changes the tree's counters and can erase the
+ *   group from root, so results_tree_remove_extent() and
+ *   results_tree_free_group() hold tree_mutex for the whole removal.
+ * - Never both at once: inserts take tree_mutex to find or add the group,
+ *   drop it, take de_mutex for the members, drop it, and take tree_mutex
+ *   again for num_extents. A remove takes only tree_mutex.
+ * - A plain read of root or a counter needs no lock only while no other
+ *   thread can change the tree: on the producer before the tree's first
+ *   push (print_dupes_table(), push_results()), or after every worker on it
+ *   finished (the reap's free_results_tree(), the report path).
+ */
 struct results_tree {
-	struct rb_root	root;
-	unsigned int	num_dupes;
+	struct rb_root	root;		/* tree_mutex */
+	unsigned int	num_dupes;	/* tree_mutex: groups in root */
 	GMutex		tree_mutex;
-	unsigned long long	num_extents;
+	unsigned long long	num_extents;	/* tree_mutex: members, all groups */
 };
 
 struct dupe_extents {
-	unsigned int	de_num_dupes;
-	uint64_t	de_len;
-	unsigned char		de_hash[DIGEST_LEN];
+	unsigned int	de_num_dupes;	/* de_mutex, then the owning worker */
+	uint64_t	de_len;		/* fixed at creation */
+	unsigned char		de_hash[DIGEST_LEN];	/* fixed at creation */
 
-	struct list_head	de_extents;
-	struct rb_root		de_extents_root;
+	struct list_head	de_extents;	/* as de_num_dupes */
+	struct rb_root		de_extents_root;	/* as de_num_dupes */
 
-	struct rb_node		de_node;
+	struct rb_node		de_node;	/* in res->root: tree_mutex */
 	GMutex			de_mutex;
 };
 
@@ -77,8 +104,8 @@ struct extent {
 #define extent_shared_bytes(_e)	((_e)->e_shared_bytes)
 
 /*
- * insert_result and insert_one_result use the object mutexes above
- * and are thread-safe.
+ * insert_result and insert_one_result take the locks above and may run on
+ * several threads at once, as long as no worker owns a group of the tree yet.
  */
 int insert_result(struct results_tree *res, unsigned char *digest,
 		  struct filerec *recs[2], uint64_t startoff[2],
@@ -89,7 +116,15 @@ int insert_one_result(struct results_tree *res, unsigned char *digest,
 
 void init_results_tree(struct results_tree *res);
 void free_results_tree(struct results_tree *res);
-void dupe_extents_free(struct dupe_extents *dext, struct results_tree *res);
 
-unsigned int remove_extent(struct results_tree *res, struct extent *extent);
+/*
+ * Remove one member from its group, under tree_mutex. A group left with one
+ * member loses that one too and is freed (there is nothing to dedupe it
+ * against). Returns the members left: 0 means the group is gone.
+ */
+unsigned int results_tree_remove_extent(struct results_tree *res,
+					struct extent *extent);
+/* Remove every member of dext and free it, under tree_mutex. */
+void results_tree_free_group(struct results_tree *res,
+			     struct dupe_extents *dext);
 #endif /* __RESULTS_TREE__ */

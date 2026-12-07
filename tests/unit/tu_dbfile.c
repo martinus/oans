@@ -23,9 +23,29 @@
 #include "dbfile_scan.c"
 #include "dedupe_load.c"
 #include "hash-tree.c"
+
+/*
+ * results-tree.c's g_mutex_lock()/g_mutex_unlock() go through two stand-ins
+ * (test_results_tree_lock.c), so a test can check that a tree changes only
+ * while its tree_mutex is held. They forward to whatever the names meant
+ * before (src/tsan.h's annotated wrappers in a TSAN build), and only for
+ * results-tree.c: the macros are restored right after it. Nothing in src/
+ * changes.
+ */
+static void rt_lock(GMutex *m);
+static void rt_unlock(GMutex *m);
+#pragma push_macro("g_mutex_lock")
+#pragma push_macro("g_mutex_unlock")
+#undef	g_mutex_lock
+#undef	g_mutex_unlock
+#define	g_mutex_lock(m)		rt_lock(m)
+#define	g_mutex_unlock(m)	rt_unlock(m)
 #include "results-tree.c"
+#pragma pop_macro("g_mutex_unlock")
+#pragma pop_macro("g_mutex_lock")
 
 #include "test_hash_tree.c"
+#include "test_results_tree_lock.c"
 #include "test_dbfile.c"
 #include "test_dedupe_load.c"
 #include "test_dbfile_report.c"

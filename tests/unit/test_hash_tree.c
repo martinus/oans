@@ -373,7 +373,8 @@ MU_TEST(test_prop_a_dup_group_counts_its_own_members) {
 }
 
 /*
- * remove_extent's cascade, which is the part a fixture gets wrong.
+ * results_tree_remove_extent()'s cascade, which is the part a fixture gets
+ * wrong.
  *
  * A group of one is meaningless - there is nothing left to dedupe against - so
  * dropping to one member removes that member too and frees the group. Removing
@@ -400,7 +401,7 @@ MU_TEST(test_removing_an_extent_collapses_a_group_of_one) {
 	d = find_dupe_extents(&res, digest, PROP_LEN);
 	mu_check(d && d->de_num_dupes == 3);
 	e = list_first_entry(&d->de_extents, struct extent, e_list);
-	mu_check(remove_extent(&res, e) == 2);
+	mu_check(results_tree_remove_extent(&res, e) == 2);
 	mu_check(res.num_extents == 2);
 	mu_check(res.num_dupes == 1);		/* the group survives */
 
@@ -408,7 +409,7 @@ MU_TEST(test_removing_an_extent_collapses_a_group_of_one) {
 	d = find_dupe_extents(&res, digest, PROP_LEN);
 	mu_check(d != NULL);
 	e = list_first_entry(&d->de_extents, struct extent, e_list);
-	mu_check(remove_extent(&res, e) == 0);
+	mu_check(results_tree_remove_extent(&res, e) == 0);
 	mu_check(res.num_extents == 0);
 	mu_check(res.num_dupes == 0);
 	mu_check(RB_EMPTY_ROOT(&res.root));

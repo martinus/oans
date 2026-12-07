@@ -92,8 +92,6 @@ struct dedupe_work_item {
  * begin resets every field but the locks, so a second phase starts from zero.
  */
 static struct dedupe_phase {
-	/* Workers' edits to their batch's results trees. */
-	GMutex			mutex;
 	/*
 	 * The producer adds each batch's groups while workers print
 	 * "(n/total)" under -v, so both are read across threads: atomic,
@@ -407,10 +405,9 @@ static void cull_by_poff(struct dupe_extents **ret_dext,
 				disp, extent_poff(extent), extent_plen(extent));
 		}
 
-		g_mutex_lock(&phase.mutex);
-		/* Cascades to a full free once fewer than two members remain. */
-		left = remove_extent(res, extent);
-		g_mutex_unlock(&phase.mutex);
+		/* Cascades to a full free once fewer than two members remain;
+		 * takes the tree's own lock (results-tree.h). */
+		left = results_tree_remove_extent(res, extent);
 
 		if (left == 0) {
 			*ret_dext = NULL;
@@ -1081,11 +1078,8 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 	});
 	g_free(rows);
 
-	if (!list_empty(&dext->de_extents)) {
-		g_mutex_lock(&phase.mutex);
-		dupe_extents_free(dext, res);
-		g_mutex_unlock(&phase.mutex);
-	}
+	if (!list_empty(&dext->de_extents))
+		results_tree_free_group(res, dext);
 
 	return 0;
 }
@@ -1114,8 +1108,8 @@ static void dedupe_worker_body(void *priv)
 	struct group_progress gp = { .slot = slot, .ticked = 0 };
 	/*
 	 * The group's total byte work, captured BEFORE any dedupe: the worker
-	 * can free dext (dupe_extents_free), so de_len/de_num_dupes must not be
-	 * read afterwards.
+	 * can free dext (results_tree_free_group()), so de_len/de_num_dupes
+	 * must not be read afterwards.
 	 */
 	uint64_t w0 = dext_work(dext);
 

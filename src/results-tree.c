@@ -289,7 +289,9 @@ int insert_result(struct results_tree *res, unsigned char *digest,
 	return 0;
 }
 
-unsigned int remove_extent(struct results_tree *res, struct extent *extent)
+/* The caller holds res->tree_mutex. */
+static unsigned int remove_extent_locked(struct results_tree *res,
+					 struct extent *extent)
 {
 	struct dupe_extents *p = extent->e_parent;
 	struct rb_node *n;
@@ -322,6 +324,17 @@ again:
 	return result;
 }
 
+unsigned int results_tree_remove_extent(struct results_tree *res,
+					struct extent *extent)
+{
+	unsigned int left;
+
+	g_mutex_lock(&res->tree_mutex);
+	left = remove_extent_locked(res, extent);
+	g_mutex_unlock(&res->tree_mutex);
+	return left;
+}
+
 void init_results_tree(struct results_tree *res)
 {
 	res->root = RB_ROOT;
@@ -330,33 +343,40 @@ void init_results_tree(struct results_tree *res)
 	res->num_extents = 0;
 }
 
-void dupe_extents_free(struct dupe_extents *dext, struct results_tree *res)
+/* The caller holds res->tree_mutex. */
+static void free_group_locked(struct results_tree *res,
+			      struct dupe_extents *dext)
 {
 	struct extent *extent;
 	struct rb_node *n;
-	int count;
+	unsigned int count;
 
 	/*
-	 * remove_extent will remove all stuff if there is less
-	 * than one extent remaining
+	 * remove_extent_locked() takes the last member along once one is left,
+	 * and frees the group with it.
 	 */
 	do {
 		n = rb_first(&dext->de_extents_root);
 		extent = rb_entry(n, struct extent, e_node);
-		count = remove_extent(res, extent);
+		count = remove_extent_locked(res, extent);
 	} while (count > 0);
+}
+
+void results_tree_free_group(struct results_tree *res,
+			     struct dupe_extents *dext)
+{
+	g_mutex_lock(&res->tree_mutex);
+	free_group_locked(res, dext);
+	g_mutex_unlock(&res->tree_mutex);
 }
 
 void free_results_tree(struct results_tree *res)
 {
-	struct dupe_extents *de;
-	struct rb_node *n = rb_first(&res->root);
+	struct rb_node *n;
 
-	while (n) {
-		de = rb_entry(n, struct dupe_extents, de_node);
-
-		dupe_extents_free(de, res);
-
-		n = rb_first(&res->root);
-	}
+	g_mutex_lock(&res->tree_mutex);
+	while ((n = rb_first(&res->root)))
+		free_group_locked(res,
+				  rb_entry(n, struct dupe_extents, de_node));
+	g_mutex_unlock(&res->tree_mutex);
 }

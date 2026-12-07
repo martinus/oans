@@ -17,6 +17,7 @@ paths:
   - "scripts/mutate/bugs/run_dedupe.txt"
   - "scripts/mutate/bugs/dedupe.txt"
   - "scripts/mutate/bugs/dedupe_load.txt"
+  - "src/results-tree.{c,h}"
   - "tests/unit/test_dedupe_report.c"
 ---
 
@@ -53,9 +54,19 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
 - **Filerec lifetime = batch refs** (`struct filerec.refs`, not `fd_refs`):
   one per loaded filerec, taken in `push_results()`, dropped in `free_batch`.
   **Only the producer thread gets/puts/creates/finds**, so `filerec_by_fileid`
-  and `filerec_head` need no lock; workers read `filerec` fields and touch
-  their batch's results tree under `mutex`. **Never free a filerec a live
-  batch references**; `free_all_filerecs()` is teardown-only.
+  and `filerec_head` need no lock; workers read `filerec` fields. **Never
+  free a filerec a live batch references**; `free_all_filerecs()` is
+  teardown-only.
+- **A results tree has one lock, its `tree_mutex`** (step 4.6; the policy
+  is in `results-tree.h`, the tests in `dedupe-model-tests.md`). Workers
+  remove through `results_tree_remove_extent()`/`results_tree_free_group()`,
+  which take it; never wrap them in a lock of your own (the old
+  process-wide `phase.mutex` was a different lock from the inserts' one).
+  A pushed group's members belong to its worker, no `de_mutex`: nothing
+  inserts into a tree once it is pushed (`stream_load_batch()` loads and
+  pushes `res_files`, then loads, searches and pushes `res_extents`), so
+  insert and remove never meet on one tree today. Keep it that way: an
+  insert into a pushed group would race its worker.
 - Producer loads on its own read connection (`dbfile_open_handle`). In-memory
   (no `--hashfile`, no WAL) it reuses the global handle under `dbfile_lock()`
   (`inmem`).
