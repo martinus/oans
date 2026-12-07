@@ -257,8 +257,9 @@ file is recorded once.
     non-rotational disks (SSD/NVMe) or unknown media; fewer for a single
     spinning disk (seek-bound); and roughly two per device for a multi-device
     btrfs pool, still capped at 8. On non-rotational disks file hashing gets
-    its own, larger count: the host CPU count capped at **32**, since hashing
-    waits on reads and more of them in flight keep the device busy. Run with
+    its own count, larger on hosts with more than 8 CPUs: the host CPU count
+    capped at **32**, since hashing waits on reads and more of them in flight
+    keep the device busy. Run with
     **-v** to see the detected storage and the values chosen. Passing *N*
     explicitly disables all of this and uses *N* verbatim for all three stages.
 
@@ -660,7 +661,7 @@ exported by **\--json**; use those, or **-v**, to detect them.
 **DUPEREMOVE_SCAN_STATS**
   ~ If set (to any value), prints scan diagnostics to stderr when the scan
     ends: files whose hashes were taken over from a file with the same layout,
-    how often the hashing threads waited for work, how often a writer waited
+    how many hashing threads ran and how often they waited for work, how often a writer waited
     for the hashfile's write lock and for how long, and how the per-file and
     per-byte hashing costs compare with the weights the scan ETA uses. For
     telling a slow disk from lock contention; the lines may change between

@@ -39,7 +39,7 @@ Examples
   # against fixed counts; --walk-threads still pins the walkers (an env var).
   scripts/bench.py -p many --io-threads auto,8,32 --walk-threads 8
 
-  # Print each cell's command line and environment; run nothing.
+  # Print each cell's command line and environment; time nothing.
   scripts/bench.py -p many --io-threads auto,8 --dry-run
 
   # Compare an env-gated code experiment against the baseline.
@@ -561,7 +561,8 @@ def main() -> None:
     ap.add_argument("--external", help="path for the 'git' profile's external tree (default ~/git)")
     ap.add_argument("--list", action="store_true", help="list profiles and exit")
     ap.add_argument("--dry-run", action="store_true",
-                    help="print each cell's environment and command line, run nothing")
+                    help="print each cell's environment and command line, time "
+                         "nothing (build:REF binaries are still built)")
     ap.set_defaults(cold=True)
     args = ap.parse_args()
 
