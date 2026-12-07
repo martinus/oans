@@ -42,6 +42,28 @@ paths:
 - `getenv` lives in two objects: `test_hooks.c` (hook mechanics: `test-hooks.md`), and `cli.c`, whose `cli_parse()` reads the user-facing variables (`NO_COLOR`, `DUPEREMOVE_SCAN_STATS`, `DUPEREMOVE_NO_LAYOUT_COPY`, #368) into the config, passed down like an option (`no_color`, `options.scan_stats`, `filescan_params.layout_copy`). An inline `getenv` would land in every caller. A new user-facing variable: read it there, document it in the man page's ENVIRONMENT.
 - `scripts/test_lint_arch.py` builds a 6-module fixture with `$CC` and plants each kind of violation. Add a case with every new check.
 
+## Globals: caller-owned or singleton (#373)
+
+- State one run, scan or phase owns is a struct the caller owns and passes in, never a global: `struct filescan` (`walk`, `hash`, `stats`, `layout`, `lock`, `subvols`; `scan-walk.md`), `struct dedupe_driver` (`main()`), `struct dedupe_phase` (`stream_duplicates()`), the `-R` run (`struct rm_run`). The hashfile handle is an argument (`dedupe_sink_hashfile(db)`); there is no current-handle global. A callback reaches such state through a context argument, not a static.
+- What stays in `statics.allow` is process-wide by nature. Each kind, and why:
+  - `interrupt`: signal state (`caught_signal`, `reported`, and the `test_signal`, `limit_*`, `tick_*`, `file_raise_done` hook state). A signal handler takes no argument.
+  - `term`: the `col_*` escape strings, set once from the terminal and `NO_COLOR`.
+  - `log`: `verbose`, `quiet`, `debug`, `log_sink`. Every module prints; a context through every call buys nothing.
+  - `progress pstate`, `oans stdbuf`: reasons on their lines.
+  - `util timer_start`: the process start time `elapsed_seconds()` measures from.
+  - `test_hooks test_hook_values`: the environment, read once (`test-hooks.md`).
+  - `threads`: `spawn_fail_hook` (a test hook, read once) and `warned` (a once-per-process warning).
+  - `dbfile_core io_mutex` and its `iolock_*` counters: one write lock for every connection the process opens to the hashfile (scan writer, main handle, pool handles, the shared-cache in-memory db), so it cannot belong to one handle.
+  - `dbfile_schema hashfile_rebuilt`: set by whichever connection first brands a new file, read by the end-of-run vacuum on another handle.
+  - `csum blocksize`: the run's block size, read across the model and the dedupe engine; a slice would touch every reader, not a mechanical move.
+  - `dedupe cached`: the one filesystem's block size (one filesystem per run, `roots-and-paths.md`), cached atomically for every worker.
+  - `exclude excludes`: built from the command line and the stored config before the scan exists, compiled once, then only read by walkers.
+  - `filerec` registry (`filerec_head`, `filerec_by_fileid`, `num_filerecs`, `filerec_fd_mutex`): the model's one table of files, walked by the block-hash search and freed by `filerec_free_unreferenced()`.
+  - `find_dupes search`, `search_delay_us`: the partial-mode search, whose pool the dedupe queue's #123 check reads with no context (`extents_search_idle()`). `find_dupes db` is a `__thread` handle, one per worker.
+  - `allocs_*` (`filerec`, `hash-tree`, `results-tree`): process-wide allocation counters for `print_mem_stats()`.
+  - Per-thread scratch: the `_hs`, `_gu`, `_hd`, `_str` buffers behind `pretty_size()`-style macros, and `dedupe buf`. Each call site owns one `__thread` buffer, so they are not shared state.
+- A new global: if it belongs to one run, scan or phase, make it a member of the struct above that owns it. Only a kind in this list gets a `statics.allow` line.
+
 ## Which build it reads
 
 - The ratchet is the default build (`TEST_HOOKS=1`, `-O2`, FORTIFY); another links different symbols (no hooks, more statics at `-O0`).
