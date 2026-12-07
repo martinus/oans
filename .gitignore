@@ -21,3 +21,6 @@ version
 core
 core.*
 vgcore.*
+
+# Agent and review worktrees (scripts/wt.sh)
+.claude/worktrees/

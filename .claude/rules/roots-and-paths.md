@@ -13,14 +13,6 @@ paths:
 
 # One run, one filesystem; paths as the walk spells them (#282)
 
-- **A root on another filesystem is an uncovered root**: `other_fs()`
-  (`fs_lock.c`) warns and counts it in `nr_roots_unusable`, so the run exits
-  2 like a missing root. It used to be dropped silently with exit 0, on every
-  replay. A filesystem mounted below a root stays out, `-v` message only:
-  `fs_lock_same_fs()` (the walkers') never counts a root.
-- **Any path compared with stored ones goes through `absolute_path()`**
-  (`src/util.c`): `realpath()`, else resolved directory plus last component
-  (`-R` of a deleted file), else lexical. Otherwise a relative `--hashfile`
-  exclude never matches and it and its `-wal`/`-shm` get hashed.
-- `-R` exits 1 when a path removed nothing: `dbfile_remove_file_checked()`
-  answers 0 from `sqlite3_changes()`.
+- A root on another filesystem is an uncovered root: `other_fs()` (`fs_lock.c`) warns and counts it in `nr_roots_unusable`, so the run exits 2 like a missing root (it used to be dropped silently with exit 0, on every replay). A filesystem mounted below a root stays out with a `-v` message only: `fs_lock_same_fs()` (the walkers') never counts a root.
+- Any path compared with stored ones goes through `absolute_path()` (`src/util.c`): `realpath()`, else resolved directory plus last component (`-R` of a deleted file), else lexical. Otherwise a relative `--hashfile` exclude never matches, and the hashfile and its `-wal`/`-shm` get hashed.
+- `-R` exits 1 when a path removed nothing: `dbfile_remove_file_checked()` answers 0 from `sqlite3_changes()`.

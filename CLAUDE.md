@@ -1,26 +1,13 @@
 # oans
 
-- `oans` (a duperemove fork) finds duplicate extents and dedupes them via the
-  `FIDEDUPERANGE` ioctl (atomic, byte-verified). Hashes live in a SQLite
-  **hashfile** (WAL, `synchronous=OFF`, `cache_size=-65536` = 64 MB).
-- C sources: `src/` (`main()` in `src/oans.c`, command line `src/cli.c`,
-  report modes `src/report.c`, stored scan config `src/scan_config.c`, `-R`
-  `src/hashfile_admin.c`, the run's scan and dedupe phases
-  `src/dedupe_driver.c`). C unit suite: `tests/unit/`, one file per subject
-  behind a single-translation-unit manifest. Man-page sources: `docs/man/`.
-- `make install` adds a `duperemove` compat symlink. The `DUPEREMOVE*` env vars
-  and the `DuperemoveTest` python base class keep the old name on purpose.
-- Dev box: `source scripts/devenv.sh` once per shell, so `make`,
-  `scripts/verify.sh` etc. need no env prefixes. The `/tmp/devroot` pkg-config
-  shim exists because this box cannot `dnf install` the `-devel` packages; a
-  machine with the README's deps needs none of it.
+- oans, a duperemove fork, finds duplicate extents and dedupes them with the `FIDEDUPERANGE` ioctl (atomic, byte-verified). Hashes live in a SQLite hashfile (WAL, `synchronous=OFF`, `cache_size=-65536` = 64 MB).
+- C sources in `src/`: `main()` in `oans.c`, command line `cli.c`, report modes `report.c`, stored scan config `scan_config.c`, `-R` `hashfile_admin.c`, the run's scan and dedupe phases `dedupe_driver.c`. C unit suite in `tests/unit/`, one file per subject behind a single-translation-unit manifest. Man-page sources in `docs/man/`.
+- `make install` adds a `duperemove` compat symlink. The `DUPEREMOVE*` env vars and the `DuperemoveTest` Python base class keep the old name on purpose.
+- Dev box: `source scripts/devenv.sh` once per shell (once per Bash call in an agent). The `/tmp/devroot` pkg-config shim exists because this box cannot `dnf install` the `-devel` packages; a machine with the README's deps needs none of it.
 
 ## Subsystem rules: `.claude/rules/`
 
-A rule file loads by itself when you read or edit a path in its `paths:` list.
-Open it yourself when working on its subject before touching such a path
-(planning, reproducing, answering). **Before optimizing, read `performance.md`
-and `dead-ends.md`.**
+A rule file loads by itself when you read or edit a path in its `paths:` list. Open it yourself when working on its subject before touching such a path (planning, reproducing, answering). Before optimizing, read `performance.md` and `dead-ends.md`.
 
 | File | Subject |
 | --- | --- |
@@ -60,69 +47,55 @@ and `dead-ends.md`.**
 | `dead-ends.md` | measured and rejected optimizations |
 | `man-page.md` | `make doc`, pandoc |
 
-- **Put a lesson in the file for its subject**, next to the bullet holding
-  that kind of bug; grep `.claude/rules/` for the symbol first. A new subject
-  gets a new file with a `paths:` list and a row in this table.
+- Put a lesson in the file for its subject, next to the bullet holding that kind of bug; grep `.claude/rules/` for the symbol first. A new subject gets a new file with a `paths:` list and a row in this table.
 - Write each rule once: a rule in two files drifts.
+- Agent files (this file, rules, skills, `.claude/agents/`) are read only by Claude: terse bullets, plain wording, no bold or all-caps emphasis, the reason in a clause. `python3 scripts/lint-agent-files.py` (in `make lint`) checks stale `paths:` globs, this table, size limits and emphasis.
+
+## Scripts that replace hand-rolled work
+
+| Need | Command |
+| --- | --- |
+| every pre-PR gate (gcc, clang, PIE, DEBUG, ASAN+UBSAN, TSAN, valgrind unit, affected mutation replay, verify.sh), about 2 min | `scripts/gates.sh` |
+| did this exact tree already pass? | `scripts/gates.sh --status` |
+| refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
+| performance A/B against a git ref | `scripts/bench.py --bin base=build:origin/master --bin new=./oans`, or `gates.sh --perf` |
+| worktree for a branch; landing it after a squash merge | `scripts/wt.sh new <branch> [base]`, `scripts/wt.sh land <branch> [next]` |
+| one rerun of a failing leg | `scripts/gates.sh --legs <leg>` |
+
+Write a new helper script into `scripts/` (with a usage docstring) when a step needs one twice; do not leave it in scratch.
+
+## Agents and long-running work
+
+- Delegate a scoped change to the `implementer` agent and its review to the `reviewer` agent (`.claude/agents/`). The brief holds only the change, the worktree, the branch and the rule files; the agent file holds the rest.
+- Create agent worktrees with `scripts/wt.sh new` and pass the path. `isolation: "worktree"` agents could not run `source`, `git -C` or scratch-path commands (about 25 refused calls in one session).
+- Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run gates in the foreground with `timeout: 600000`. A subagent cannot be woken by a background job, so it must not poll with `until` loops.
+- Do not rerun gates an implementer ran: `scripts/gates.sh --status` reads its stamp.
+- After a session restart, check `ps`, `git worktree list` and the pushed branch before reporting an agent's work as in progress: agents of a dead session are gone, and only pushed commits survive.
+- Multi-PR plans: the `plan-steps` skill.
 
 ## Workflow
 
-- **Branch from `origin/master`**: `git fetch origin && git checkout -b
-  <branch> origin/master`. Local `master` may be stale or held by another
-  worktree. Park a worktree afterwards with `git checkout --detach
-  origin/master`.
+- Branch from `origin/master` (`scripts/wt.sh new`, or `git fetch origin && git checkout -b <branch> origin/master`). Local `master` may be stale or held by another worktree. Park a worktree afterwards with `git checkout --detach origin/master`.
 - Every `gh` command needs `--repo martinus/oans` (GitHub fork).
-- **A closing keyword closes every issue it names** ("Also fixes #284 item 1"
-  closed all of #284). For part of an issue write "part of #N" or "see #N";
-  "Fixes" only for issues the PR finishes.
-- **Never merge a PR unless the user says "merge it".** Rhythm: branch → PR →
-  wait; the user often asks for `/simplify` first. Merge with `--squash`: the
-  local permission classifier blocks `gh pr merge --merge`.
-  - **Exception: the issues loop.** "Do the issues" (or `/issues`) starts
-    `.claude/skills/issues/SKILL.md` and permits merging the loop's own PRs,
-    each only when CI is green. It ends with the loop; nothing else is
-    relaxed. The skill is the order of work; rules go in this file and
-    `.claude/rules/`, never the skill.
-- **No Claude attribution anywhere.** No `Co-Authored-By` or `Claude-Session`
-  commit trailer; no "Generated with Claude Code" line or session link in a
-  PR, issue, comment, review or release notes. `.claude/settings.json` turns
-  off what Claude Code adds itself; this rule covers text you write.
-  - **The GitHub server adds a "_Generated by Claude Code_" footer** to PR
-    descriptions and comments posted through the GitHub tools. Read the text
-    back and edit the line out; an edit does not re-add it (seen on #266).
-- **`scripts/verify.sh` is the pre-PR gate**: build (warnings = failure),
-  `make check`, valgrind scan+dedupe+replay smoke.
-- **Every path oans prints goes through `path_for_display()`**: file names are
-  chosen by whoever writes to the scanned tree. `make lint` enforces it;
-  idiom in `untrusted-names.md`.
-- Confirm you are running *this* `./oans`, not a system `duperemove`, before
-  diagnosing runtime behaviour.
-- Releases: the `release` skill (`.claude/skills/release/SKILL.md`).
+- A closing keyword closes every issue it names ("Also fixes #284 item 1" closed all of #284). For part of an issue write "part of #N" or "see #N"; "Fixes" only for issues the PR finishes.
+- Merge a PR only when the user says "merge it". Rhythm: branch, PR, wait; the user often asks for `/simplify` first. Merge with `--squash`: the local permission classifier blocks `gh pr merge --merge`.
+  - Exceptions: "do the issues" (or `/issues`) starts `.claude/skills/issues/SKILL.md` and permits merging the loop's own PRs, each only when CI is green; a plan the user told to "continue merging" permits merging its PRs on green CI (`plan-steps`). Each ends with its loop; nothing else is relaxed. Skills hold the order of work; rules go in this file and `.claude/rules/`.
+- No Claude attribution anywhere: no `Co-Authored-By` or `Claude-Session` commit trailer; no "Generated with Claude Code" line or session link in a PR, issue, comment, review or release notes. `.claude/settings.json` turns off what Claude Code adds itself; this rule covers text you write.
+  - The GitHub server adds a "_Generated by Claude Code_" footer to PR descriptions and comments posted through the GitHub tools. Read the text back and edit the line out; an edit does not re-add it (seen on #266).
+- `scripts/gates.sh` is the local pre-PR gate; it runs `scripts/verify.sh` (build with warnings as failures, `make check`, valgrind scan+dedupe+replay smoke) as its last leg. CI replays every mutation bug file; gates replays the affected ones.
+- Every path oans prints goes through `path_for_display()`: file names are chosen by whoever writes to the scanned tree. `make lint` enforces it; idiom in `untrusted-names.md`.
+- Confirm you are running this `./oans`, not a system `duperemove`, before diagnosing runtime behaviour.
+- Releases: the `release` skill.
 
-## Build & test
+## Build and test
 
 ```sh
 make -j$(nproc)                        # build oans
-make check                             # C unit tests + Python integration suite
+make check                             # lint + C unit tests + Python integration suite
 DUPEREMOVE=./oans python3 tests/run.py # integration suite only
 ```
 
-- Integration tests: stdlib `unittest`, drive the built binary on a scratch
-  tree, assert on the hashfile and on-disk sharing. Dedupe cases need a
-  reflink fs (`DUPEREMOVE_TEST_DIR`, set by `devenv.sh`). Tests live in
-  `tests/`; no shell tests.
-- **The suite runs in parallel** (`make integration TEST_JOBS=…`,
-  `tests/run.py -j`; reasons in its docstring; 26.4→4.3 s on 4 cores).
-  **A new test must not share state outside `setUp`'s per-test `mkdtemp` +
-  hashfile** or it flakes. `TEST_JOBS=1` runs sequentially to pin a flake.
-  `auto` over-subscribes on purpose (`2 × nproc`, capped; the suite is
-  I/O-bound): don't change it to `nproc`.
-- **A test asserting on the *physical* extent layout sets `serial = True`**
-  (`DuperemoveTest.serial`: runs one at a time after the pool drains).
-  Per-test scratch does not help: btrfs writeback under concurrent I/O
-  changes the layout and fiemap counts (`test_extent_order_independent`,
-  `test_streaming_dedupe` failed on btrfs CI).
-- **Never scan or benchmark in `/tmp`: it is tmpfs**, which has no
-  `FIDEDUPERANGE`, so the scan refuses it (`fs-probe.md`). Use btrfs/xfs and
-  check for a non-zero file count before trusting a before/after. Usual
-  benchmark target: `~/git` (~174k files, btrfs).
+- Integration tests: stdlib `unittest`; they drive the built binary on a scratch tree and assert on the hashfile and on-disk sharing. Dedupe cases need a reflink fs (`DUPEREMOVE_TEST_DIR`, set by `devenv.sh`). Tests live in `tests/`; no shell tests.
+- The suite runs in parallel (`make integration TEST_JOBS=…`, `tests/run.py -j`; reasons in its docstring; 26.4 to 4.3 s on 4 cores). A new test must not share state outside `setUp`'s per-test `mkdtemp` + hashfile, or it flakes. `TEST_JOBS=1` runs sequentially to pin a flake. `auto` over-subscribes on purpose (`2 × nproc`, capped; the suite is I/O-bound): keep it.
+- A test asserting on the physical extent layout sets `serial = True` (`DuperemoveTest.serial`: runs alone after the pool drains). Per-test scratch does not help: btrfs writeback under concurrent I/O changes the layout and fiemap counts (`test_extent_order_independent`, `test_streaming_dedupe` failed on btrfs CI).
+- Never scan or benchmark in `/tmp`: it is tmpfs, which has no `FIDEDUPERANGE`, so the scan refuses it (`fs-probe.md`). Use btrfs/xfs and check for a non-zero file count before trusting a before/after. Usual benchmark target: `~/git` (~174k files, btrfs).

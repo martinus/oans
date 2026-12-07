@@ -26,8 +26,8 @@ Examples
   # Default: the 'realistic' profile, current ./oans, cold, 5 rounds.
   scripts/bench.py
 
-  # A/B two binaries on two profiles.
-  scripts/bench.py -p mixed,bigfile --bin base=/tmp/oans-master --bin new=./oans
+  # A/B two binaries on two profiles; build:REF builds and caches the base.
+  scripts/bench.py -p mixed,bigfile --bin base=build:origin/master --bin new=./oans
 
   # Sweep walker threads (decoupled from the hashing pool) on a real tree.
   scripts/bench.py -p git --walk-threads 4,8,16,32
@@ -41,6 +41,7 @@ Examples
 from __future__ import annotations
 
 import argparse
+import filecmp
 import json
 import math
 import os
@@ -49,6 +50,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -354,11 +356,63 @@ class Cell:
                 f"--cpu-threads={self.io_threads}", f"--hashfile={db}", str(tree)]
 
 
+REPO = Path(__file__).resolve().parent.parent
+BIN_CACHE = Path(os.environ.get("OANS_BIN_CACHE", "~/.cache/oans-bins")).expanduser()
+
+
+def build_ref(ref: str, names: tuple[str, ...] = ("oans",)) -> str:
+    """The binary built from git REF, cached per commit SHA (a moving ref such
+    as origin/master never serves a stale build). Built from `git archive` in a
+    private directory renamed into place, so concurrent callers never see a
+    half-built tree and no worktree is registered. The build ignores the
+    caller's CC/CFLAGS/SANITIZE/DEBUG, so the cache always holds the default
+    build. Needs the build toolchain (devenv on the dev box)."""
+    sha = subprocess.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=REPO,
+                         capture_output=True, text=True).stdout.strip()
+    if not sha:
+        sys.exit(f"build:{ref}: not a commit")
+    dest = BIN_CACHE / sha[:12]
+
+    def binary(d: Path):
+        return next((d / n for n in names if (d / n).exists()), None)
+
+    if binary(dest) is None:
+        BIN_CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f".{sha[:12]}-", dir=BIN_CACHE))
+        archive = subprocess.Popen(["git", "archive", sha], cwd=REPO, stdout=subprocess.PIPE)
+        subprocess.run(["tar", "-x", "-C", str(tmp)], stdin=archive.stdout, check=True)
+        if archive.wait():
+            sys.exit(f"build:{ref}: git archive failed")
+        # The version string `make` would derive, so output-comparing tools
+        # (ab-compare.py) mask it like any other build's.
+        version = subprocess.run(["git", "describe", "--abbrev=4", "--always", "--tags", sha],
+                                 cwd=REPO, capture_output=True, text=True).stdout.strip()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "SANITIZE", "DEBUG",
+                            "WERROR", "TEST_HOOKS", "HARDENING", "MAKEFLAGS")}
+        print(f"building {ref} ({sha[:12]}) in {dest}", file=sys.stderr)
+        if subprocess.run(["make", f"-j{os.cpu_count() or 4}", f"VERSION={version}"],
+                          cwd=tmp, env=env, stdout=subprocess.DEVNULL).returncode or binary(tmp) is None:
+            shutil.rmtree(tmp, ignore_errors=True)
+            sys.exit(f"build:{ref}: make failed")
+        try:
+            tmp.rename(dest)
+        except OSError:  # another caller finished first; theirs is identical
+            shutil.rmtree(tmp, ignore_errors=True)
+    return str(binary(dest))
+
+
 def parse_bins(specs: list[str]) -> list[tuple[str, str]]:
+    """LABEL=PATH, PATH, or LABEL=build:REF (see build_ref)."""
     out = []
     for s in specs:
         label, path = s.split("=", 1) if "=" in s else (Path(s).name, s)
-        out.append((label, str(Path(path).resolve())))
+        if path.startswith("build:"):
+            out.append((label, build_ref(path[len("build:"):])))
+        else:
+            out.append((label, str(Path(path).resolve())))
+    if len(out) == 2 and filecmp.cmp(out[0][1], out[1][1], shallow=False):
+        print("note: both binaries are byte-identical; an A/B measures noise", file=sys.stderr)
     return out
 
 
@@ -450,6 +504,12 @@ def run_profile(name: str, prof: Profile, cells: list[Cell], args) -> None:
         if args.rss:
             row += f" {max(s.rss_mib for s in c.samples):>8.0f}"
         print(row)
+    if len(cells) == 2:
+        a, b = (statistics.median(s.wall for s in c.samples) for c in cells)
+        spread = max(max(s.wall for s in c.samples) - min(s.wall for s in c.samples)
+                     for c in cells)
+        print(f"delta {cells[1].label} vs {cells[0].label}: {100 * (b - a) / a:+.1f}% "
+              f"median wall (largest min-max spread {spread:.2f}s; a delta inside it is noise)")
 
 
 def main() -> None:
@@ -460,7 +520,8 @@ def main() -> None:
                     help="comma-separated profiles (default realistic). "
                          f"choices: {', '.join(PROFILES)}")
     ap.add_argument("--bin", action="append",
-                    help="binary as LABEL=PATH or PATH (repeatable; default ./oans)")
+                    help="binary as LABEL=PATH, PATH or LABEL=build:REF (built once per "
+                         "commit, cached in ~/.cache/oans-bins; repeatable; default ./oans)")
     ap.add_argument("--variant", action="append",
                     help="env variant LABEL:VAR=val,VAR2=val (repeatable), "
                          "e.g. sep:DUPEREMOVE_SEPARATE_PHASES=1")

@@ -651,7 +651,7 @@ class DuperemoveTest(unittest.TestCase):
         so a seeked-over gap can come back mapped and the file has no hole at
         all on half the CI matrix. Punching says what is meant; the truncate
         drops whatever the last write reserved past EOF. Same recipe, and the
-        same reason, as mkfile_fiemap() in tests/unit/fixtures.h.
+        same reason, as fm_open() in tests/unit/fixtures.h.
 
         A punched hole is also what puts head and tail in *separate extents* on
         a filesystem that does not fragment a file by itself, which is what
