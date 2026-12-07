@@ -194,7 +194,7 @@ the printer, so lines appear above the progress block instead of tearing it.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
-flowchart LR
+flowchart TD
     roots(["roots"]) --> dirq[/"directory queue"/]
     dirq --> walkers["walker threads<br/>--io-threads of them"]
     walkers -- "subdirectories" --> dirq
@@ -226,7 +226,7 @@ only.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
-flowchart LR
+flowchart TD
     db[("hashfile")] -- "rows" --> producer["producer: main thread<br/>owns every filerec"]
     producer -- "push a group" --> pool[/"thread pool"/]
     pool --> workers["dedupe workers<br/>--io-threads of them"]
