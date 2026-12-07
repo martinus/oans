@@ -308,7 +308,7 @@ static void free_batch(struct dedupe_batch *b)
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
 
 	free_results_tree(&b->res_files);
 	free_results_tree(&b->res_extents);
@@ -377,7 +377,8 @@ void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b)
  * watermark.
  */
 void dedupe_queue_open(struct dedupe_queue *q,
-		       void (*on_complete)(unsigned int seq_hi),
+		       void (*on_complete)(void *ctx, unsigned int seq_hi),
+		       void *on_complete_ctx,
 		       struct dedupe_env *env, unsigned int nthreads)
 {
 	GError *err = NULL;
@@ -385,6 +386,7 @@ void dedupe_queue_open(struct dedupe_queue *q,
 
 	/* Every field but the locks, before any worker exists. */
 	q->batch_complete_cb = on_complete;
+	q->batch_complete_ctx = on_complete_ctx;
 	q->env = env;
 	q->open_batch = NULL;
 	q->watermark_frozen = false;

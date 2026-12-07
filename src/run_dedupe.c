@@ -298,7 +298,8 @@ void dedupe_drain(void)
  * invoked (producer thread) as each batch is reaped, in generation order, to
  * advance the durable dedupe_seq watermark.
  */
-void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
+void dedupe_phase_begin(void (*on_complete)(void *ctx, unsigned int seq_hi),
+			void *on_complete_ctx,
 			const struct dedupe_io_ops *io,
 			const struct dedupe_sink_ops *sink,
 			unsigned int nthreads)
@@ -324,7 +325,8 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 	phase.env.tally.dest_already_shared = 0;
 	phase.single_groups_skipped = 0;
 
-	dedupe_queue_open(&phase.queue, on_complete, &phase.env, nthreads);
+	dedupe_queue_open(&phase.queue, on_complete, on_complete_ctx,
+			  &phase.env, nthreads);
 }
 
 /*

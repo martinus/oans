@@ -95,8 +95,9 @@ static int run_hashfile_mode(const struct run_request *req)
  * find and (with -d) dedupe the duplicates, record the run. Sets *incomplete
  * when it exits EXIT_INCOMPLETE.
  */
-static int run(const struct run_request *req, struct dbhandle *db,
-	       const struct scan_roots *sr, bool *incomplete)
+static int run(const struct run_request *req, struct dedupe_driver *dd,
+	       struct dbhandle *db, const struct scan_roots *sr,
+	       bool *incomplete)
 {
 	const struct options *cfg = &req->opts;
 	/* The scan's state; the prune in process_duplicates() reads its seen-set. */
@@ -113,7 +114,7 @@ static int run(const struct run_request *req, struct dbhandle *db,
 		return ret;
 	}
 
-	ret = scan_files(&fs, cfg, req->stdin_list, sr->roots, sr->n, db,
+	ret = scan_files(dd, &fs, cfg, req->stdin_list, sr->roots, sr->n, db,
 			 &files_scanned, scan_skips);
 	if (ret)
 		return ret;
@@ -137,7 +138,7 @@ static int run(const struct run_request *req, struct dbhandle *db,
 		struct dedupe_report report = { 0 };
 		uint64_t groups, reclaimed;
 
-		if (process_duplicates(&fs, cfg, db, &report))
+		if (process_duplicates(dd, &fs, cfg, db, &report))
 			ret = 1;
 		groups = report.groups;
 		reclaimed = report.reclaimed;
@@ -206,8 +207,9 @@ static int run(const struct run_request *req, struct dbhandle *db,
  * the config, the replay's options and the storage defaults, happen here.
  * Answers 0, or the run's failure status once it said why.
  */
-static int open_scan(struct run_request *req, struct dbhandle **db,
-		     struct scan_config *replay, struct scan_roots *sr)
+static int open_scan(struct run_request *req, struct dedupe_driver *dd,
+		     struct dbhandle **db, struct scan_config *replay,
+		     struct scan_roots *sr)
 {
 	int ret;
 
@@ -225,7 +227,7 @@ static int open_scan(struct run_request *req, struct dbhandle **db,
 	if (!*db)
 		return 1;	/* EXIT STATUS in the man page (#284) */
 
-	ret = dedupe_driver_load_config(*db);
+	ret = dedupe_driver_load_config(dd, *db);
 	if (ret)
 		return ret;
 
@@ -261,6 +263,7 @@ int main(int argc, char **argv)
 	struct scan_roots sr = {0};
 	bool incomplete = false, signalled = false;
 	struct scan_config replay = {0};
+	struct dedupe_driver dd = {0};
 	_cleanup_(run_request_free) struct run_request req = {0};
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
@@ -324,14 +327,14 @@ int main(int argc, char **argv)
 	if (ret != INT_MIN)
 		return ret ? 1 : 0;
 
-	ret = open_scan(&req, &db, &replay, &sr);
+	ret = open_scan(&req, &dd, &db, &replay, &sr);
 
 	/*
 	 * The config is frozen from here on: run() and everything it starts see
 	 * it only through `const`, and each layer gets its slice as an argument.
 	 */
 	if (!ret)
-		ret = run(&req, db, &sr, &incomplete);
+		ret = run(&req, &dd, db, &sr, &incomplete);
 
 	/* Whatever block a phase did not end - a failed scan, a signal in the
 	 * gap before the dedupe phase - goes, and the cursor comes back (#286). */

@@ -17,7 +17,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *
  * Lifecycle:
  *   sink = dedupe_sink_hashfile(db);
- *   dedupe_phase_begin(on_complete, &dedupe_io_sys, &sink, io_threads);
+ *   dedupe_phase_begin(on_complete, ctx, &dedupe_io_sys, &sink, io_threads);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot();                 // block until an in-flight slot frees
  *       batch = dedupe_begin_batch(hi);
@@ -29,7 +29,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *   report = dedupe_phase_end();             // drain, tear down
  *   dedupe_report_print(&report, ...);       // the front end prints it
  *
- * on_complete(seq_hi) is called on the producer thread as each batch is reaped,
+ * on_complete(ctx, seq_hi) is called on the producer thread as each batch is reaped,
  * in generation order, to advance the durable dedupe_seq. All the batch calls
  * must happen on the single producer thread.
  */
@@ -63,7 +63,8 @@ struct dedupe_report {
  * report to the hashfile (dedupe_sink.h). `nthreads` sizes the pool
  * (--io-threads, resolved by the front end before the config froze).
  */
-void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
+void dedupe_phase_begin(void (*on_complete)(void *ctx, unsigned int seq_hi),
+			void *on_complete_ctx,
 			const struct dedupe_io_ops *io,
 			const struct dedupe_sink_ops *sink,
 			unsigned int nthreads);

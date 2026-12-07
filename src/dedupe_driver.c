@@ -54,19 +54,13 @@
 #include "dedupe_driver.h"
 
 /*
- * The hashfile's config, which the run writes back: the locked filesystem
- * after the scan, and the dedupe watermark (dedupe_seq: generations at or below
- * it are deduped) as batches finish.
- */
-static struct dbfile_config dbfile_cfg;
-
-/*
  * Read the hashfile's config into the copy the run writes back, so the dedupe
  * watermark starts where the last run left it.
  */
-int dedupe_driver_load_config(struct dbhandle *db)
+int dedupe_driver_load_config(struct dedupe_driver *dd, struct dbhandle *db)
 {
-	return dbfile_get_config(db, &dbfile_cfg);
+	*dd = (struct dedupe_driver){0};
+	return dbfile_get_config(db, &dd->config);
 }
 
 /* The scan and the hashfile a stdin list seeds. */
@@ -114,7 +108,8 @@ static int scan_files_from_cmdline(struct filescan *fs, int numfiles,
 	return 0;
 }
 
-int scan_files(struct filescan *fs, const struct options *cfg,
+int scan_files(struct dedupe_driver *dd, struct filescan *fs,
+	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
 	       uint64_t *files_scanned, uint64_t *skips)
 {
@@ -125,7 +120,7 @@ int scan_files(struct filescan *fs, const struct options *cfg,
 	 * the same thing, so decide once. */
 	bool want_progress = !quiet || cfg->progress_json;
 
-	filescan_init(fs, &params, dbfile_cfg.dedupe_seq);
+	filescan_init(fs, &params, dd->config.dedupe_seq);
 	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();
@@ -220,8 +215,8 @@ int scan_files(struct filescan *fs, const struct options *cfg,
 	 *
 	 * Sync the locked filesystem informations in the hashfile
 	 */
-	uuid_copy(dbfile_cfg.fs_uuid, fs_lock_get(filescan_fs_lock(fs))->uuid);
-	ret = dbfile_sync_config(db, &dbfile_cfg);
+	uuid_copy(dd->config.fs_uuid, fs_lock_get(filescan_fs_lock(fs))->uuid);
+	ret = dbfile_sync_config(db, &dd->config);
 	if (ret)
 		return ret;
 
@@ -280,37 +275,23 @@ out:
 }
 
 /*
- * The streaming dedupe producer uses a separate read connection so its per-batch
- * loads don't share a sqlite handle with the workers writing on the global
- * handle. In WAL (hashfile) mode readers don't block the writer; the in-memory
- * shared-cache db has no WAL, so there we reuse the global handle and serialize
- * loads with dbfile_lock() (worker writes take the same lock).
+ * Reaped-batch callback (producer thread): advance the durable dedupe_seq once a
+ * batch and all earlier generations are done, never past a window whose load
+ * failed. Serialized against worker writes on the shared write handle via
+ * dbfile_lock().
  */
-static struct dbhandle *g_dedupe_write_db;	/* global handle, for the watermark */
-
-/* Reaped-batch callback (producer thread): advance the durable dedupe_seq once a
- * batch and all earlier generations are done. Serialized against worker writes
- * on the shared write handle via dbfile_lock(). */
-/*
- * The lower bound of the first generation window whose load failed, or 0. A
- * batch whose loader stopped partway still reaps, and moving the watermark
- * past it would leave its groups unloaded until their files change (#288):
- * the watermark stops at the failed window, and the next run loads it again.
- * Producer thread only, like the callback.
- */
-static bool load_failed_any;
-static unsigned int load_failed_at;
-
-static void dedupe_advance_seq(unsigned int seq_hi)
+static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
-	if (load_failed_any && seq_hi > load_failed_at)
-		seq_hi = load_failed_at;
-	if (seq_hi <= dbfile_cfg.dedupe_seq)
+	struct dedupe_driver *dd = ctx;
+
+	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
+		seq_hi = dd->load_failed_at;
+	if (seq_hi <= dd->config.dedupe_seq)
 		return;
-	dbfile_cfg.dedupe_seq = seq_hi;
-	dbfile_cfg.blocksize = blocksize;
+	dd->config.dedupe_seq = seq_hi;
+	dd->config.blocksize = blocksize;
 	dbfile_lock();
-	dbfile_sync_config(g_dedupe_write_db, &dbfile_cfg);
+	dbfile_sync_config(dd->write_db, &dd->config);
 	dbfile_unlock();
 }
 
@@ -323,15 +304,16 @@ static void dedupe_advance_seq(unsigned int seq_hi)
 static void load_lock(bool inmem)   { if (inmem) dbfile_lock(); }
 static void load_unlock(bool inmem) { if (inmem) dbfile_unlock(); }
 
-static void load_failed(unsigned int seq_lo)
+static void load_failed(struct dedupe_driver *dd, unsigned int seq_lo)
 {
-	if (!load_failed_any || seq_lo < load_failed_at)
-		load_failed_at = seq_lo;
-	load_failed_any = true;
+	if (!dd->load_failed_any || seq_lo < dd->load_failed_at)
+		dd->load_failed_at = seq_lo;
+	dd->load_failed_any = true;
 }
 
 /* Load one generation window's groups into a batch and submit them. */
-static void stream_load_batch(const struct options *cfg,
+static void stream_load_batch(struct dedupe_driver *dd,
+			      const struct options *cfg,
 			      struct dbhandle *pdb, bool inmem,
 			      struct dedupe_batch *batch,
 			      unsigned int seq_lo, unsigned int seq_hi,
@@ -347,7 +329,7 @@ static void stream_load_batch(const struct options *cfg,
 	if (ret) {
 		eprintf("Error loading whole-file duplicates for generations "
 			"(%u, %u]; deduping what was loaded\n", seq_lo, seq_hi);
-		load_failed(seq_lo);
+		load_failed(dd, seq_lo);
 	}
 	dedupe_push(batch, true);
 
@@ -362,7 +344,7 @@ static void stream_load_batch(const struct options *cfg,
 	if (ret) {
 		eprintf("Error loading duplicate extents for generations "
 			"(%u, %u]; deduping what was loaded\n", seq_lo, seq_hi);
-		load_failed(seq_lo);
+		load_failed(dd, seq_lo);
 	}
 
 	if (cfg->do_block_hash) {
@@ -383,7 +365,7 @@ static void stream_load_batch(const struct options *cfg,
 			eprintf("Error loading block hashes for generations "
 				"(%u, %u]; partial dedupe may be incomplete\n",
 				seq_lo, seq_hi);
-			load_failed(seq_lo);
+			load_failed(dd, seq_lo);
 		} else
 			find_additional_dedupe(dedupe_batch_extents(batch));
 		free_hash_tree(&dups_tree);
@@ -408,7 +390,8 @@ static void stream_load_batch(const struct options *cfg,
  * the whole-file and extent passes. dedupe_seq advances in generation order as
  * batches complete (see dedupe_advance_seq), preserving the Ctrl+C invariant.
  */
-static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
+static int stream_duplicates(struct dedupe_driver *dd,
+			     const struct options *cfg, struct dbhandle *db,
 			     unsigned int first_seq, unsigned int max,
 			     unsigned int stride, struct dedupe_report *report)
 {
@@ -429,8 +412,8 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
 		return -1;
 	}
 
-	g_dedupe_write_db = db;
-	dedupe_phase_begin(dedupe_advance_seq, &dedupe_io_sys, &sink,
+	dd->write_db = db;
+	dedupe_phase_begin(dedupe_advance_seq, dd, &dedupe_io_sys, &sink,
 			   cfg->io_threads);
 
 	for (unsigned int i = first_seq; i < max; i += stride) {
@@ -473,7 +456,7 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
 
 		pdedupe_set_batch(++pass);
 		batch = dedupe_begin_batch(hi);
-		stream_load_batch(cfg, pdb, inmem, batch, i, hi, first_seq);
+		stream_load_batch(dd, cfg, pdb, inmem, batch, i, hi, first_seq);
 		dedupe_seal_batch(batch);
 		interrupt_test_batch_tick();
 	}
@@ -484,7 +467,7 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
 	if (!inmem)
 		dbfile_close_handle(pdb);
 	/* A database error while loading is a failed run (#288). */
-	return load_failed_any ? -1 : 0;
+	return dd->load_failed_any ? -1 : 0;
 }
 
 /*
@@ -501,12 +484,13 @@ static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
  */
-int process_duplicates(struct filescan *fs, const struct options *cfg,
-		       struct dbhandle *db, struct dedupe_report *report)
+int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
+		       const struct options *cfg, struct dbhandle *db,
+		       struct dedupe_report *report)
 {
 	unsigned int max = get_max_dedupe_seq(db);
-	/* dbfile_cfg.dedupe_seq is bumped inside the loop */
-	unsigned int first_seq = dbfile_cfg.dedupe_seq;
+	/* dd->config.dedupe_seq is bumped inside the loop */
+	unsigned int first_seq = dd->config.dedupe_seq;
 	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
 	unsigned int stride, passes;
 	int ret = 0;
@@ -614,7 +598,8 @@ int process_duplicates(struct filescan *fs, const struct options *cfg,
 		 * prints the summary. Filerecs are held per batch and released
 		 * at batch completion - no free_all_filerecs() between batches.
 		 */
-		ret = stream_duplicates(cfg, db, first_seq, max, stride, report);
+		ret = stream_duplicates(dd, cfg, db, first_seq, max, stride,
+					report);
 	} else {
 		for (unsigned int i = first_seq; i < max; i += stride) {
 			unsigned int hi = i + stride < max ? i + stride : max;

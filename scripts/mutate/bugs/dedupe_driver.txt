@@ -16,19 +16,19 @@
 # cap, and the next run never loads the groups that failed. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_window.
 <<<
-	if (load_failed_any && seq_hi > load_failed_at)
+	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 ===
-	if (load_failed_at && seq_hi > load_failed_at)
+	if (dd->load_failed_at && seq_hi > dd->load_failed_at)
 >>>
 
 # a later failed window moves the cap past an earlier one
 # The earlier window's groups are then skipped by every later run. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_window.
 <<<
-	if (!load_failed_any || seq_lo < load_failed_at)
-		load_failed_at = seq_lo;
+	if (!dd->load_failed_any || seq_lo < dd->load_failed_at)
+		dd->load_failed_at = seq_lo;
 ===
-	load_failed_at = seq_lo;
+	dd->load_failed_at = seq_lo;
 >>>
 
 # the watermark moves back
@@ -36,7 +36,7 @@
 # generation after it. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_window.
 <<<
-	if (seq_hi <= dbfile_cfg.dedupe_seq)
+	if (seq_hi <= dd->config.dedupe_seq)
 		return;
 ===
 >>>

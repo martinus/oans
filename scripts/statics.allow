@@ -12,10 +12,6 @@ dbfile_core iolock_wait_ns 1
 dbfile_schema hashfile_rebuilt 1
 dedupe buf 1
 dedupe cached 1
-dedupe_driver dbfile_cfg 1
-dedupe_driver g_dedupe_write_db 1
-dedupe_driver load_failed_any 1
-dedupe_driver load_failed_at 1
 dedupe_plan _str 3
 dedupe_report _hs 2
 dedupe_report _str 1

@@ -13,7 +13,7 @@
 static unsigned int rd_seqs[RD_MAX_SEQS];
 static unsigned int rd_nseqs;
 
-static void rd_on_complete(unsigned int seq_hi)
+static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 {
 	if (rd_nseqs < RD_MAX_SEQS)
 		rd_seqs[rd_nseqs] = seq_hi;
@@ -128,7 +128,7 @@ static void rd_begin_io(int *saved_quiet,
 	rd_nseqs = 0;
 	rs_reset();
 	pdedupe_begin(0);
-	dedupe_phase_begin(rd_on_complete, io, &rs_sink, 1);
+	dedupe_phase_begin(rd_on_complete, NULL, io, &rs_sink, 1);
 }
 
 static void rd_begin(int *saved_quiet)
