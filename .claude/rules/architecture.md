@@ -6,6 +6,7 @@ paths:
   - "scripts/arch-violations.txt"
   - "scripts/arch-accepted.txt"
   - "scripts/statics.allow"
+  - "docs/architecture.md"
   - "Makefile"
   - "src/cli.{c,h}"
   - "src/opt.h"
