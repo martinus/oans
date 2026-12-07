@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-[ -n "$base" ] || base=$(git merge-base HEAD origin/master 2>/dev/null || git rev-parse HEAD)
+[ -n "$base" ] || base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD)
 # ab and perf named in --legs mean --ab and --perf.
 for l in $legs; do
 	case " $ALL_LEGS " in *" $l "*) ;; *)

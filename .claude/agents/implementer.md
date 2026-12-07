@@ -34,7 +34,7 @@ A full pass writes a stamp the caller reads with `scripts/gates.sh --status`, so
 # Report
 
 End with, tersely:
-- commits (`git log --oneline origin/master..`) and the pushed head SHA;
+- commits (`git log --oneline origin/main..`) and the pushed head SHA;
 - what changed per file or module, and any public-interface change;
 - tests and bug blocks added, with the replay result;
 - the `scripts/gates.sh` table, verbatim, plus the `--ab` and `--perf` results if run;

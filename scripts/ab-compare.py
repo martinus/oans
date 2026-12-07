@@ -4,7 +4,7 @@ over a fixed CLI matrix (every mode, bad options, hashfile sequences) on fresh
 trees and compares exit status, stdout, stderr (timings, versions, thread ids
 masked) and a path-keyed dump of every hashfile table.
 
-    scripts/ab-compare.py                        # base origin/master vs ./oans
+    scripts/ab-compare.py                        # base origin/main vs ./oans
     scripts/ab-compare.py --base build:HEAD~1    # or a path to a binary
     scripts/ab-compare.py seq-main rd-partial    # only these cases
     scripts/ab-compare.py --list
@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bench import build_ref  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-ap.add_argument("--base", default="build:origin/master", help="PATH or build:REF")
+ap.add_argument("--base", default="build:origin/main", help="PATH or build:REF")
 ap.add_argument("--new", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "oans"))
 ap.add_argument("--list", action="store_true")
 ap.add_argument("cases", nargs="*")

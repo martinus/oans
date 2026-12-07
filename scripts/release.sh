@@ -5,15 +5,15 @@
 #
 # The version lives only in git tags (the Makefile derives it from
 # `git describe`), plus a human-facing string in the two man pages. A release is
-# therefore: bump those two strings, land them on master via a PR, then tag
-# master and publish a GitHub release. Merging a PR is a human decision, so this
+# therefore: bump those two strings, land them on main via a PR, then tag
+# main and publish a GitHub release. Merging a PR is a human decision, so this
 # is two phases:
 #
 #   scripts/release.sh prepare X.Y.Z        # bump man pages, verify, open the PR
 #   <review & merge the "Bump version to X.Y.Z" PR>
-#   scripts/release.sh publish X.Y.Z [NOTES_FILE]   # tag master, create the release
+#   scripts/release.sh publish X.Y.Z [NOTES_FILE]   # tag main, create the release
 #
-# publish refuses to run until that PR is on master. With no NOTES_FILE it seeds
+# publish refuses to run until that PR is on main. With no NOTES_FILE it seeds
 # the release body from the commit log since the previous tag (edit on GitHub
 # after); pass a file to supply your own grouped notes.
 #
@@ -68,7 +68,7 @@ prepare)
 	git rev-parse -q --verify "refs/tags/v$ver" >/dev/null 2>&1 \
 		&& die "tag v$ver already exists"
 
-	git checkout -q -B "release/v$ver" "$remote/master"
+	git checkout -q -B "release/v$ver" "$remote/main"
 
 	# Bump the two man-page version strings. Fail loudly if the expected
 	# pattern is missing (format drift) rather than silently producing no change.
@@ -84,7 +84,7 @@ prepare)
 
 	git commit -q -m "Bump version to $ver" -- "$MAN8" "$MANMD"
 	git push -q -u "$remote" "release/v$ver"
-	gh pr create --repo "$REPO" --base master --head "release/v$ver" \
+	gh pr create --repo "$REPO" --base main --head "release/v$ver" \
 		--title "Bump version to $ver" \
 		--body "Release prep for oans $ver. Bumps the man-page version string; full notes go on the GitHub release."
 	echo
@@ -101,17 +101,17 @@ publish)
 	git fetch -q --tags "$remote"
 	git rev-parse -q --verify "refs/tags/v$ver" >/dev/null 2>&1 \
 		&& die "tag v$ver already exists"
-	# The bump must already be on master, i.e. the prepare PR was merged.
-	git show "$remote/master:$MANMD" | grep -q "^footer: oans $ver$" \
-		|| die "$remote/master is not at $ver yet - merge the 'Bump version to $ver' PR first"
+	# The bump must already be on main, i.e. the prepare PR was merged.
+	git show "$remote/main:$MANMD" | grep -q "^footer: oans $ver$" \
+		|| die "$remote/main is not at $ver yet - merge the 'Bump version to $ver' PR first"
 
-	git checkout -q --detach "$remote/master"
+	git checkout -q --detach "$remote/main"
 
 	# The previous release, for the notes. Not finding one means the tags are
 	# missing, not that this is the first release: the notes would then list
 	# every commit since the fork.
 	prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null) \
-		|| die "no previous v* tag reachable from $remote/master"
+		|| die "no previous v* tag reachable from $remote/main"
 
 	# Resolve the notes body once (the supplied file, or a skeleton from the
 	# commit log since the previous tag); the tag annotation and the GitHub

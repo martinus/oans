@@ -13,7 +13,7 @@ large synthetic hashfiles, and reports two numbers for each:
     hashfile is opened read-only, so that is SQLite's temp files. On a fast
     disk they cost little time; on a hard disk they were the whole problem.
 
-It compares two versions of the SQL - `--base REF` (default origin/master)
+It compares two versions of the SQL - `--base REF` (default origin/main)
 against the working tree - and checks that both give the same result:
 
   - an estimate must return the same (groups, bytes),
@@ -358,9 +358,9 @@ def main():
                     choices=CASES,
                     help="first scan, half new, or one new generation "
                          "(repeatable; default: all)")
-    ap.add_argument("--base", default="origin/master",
+    ap.add_argument("--base", default="origin/main",
                     help="git ref to compare the working tree with "
-                         "(default: origin/master)")
+                         "(default: origin/main)")
     ap.add_argument("--scale", type=float, default=1.0,
                     help="multiply every profile's file count (default: 1)")
     ap.add_argument("-r", "--rounds", type=int, default=1,

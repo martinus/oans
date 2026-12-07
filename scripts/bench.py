@@ -27,7 +27,7 @@ Examples
   scripts/bench.py
 
   # A/B two binaries on two profiles; build:REF builds and caches the base.
-  scripts/bench.py -p mixed,bigfile --bin base=build:origin/master --bin new=./oans
+  scripts/bench.py -p mixed,bigfile --bin base=build:origin/main --bin new=./oans
 
   # Sweep walker threads (decoupled from the hashing pool) on a real tree.
   scripts/bench.py -p git --walk-threads 4,8,16,32
@@ -362,7 +362,7 @@ BIN_CACHE = Path(os.environ.get("OANS_BIN_CACHE", "~/.cache/oans-bins")).expandu
 
 def build_ref(ref: str, names: tuple[str, ...] = ("oans",)) -> str:
     """The binary built from git REF, cached per commit SHA (a moving ref such
-    as origin/master never serves a stale build). Built from `git archive` in a
+    as origin/main never serves a stale build). Built from `git archive` in a
     private directory renamed into place, so concurrent callers never see a
     half-built tree and no worktree is registered. The build ignores the
     caller's CC/CFLAGS/SANITIZE/DEBUG, so the cache always holds the default
