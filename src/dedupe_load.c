@@ -1,8 +1,9 @@
 /*
- * The dedupe phase's loaders (dedupe_load.h). The hashfile walks the
- * GET_DUPLICATE_* rows (dbfile_each_dupe_*); this builds filerecs, the hash
- * tree and the results trees from them. Moved here from dbfile.c so the
- * hashfile and the model do not use each other.
+ * The dedupe phase's side of the hashfile (dedupe_load.h). The loaders: the
+ * hashfile walks the GET_DUPLICATE_* rows (dbfile_each_dupe_*); this builds
+ * filerecs, the hash tree and the results trees from them. Moved here from
+ * dbfile.c so the hashfile and the model do not use each other. And the sink
+ * the workers report to (dedupe_sink_hashfile), so they make no SQL call.
  */
 
 #include <errno.h>
@@ -14,6 +15,7 @@
 #include "hash-tree.h"
 #include "results-tree.h"
 #include "dbfile.h"
+#include "run_dedupe.h"
 #include "dedupe_load.h"
 
 static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
@@ -145,3 +147,37 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 	return dbfile_each_dupe_file(db, seq_lo, seq_hi, phase_lo,
 				     load_file_row, &l);
 }
+
+static void sink_remove_file(void *arg [[maybe_unused]], const char *filename)
+{
+	dbfile_lock();
+	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_unlock();
+}
+
+static void sink_commit_group(void *arg [[maybe_unused]],
+			      const struct dedupe_sink_group *g)
+{
+	struct dbhandle *db = dbfile_get_handle();
+
+	dbfile_lock();
+	g->locked(g->ctx);
+	dbfile_group_begin(db);
+	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+
+		if (g->whole_file)
+			dbfile_remove_extent_hashes(db, r->fileid);
+		else
+			dbfile_update_extent_poff(db, r->fileid, r->loff,
+						  r->poff);
+	}
+	dbfile_group_commit(db);
+	dbfile_unlock();
+}
+
+const struct dedupe_sink_ops dedupe_sink_hashfile = {
+	.remove_file	= sink_remove_file,
+	.commit_group	= sink_commit_group,
+	.arg		= NULL,
+};

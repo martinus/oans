@@ -20,6 +20,101 @@ static void rd_on_complete(unsigned int seq_hi)
 }
 
 /*
+ * The sink the phase reports to (struct dedupe_sink_ops), recording each call
+ * instead of writing a hashfile: the members found gone, and each group's
+ * rows. A group keeps its first RS_MAX_ROWS rows; `n` is what it was given.
+ * The workers call it from the pool, so it takes a lock, and a test reads it
+ * after the phase joined.
+ */
+#define	RS_MAX_GROUPS	8
+#define	RS_MAX_ROWS	256
+#define	RS_MAX_GONE	8
+
+struct rs_group {
+	bool			whole_file;
+	unsigned int		n;
+	struct dedupe_sink_row	rows[RS_MAX_ROWS];
+	/* The worker's progress line as the lock was taken and once held. */
+	enum pscan_thread_status before, after;
+	/* FIEMAP calls the fake had answered when the sink was called. */
+	unsigned int		fiemaps;
+};
+
+static struct {
+	GMutex		lock;
+	unsigned int	ngroups;
+	struct rs_group	groups[RS_MAX_GROUPS];
+	unsigned int	ngone;
+	char		gone[RS_MAX_GONE][16];
+} rs;
+
+static unsigned int fk_fiemaps(void);
+
+static void rs_reset(void)
+{
+	g_mutex_lock(&rs.lock);
+	rs.ngroups = rs.ngone = 0;
+	memset(rs.groups, 0, sizeof(rs.groups));
+	memset(rs.gone, 0, sizeof(rs.gone));
+	g_mutex_unlock(&rs.lock);
+}
+
+static void rs_remove_file(void *arg [[maybe_unused]], const char *filename)
+{
+	g_mutex_lock(&rs.lock);
+	if (rs.ngone < RS_MAX_GONE)
+		snprintf(rs.gone[rs.ngone], sizeof(rs.gone[0]), "%s", filename);
+	rs.ngone++;
+	g_mutex_unlock(&rs.lock);
+}
+
+/*
+ * The phase hands the worker's progress slot as `ctx`; the recorder reads its
+ * status as the real sink's lock is taken, and again after g->locked().
+ */
+static void rs_commit_group(void *arg [[maybe_unused]],
+			    const struct dedupe_sink_group *g)
+{
+	struct pscan_thread *slot = g->ctx;
+	struct rs_group *r;
+
+	g_mutex_lock(&rs.lock);
+	r = &rs.groups[rs.ngroups < RS_MAX_GROUPS ? rs.ngroups :
+		       RS_MAX_GROUPS - 1];
+	rs.ngroups++;
+	r->whole_file = g->whole_file;
+	r->n = g->n;
+	for (unsigned int i = 0; i < g->n && i < RS_MAX_ROWS; i++)
+		r->rows[i] = g->rows[i];
+	r->fiemaps = fk_fiemaps();
+	r->before = slot->status;
+	g->locked(g->ctx);
+	r->after = slot->status;
+	g_mutex_unlock(&rs.lock);
+}
+
+static const struct dedupe_sink_ops rs_sink = {
+	.remove_file	= rs_remove_file,
+	.commit_group	= rs_commit_group,
+};
+
+/* Group `k` has row `i` for the fake's file `f` at `loff` and `poff`. */
+static bool rs_row_at(unsigned int k, unsigned int i, int f, uint64_t loff,
+		      uint64_t poff)
+{
+	const struct dedupe_sink_row *r = &rs.groups[k].rows[i];
+
+	return k < rs.ngroups && i < rs.groups[k].n &&
+	       r->fileid == 70000 + f && r->loff == loff && r->poff == poff;
+}
+
+/* The same, for an extent at offset 0, as fk_group() loads them. */
+static bool rs_row_is(unsigned int k, unsigned int i, int f, uint64_t poff)
+{
+	return rs_row_at(k, i, f, 0, poff);
+}
+
+/*
  * Open a phase as a quiet, one-thread run: quiet keeps pdedupe_begin() from
  * starting a printer when the suite runs on a terminal, and resets the
  * progress counters the report's groups and reclaimed come from.
@@ -32,8 +127,9 @@ static void rd_begin_io(int *saved_threads, int *saved_quiet,
 	options.io_threads = 1;
 	quiet = 1;
 	rd_nseqs = 0;
+	rs_reset();
 	pdedupe_begin(0);
-	dedupe_phase_begin(rd_on_complete, io);
+	dedupe_phase_begin(rd_on_complete, io, &rs_sink);
 }
 
 static void rd_begin(int *saved_threads, int *saved_quiet)
@@ -230,6 +326,7 @@ static struct {
 	unsigned int	fail_call;	/* the whole call fails; 0 never */
 	int		fail_errno;
 	unsigned int	stray;		/* calls on a descriptor not open */
+	unsigned int	fiemaps;	/* FS_IOC_FIEMAP calls, failed included */
 	uint64_t	next_phys;
 	uint64_t	bs;		/* the block size it reports and
 					 * aligns to; a multiple of FK_BS */
@@ -243,7 +340,7 @@ static void fk_reset(void)
 	}
 	memset(fk.files, 0, sizeof(fk.files));
 	memset(fk.calls, 0, sizeof(fk.calls));
-	fk.nfiles = fk.ncalls = fk.fail_call = fk.stray = 0;
+	fk.nfiles = fk.ncalls = fk.fail_call = fk.stray = fk.fiemaps = 0;
 	fk.fail_errno = 0;
 	fk.next_phys = 1ULL << 30;
 	fk.bs = FK_BS;
@@ -521,8 +618,10 @@ static int fk_ioctl(int fd, unsigned long request, void *arg)
 	if (!f)
 		;
 	else if (request == FS_IOC_FIEMAP && f->fiemap_fails) {
+		fk.fiemaps++;
 		errno = EOPNOTSUPP;
 	} else if (request == FS_IOC_FIEMAP) {
+		fk.fiemaps++;
 		fk_fiemap(f, arg);
 		ret = 0;
 	} else if (request == FIDEDUPERANGE) {
@@ -532,6 +631,16 @@ static int fk_ioctl(int fd, unsigned long request, void *arg)
 	}
 	g_mutex_unlock(&fk.lock);
 	return ret;
+}
+
+static unsigned int fk_fiemaps(void)
+{
+	unsigned int n;
+
+	g_mutex_lock(&fk.lock);
+	n = fk.fiemaps;
+	g_mutex_unlock(&fk.lock);
+	return n;
 }
 
 static const struct dedupe_io_ops fk_io = {
@@ -564,18 +673,15 @@ static void rd_log_sink(FILE *stream [[maybe_unused]], const char *fmt,
 struct fk_run {
 	int		threads;
 	int		quiet;
-	struct dbhandle	*db;
 };
 
 /*
- * Open a phase on the fake. The workers write the hashfile (poff rescan,
- * extent rows of whole-file members, a vanished file), so the phase gets an
- * in-memory one; none of the fake's files has a row in it.
+ * Open a phase on the fake. What the workers report for the hashfile (poff
+ * rescan, extent rows of whole-file members, a vanished file) goes to the
+ * recording sink, rs.
  */
 static void fk_begin(struct fk_run *run)
 {
-	run->db = memdb();
-	dbfile_set_gdb(run->db);
 	rd_log_len = 0;
 	rd_log[0] = '\0';
 	log_set_sink(rd_log_sink);
@@ -590,11 +696,11 @@ static struct dedupe_report fk_end(struct fk_run *run)
 	struct dedupe_report r = rd_end(run->threads, run->quiet);
 
 	log_set_sink(NULL);
-	dbfile_set_gdb(NULL);
-	dbfile_close_handle(run->db);
 	/* Pairs with the workers' last unlock: their writes are visible. */
 	g_mutex_lock(&fk.lock);
 	g_mutex_unlock(&fk.lock);
+	g_mutex_lock(&rs.lock);
+	g_mutex_unlock(&rs.lock);
 	g_mutex_lock(&rd_log_lock);
 	g_mutex_unlock(&rd_log_lock);
 	return r;
@@ -1889,5 +1995,168 @@ MU_TEST(test_dedupe_io_reports_each_skip_under_verbose) {
 	mu_check(strstr(rd_log, " /fk/3 already shares the target's extents; "
 			"skipping.\n") != NULL);
 	mu_check(strstr(rd_log, "Dedupe 1 extents (id: 0100") != NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * What the workers report for the hashfile (step 4.5), through the recording
+ * sink rs. A whole-file group drops every member's extent hashes, whether or
+ * not it was deduped: the kernel may have remapped them. The worker's line
+ * says "wait lock" until the sink holds the lock and "commit" from then on.
+ */
+MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
+	int idx[3];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, 2 * FK_BS);
+	fk.files[idx[1]].fail_call = 1;		/* this one is not deduped */
+	fk.files[idx[1]].fail_errno = EIO;
+	r = fk_dedupe_group(true, idx, 3, 2 * FK_BS);
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(r.dest_errors == 1);
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(rs.groups[0].whole_file);
+	mu_assert_int_eq(3, rs.groups[0].n);
+	for (unsigned int i = 0; i < 3; i++)
+		mu_check(rs.groups[0].rows[i].fileid == 70000 + idx[i]);
+	mu_assert_int_eq(0, rs.ngone);
+	mu_check(rs.groups[0].before == thread_waiting_lock);
+	mu_check(rs.groups[0].after == thread_committing);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * An extent group stores each member's physical offset as rescanned after the
+ * dedupe: the destinations now sit on the target's storage, not where the scan
+ * found them. A member whose rescan fails (its FIEMAP does; it is still
+ * deduped) gets no row, so its stored offset stays. Every rescan is done
+ * before the sink is called, so none runs under the hashfile lock (#325).
+ */
+MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+	uint64_t tgt_phys;
+
+	fk_copies(idx, 4, len);
+	tgt_phys = fk.files[idx[0]].phys[0];
+	fk.files[idx[2]].fiemap_fails = true;
+	fk_dedupe_group(false, idx, 4, len);
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 3));
+	mu_check(fk_same_storage(idx[2], idx[0], len));
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(!rs.groups[0].whole_file);
+	mu_assert_int_eq(3, rs.groups[0].n);
+	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
+	mu_check(rs_row_is(0, 1, idx[1], tgt_phys));
+	mu_check(rs_row_is(0, 2, idx[3], tgt_phys));
+	mu_check(rs.groups[0].before == thread_waiting_lock);
+	mu_check(rs.groups[0].after == thread_committing);
+	mu_assert_int_eq(fk.fiemaps, rs.groups[0].fiemaps);
+	mu_assert_int_eq(0, rs.ngone);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A member gone since the scan (ENOENT at open) is reported by name, once, so
+ * its files row goes; an unopenable one (EACCES) stays. In an extent group
+ * neither rescans, so neither gets a row; the rest still dedupe.
+ */
+MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+	uint64_t tgt_phys;
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	tgt_phys = fk.files[idx[0]].phys[0];
+	fk.files[idx[1]].gone = true;
+	fk.files[idx[2]].open_fail_from = 1;
+	fk.files[idx[2]].open_errno = EACCES;
+	r = fk_dedupe_group(false, idx, 4, len);
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 3, 1));
+	mu_check(r.dest_errors == 1);
+	mu_assert_int_eq(1, rs.ngone);
+	mu_assert_string_eq(fk.files[idx[1]].path, rs.gone[0]);
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_assert_int_eq(2, rs.groups[0].n);
+	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
+	mu_check(rs_row_is(0, 1, idx[3], tgt_phys));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * Load fake files idx[0..n) into batch `b` as one extent group, member i's
+ * extent at loff[i] with the physical address the scan saw there.
+ */
+static void fk_group_at(struct dedupe_batch *b, const int *idx,
+			const uint64_t *loff, unsigned int n, uint64_t len)
+{
+	unsigned char digest[DIGEST_LEN] = { 2 };
+	struct results_tree *res = dedupe_batch_extents(b);
+
+	for (unsigned int i = 0; i < n; i++) {
+		struct fk_file *f = &fk.files[idx[i]];
+		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
+						  f->size);
+
+		if (!rec || insert_one_result(res, digest, rec, loff[i], len,
+					      f->phys[loff[i] / FK_BS]))
+			abort();
+	}
+}
+
+/*
+ * Each row is the member's own: its extent's offset, and the physical address
+ * its rescan finds there. A member whose extent starts two blocks in reports
+ * that offset; a destination the kernel refused (EIO) still rescans, on its
+ * own storage, so its row keeps its own address rather than the target's.
+ */
+MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
+	const uint64_t len = 4 * FK_BS;
+	int t, m, f;
+	uint64_t tgt_phys, f_phys;
+	struct fk_run run;
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+
+	fk_reset();
+	t = fk_add(len, 1);
+	m = fk_add(len + 2 * FK_BS, 2);
+	for (uint64_t k = 0; k < 4; k++)	/* the target's blocks, 2 in */
+		fk.files[m].tok[2 + k] = fk.files[t].tok[k];
+	f = fk_add(len, 1);
+	fk.files[f].fail_call = 1;
+	fk.files[f].fail_errno = EIO;
+	tgt_phys = fk.files[t].phys[0];
+	f_phys = fk.files[f].phys[0];
+
+	fk_begin(&run);
+	b = dedupe_begin_batch(1);
+	fk_group_at(b, (int[]){ t, m, f }, (uint64_t[]){ 0, 2 * FK_BS, 0 }, 3,
+		    len);
+	fk_push_seal(b);
+	r = fk_end(&run);
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk.calls[0].src == t && fk.calls[0].len == len &&
+		 fk.calls[0].ndest == 2);
+	mu_check(fk.calls[0].dest[0] == m &&
+		 fk.calls[0].dest_off[0] == 2 * FK_BS);
+	mu_check(fk.calls[0].dest[1] == f && fk.calls[0].dest_off[1] == 0);
+	mu_check(r.dest_errors == 1);
+	mu_check(fk.files[m].phys[2] == tgt_phys);	/* m was deduped */
+	mu_check(fk.files[f].phys[0] == f_phys);	/* f was not */
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(!rs.groups[0].whole_file);
+	mu_assert_int_eq(3, rs.groups[0].n);
+	mu_check(rs_row_at(0, 0, t, 0, tgt_phys));
+	mu_check(rs_row_at(0, 1, m, 2 * FK_BS, tgt_phys));
+	mu_check(rs_row_at(0, 2, f, 0, f_phys));
+	mu_check(f_phys != tgt_phys);
 	mu_check(fk_all_closed());
 }

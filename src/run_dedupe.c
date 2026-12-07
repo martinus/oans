@@ -44,10 +44,9 @@
 #include "progress.h"
 #include "memstats.h"
 #include "debug.h"
-#include "dbfile.h"
 #include "fiemap.h"
 #include "find_dupes.h"
-#include "file_scan.h"
+#include "threads.h"
 #include "tsan.h"
 #include "interrupt.h"
 
@@ -167,6 +166,12 @@ static struct dedupe_phase {
 	 * Set by dedupe_phase_begin(), before any worker exists.
 	 */
 	const struct dedupe_io_ops	*io;
+	/*
+	 * Where the workers report what the hashfile has to learn: a member
+	 * gone, a group's rows after its dedupe (run_dedupe.h). Set by
+	 * dedupe_phase_begin(), like io.
+	 */
+	const struct dedupe_sink_ops	*sink;
 
 	/*
 	 * Per-destination failures, tallied across the whole phase. A single
@@ -645,9 +650,8 @@ static void account_skip(const struct member_plan *p, struct extent *member,
 			 * File were deleted. Maybe it was scanned
 			 * a long time ago. Let's clean the db.
 			 */
-			dbfile_lock();
-			dbfile_remove_file(dbfile_get_handle(), file->filename);
-			dbfile_unlock();
+			phase.sink->remove_file(phase.sink->arg,
+						file->filename);
 		} else {
 			/* Still there, and not deduped: a failure the
 			 * summary has to name (EACCES, EIO, ...). */
@@ -1006,6 +1010,14 @@ static int fiemap_scan_extent(struct extent *extent)
 	return ret;
 }
 
+/* The sink holds its write lock: the progress line says "commit" from here. */
+static void slot_committing(void *ctx)
+{
+	struct pscan_thread *slot = ctx;
+
+	slot->status = thread_committing;
+}
+
 static int extent_dedupe_worker(struct dupe_extents *dext,
 				struct group_progress *gp, bool whole_file_dedup,
 				struct results_tree *res,
@@ -1016,9 +1028,8 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 
 	struct extent *extent;
 	struct pscan_thread *slot = gp->slot;
-	struct dbhandle *db = dbfile_get_handle();
-	bool *rescanned = NULL;
-	unsigned int i = 0;
+	struct dedupe_sink_row *rows;
+	unsigned int members = 0, n = 0;
 
 	ret = dedupe_extent_list(dext, gp, whole_file_dedup, res, fiemap_bytes,
 				 freed_bytes, passno);
@@ -1030,50 +1041,45 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
 	}
 
 	/*
-	 * Rescan the members' physical offsets before taking the lock. Each one
-	 * is an open + FIEMAP + close, about half of what the commit below used
+	 * The group's rows for the hashfile, in member order. Whole-file: every
+	 * member, whose extent hashes the sink drops - the kernel may have
+	 * remapped them, and even if some other file shares one of those
+	 * extents, keeping the whole file deduplicated is the better move.
+	 * TODO: do not delete the extents but rescan every file to fetch the
+	 * new extent mapping as well as the new hashes.
+	 *
+	 * Extent: each member whose physical offset rescans, with the new one.
+	 * The rescan happens here, before the sink takes the write lock (#325):
+	 * each is an open + FIEMAP + close, about half of what the commit used
 	 * to hold dbfile_lock() for, and every other worker's commit (and, with
 	 * an in-memory hashfile, the producer's loads) waits on that lock.
 	 */
-	if (!whole_file_dedup) {
-		unsigned int n = 0;
-
-		list_for_each_entry(extent, &dext->de_extents, e_list)
-			n++;
-		rescanned = g_new(bool, n);
-		n = 0;
-		list_for_each_entry(extent, &dext->de_extents, e_list)
-			rescanned[n++] = fiemap_scan_extent(extent) == 0;
-	}
-
-	slot->status = thread_waiting_lock;
-	dbfile_lock();
-	slot->status = thread_committing;
-	/*
-	 * Wrap all of this group's hashfile updates in a single transaction.
-	 * Otherwise every dbfile_update_extent_poff()/remove is its own implicit
-	 * transaction, forcing a WAL commit per extent - which dominates the
-	 * dedupe phase for groups with many duplicates.
-	 */
-	dbfile_group_begin(db);
+	list_for_each_entry(extent, &dext->de_extents, e_list)
+		members++;
+	rows = g_new(struct dedupe_sink_row, members);
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
-		if (whole_file_dedup) {
-			/* If we are deduping a whole file, then the extents may be remapped
-			 * by Linux. Let's drop them from the hashfile: even if some other file
-			 * share one on those extents, keeping the whole file deduplicated is
-			 * a better move.
-			 * TODO: do not delete the extents but rescan every files to fetch
-			 * the new extents mapping as well as their new hashes
-			 */
-			dbfile_remove_extent_hashes(db, extent->e_file->fileid);
-		} else if (rescanned[i++]) {
-			/* Store the physical offset rescanned above */
-			dbfile_update_extent_poff(db, extent->e_file->fileid, extent->e_loff, extent->e_poff);
-		}
+		if (!whole_file_dedup && fiemap_scan_extent(extent))
+			continue;
+		rows[n++] = (struct dedupe_sink_row){
+			.fileid	= extent->e_file->fileid,
+			.loff	= extent->e_loff,
+			.poff	= extent->e_poff,
+		};
 	}
-	dbfile_group_commit(db);
-	dbfile_unlock();
-	g_free(rescanned);
+
+	/* "wait lock" until the sink holds it (slot_committing()). The sink
+	 * writes the whole group in one transaction: otherwise every row is
+	 * its own implicit one, a WAL commit per extent, which dominates the
+	 * phase for groups with many duplicates. */
+	slot->status = thread_waiting_lock;
+	phase.sink->commit_group(phase.sink->arg, &(struct dedupe_sink_group){
+		.whole_file	= whole_file_dedup,
+		.n		= n,
+		.rows		= rows,
+		.locked		= slot_committing,
+		.ctx		= slot,
+	});
+	g_free(rows);
 
 	if (!list_empty(&dext->de_extents)) {
 		g_mutex_lock(&phase.mutex);
@@ -1439,7 +1445,8 @@ void dedupe_seal_batch(struct dedupe_batch *b)
  * advance the durable dedupe_seq watermark.
  */
 void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
-			const struct dedupe_io_ops *io)
+			const struct dedupe_io_ops *io,
+			const struct dedupe_sink_ops *sink)
 {
 	GError *err = NULL;
 	const char *delay = test_hook(HOOK_DEDUPE_DELAY_MS);
@@ -1451,6 +1458,7 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 	 */
 	phase.batch_complete_cb = on_complete;
 	phase.io = io;
+	phase.sink = sink;
 	/* The report carries this as net_shared_measured, and the printer
 	 * prints the net-change line on it: this gates the fiemap work that
 	 * produces net_shared, so reporting it without computing it would

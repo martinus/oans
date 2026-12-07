@@ -769,3 +769,160 @@ MU_TEST(test_extent_groups_spanning_passes_load_with_their_older_member) {
 	free_all_filerecs();
 	span_cleanup(db);
 }
+
+/*
+ * The hashfile sink (dedupe_sink_hashfile): what the dedupe workers report,
+ * written to the global handle. A group is one transaction under the write
+ * lock, whose holder hears of it (g->locked) before the first write.
+ */
+static unsigned int sink_commits;
+
+static int sink_count_commit(void *arg [[maybe_unused]])
+{
+	sink_commits++;
+	return 0;	/* let it commit */
+}
+
+struct sink_locked_probe {
+	struct dbhandle	*db;
+	uint64_t	locks_before;
+	unsigned int	calls;
+	bool		lock_taken;	/* one more dbfile_lock() by then */
+	bool		no_trans;	/* and no transaction open yet */
+};
+
+static void sink_locked(void *ctx)
+{
+	struct sink_locked_probe *p = ctx;
+	uint64_t total, contended, wait_ns;
+
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+	p->calls++;
+	p->lock_taken = total == p->locks_before + 1;
+	p->no_trans = sqlite3_get_autocommit(p->db->db) != 0;
+}
+
+static uint64_t sink_poff(struct dbhandle *db, int64_t fileid, uint64_t loff)
+{
+	char sql[128];
+
+	snprintf(sql, sizeof(sql), "select poff from extents where fileid = "
+		 "%" PRId64 " and loff = %" PRIu64, fileid, loff);
+	return dbfile_query_u64(db->db, sql);
+}
+
+static uint64_t sink_extents_of(struct dbhandle *db, int64_t fileid)
+{
+	char sql[96];
+
+	snprintf(sql, sizeof(sql), "select count(*) from extents where "
+		 "fileid = %" PRId64, fileid);
+	return dbfile_query_u64(db->db, sql);
+}
+
+/*
+ * Whether the write lock is free, asked from another thread: a sink call that
+ * returned with it held hangs the next writer. trylock from the holder's own
+ * thread is undefined for a GMutex, so a second thread asks.
+ */
+static gpointer sink_trylock_thread(gpointer unused [[maybe_unused]])
+{
+	if (!g_mutex_trylock(&io_mutex))
+		return GINT_TO_POINTER(0);
+	g_mutex_unlock(&io_mutex);
+	return GINT_TO_POINTER(1);
+}
+
+static bool sink_lock_is_free(void)
+{
+	return GPOINTER_TO_INT(g_thread_join(g_thread_new("trylock",
+						sink_trylock_thread, NULL)));
+}
+
+static void sink_commit(struct dbhandle *db, bool whole_file,
+			const struct dedupe_sink_row *rows, unsigned int n,
+			struct sink_locked_probe *probe)
+{
+	uint64_t contended, wait_ns;
+
+	*probe = (struct sink_locked_probe){ .db = db };
+	dbfile_get_lock_stats(&probe->locks_before, &contended, &wait_ns);
+	sink_commits = 0;
+	dedupe_sink_hashfile.commit_group(dedupe_sink_hashfile.arg,
+		&(struct dedupe_sink_group){ .whole_file = whole_file,
+					     .n = n, .rows = rows,
+					     .locked = sink_locked,
+					     .ctx = probe });
+}
+
+MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
+	struct dbhandle *db = memdb();
+	struct extent_csum ext[2] = {
+		{ .loff = 0,    .poff = 40960, .len = 8192 },
+		{ .loff = 8192, .poff = 49152, .len = 8192 },
+	};
+	struct sink_locked_probe probe;
+	int64_t a, b, c;
+
+	a = put_dupe(db, "/sink/a", 4101, 41, 16384, 1, 0, 2);
+	b = put_dupe(db, "/sink/b", 4102, 41, 16384, 1, 0, 2);
+	c = put_dupe(db, "/sink/c", 4103, 41, 16384, 1, 0, 2);
+	digest_of(ext[0].digest, 42);
+	digest_of(ext[1].digest, 43);
+	if (dbfile_store_extent_hashes(db, a, 2, ext) ||
+	    dbfile_store_extent_hashes(db, b, 2, ext) ||
+	    dbfile_store_extent_hashes(db, c, 2, ext))
+		abort();
+	dbfile_set_gdb(db);
+	sqlite3_commit_hook(db->db, sink_count_commit, NULL);
+
+	/* Extent group: the rows' poffs, nothing else; one commit for two.
+	 * The array holds a third, real row past n, which must not apply. */
+	sink_commit(db, false, (struct dedupe_sink_row[]){
+			{ .fileid = a, .loff = 8192, .poff = 999424 },
+			{ .fileid = b, .loff = 0,    .poff = 777216 },
+			{ .fileid = c, .loff = 0,    .poff = 333824 },
+		    }, 2, &probe);
+	mu_check(sink_lock_is_free());
+	mu_assert_int_eq(1, sink_commits);
+	mu_assert_int_eq(1, probe.calls);
+	mu_check(probe.lock_taken);
+	mu_check(probe.no_trans);
+	mu_check(sink_poff(db, a, 0) == 40960);
+	mu_check(sink_poff(db, a, 8192) == 999424);
+	mu_check(sink_poff(db, b, 0) == 777216);
+	mu_check(sink_poff(db, b, 8192) == 49152);
+	mu_check(sink_poff(db, c, 0) == 40960);
+	mu_check(sink_poff(db, c, 8192) == 49152);
+	mu_check(sink_extents_of(db, a) == 2 && sink_extents_of(db, b) == 2);
+
+	/* Whole-file group: the rows' files lose their extent rows, in one
+	 * commit; the files rows stay, and so does the third file, past n. */
+	sink_commit(db, true, (struct dedupe_sink_row[]){
+			{ .fileid = a }, { .fileid = b }, { .fileid = c },
+		    }, 2, &probe);
+	mu_check(sink_lock_is_free());
+	mu_assert_int_eq(1, sink_commits);
+	mu_assert_int_eq(1, probe.calls);
+	mu_check(probe.lock_taken);
+	mu_check(probe.no_trans);
+	mu_check(sink_extents_of(db, a) == 0);
+	mu_check(sink_extents_of(db, b) == 0);
+	mu_check(sink_extents_of(db, c) == 2);
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename like '/sink/%'") == 3);
+
+	/* A member gone: its files row goes, and its extents with it. */
+	dedupe_sink_hashfile.remove_file(dedupe_sink_hashfile.arg, "/sink/c");
+	mu_check(sink_lock_is_free());
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename like '/sink/%'") == 2);
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/c'") == 0);
+	mu_check(sink_extents_of(db, c) == 0);
+
+	sqlite3_commit_hook(db->db, NULL, NULL);
+	dbfile_set_gdb(NULL);
+	exec(db, "delete from files where filename like '/sink/%'");
+	dbfile_close_handle(db);
+}

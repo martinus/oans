@@ -13,8 +13,10 @@ paths:
   - "tests/unit/tu_run_dedupe.c"
   - "src/dedupe_io.{c,h}"
   - "src/dedupe.{c,h}"
+  - "src/dedupe_load.{c,h}"
   - "scripts/mutate/bugs/run_dedupe.txt"
   - "scripts/mutate/bugs/dedupe.txt"
+  - "scripts/mutate/bugs/dedupe_load.txt"
   - "tests/unit/test_dedupe_report.c"
 ---
 
@@ -119,7 +121,7 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
     a second call production never sees. Check the kernel before changing
     what the fake answers.
   - Not covered there: `report_net_shared` (the fake has no SHARED flag;
-    the tests turn it off), the hashfile writes, the ENOENT row removal.
+    the tests turn it off).
   - Assert opens: the target is opened once per ioctl batch, and
     `fk_all_closed()` checks every descriptor came back.
   - The dext-after-push test poisons each pushed group with 0xdb through an
@@ -155,3 +157,34 @@ function a unit test calls on its own.
   `test_plan_member_*`, `test_fill_batch_*` (fake filesystem, no worker) and
   `test_dedupe_round_next_*` (no filesystem; `ri_answer()` writes the
   kernel's answers).
+
+## What the workers report: `struct dedupe_sink_ops` (step 4.5)
+
+- **No worker-side object (`run_dedupe`, `dedupe`, `filerec`, `fiemap`)
+  references a `dbfile_*` symbol, and none of their `.d` files names a
+  `dbfile*.h`.** A hashfile write from a worker goes in `phase.sink`
+  (`run_dedupe.h`), passed to `dedupe_phase_begin()` beside `io`:
+  `remove_file()` for a member gone (ENOENT), `commit_group()` once per group
+  with its rows (whole-file: every member, extent hashes dropped; extent:
+  each member whose rescan worked, with the new poff), even with none.
+  - **Nothing enforces it**: engines may use the hashfile layer, so
+    `make lint-arch` passes a `dbfile_*` call put back in `run_dedupe.c`
+    (`filerec`/`fiemap` are below hashfile, and would fail it). Check with
+    `nm -u src/run_dedupe.o src/dedupe.o | grep dbfile_` and
+    `grep dbfile src/run_dedupe.d src/dedupe.d`.
+  - `run_dedupe.c` takes `pool_push()` and `options` from `threads.h`; it
+    used to get them through `file_scan.h` -> `dbfile.h`.
+- **The sink does the lock, one transaction per group, and the unlock**; the
+  worker builds the rows first. The poff rescan (open + FIEMAP + close)
+  stays before `commit_group()`, outside the lock (#325: it was half the
+  hold time). The sink has no `io`, so it cannot do I/O under the lock.
+- **"wait lock" -> "commit" happens where it did**: the worker sets
+  `thread_waiting_lock` just before the call; the sink calls `g->locked`
+  (`slot_committing()`) once it holds the lock, before `BEGIN`.
+- **The hashfile sink is `dedupe_sink_hashfile` in `dedupe_load.c`**
+  (engines, already the phase's bridge to the hashfile); oans passes it.
+  Same statements, order and ignored return values as the inline code had.
+- Tests: the phase tests pass a recorder (`rs`, `test_run_dedupe.c`;
+  `test_dedupe_sink_*`); `test_dedupe_sink_hashfile_*` (`test_dedupe_load.c`)
+  pins the SQL side. Bugs: the reports in `bugs/run_dedupe.txt`, the writes
+  in `bugs/dedupe_load.txt`.

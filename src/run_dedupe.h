@@ -6,6 +6,7 @@
 
 struct results_tree;
 struct dedupe_io_ops;
+struct dedupe_sink_ops;
 
 void print_dupes_table(struct results_tree *res, bool whole_file);
 
@@ -14,7 +15,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  * caller is a bounded producer that loads batch i+1 while batch i dedupes.
  *
  * Lifecycle:
- *   dedupe_phase_begin(on_complete, &dedupe_io_sys);
+ *   dedupe_phase_begin(on_complete, &dedupe_io_sys, &dedupe_sink_hashfile);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot();                 // block until an in-flight slot frees
  *       batch = dedupe_begin_batch(hi);
@@ -54,12 +55,58 @@ struct dedupe_report {
 };
 
 /*
+ * What a worker reports to the hashfile, as rows: the workers make no SQL call
+ * and take no hashfile lock themselves. The phase takes the table in
+ * dedupe_phase_begin(), like the dedupe_io_ops; oans passes
+ * dedupe_sink_hashfile (dedupe_load.h), the unit suite a recorder.
+ */
+
+/* One member of a deduped group. */
+struct dedupe_sink_row {
+	int64_t		fileid;
+	uint64_t	loff;	/* extent groups: the extent's logical offset */
+	uint64_t	poff;	/* and its physical offset, rescanned after */
+};
+
+/* A deduped group's update, members in the group's order. */
+struct dedupe_sink_group {
+	/*
+	 * Whole-file: drop every row's extent hashes (only fileid is read):
+	 * the kernel may have remapped them. Extent: store each row's rescanned
+	 * poff; a member whose rescan failed has no row.
+	 */
+	bool				whole_file;
+	unsigned int			n;
+	const struct dedupe_sink_row	*rows;
+	/*
+	 * Called once the sink holds its write lock, before it writes: the
+	 * worker's progress line turns from "wait lock" to "commit" there.
+	 */
+	void				(*locked)(void *ctx);
+	void				*ctx;
+};
+
+struct dedupe_sink_ops {
+	/* A member is gone (ENOENT at open): forget its file. */
+	void	(*remove_file)(void *arg, const char *filename);
+	/*
+	 * One group, after its dedupe: called with the group's rows, every one
+	 * of them, even none. Takes the write lock, calls g->locked, applies
+	 * the rows in one transaction, unlocks.
+	 */
+	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
+	void	*arg;
+};
+
+/*
  * Resets every counter of the phase, so each phase reports only its own. `io`
  * carries every system call the workers make on the files (dedupe_io.h):
- * dedupe_io_sys, or a unit test's in-memory filesystem.
+ * dedupe_io_sys, or a unit test's in-memory filesystem. `sink` takes what they
+ * report to the hashfile (above).
  */
 void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
-			const struct dedupe_io_ops *io);
+			const struct dedupe_io_ops *io,
+			const struct dedupe_sink_ops *sink);
 struct dedupe_report dedupe_phase_end(void);
 
 void dedupe_await_slot(void);

@@ -13,8 +13,14 @@ paths:
 - **`scripts/layers.txt` puts every module in one layer**: base ← platform ←
   {model, hashfile} ← engines ← front. Model and hashfile are peers and must
   not use each other; they meet in engines (`dedupe_load.c` builds the
-  model from the rows `dbfile_each_dupe_*` hand a callback). A module is a `src/*.c` stem, or a header-only
+  model from the rows `dbfile_each_dupe_*` hand a callback, and writes what
+  the dedupe workers report). A module is a `src/*.c` stem, or a header-only
   `src/*.h`; `minunit.h` and `proptest.h` are excluded.
+- **Engines report through sinks, not by calling SQL or output code**:
+  `hash_sink` (`hash_core.h`), `dedupe_sink_ops` (`run_dedupe.h`), the log
+  sink. The table comes in as an argument, like `dedupe_io_ops`. An allowed
+  edge (`run_dedupe -> dbfile` was one) is not a listed violation, so
+  removing it changes neither list: check the graph with `--verbose`.
 - **`scripts/lint-arch.py` checks**: include edges (comments stripped), link
   edges (`nm`), cycles (Tarjan, per graph), boundary symbols (`sqlite3_*`
   only in hashfile; `getenv` only in `test_hooks.c`; stdio output only in

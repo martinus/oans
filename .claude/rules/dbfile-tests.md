@@ -45,6 +45,11 @@ without `--hashfile` ships with, so the `src/dbfile_*.c` need no filesystem or s
   fewer a median of 0. Sweep residue (6): `-1` -> `-2` nByte, `>`/`>=` on
   the largest, the `_Static_assert`, the leak of a deleted `free(sizes)`.
 
+- **"One transaction" is a count of commits**: `sqlite3_commit_hook()` on
+  the test's handle (per connection) counts one per explicit transaction and
+  one per autocommitted statement. "After the lock" is
+  `dbfile_get_lock_stats()`'s total moving by one, "before `BEGIN`" is
+  `sqlite3_get_autocommit()` (`test_dedupe_sink_hashfile_*`).
 - **Scan writer tests (`test_dbfile_scan.c`) read only after
   `scanw_close()`, through a reader opened before the writer.** The memdb
   dies with its last handle; while a batch is open, shared cache answers

@@ -1,0 +1,95 @@
+# file: src/dedupe_load.c
+#
+# The hashfile sink (dedupe_sink_hashfile), each invariant broken on purpose,
+# and the unit test that notices. The workers report through it since step
+# 4.5; what they report is pinned in run_dedupe.txt, what it writes here.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_load.txt
+#
+# None of these is a shipped bug. They run against the in-memory hashfile.
+
+# every row of a group is its own transaction
+# What the group transaction replaced: an implicit transaction per statement,
+# a WAL commit per extent, which dominated the dedupe phase for groups with
+# many duplicates. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction (two commits).
+<<<
+	dbfile_group_begin(db);
+	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+
+		if (g->whole_file)
+			dbfile_remove_extent_hashes(db, r->fileid);
+		else
+			dbfile_update_extent_poff(db, r->fileid, r->loff,
+						  r->poff);
+	}
+	dbfile_group_commit(db);
+===
+	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+
+		if (g->whole_file)
+			dbfile_remove_extent_hashes(db, r->fileid);
+		else
+			dbfile_update_extent_poff(db, r->fileid, r->loff,
+						  r->poff);
+	}
+>>>
+
+# the worker hears "locked" before the lock is taken
+# Its progress line then says "commit" while it waits behind another writer,
+# which is the one thing "wait lock" is there to show. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
+<<<
+	dbfile_lock();
+	g->locked(g->ctx);
+===
+	g->locked(g->ctx);
+	dbfile_lock();
+>>>
+
+# an extent group's rows drop the members' hashes
+# Every extent group is forgotten after its dedupe instead of storing the
+# rescanned poff. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
+<<<
+		if (g->whole_file)
+			dbfile_remove_extent_hashes(db, r->fileid);
+===
+		if (g->whole_file || r->poff)
+			dbfile_remove_extent_hashes(db, r->fileid);
+>>>
+
+# a gone member's files row stays
+# Caught by test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
+<<<
+	dbfile_lock();
+	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_unlock();
+===
+	dbfile_lock();
+	dbfile_unlock();
+>>>
+
+# a gone member's removal returns with the write lock held
+# The next writer - the next group's commit, the producer's watermark -
+# blocks forever: the run hangs on its first vanished file. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction, which asks
+# from a second thread whether the lock is free after each call.
+<<<
+	dbfile_remove_file(dbfile_get_handle(), filename);
+	dbfile_unlock();
+===
+	dbfile_remove_file(dbfile_get_handle(), filename);
+>>>
+
+# the group's loop reads one row past n
+# A read past the worker's array; the test hands it a real row there, so
+# applying it shows in that file's rows. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
+<<<
+	for (unsigned int i = 0; i < g->n; i++) {
+===
+	for (unsigned int i = 0; i <= g->n; i++) {
+>>>
