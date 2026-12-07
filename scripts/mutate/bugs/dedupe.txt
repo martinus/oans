@@ -96,3 +96,40 @@
 
 ===
 >>>
+
+# ---------------------------------------------------------------- #362
+
+# --debug prints each round's destination names raw
+# A scanned name chooses the bytes; an ESC or `\r` in it reached the terminal
+# under --debug, behind a `?:` that lint-escape did not read. Caught by
+# test_dedupe_io_debug_output_escapes_names.
+<<<
+		const char *name = file ? file->filename : "(null)";
+		declare_display_path(disp, name);
+
+		dprintf(_PRE"info[%d]: name: \"%s\", fd: %lld, logical_offset: "
+			"%llu, bytes_deduped: %llu, status: %d\n",
+			i, disp, (long long)info->dest_fd,
+===
+		dprintf(_PRE"info[%d]: name: \"%s\", fd: %lld, logical_offset: "
+			"%llu, bytes_deduped: %llu, status: %d\n",
+			i, file ? file->filename : "(null)",
+			(long long)info->dest_fd,
+>>>
+
+# --debug prints a clamped request's target raw
+# The same hole through `ctxt->ioctl_file->filename`, a member chain longer
+# than any lint-escape listed. Caught by
+# test_dedupe_io_debug_output_escapes_names.
+<<<
+	if (debug) {
+		declare_display_path(disp, ctxt->ioctl_file->filename);
+
+		dprintf("Clamping dedupe length for \"%s\" from %llu to %llu "
+			"to fit source file size %llu\n", disp,
+===
+	if (debug) {
+		dprintf("Clamping dedupe length for \"%s\" from %llu to %llu "
+			"to fit source file size %llu\n",
+			ctxt->ioctl_file->filename,
+>>>

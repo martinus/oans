@@ -85,6 +85,21 @@ class EscapeNamesTest(DuperemoveTest):
                       "the notice under test was printed")
         self.assertNoControlBytes(out)
 
+    @requires_reflink
+    def test_debug_output_escapes_names(self):
+        """--debug names the source and every destination of each
+        FIDEDUPERANGE round. They went out raw, and the lint missed them: the
+        name sat inside `?:` (#362). The clamp message, the other site, needs
+        an extent that overshoots EOF; the unit test
+        test_dedupe_io_debug_output_escapes_names reaches it.
+        """
+        out = self.run_raw("-rd", "--debug", self._tree())
+        for printed in (b"btrfs same info: ioctl_file: ", b"]: name: \""):
+            self.assertIn(printed, out, "the debug line under test was printed")
+        self.assertNoControlBytes(out)
+        for _name, escaped in EVIL_NAMES:
+            self.assertIn(escaped, out)
+
     def test_scan_and_listing_escape_names(self):
         d = self._tree(size=8192)
         self.assertNoControlBytes(self.run_raw("-rv", d))
