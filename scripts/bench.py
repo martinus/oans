@@ -50,6 +50,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -361,32 +362,44 @@ BIN_CACHE = Path(os.environ.get("OANS_BIN_CACHE", "~/.cache/oans-bins")).expandu
 
 def build_ref(ref: str, names: tuple[str, ...] = ("oans",)) -> str:
     """The binary built from git REF, cached per commit SHA (a moving ref such
-    as origin/master never serves a stale build). Built from `git archive`, so
-    no worktree is registered. Needs the build toolchain (devenv on the dev box)."""
+    as origin/master never serves a stale build). Built from `git archive` in a
+    private directory renamed into place, so concurrent callers never see a
+    half-built tree and no worktree is registered. The build ignores the
+    caller's CC/CFLAGS/SANITIZE/DEBUG, so the cache always holds the default
+    build. Needs the build toolchain (devenv on the dev box)."""
     sha = subprocess.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=REPO,
                          capture_output=True, text=True).stdout.strip()
     if not sha:
         sys.exit(f"build:{ref}: not a commit")
-    src = BIN_CACHE / sha[:12]
-    found = next((src / n for n in names if (src / n).exists()), None)
-    if found is None:
-        src.mkdir(parents=True, exist_ok=True)
+    dest = BIN_CACHE / sha[:12]
+
+    def binary(d: Path):
+        return next((d / n for n in names if (d / n).exists()), None)
+
+    if binary(dest) is None:
+        BIN_CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f".{sha[:12]}-", dir=BIN_CACHE))
         archive = subprocess.Popen(["git", "archive", sha], cwd=REPO, stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", str(src)], stdin=archive.stdout, check=True)
+        subprocess.run(["tar", "-x", "-C", str(tmp)], stdin=archive.stdout, check=True)
         if archive.wait():
             sys.exit(f"build:{ref}: git archive failed")
-        print(f"building {ref} ({sha[:12]}) in {src}", file=sys.stderr)
         # The version string `make` would derive, so output-comparing tools
         # (ab-compare.py) mask it like any other build's.
         version = subprocess.run(["git", "describe", "--abbrev=4", "--always", "--tags", sha],
                                  cwd=REPO, capture_output=True, text=True).stdout.strip()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "SANITIZE", "DEBUG",
+                            "WERROR", "TEST_HOOKS", "HARDENING", "MAKEFLAGS")}
+        print(f"building {ref} ({sha[:12]}) in {dest}", file=sys.stderr)
         if subprocess.run(["make", f"-j{os.cpu_count() or 4}", f"VERSION={version}"],
-                          cwd=src, stdout=subprocess.DEVNULL).returncode:
-            sys.exit(f"build:{ref}: make failed in {src}")
-        found = next((src / n for n in names if (src / n).exists()), None)
-        if found is None:
-            sys.exit(f"build:{ref}: no {'/'.join(names)} binary in {src}")
-    return str(found)
+                          cwd=tmp, env=env, stdout=subprocess.DEVNULL).returncode or binary(tmp) is None:
+            shutil.rmtree(tmp, ignore_errors=True)
+            sys.exit(f"build:{ref}: make failed")
+        try:
+            tmp.rename(dest)
+        except OSError:  # another caller finished first; theirs is identical
+            shutil.rmtree(tmp, ignore_errors=True)
+    return str(binary(dest))
 
 
 def parse_bins(specs: list[str]) -> list[tuple[str, str]]:

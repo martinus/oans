@@ -248,6 +248,9 @@ os.makedirs(scratch, exist_ok=True)
 if subprocess.run(["stat", "-f", "-c", "%T", scratch], capture_output=True, text=True).stdout.strip() == "tmpfs":
     sys.exit(f"ab-compare: {scratch} is tmpfs; set DUPEREMOVE_TEST_DIR to a btrfs/xfs dir")
 only = args.cases
+unknown = [c for c in only if c not in CASES]
+if unknown:
+    sys.exit(f"ab-compare: unknown case(s) {' '.join(unknown)}; --list shows them")
 steps_total = same = noisy_same = differ = 0
 report = []
 def triple(name):

@@ -34,7 +34,7 @@
 set -uo pipefail
 
 top=$(git rev-parse --show-toplevel) || exit 2
-cd "$top"
+cd "$top" || exit 2
 # shellcheck source=/dev/null
 [ -f scripts/devenv.sh ] && . scripts/devenv.sh
 
@@ -59,20 +59,31 @@ while [ $# -gt 0 ]; do
 	shift
 done
 [ -n "$base" ] || base=$(git merge-base HEAD origin/master 2>/dev/null || git rev-parse HEAD)
+# ab and perf named in --legs mean --ab and --perf.
+for l in $legs; do
+	case " $ALL_LEGS " in *" $l "*) ;; *)
+		case $l in ab) ab=1 ;; perf) perf=1 ;;
+		*) echo "gates: unknown leg $l (have: $ALL_LEGS ab perf)" >&2; exit 2 ;; esac ;;
+	esac
+done
+legs=$(for l in $legs; do case $l in ab|perf) ;; *) printf '%s ' "$l" ;; esac; done)
+legs=${legs% }
 
 key=$(basename "$top")-$(printf '%s' "$top" | sha1sum | cut -c1-8)
 root=${OANS_GATES_DIR:-$HOME/.cache/oans-gates}/$key
 mkdir -p "$root"
-# Two runs on one worktree would share the mirrors and result files.
-exec 9>"$root/lock"
-flock -n 9 || { echo "gates: another run holds $root/lock; wait for it" >&2; exit 2; }
 
-# The tree id of the working tree as `git add -A` would stage it.
-idx=$(mktemp)
-cp "$(git rev-parse --git-path index)" "$idx"
-GIT_INDEX_FILE=$idx git add -A >/dev/null 2>&1
-tree=$(GIT_INDEX_FILE=$idx git write-tree)
-rm -f "$idx"
+# The tree id of the working tree as `git add -A` would stage it, from a copy
+# of the index so the real one is untouched.
+tree_id() {
+	local idx
+	idx=$(mktemp)
+	cp "$(git rev-parse --git-path index)" "$idx"
+	GIT_INDEX_FILE=$idx git add -A >/dev/null 2>&1
+	GIT_INDEX_FILE=$idx git write-tree
+	rm -f "$idx"
+}
+tree=$(tree_id)
 stamp=$root/pass-$tree
 
 if [ $status_only = 1 ]; then
@@ -80,17 +91,34 @@ if [ $status_only = 1 ]; then
 	echo "gates: tree ${tree:0:12} has no passing run"; exit 1
 fi
 
-# Snapshot: one rsync into stage/, then stage/ fans out to the legs.
-# Ignored paths are excluded on both sides, so each leg keeps its build
-# outputs and its incremental build.
+# Two runs on one worktree would share the mirrors and result files.
+exec 9>"$root/lock"
+flock -n 9 || { echo "gates: another run holds $root/lock; wait for it" >&2; exit 2; }
+
 ignored=$(mktemp)
+trap 'rm -f "$ignored"' EXIT
+# Ctrl+C: each leg's `timeout` leads its own process group; kill those too.
+kill_legs() {
+	local f
+	for f in "$root"/*.pid; do [ -f "$f" ] && kill -TERM -- "-$(cat "$f")" 2>/dev/null; done
+	echo "gates: interrupted" >&2
+	exit 130
+}
+trap kill_legs INT TERM
+
+# Snapshot: one rsync into stage/, then stage/ fans out to the legs. Ignored
+# paths are excluded on both sides, so each leg keeps its build outputs.
+# --checksum and no -t: a file whose content changed gets the current mtime,
+# so make rebuilds it even if the source's own mtime is older than the
+# object a previous run built from an older snapshot.
 git ls-files -oi --exclude-standard --directory | sed 's|^|/|' > "$ignored"
 sync_to() {
-	rsync -a --delete --filter=':- .gitignore' --exclude=/.git \
+	rsync -rlpD --checksum --delete --filter=':- .gitignore' --exclude=/.git \
 		--exclude-from="$ignored" "$1/" "$2/"
 }
 mkdir -p "$root/stage"
 sync_to "$top" "$root/stage"
+[ "$(tree_id)" = "$tree" ] || { echo "gates: the tree changed during the snapshot; no stamp will be written" >&2; tree=""; }
 VERSION=$(git describe --abbrev=4 --dirty --always --tags 2>/dev/null || echo gates)
 export VERSION
 
@@ -136,22 +164,24 @@ run_leg() {
 	export LOG=$root/$leg.log
 	rm -f "$LOG.retry"
 	t0=$(date +%s)
-	# A full mutation replay is about 20 minutes; every other leg is minutes.
+	# A full mutation replay is about 7 minutes alone; leave room for load.
 	local limit=1500
 	[ "$leg" = mutation ] && [ $full_mutation = 1 ] && limit=3600
-	(cd "$dir" && timeout $limit bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1
+	(cd "$dir" && exec timeout $limit bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
+	echo $! > "$root/$leg.pid"
+	wait $!
 	rc=$?
+	rm -f "$root/$leg.pid"
 	echo "$rc $(( $(date +%s) - t0 ))" > "$root/$leg.rc"
 }
 
-for l in $legs; do leg_cmd "$l" >/dev/null || { echo "gates: unknown leg $l (have: $ALL_LEGS ab perf)" >&2; exit 2; }; done
 # The base binary is built here: the mirrors have no .git to build it from.
 if [ $ab = 1 ] || [ $perf = 1 ]; then
 	basebin=$(cd scripts && python3 -c "import bench, sys; print(bench.build_ref(sys.argv[1]))" "$base") || exit 2
 fi
 [ $ab = 1 ] && legs="$legs ab"
 [ $perf = 1 ] && legs="$legs perf"
-rm -f "$root"/*.rc
+rm -f "$root"/*.rc "$root"/*.pid
 
 echo "gates: tree ${tree:0:12} = HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD && echo '' || echo ' + uncommitted'), base $(git rev-parse --short "$base"), mirrors in $root"
 t_start=$(date +%s)
@@ -159,11 +189,10 @@ pids=()
 for l in $legs; do
 	case $l in verify|perf) ;; *) run_leg "$l" & pids+=($!) ;; esac
 done
-wait "${pids[@]}" 2>/dev/null
+wait "${pids[@]}"
 for l in verify perf; do
 	case " $legs " in *" $l "*) run_leg "$l" ;; esac
 done
-rm -f "$ignored"
 
 fail=0
 printf '%-9s %-6s %5s  %s\n' leg result secs log
@@ -187,8 +216,10 @@ done
 echo
 if [ $fail = 0 ]; then
 	case "$legs " in "$ALL_LEGS "*) full=1 ;; *) full=0 ;; esac
-	if [ $full = 1 ]; then
-		{ echo "gates: PASS tree ${tree:0:12} HEAD $(git rev-parse --short HEAD) at $(date -Is)"; grep -l RETRIED "$root"/*.retry 2>/dev/null | sed 's|.*/|flaky: |'; } > "$stamp"
+	if [ $full = 1 ] && [ -n "$tree" ]; then
+		{ echo "gates: PASS tree ${tree:0:12} HEAD $(git rev-parse --short HEAD) at $(date -Is)"
+		  echo "legs: $legs$([ $full_mutation = 1 ] && echo ' (full mutation)')"
+		  grep -l RETRIED "$root"/*.retry 2>/dev/null | sed 's|.*/|flaky: |'; } > "$stamp"
 	fi
 	echo "gates: PASS ($(( $(date +%s) - t_start ))s)"
 else
