@@ -202,9 +202,8 @@ unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
 	if (!p->rotational_known || p->rotational)
 		return storage_recommend_io_threads(p, ncpus);
 
-	if (ncpus > HASH_THREADS_CAP)
-		return HASH_THREADS_CAP;
-	return ncpus ? ncpus : 1;
+	/* Not the cores: a hasher mostly waits on its read, using no CPU. */
+	return HASH_THREADS_CAP;
 }
 
 void storage_describe(const struct storage_profile *p, char *buf, size_t len)

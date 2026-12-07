@@ -98,21 +98,21 @@
 	if (!p->rotational_known)
 >>>
 
-# the csum pool is not capped
-# A 128-core box would start 128 hashers. Caught by
-# test_storage_recommend_hash_threads and the property.
+# the SSD hasher count follows the cores
+# The design the 4- and 8-core measurements rejected: a 4-core box keeps 4
+# hashers, 68% slower on many small files. Caught by
+# test_storage_recommend_hash_threads (4 cores answer 32, not 4).
 <<<
-	if (ncpus > HASH_THREADS_CAP)
-		return HASH_THREADS_CAP;
+	return HASH_THREADS_CAP;
 ===
+	return ncpus < HASH_THREADS_CAP ? ncpus : HASH_THREADS_CAP;
 >>>
 
-# zero CPUs recommend zero hashers
-# get_num_cpus() never answers 0, but the io-threads answer has the same floor
-# and the property holds both. Caught by test_storage_recommend_hash_threads
-# and the property.
+# one hasher per core, uncapped
+# A 256-core box would start 256 hashers, and 0 cores none. Caught by
+# test_storage_recommend_hash_threads and the property.
 <<<
-	return ncpus ? ncpus : 1;
+	return HASH_THREADS_CAP;
 ===
 	return ncpus;
 >>>

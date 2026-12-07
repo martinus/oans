@@ -308,10 +308,9 @@ and chooses automatically: the host CPU count capped at \f[B]8\f[R] for
 non\-rotational disks (SSD/NVMe) or unknown media; fewer for a single
 spinning disk (seek\-bound); and roughly two per device for a
 multi\-device btrfs pool, still capped at 8.
-On non\-rotational disks file hashing gets its own count, larger on
-hosts with more than 8 CPUs: the host CPU count capped at \f[B]32\f[R],
-since hashing waits on reads and more of them in flight keep the device
-busy.
+On non\-rotational disks file hashing gets its own count, \f[B]32\f[R]
+threads on any number of CPUs, since a hashing thread mostly waits on
+its read and more reads in flight keep the device busy.
 Run with \f[B]\-v\f[R] to see the detected storage and the values
 chosen.
 Passing \f[I]N\f[R] explicitly disables all of this and uses \f[I]N\f[R]

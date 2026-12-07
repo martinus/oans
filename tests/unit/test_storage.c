@@ -73,19 +73,21 @@ MU_TEST(test_storage_recommend_io_threads) {
 MU_TEST(test_storage_recommend_hash_threads) {
 	struct storage_profile p;
 
-	/* SSD: the cores, past the walker cap of 8, up to HASH_THREADS_CAP. */
+	/*
+	 * SSD: HASH_THREADS_CAP on any number of cores, since the hashers wait
+	 * on reads; few cores gained the most (4 cores: 4 -> 32 hashers, -68%).
+	 */
 	p = (struct storage_profile){ .rotational = false,
 		.rotational_known = true, .num_devices = 1 };
-	mu_assert_int_eq(4, storage_recommend_hash_threads(&p, 4));
-	mu_assert_int_eq(16, storage_recommend_hash_threads(&p, 16));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 32));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 33));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 1));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 4));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 16));
 	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 256));
-	mu_assert_int_eq(1, storage_recommend_hash_threads(&p, 0));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 0));
 
 	/* An SSD pool: the device count plays no part. */
 	p.num_devices = 3;
-	mu_assert_int_eq(12, storage_recommend_hash_threads(&p, 12));
+	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 2));
 	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 64));
 
 	/*
@@ -159,15 +161,13 @@ MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 
 		/*
 		 * The csum pool: never below the io-threads answer (it only
-		 * ever adds hashers), never zero, never over its own cap or
-		 * the cores, and equal to it off known non-rotational media.
+		 * ever adds hashers), never zero, never over its own cap, and
+		 * equal to it off known non-rotational media.
 		 */
 		hash = storage_recommend_hash_threads(&sp, ncpus);
-		ceiling = ncpus < HASH_THREADS_CAP ? ncpus : HASH_THREADS_CAP;
-		if (ceiling < 1)
-			ceiling = 1;
 		prop_check(&p, hash >= got);
-		prop_check(&p, hash <= ceiling);
+		prop_check(&p, hash >= 1);
+		prop_check(&p, hash <= HASH_THREADS_CAP);
 		if (!sp.rotational_known || sp.rotational)
 			prop_check(&p, hash == got);
 	}

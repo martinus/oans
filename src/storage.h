@@ -33,11 +33,12 @@
 #define AUTO_THREADS_CAP	8
 
 /*
- * Upper bound for the auto-detected csum (hashing) pool on known
- * non-rotational storage. Hashers are read-latency bound (about 1.1 CPU used
+ * The auto-detected csum (hashing) pool on known non-rotational storage, on
+ * any number of cores. Hashers are read-latency bound (about 1.1 CPU used
  * across 8 of them), so more of them deepen the device's I/O queue. Swept
- * 8..48 on NVMe (32 cores): gains flatten at 24-32, 48 is no better. The
- * numbers are in .claude/rules/io-threads.md.
+ * 8..48 on NVMe: gains flatten at 24-32, 48 is no better, and limited to 4
+ * or 8 cores 32 hashers still beat one per core by 36-68%. The numbers are in
+ * .claude/rules/io-threads.md.
  */
 #define HASH_THREADS_CAP	32
 
@@ -73,9 +74,9 @@ unsigned int storage_recommend_io_threads(const struct storage_profile *p,
 
 /*
  * Recommend the csum (hashing) pool size when --io-threads was not given.
- * Pure. Known non-rotational storage gets min(ncpus, HASH_THREADS_CAP), at
- * least 1; rotational or unknown media get exactly
- * storage_recommend_io_threads(), since more readers there are unmeasured.
+ * Pure. Known non-rotational storage gets HASH_THREADS_CAP whatever ncpus is;
+ * rotational or unknown media get exactly storage_recommend_io_threads(),
+ * since more readers there are unmeasured.
  */
 unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
 					    unsigned int ncpus);
