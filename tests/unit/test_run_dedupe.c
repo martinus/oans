@@ -1,8 +1,9 @@
 /*
- * The streaming dedupe phase (run_dedupe.c) and the requests it builds
+ * The streaming dedupe phase (run_dedupe.c), its workers and batches
+ * (dedupe_queue.c), one group's plan (dedupe_plan.c) and the requests it builds
  * (dedupe.c).
  *
- * Compiled as part of tu_run_dedupe.c, which #includes both: the first tests
+ * Compiled as part of tu_run_dedupe.c, which #includes all four: the first tests
  * plant counts in `phase` that only real dedupe workers would produce; the rest
  * run the real workers against an in-memory filesystem (below).
  */
@@ -2306,8 +2307,8 @@ MU_TEST(test_ownership_nothing_inserts_into_a_pushed_group) {
 
 /*
  * Run one worker on this thread over a fake two-member group, which push
- * handed over or, broken, which it never did. The phase's io and sink are set
- * by hand: no phase is begun, so no pool exists.
+ * handed over or, broken, which it never did. The phase's io and sink, and the
+ * queue's env, are set by hand: no phase is begun, so no pool exists.
  */
 static void own_work(void *arg)
 {
@@ -2324,6 +2325,7 @@ static void own_work(void *arg)
 	phase.env.io = &fk_io;
 	phase.env.sink = &rs_sink;
 	phase.env.report_net_shared = false;
+	phase.queue.env = &phase.env;
 	pdedupe_begin(0);
 	b = dedupe_begin_batch(1);
 	fk_group(b, true, 1, idx, 2, 4 * FK_BS);

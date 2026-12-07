@@ -4,7 +4,7 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_plan.txt
 #
-# Every block but one is a shipped bug; the other says so. The tests run the
+# Every block but two is a shipped bug; the other two say so. The tests run the
 # real workers against the in-memory filesystem in tests/unit/test_run_dedupe.c
 # (struct dedupe_io_ops), which is what makes these reachable from the unit
 # suite at all: before step 4.3 the worker path was integration-only. The
@@ -177,8 +177,9 @@
 # ---------------------------------------------------------------- the sink (step 4.5)
 
 # a member gone since the scan is not reported
-# Its files row stays, so every later run loads it into its groups, finds it
-# gone and skips it again. Caught by
+# Not a shipped bug: one way the sink's reports could go wrong (step 4.5;
+# dedupe_queue.txt holds the others). Its files row stays, so every later run
+# loads it into its groups, finds it gone and skips it again. Caught by
 # test_dedupe_sink_forgets_a_member_that_is_gone.
 <<<
 			env->sink->remove_file(env->sink->arg, file->filename);

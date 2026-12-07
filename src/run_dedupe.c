@@ -63,7 +63,6 @@ static struct dedupe_phase {
 } phase = {
 	.queue = {
 		.inflight_batches = LIST_HEAD_INIT(phase.queue.inflight_batches),
-		.env = &phase.env,
 	},
 };
 
