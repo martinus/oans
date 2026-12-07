@@ -12,7 +12,9 @@ and never repeat are `error`. A skip every baseline run had is the
 environment's (no FIEMAP on tmpfs) and excuses nothing.
 """
 
+import contextlib
 import inspect
+import io
 import os
 import sys
 import types
@@ -82,6 +84,10 @@ class Patched(unittest.TestCase):
         self.addCleanup(restore)
         mutate.skipped_survivors.clear()
         self.args = types.SimpleNamespace(test_timeout=20)
+        # The notes the wrappers print would read as real ones in make lint.
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
 
     def run_one(self, baseline_outputs, mutant_outputs):
         """baseline_outputs: the core's run, then any reruns for skips."""
