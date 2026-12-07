@@ -323,6 +323,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
 	MU_RUN(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction);
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
+	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
+	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {

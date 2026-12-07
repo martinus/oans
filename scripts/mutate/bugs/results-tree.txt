@@ -11,18 +11,6 @@
 #
 # Pure memory, no filesystem - except the two file-descriptor blocks, which use
 # a temp file the test makes for itself.
-#
-# Invariants of the in-memory dedupe model, each broken on purpose.
-#
-#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe-model.txt
-#
-# Like the hashfile's, every one of these fails *silently*. The trees decide
-# what oans compares and what it opens; nothing downstream validates them, so a
-# count that drifts or a group that collapses early just means a run that
-# deduplicates less than it should and says nothing at all.
-#
-# These need no filesystem: the model is pure memory, and the two file-
-# descriptor blocks use a temp file the test makes for itself.
 
 # ---------------------------------------------------------------- grouping
 
@@ -54,5 +42,96 @@
 ===
 >>>
 
-# ---------------------------------------------------------------- hash tree
 
+# ---------------------------------------------------------------- one lock per tree
+
+# Step 4.6: tree_mutex guards a tree's root and counters for every change, and
+# the removes take it themselves (results-tree.h). Before, they took no lock
+# and their callers in run_dedupe.c held a process-wide one instead, a
+# different lock from the one the inserts take. Each block below moves a change
+# out from under tree_mutex. TSAN would see these only with a second thread on
+# the tree; test_a_results_tree_changes_only_under_its_own_lock sees them
+# single-threaded, because tu_dbfile.c routes this file's lock calls through
+# stand-ins that compare the tree's shape at every lock with the one at the
+# last unlock.
+
+# a remove that takes no lock
+# The worker's cull removes members and can erase the group from root while
+# another thread inserts into or removes from the same tree.
+<<<
+	g_mutex_lock(&res->tree_mutex);
+	left = remove_extent_locked(res, extent);
+	g_mutex_unlock(&res->tree_mutex);
+===
+	left = remove_extent_locked(res, extent);
+>>>
+
+# a worker drops its finished group outside the lock
+# The whole cascade - every member, the group's rb_erase from root, both
+# counters - runs with nothing held.
+<<<
+	g_mutex_lock(&res->tree_mutex);
+	free_group_locked(res, dext);
+	g_mutex_unlock(&res->tree_mutex);
+===
+	free_group_locked(res, dext);
+>>>
+
+# the cascade's group count is settled after the unlock
+# The group leaves root under the lock, but num_dupes catches up only once the
+# lock is gone: a reader under the lock sees one group more than root holds.
+<<<
+	if (p->de_num_dupes == 0) {
+		rb_erase(&p->de_node, &res->root);
+		free_dupe_extents(p);
+		res->num_dupes--;
+	}
+	return result;
+}
+
+unsigned int results_tree_remove_extent(struct results_tree *res,
+					struct extent *extent)
+{
+	unsigned int left;
+
+	g_mutex_lock(&res->tree_mutex);
+	left = remove_extent_locked(res, extent);
+	g_mutex_unlock(&res->tree_mutex);
+	return left;
+}
+===
+	if (p->de_num_dupes == 0) {
+		rb_erase(&p->de_node, &res->root);
+		free_dupe_extents(p);
+	}
+	return result;
+}
+
+unsigned int results_tree_remove_extent(struct results_tree *res,
+					struct extent *extent)
+{
+	unsigned int left;
+
+	g_mutex_lock(&res->tree_mutex);
+	left = remove_extent_locked(res, extent);
+	g_mutex_unlock(&res->tree_mutex);
+	if (left == 0)
+		res->num_dupes--;
+	return left;
+}
+>>>
+
+# an insert counts its extent outside the lock
+# The partial-mode search inserts from several threads at once; an unlocked
+# increment loses counts to a concurrent one.
+<<<
+	g_mutex_lock(&res->tree_mutex);
+	res->num_extents++;
+	g_mutex_unlock(&res->tree_mutex);
+
+	return 0;
+===
+	res->num_extents++;
+
+	return 0;
+>>>
