@@ -30,14 +30,29 @@
 #include "csum.h"	/* for DIGEST_LEN */
 
 #include "filerec.h"
+#include "hash-tree.h"
 #include "results-tree.h"
 
 #include "debug.h"
 #include "memstats.h"
 #include "ownership.h"
+#include "util.h"
 
 declare_alloc_tracking(dupe_extents);
 declare_alloc_tracking(extent);
+
+void model_mem_stats(uint64_t sqlite_used, uint64_t sqlite_highwater)
+{
+	/* The order --debug has always printed. */
+	static struct alloc_stats *const types[] = {
+		&allocs_file_block, &allocs_dupe_blocks_list,
+		&allocs_dupe_extents, &allocs_extent,
+		&allocs_filerec, &allocs_filerec_token,
+	};
+
+	print_mem_stats(types, ARRAY_SIZE(types), sqlite_used,
+			sqlite_highwater);
+}
 
 static struct extent *alloc_extent(struct filerec *file, uint64_t loff)
 {

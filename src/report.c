@@ -33,7 +33,7 @@
 #include "dbfile_report.h"
 #include "debug.h"
 #include "layout_copy.h"
-#include "memstats.h"
+#include "results-tree.h"
 #include "progress.h"
 #include "scan_hash.h"
 #include "scan_stats.h"
@@ -66,13 +66,13 @@ static const char *fmt_dur(char *buf, size_t n, double s)
 	return buf;
 }
 
-/* print_mem_stats() with SQLite's heap figures, which base cannot ask for. */
+/* model_mem_stats() with SQLite's heap figures, which model cannot ask for. */
 void show_mem_stats(void)
 {
 	uint64_t sq_used, sq_highwater;
 
 	dbfile_memory_usage(&sq_used, &sq_highwater);
-	print_mem_stats(sq_used, sq_highwater);
+	model_mem_stats(sq_used, sq_highwater);
 }
 
 /* Format a unix timestamp as local time with strftime(3). */

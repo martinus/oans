@@ -35,7 +35,7 @@ void print_version(void);		/* --version */
 /* The -v lines a scan run starts with. */
 void print_header(const struct options *cfg);
 
-/* print_mem_stats() with SQLite's heap figures. */
+/* model_mem_stats() with SQLite's heap figures. */
 void show_mem_stats(void);
 
 /* The scan's contention diagnostics; prints nothing unless `on`

@@ -33,7 +33,7 @@
 #include "filerec.h"
 #include "hash-tree.h"
 #include "dbfile.h"
-#include "memstats.h"
+#include "results-tree.h"
 #include "debug.h"
 #include "util.h"
 #include "term.h"
@@ -105,7 +105,7 @@ static void record_match(struct results_tree *res, unsigned char *digest,
 		abort_on(ret != ENOMEM); /* Only error possible here. */
 		eprintf("Out of memory while processing results\n");
 		dbfile_memory_usage(&sq_used, &sq_highwater);
-		print_mem_stats(sq_used, sq_highwater);
+		model_mem_stats(sq_used, sq_highwater);
 		exit(ENOMEM);
 	}
 
@@ -413,7 +413,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 		"additional dedupe. This process will take some time, during "
 		"which oans can safely be ctrl-c'd.\n", search.params.nthreads);
 
-	psearch_run(num_filerec);
+	psearch_run(allocs_filerec.num);
 
 	list_for_each_entry(file, &filerec_head, rec_list) {
 		/*

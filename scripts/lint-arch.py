@@ -578,13 +578,32 @@ def check(tree, vpath, spath, apath):
     return problems
 
 
+def line_comments(path, key_words):
+    """{key: "\t# why"} for each line of `path` that has a trailing comment,
+    the key being its first `key_words` words, so --update keeps the reason
+    a line was given when only its count changed."""
+    out = {}
+    if path.exists():
+        for raw in path.read_text().splitlines():
+            line, sep, why = raw.partition("#")
+            words = line.split()
+            if sep and words and why.strip():
+                out[" ".join(words[:key_words(words)])] = f"\t# {why.strip()}"
+    return out
+
+
 def update(tree, vpath, spath, apath):
     accepted = read_violations(apath, reasons=True)
-    lines = sorted(format_violation(k, c)
+    vwhy = line_comments(vpath, lambda w: len(w) - (w[-1].isdigit() and
+                                                     w[0] in ("options",
+                                                              "symbol")))
+    lines = sorted(format_violation(k, c) + vwhy.get(k, "")
                    for k, (c, _m) in tree.violations().items()
                    if k not in accepted)
     vpath.write_text(VIOLATIONS_HEADER + "".join(l + "\n" for l in lines))
-    statics = sorted(f"{k} {c}" for k, c in tree.static_counts().items())
+    swhy = line_comments(spath, lambda w: 2)
+    statics = sorted(f"{k} {c}{swhy.get(k, '')}"
+                     for k, c in tree.static_counts().items())
     spath.write_text(STATICS_HEADER + "".join(l + "\n" for l in statics))
     print(f"lint-arch: wrote {len(lines)} violations to {vpath} and "
           f"{len(statics)} globals to {spath}")

@@ -296,7 +296,11 @@ static int probe_fs(const char *path, struct fs_probe *probe, bool btrfs_only)
 
 		tb = mnt_new_table_from_file("/proc/self/mountinfo");
 		if (!tb) {
-			perror("unable to read and parse /proc/self/mountinfo");
+			int err = errno;
+
+			/* perror()'s text, through the log sink (live-block.md) */
+			eprintf("unable to read and parse /proc/self/mountinfo: "
+				"%s\n", strerror(err));
 			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
 		}
