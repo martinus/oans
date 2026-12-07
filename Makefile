@@ -308,6 +308,7 @@ lint: check-headers
 	@python3 scripts/lint-test-registry.py
 	@python3 scripts/lint-mutate-core.py
 	@python3 scripts/mutate/test_report.py
+	@python3 scripts/lint-agent-files.py
 
 # Replay the known bugs in scripts/mutate/bugs/ and fail if any survives - the
 # check that says the tests would still notice #147, #159, #186, #187, #191 and
