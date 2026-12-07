@@ -50,9 +50,6 @@ results-tree allocs_extent 1
 run_dedupe _str 2
 run_dedupe phase 1
 scan_walk walk 1
-subvol_cache ro_subvol_lock 1
-subvol_cache ro_subvols 1
-subvol_cache subvol_cache 1
 term col_blue 1
 term col_bold 1
 term col_cyan 1

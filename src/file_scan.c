@@ -543,7 +543,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	scan_read_tick(fs, db);
 
 	if (fs_lock_get(&fs->lock)->is_btrfs &&
-	    !subvol_cache_get(stx_to_dev(st), &dbfile.subvol)) {
+	    !subvol_cache_get(&fs->subvols, stx_to_dev(st), &dbfile.subvol)) {
 		_cleanup_(closefd) int fd;
 		bool not_regular;
 
@@ -579,7 +579,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 			return 0;
 		}
 
-		subvol_cache_put(stx_to_dev(st), dbfile.subvol);
+		subvol_cache_put(&fs->subvols, stx_to_dev(st), dbfile.subvol);
 	}
 
 	/*
@@ -678,7 +678,7 @@ static bool no_readonly_subvol(const void *ctx, int fd)
 	return false;
 }
 
-/* The csum workers' check, on the scan's lock (`ctx`). */
+/* The csum workers' check, on the scan's roots (`ctx`): lock and cache. */
 static bool fd_in_readonly_subvol(const void *ctx, int fd)
 {
 	return scan_fd_is_readonly_subvol(ctx, fd);
@@ -698,8 +698,10 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 			.checkpoints = p->hashfile != NULL,
 			.lock = &fs->lock,
 			.stats = &fs->stats,
+			.subvols = &fs->subvols,
 		},
 	};
+	g_mutex_init(&fs->subvols.ro_lock);
 	fs_lock_init(&fs->lock, &fs->stats);
 
 	fs->writer = scanw_open(fs->params.hashfile);
@@ -749,7 +751,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 		.readonly_subvol = fs->params.skip_readonly_subvols ?
 				   no_readonly_subvol :
 				   fd_in_readonly_subvol,
-		.readonly_subvol_ctx = &fs->lock,
+		.readonly_subvol_ctx = &fs->roots,
 	});
 }
 
@@ -757,9 +759,10 @@ void filescan_free(struct filescan *fs)
 {
 	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
-	subvol_cache_free();
+	subvol_cache_free(&fs->subvols);
 	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
-	ro_subvol_cache_free();
+	ro_subvol_cache_free(&fs->subvols);
+	g_mutex_clear(&fs->subvols.ro_lock);
 	fs_lock_free(&fs->lock);
 	scan_seen_free_inodes(&fs->seen);
 	scan_roots_free(&fs->roots);

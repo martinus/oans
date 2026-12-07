@@ -13,6 +13,7 @@
 #include "scan_roots.h"
 #include "scan_seen.h"
 #include "scan_stats.h"
+#include "subvol_cache.h"
 
 struct scan_writer;
 
@@ -85,6 +86,8 @@ struct filescan {
 
 	/* The skip counters and ETA calibration; outlive the scan. */
 	struct scan_stats	stats;		/* scan_stats.h */
+	/* Per-device btrfs subvolume ids and read-only answers. */
+	struct subvol_cache	subvols;	/* subvol_cache.h */
 	/* The one filesystem the scan covers; outlives the scan. */
 	struct fs_lock		lock;		/* fs_lock.h */
 	struct scan_rootset	roots;		/* scan_roots.h */
