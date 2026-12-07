@@ -30,7 +30,8 @@
  * sources and never sees the flag, so the default below applies.
  *
  * Not hooks, and in every build: DUPEREMOVE_SCAN_STATS (a diagnostic) and
- * DUPEREMOVE_NO_LAYOUT_COPY (the layout copy's kill switch).
+ * DUPEREMOVE_NO_LAYOUT_COPY (the layout copy's kill switch), user-facing (the
+ * man page's ENVIRONMENT), read by cli_parse() into struct options.
  */
 #ifndef OANS_TEST_HOOKS
 #define OANS_TEST_HOOKS 1

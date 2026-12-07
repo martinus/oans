@@ -201,6 +201,14 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 
 	*o = options_defaults;
 	/*
+	 * The environment, read here and in test_hooks.c only (`make
+	 * lint-arch`). NO_COLOR (no-color.org) is --no-color, which may still
+	 * turn it on below; set to anything, even empty, it counts.
+	 */
+	req->no_color = getenv("NO_COLOR") != NULL;
+	o->scan_stats = getenv("DUPEREMOVE_SCAN_STATS") != NULL;
+	o->no_layout_copy = getenv("DUPEREMOVE_NO_LAYOUT_COPY") != NULL;
+	/*
 	 * cpu_threads (the block-search pool) has no storage dependency, so
 	 * default it here to the core count, capped: beyond a handful of threads
 	 * we mostly add lock contention and a wall of progress lines. An explicit
@@ -525,6 +533,7 @@ struct filescan_params config_scan_params(const struct options *cfg)
 		.recurse = cfg->recurse_dirs,
 		.skip_readonly_subvols = cfg->skip_readonly_subvols,
 		.keep_cached = cfg->run_dedupe,
+		.layout_copy = !cfg->no_layout_copy,
 		.hash = {
 			.blocksize = blocksize,
 			.block_hashes = cfg->do_block_hash,

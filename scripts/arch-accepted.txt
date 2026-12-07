@@ -1,0 +1,6 @@
+# Architecture violations that are no debt (scripts/lint-arch.py), each with
+# its reason on its line. Checked like scripts/arch-violations.txt: one that no
+# longer occurs fails. `--update` never writes this file; a new line here is a
+# decision, reviewed in its PR.
+cycle include: rbtree rbtree_augmented  # vendored kernel rbtree: the two headers include each other by design
+symbol report stdio  # the front end's own output: -L, --stats, --history, --json, help and version print to stdout

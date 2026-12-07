@@ -634,6 +634,21 @@ exported by **\--json**; use those, or **-v**, to detect them.
 **NO_COLOR**
   ~ If set (to any value), disables colored output, as **\--no-color** does.
 
+**DUPEREMOVE_SCAN_STATS**
+  ~ If set (to any value), prints scan diagnostics to stderr when the scan
+    ends: files whose hashes were taken over from a file with the same layout,
+    how often the hashing threads waited for work, how often a writer waited
+    for the hashfile's write lock and for how long, and how the per-file and
+    per-byte hashing costs compare with the weights the scan ETA uses. For
+    telling a slow disk from lock contention; the lines may change between
+    releases.
+
+**DUPEREMOVE_NO_LAYOUT_COPY**
+  ~ If set (to any value), reads and hashes every file, never taking hashes
+    over from a file with the same extent layout (*Same layout* in the
+    summary). The hashes come out the same either way; this is for measuring
+    the difference, or ruling the layout copy out when chasing a problem.
+
 # FILES
 
 *hashfile*

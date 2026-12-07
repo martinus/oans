@@ -325,3 +325,30 @@
 ===
 		{ "quiet", 1, NULL, QUIET_OPTION },
 >>>
+
+# ---------------------------------------------------------------- #368
+
+# NO_COLOR is no longer read
+# term.c read it until cli_parse() took the environment over; a lost read
+# prints escapes into a NO_COLOR terminal. Caught by test_cli_environment.
+<<<
+	req->no_color = getenv("NO_COLOR") != NULL;
+===
+>>>
+
+# DUPEREMOVE_NO_LAYOUT_COPY sets the wrong field
+# The kill switch a bisect needs would turn on the scan stats instead.
+# Caught by test_cli_environment.
+<<<
+	o->no_layout_copy = getenv("DUPEREMOVE_NO_LAYOUT_COPY") != NULL;
+===
+	o->scan_stats |= getenv("DUPEREMOVE_NO_LAYOUT_COPY") != NULL;
+>>>
+
+# the scan slice ignores the kill switch
+# Caught by test_config_slice_flags_follow_their_options.
+<<<
+		.layout_copy = !cfg->no_layout_copy,
+===
+		.layout_copy = true,
+>>>

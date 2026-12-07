@@ -619,12 +619,12 @@ void print_header(const struct options *cfg)
  * a writer had to block on the WAL write lock. Starvation-dominated means the
  * serial producer is the limiter; lock-dominated means the write lock is.
  */
-void report_scan_stats(void)
+void report_scan_stats(bool on)
 {
 	uint64_t pops, empty_waits, lock_total, lock_contended, lock_wait_ns;
 	uint64_t over_ns, hash_ns, cal_files, cal_bytes;
 
-	if (!getenv("DUPEREMOVE_SCAN_STATS"))
+	if (!on)
 		return;
 
 	scan_hash_get_workq_stats(&pops, &empty_waits);

@@ -1195,11 +1195,8 @@ void filescan_init(const struct filescan_params *p)
 	 */
 	exclude_compile();
 
-	/*
-	 * DUPEREMOVE_NO_LAYOUT_COPY is the layout copy's kill switch, read in
-	 * every build (layout_copy.c).
-	 */
-	layout_copy_init(!getenv("DUPEREMOVE_NO_LAYOUT_COPY"));
+	/* Off: DUPEREMOVE_NO_LAYOUT_COPY, the kill switch (layout_copy.c). */
+	layout_copy_init(scan.params.layout_copy);
 	scan_hash_start(&(struct scan_hash_cfg){
 		.writer = scan.writer,
 		.nworkers = scan.params.io_threads,

@@ -33,7 +33,7 @@ const char *col_magenta = "";
 
 void color_init(bool disable)
 {
-	if (disable || !isatty(STDOUT_FILENO) || getenv("NO_COLOR"))
+	if (disable || !isatty(STDOUT_FILENO))
 		return;	/* leave every color string empty */
 
 	col_reset = "\033[0m"; col_bold = "\033[1m"; col_dim = "\033[2m";

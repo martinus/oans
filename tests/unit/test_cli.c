@@ -37,11 +37,28 @@ static char *cli_slurp(FILE *f)
 }
 
 /*
+ * The environment cli_parse() reads, and what cli() sets each to for the
+ * parse (NULL: unset), so no test sees the caller's own NO_COLOR. Restored
+ * after the parse.
+ */
+static const char *const cli_env_names[] = {
+	"NO_COLOR", "DUPEREMOVE_SCAN_STATS", "DUPEREMOVE_NO_LAYOUT_COPY",
+};
+static const char *cli_env[ARRAY_SIZE(cli_env_names)];
+
+static void cli_setenv(const char *name, const char *value)
+{
+	if (value ? setenv(name, value, 1) : unsetenv(name))
+		abort();
+}
+
+/*
  * Parse `oans <args...>` (NULL-terminated). The exclude set it built stays
  * until cli_done(), so a test can ask it.
  */
 static void cli(struct cli_run *r, ...)
 {
+	char *saved_env[ARRAY_SIZE(cli_env_names)];
 	unsigned int saved_bs = blocksize;
 	int saved_v = verbose, saved_d = debug, saved_q = quiet;
 	FILE *o = tmpfile(), *e = tmpfile();
@@ -71,7 +88,17 @@ static void cli(struct cli_run *r, ...)
 	    dup2(fileno(e), STDERR_FILENO) < 0)
 		abort();
 
+	for (size_t i = 0; i < ARRAY_SIZE(cli_env_names); i++) {
+		const char *v = getenv(cli_env_names[i]);
+
+		saved_env[i] = v ? strdup(v) : NULL;
+		cli_setenv(cli_env_names[i], cli_env[i]);
+	}
 	r->status = cli_parse(argc, r->argv, &r->req);
+	for (size_t i = 0; i < ARRAY_SIZE(cli_env_names); i++) {
+		cli_setenv(cli_env_names[i], saved_env[i]);
+		free(saved_env[i]);
+	}
 
 	fflush(stdout);
 	fflush(stderr);
@@ -624,6 +651,7 @@ MU_TEST(test_config_each_slice_comes_from_the_frozen_config) {
 	mu_check(sp.recurse);
 	mu_check(sp.skip_readonly_subvols);
 	mu_check(sp.keep_cached);		/* -d, replayed */
+	mu_check(sp.layout_copy);
 	mu_assert_int_eq(8192, sp.hash.blocksize);
 	mu_check(sp.hash.block_hashes);		/* partial, replayed */
 	mu_check(sp.hash.skip_zeroes);
@@ -645,6 +673,7 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	sp = config_scan_params(&o);
 	mu_check(sp.hashfile == NULL);
 	mu_check(!sp.keep_cached);
+	mu_check(sp.layout_copy);
 	mu_check(!sp.recurse);
 	mu_check(!sp.skip_readonly_subvols);
 	mu_check(!sp.hash.block_hashes);
@@ -658,12 +687,51 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	o.run_dedupe = 1;
 	o.io_threads = 2;
 	o.cpu_threads = 7;
+	o.no_layout_copy = true;
 	sp = config_scan_params(&o);
+	mu_check(!sp.layout_copy);
 	mu_check(!sp.hash.extent_hashes);
 	mu_check(sp.keep_cached);
 	mu_assert_int_eq(2, sp.io_threads);
 	se = config_search_params(&o);
 	mu_assert_int_eq(7, se.nthreads);
+}
+
+/*
+ * The environment, read by cli_parse() alone (#368): each variable sets its
+ * own field and no other, set to anything, even empty; unset, none is.
+ */
+MU_TEST(test_cli_environment) {
+	static const char *const values[] = { "1", "" };
+
+	for (size_t v = 0; v < ARRAY_SIZE(values); v++) {
+		for (size_t i = 0; i < ARRAY_SIZE(cli_env_names); i++) {
+			_cleanup_(cli_done) struct cli_run r;
+
+			cli_env[i] = values[v];
+			cli(&r, "dir", NULL);
+			cli_env[i] = NULL;
+			mu_assert_int_eq(CLI_RUN, r.status);
+			mu_assert_int_eq(i == 0, r.req.no_color);
+			mu_assert_int_eq(i == 1, r.req.opts.scan_stats);
+			mu_assert_int_eq(i == 2, r.req.opts.no_layout_copy);
+		}
+	}
+	{
+		_cleanup_(cli_done) struct cli_run r;
+
+		cli(&r, "dir", NULL);
+		mu_check(!r.req.no_color);
+		mu_check(!r.req.opts.scan_stats);
+		mu_check(!r.req.opts.no_layout_copy);
+	}
+	{
+		/* --no-color still works with NO_COLOR unset */
+		_cleanup_(cli_done) struct cli_run r;
+
+		cli(&r, "--no-color", "dir", NULL);
+		mu_check(r.req.no_color);
+	}
 }
 
 /*

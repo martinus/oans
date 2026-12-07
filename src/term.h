@@ -58,7 +58,7 @@ int human_duration_snprintf(double seconds, char *str, size_t str_bytes);
 
 /*
  * ANSI colors for status output. color_init() decides once whether to emit
- * escapes (stdout is a tty, NO_COLOR unset, and colors not disabled); the
+ * escapes (stdout is a tty, and `disable` unset: --no-color or NO_COLOR); the
  * strings below are empty when color is off, so they are always safe to print.
  */
 extern const char *col_reset, *col_bold, *col_dim;
