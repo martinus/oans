@@ -99,18 +99,21 @@ The report was often not the cause:
 The rule and the code that keeps it land together. `CLAUDE.md` (Subsystem
 rules) says which file and bullet.
 
-### 6. Review when it is worth it
+### 6. Delegate and review
 
-Judgement, not ceremony; a two-line fix needs neither.
-
-- `/code-review` before a PR touching the dedupe phase and its lifetimes,
-  the hashfile schema, a `GET_DUPLICATE_*` / `COUNT_*` statement, signal
-  handling, or how file names are printed; also any diff over a few hundred
-  lines.
+- A change beyond a few lines goes to the `implementer` agent in its own
+  `scripts/wt.sh new` worktree, and its result to the `reviewer` agent
+  (`CLAUDE.md`, Agents). Run them in the background; independent subjects
+  can have implementers at the same time, each acted on as it reports.
+- The reviewer is worth it for a PR touching the dedupe phase and its
+  lifetimes, the hashfile schema, a `GET_DUPLICATE_*` / `COUNT_*` statement,
+  signal handling, or how file names are printed, and any diff over a few
+  hundred lines. A two-line fix needs none.
 - `/simplify` after a pass that added much code, or a third spelling of
   something the codebase already names.
 
-Fix findings before the PR goes up. Say which you ran.
+Send findings back to the implementer before the PR goes up. Say which
+review ran.
 
 ### 7. Checks, push, watch CI
 
@@ -124,51 +127,38 @@ code you touched:
 
 CI is the gate, not local green: it alone caught #267's thread race,
 #199's target race and a clang + `-O2` build. A red CI on your PR is work now:
-find the cause, push until green. While CI runs, read and reproduce the next
-issue, read-only: the branch stays as CI saw it.
+find the cause (`scripts/ci-log.sh pr <n> [regex]`), push until green. While
+CI runs, start the next subject: the branch stays as CI saw it.
 
-### 8. Merge, reset, read the list again
+### 8. Merge, land, read the list again
 
-Green means merge. Reset the working branch onto `main` and read every
-open issue again; new ones arrive while you work. Stop watching the merged
-PR and cancel any check-in armed for it.
+Green means merge. Land the branch and read every open issue again; new ones
+arrive while you work. Stop watching the merged PR.
 
 ## The pull request loop
 
-Same calls every time. Owner `martinus` and repo `oans` are separate fields.
+Use the host's pull-request tools where listed (create, link, watch, read
+checks, merge); otherwise `gh` with `--repo martinus/oans`.
 
-1. Push: `git push -u origin <branch>`.
-2. Create: `create_pull_request`, head `<branch>`, base `main`, the body.
-   The server adds a footer and a session link.
-3. Remove the footer: `update_pull_request` with the same body, then
-   `pull_request_read` method `get` and read the body back (`CLAUDE.md`,
-   Workflow, "No Claude attribution anywhere").
-4. Watch: `subscribe_pr_activity`, plus a `send_later` ~6 minutes out; a
-   green run may send no event.
-5. Read CI: `pull_request_read` method `get_check_runs`. Done = all 13
-   runs completed, none failed: `build-and-test` on btrfs and XFS with gcc and
-   clang, `valgrind` 1-4, `sanitizers` (address, undefined, thread),
-   `mutation` 1-2. For a red one: `actions_list` method `list_workflow_jobs` with
-   the run id as `resource_id`, then `get_job_logs` with `job_id`,
-   `return_content: true`, `tail_lines`.
-6. Merge: `merge_pull_request`, `merge_method: "squash"`,
-   `commit_title: "<PR title> (#<n>)"`, `expectedHeadSha` from
-   `git rev-parse HEAD` (all 40 characters). A 409 "Head branch was modified"
-   means the head is not the one CI checked: re-read the checks on the new
-   head, never force.
-7. Let go: `delete_trigger` the check-in, `unsubscribe_pr_activity`.
-8. Back onto main:
-
-   ```sh
-   old=$(git rev-parse HEAD)
-   git fetch origin main
-   git diff origin/main "$old" --stat   # must be empty: all of it merged
-   git checkout -B <branch> origin/main
-   git push --force-with-lease=<branch>:"$old" -u origin <branch>
-   ```
-
-   A squash merge is a new commit, so the push needs force; the lease replaces
-   only the merged head. A non-empty diff means something did not land: stop.
+1. Push: the implementer pushed; else `git push -u origin <branch>`.
+2. Create: base `main`, the body from a scratch file. Link the PR if the
+   host asks for it.
+3. Footer: read the body back unless `gh` posted it (`CLAUDE.md`, Workflow,
+   "No Claude attribution anywhere").
+4. Watch: the host's watch tool, then end the turn; it wakes you on the
+   result. Without one, run `gh pr checks <n> --repo martinus/oans --watch`
+   as a background command, which wakes you when it exits.
+5. CI: done when every check run completed and none failed (`gh pr checks`;
+   about 6 minutes: build-and-test on btrfs and XFS with gcc and clang,
+   valgrind 1-4, sanitizers address, undefined and thread, mutation 1-2).
+   A red one: `scripts/ci-log.sh pr <n> [regex]`.
+6. Merge: squash, title `<PR title> (#<n>)`, with the expected head SHA
+   (`git rev-parse HEAD`, all 40 characters). A "head branch was modified"
+   refusal means the head is not the one CI checked: read the checks on the
+   new head, never force.
+7. Let go: unwatch the PR.
+8. Land: `scripts/wt.sh land <branch>`. It checks that GitHub merged this
+   exact head, then removes the worktree and the local and remote branch.
 
 ## While looping
 
