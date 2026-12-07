@@ -275,7 +275,8 @@ commands and comparison binary are documented in the
   gives way to other work (the I/O class only where the disk's scheduler
   honours it, see the man page); `--priority=normal` keeps the inherited one.
 - **Storage-aware thread defaults:** `--io-threads` is sized from the detected
-  backing storage (SSD vs single spinning disk vs multi-device pool).
+  backing storage (SSD vs single spinning disk vs multi-device pool); on an SSD
+  the hashing pool gets its own, larger default (up to 32 threads).
 - **`--exclude` takes `.gitignore`-style patterns** (as git, ripgrep and fd do):
   a bare name like `@eaDir` or `node_modules` matches at any depth, `**` crosses
   directories, a trailing `/` means directories only. Patterns that match

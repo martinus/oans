@@ -256,9 +256,11 @@ file is recorded once.
     chooses automatically: the host CPU count capped at **8** for
     non-rotational disks (SSD/NVMe) or unknown media; fewer for a single
     spinning disk (seek-bound); and roughly two per device for a multi-device
-    btrfs pool, still capped at 8. Run with **-v** to see the detected storage
-    and the value chosen. Passing *N* explicitly disables all of this and uses
-    *N* verbatim.
+    btrfs pool, still capped at 8. On non-rotational disks file hashing gets
+    its own, larger count: the host CPU count capped at **32**, since hashing
+    waits on reads and more of them in flight keep the device busy. Run with
+    **-v** to see the detected storage and the values chosen. Passing *N*
+    explicitly disables all of this and uses *N* verbatim for all three stages.
 
 **\--cpu-threads**=*N*
   ~ Number of threads for the CPU-bound duplicate-extent-finding stage. Default
