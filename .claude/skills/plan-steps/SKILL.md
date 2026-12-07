@@ -11,18 +11,18 @@ Merging is allowed only when the user said so for this plan ("continue working a
 ## Per step
 
 1. Branch: `scripts/wt.sh new <branch> [<parent-branch>]` creates `.claude/worktrees/<branch>` (stacked on the parent if that PR is still open) and pushes it.
-2. Implement: `Agent` with `subagent_type: "implementer"`, foreground. The brief holds only what is specific to the step:
+2. Implement: `Agent` with `subagent_type: "implementer"`, in the background (`CLAUDE.md`, Agents); act on its report when it arrives. The brief holds only what is specific to the step:
    - worktree path, branch, parent branch or PR;
    - the step's goal and scope, the design decisions already made, and what is out of scope;
    - the rule files to read beyond CLAUDE.md;
    - extra gate flags: `--ab` for a behaviour-preserving refactor, `--perf` for hot-path changes;
    - the scratchpad subdirectory to use.
    The agent file already carries the gates, the commit and push rules, the waiting rules and the report format; do not repeat them.
-3. Review: `Agent` with `subagent_type: "reviewer"`: the branch name and what the implementer claims (from its report). Do not pass your own conclusions.
+3. Review: `Agent` with `subagent_type: "reviewer"`, in the background: the branch, the implementer's worktree, and what the implementer claims (from its report). Do not pass your own conclusions.
 4. Fixes: `SendMessage` the confirmed findings to the implementer (its context is intact). Fix one-line nits yourself.
 5. Gate check: `cd <worktree> && scripts/gates.sh --status`. A stamp for the current tree means the gates passed; do not rerun them. No stamp: ask the implementer to rerun them.
 6. PR: write the body to a scratch file, `gh pr create --repo martinus/oans --base main --head <branch> --body-file <file>` (base the parent branch while it is unmerged), then link it. Read the body back for a server-added footer.
-7. CI: watch the PR and end the turn; 12 checks take about 10 minutes. While CI runs, the next step's implementer can work on a branch stacked on this one, so CI time overlaps implementation time.
+7. CI: watch the PR and end the turn; 13 checks take about 6 minutes. A red one: `scripts/ci-log.sh pr <n> [regex]`. While CI runs, the next step's implementer can work on a branch stacked on this one, so CI time overlaps implementation time.
 8. Merge on all-green: squash, with `expectedHeadSha` set to the head CI checked.
 9. Land: `scripts/wt.sh land <branch> <next-branch>` rebases the next branch onto `origin/main`, force-pushes it, and removes the merged worktree and branches. Run it only once the next implementer has reported (its worktree clean; `wt.sh` refuses otherwise), because the rebase rewrites the branch under it; until then leave the merged branch in place, since `land` needs it as the rebase's old base. Retarget the next PR's base to `main`.
 

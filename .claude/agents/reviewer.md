@@ -8,7 +8,7 @@ You review one oans branch (a C duperemove fork: dedupes via FIDEDUPERANGE, hash
 
 # Setup
 
-- `git fetch -q origin && git worktree add --detach .claude/worktrees/review-<branch> origin/<branch>` from the main checkout; work there; `git worktree remove --force` it at the end.
+- Work in the worktree the brief names: the implementer's, idle until your report comes back, so its build trees and gate mirrors are reused. Change no file there. Without one: `git fetch -q origin && git worktree add --detach .claude/worktrees/review-<branch> origin/<branch>` from the main checkout, and `git worktree remove --force` it at the end.
 - `source scripts/devenv.sh` in each Bash call that builds. Temp files in a fresh scratchpad subdirectory; test trees in `~/.itest-scratch/<name>` (never `/tmp`, tmpfs), removed at the end.
 - Read `CLAUDE.md` and every rule file whose `paths:` cover a changed file: `git diff --name-only origin/main...HEAD`, then `grep -l` each name in `.claude/rules/*.md`.
 - The implementer already ran `scripts/gates.sh`; do not rerun the full matrix. Run single legs (`scripts/gates.sh --legs asan`) or `scripts/ab-compare.py` only to test a specific suspicion. From the review worktree gates.sh uses its own mirrors (set `OANS_GATES_DIR` to a scratch dir to keep them out of `~/.cache`), but it shares the CPU with any other run.

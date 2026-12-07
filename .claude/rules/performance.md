@@ -43,3 +43,4 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 - Never trust `strace -c` (showed `statx` 66%, really ~7%). Use `perf record -g --call-graph dwarf` for where time goes, `perf stat -e task-clock` for A/B wall clock.
 - A/B distinctly named binaries, confirm they differ (a stale object once hid a ~24% win), interleave runs.
 - A lone result contradicting prior profiling is probably a measurement bug; reconcile before acting.
+- A slow job (CI, a replay, a gate): timestamp each phase before redesigning, and remove fixed per-call cost before adding parallelism. Mutation CI's ~35 s per bug file (lanes built from nothing, idle lanes at each file's tail) first got 6-way sharding; one queue over every file (`scripts/mutate/replay.py`, #379) then replaced it, 20 → 2.5 minutes.
