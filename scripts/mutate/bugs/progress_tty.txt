@@ -1,0 +1,15 @@
+# file: src/progress_tty.c
+#
+# The live block, rendered from a fixed state (#371).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/progress_tty.txt
+
+# the dedupe bar reaches 100% while the phase still runs
+# The total is exact but workers over-tick; a bar pinned at 100% with work
+# left reads as a hang, so it stops at 99% until pdedupe_end(). Caught by
+# test_progress_tty_dedupe_block_from_a_fixed_state.
+<<<
+			if (pct > 99)
+				pct = 99;
+===
+>>>

@@ -1,0 +1,15 @@
+# file: src/progress_json.c
+#
+# --progress=json records, rendered from a fixed state (#371).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/progress_json.txt
+
+# groups_total drops the upfront estimate
+# The total is max(estimate, queued): before the pool has been fed, queued
+# alone is far below the real count. Caught by
+# test_progress_json_dedupe_record_from_a_fixed_state.
+<<<
+		uint64_t total = ps->dd.estimate > queued ? ps->dd.estimate : queued;
+===
+		uint64_t total = queued;
+>>>

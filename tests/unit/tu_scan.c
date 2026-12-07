@@ -12,6 +12,7 @@
 #include "scan_hash.c"
 #include "progress.c"
 #include "progress_tty.c"
+#include "progress_json.c"
 #include "find_dupes.c"
 
 /*

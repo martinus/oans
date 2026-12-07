@@ -9,6 +9,7 @@ paths:
 Nothing prints past the live progress block (#179):
 
 - Layout (#371, map in `progress_int.h`): `progress.c` holds the one `struct progress_state pstate` and the counters the engines write; `progress_tty.c` and `progress_json.c` render the state they are handed; `progress_printer.c` runs the printer thread, the phase starts and ends, and the log sink. Only `progress.c` and the public entry points in `progress_printer.c` name `pstate`. Links point from tty/json to `progress.c` and from the printer to all three; a call back into a renderer from `progress.c` is a link cycle `make lint-arch` fails (`progress_copy_path()` lives in `progress.c` for that reason).
+  - Renderer tests build a `struct progress_state` by hand and capture what `progress_tty_render()`/`progress_json_emit()` print (`test_progress.c`). Keep time out of the pinned bytes: a phase that starts now draws no ETA, and `bytes_scanned == 0` no rate.
 - The redraw moves up `drawn_lines`, so all output while a block is up goes through the `log.h` macros (`dprintf`/`vprintf`/`qprintf`/`eprintf`), never bare `printf`. They call `log_printf()`, which hands each message to the sink `main()` installs, `progress_log_sink()` (mechanism in `progress_printer.c`). `log.c` knows nothing of the block; a unit test without the sink prints plainly.
 - Route on `printer.thread || progress_block_live()` (#179): `pscan_join(continues=true)` … `pdedupe_begin()` keeps a block up with no printer.
 - Route whole lines (one call = one redraw); `report_scan_skips()` builds a `GString` first.
