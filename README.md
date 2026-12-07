@@ -347,6 +347,7 @@ Differences to know about:
 - 📊 [Benchmarks](docs/benchmarks.md) — warm re-runs and the larger-than-RAM dedupe, and how the numbers were measured
 - ⏰ [systemd templates](systemd/README.md) — the `oans@` service/timer units
 - 🧪 [Test suite](tests/) — Python integration tests (stdlib-only) run by [CI](.github/workflows/ci.yml)
+- 🏗️ [Architecture](docs/architecture.md) — how the source is layered, what one run does, threads and ownership, the hashfile, and where to start reading
 - ⬆️ [Upstream duperemove](https://github.com/markfasheh/duperemove) and its [wiki](https://github.com/markfasheh/duperemove/wiki)
 
 ## License

@@ -14,6 +14,7 @@ paths:
 
 # Identity and version
 
+- `docs/architecture.md` ("The hashfile") describes the tables, generations and format stability for contributors: update it in the same PR when they change.
 - Version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in `dbfile.h` (5.0); every hashfile gets `PRAGMA application_id = OANS_APP_ID` ("oans").
 - `dbfile_identify()` runs before anything writes (#275), because every open step writes and a mistyped `--hashfile` may name another program's database:
   - empty (no schema, application_id 0): new, branded;

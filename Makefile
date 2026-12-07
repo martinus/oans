@@ -317,6 +317,7 @@ lint: check-headers
 	@python3 scripts/lint-mutate-core.py
 	@python3 scripts/mutate/test_report.py
 	@python3 scripts/lint-agent-files.py
+	@python3 scripts/lint-arch.py --check-doc docs/architecture.md
 
 # Replay the known bugs in scripts/mutate/bugs/ and fail if any survives - the
 # check that says the tests would still notice #147, #159, #186, #187, #191 and
@@ -401,13 +402,20 @@ install-systemd:
 uninstall-systemd:
 	rm -f $(DESTDIR)$(UNITDIR)/oans@.service $(DESTDIR)$(UNITDIR)/oans@.timer
 
+# The layer graph in docs/architecture.md is generated from scripts/layers.txt,
+# the includes in src/ and the violation lists; `make lint` fails when it is
+# stale. Needs no build and no pandoc.
+.PHONY: arch-doc
+arch-doc:
+	@python3 scripts/lint-arch.py --write-doc docs/architecture.md
+
 # The man page is committed, so building and installing never need pandoc;
 # `make doc` regenerates it from the markdown source (for maintainers).
 # Prefer a pandoc on PATH, else the one `make pandoc` drops in .pandoc/.
 PANDOC = $(or $(shell command -v pandoc 2>/dev/null),$(wildcard $(CURDIR)/.pandoc/pandoc))
 
 .PHONY: doc
-doc:
+doc: arch-doc
 	@test -n "$(PANDOC)" || { echo "No pandoc found. Run 'make pandoc' to fetch a prebuilt one, or install it (see CONTRIBUTING.md)."; exit 1; }
 	$(PANDOC) --standalone docs/man/oans.md --to man -o $(MANPAGE)
 
