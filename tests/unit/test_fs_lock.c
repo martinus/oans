@@ -3,12 +3,15 @@
  * static lock_root() and same_fs() with a stand-in probe, so no filesystem is
  * needed and every branch is reachable. Compiled as part of tu_fs_lock.c.
  *
- * Each test starts and ends with fs_lock_reset(), and reads what it needs into
+ * Each test starts and ends with fs_lock_reset(&fl_lock), and reads what it needs into
  * locals before checking, so a failed check leaves no sink installed.
  */
 
 #define FL_UUID_A "11111111-2222-3333-4444-555555555555"
 #define FL_UUID_B "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+/* The lock under test. */
+static struct fs_lock fl_lock;
 
 /* What the stand-in probe answers, and what it was asked. */
 static int fl_ret;
@@ -17,8 +20,10 @@ static unsigned int fl_calls;
 static bool fl_btrfs_only;
 static GString *fl_err;
 
-static int fl_probe(const char *path, struct fs_probe *probe, bool btrfs_only)
+static int fl_probe(const struct fs_lock *lock, const char *path,
+		    struct fs_probe *probe, bool btrfs_only)
 {
+	(void)lock;
 	(void)path;
 	fl_calls++;
 	fl_btrfs_only = btrfs_only;
@@ -49,7 +54,7 @@ static void fl_sink(FILE *stream, const char *fmt, va_list args)
 
 static void fl_begin(void)
 {
-	fs_lock_reset();
+	fs_lock_init(&fl_lock);
 	fl_ret = 0;
 	fl_calls = 0;
 	fl_btrfs_only = false;
@@ -62,7 +67,7 @@ static void fl_begin(void)
 static char *fl_end(void)
 {
 	log_set_sink(NULL);
-	fs_lock_reset();
+	fs_lock_reset(&fl_lock);
 	return g_string_free(fl_err, FALSE);
 }
 
@@ -102,19 +107,19 @@ MU_TEST(test_fs_lock_the_first_root_locks_its_filesystem) {
 	char *err;
 
 	fl_begin();
-	pinned_before = fs_lock_pinned();
+	pinned_before = fs_lock_pinned(&fl_lock);
 	fl_answers(FL_UUID_A, false, true);
-	taken = lock_root(fl_probe, "/a", &st);
-	xfs = *fs_lock_get();
-	pinned = fs_lock_pinned();
+	taken = lock_root(&fl_lock, fl_probe, "/a", &st);
+	xfs = *fs_lock_get(&fl_lock);
+	pinned = fs_lock_pinned(&fl_lock);
 	calls = fl_calls;
 	asked_btrfs_only = fl_btrfs_only;
 
-	fs_lock_reset();
+	fs_lock_reset(&fl_lock);
 	st = fl_dir(0, 40);
 	fl_answers(FL_UUID_B, true, false);
-	taken_other = lock_root(fl_probe, "/b", &st);
-	other = *fs_lock_get();
+	taken_other = lock_root(&fl_lock, fl_probe, "/b", &st);
+	other = *fs_lock_get(&fl_lock);
 	err = fl_end();
 
 	mu_check(!pinned_before);
@@ -153,20 +158,20 @@ MU_TEST(test_fs_lock_off_btrfs_the_device_decides) {
 
 	fl_begin();
 	fl_answers(FL_UUID_A, false, true);
-	if (!lock_root(fl_probe, "/a", &first))
+	if (!lock_root(&fl_lock, fl_probe, "/a", &first))
 		abort();
 	calls_after_lock = fl_calls;
 
-	second = lock_root(fl_probe, "/a2", &first);
-	same_dir = same_fs(fl_probe, "/a/dir", &first, false);
-	foreign_root = lock_root(fl_probe, "/b", &other);
-	unusable_root = fs_lock_roots_unusable();
+	second = lock_root(&fl_lock, fl_probe, "/a2", &first);
+	same_dir = same_fs(&fl_lock, fl_probe, "/a/dir", &first, false);
+	foreign_root = lock_root(&fl_lock, fl_probe, "/b", &other);
+	unusable_root = fs_lock_roots_unusable(&fl_lock);
 	err_root = g_strdup(fl_err->str);
-	foreign_dir = same_fs(fl_probe, "/a/mnt", &other, false);
-	unusable_dir = fs_lock_roots_unusable();
+	foreign_dir = same_fs(&fl_lock, fl_probe, "/a/mnt", &other, false);
+	unusable_dir = fs_lock_roots_unusable(&fl_lock);
 	calls = fl_calls;
-	seed_failed = fs_lock_seed_failed();
-	dev = fs_lock_get()->dev;
+	seed_failed = fs_lock_seed_failed(&fl_lock);
+	dev = fs_lock_get(&fl_lock)->dev;
 	err = fl_end();
 
 	mu_check(second);
@@ -203,24 +208,24 @@ MU_TEST(test_fs_lock_a_btrfs_subvolume_is_verified_by_uuid_once) {
 
 	fl_begin();
 	fl_answers(FL_UUID_A, true, true);
-	if (!lock_root(fl_probe, "/vol", &root))
+	if (!lock_root(&fl_lock, fl_probe, "/vol", &root))
 		abort();
 	calls_lock = fl_calls;
 
-	sub_first = same_fs(fl_probe, "/vol/sub", &sub, false);
+	sub_first = same_fs(&fl_lock, fl_probe, "/vol/sub", &sub, false);
 	calls_sub = fl_calls;
 	sub_asked_btrfs_only = fl_btrfs_only;
-	sub_again = same_fs(fl_probe, "/vol/sub/dir", &sub, false);
+	sub_again = same_fs(&fl_lock, fl_probe, "/vol/sub/dir", &sub, false);
 	calls_sub_again = fl_calls;
 
 	fl_answers(FL_UUID_B, true, true);	/* another btrfs below */
-	foreign_first = same_fs(fl_probe, "/vol/other", &foreign, false);
-	foreign_again = same_fs(fl_probe, "/vol/other/dir", &foreign, false);
+	foreign_first = same_fs(&fl_lock, fl_probe, "/vol/other", &foreign, false);
+	foreign_again = same_fs(&fl_lock, fl_probe, "/vol/other/dir", &foreign, false);
 	calls_foreign = fl_calls;
 
 	fl_answers(FL_UUID_A, false, true);	/* not btrfs: no UUID given */
-	plain_dir = same_fs(fl_probe, "/vol/loop", &plain, false);
-	unusable = fs_lock_roots_unusable();
+	plain_dir = same_fs(&fl_lock, fl_probe, "/vol/loop", &plain, false);
+	unusable = fs_lock_roots_unusable(&fl_lock);
 	err = fl_end();
 
 	mu_check(sub_first);
@@ -250,15 +255,15 @@ MU_TEST(test_fs_lock_a_btrfs_root_on_another_filesystem_is_refused) {
 
 	fl_begin();
 	fl_answers(FL_UUID_A, true, true);
-	if (!lock_root(fl_probe, "/vol", &root))
+	if (!lock_root(&fl_lock, fl_probe, "/vol", &root))
 		abort();
 	fl_answers(FL_UUID_B, true, true);
-	foreign = lock_root(fl_probe, "/other", &other);
-	unusable_foreign = fs_lock_roots_unusable();
+	foreign = lock_root(&fl_lock, fl_probe, "/other", &other);
+	unusable_foreign = fs_lock_roots_unusable(&fl_lock);
 	fl_ret = 1;
-	unreadable = lock_root(fl_probe, "/broken", &broken);
-	unusable = fs_lock_roots_unusable();
-	seed_failed = fs_lock_seed_failed();
+	unreadable = lock_root(&fl_lock, fl_probe, "/broken", &broken);
+	unusable = fs_lock_roots_unusable(&fl_lock);
+	seed_failed = fs_lock_seed_failed(&fl_lock);
 	err = fl_end();
 
 	mu_check(!foreign);
@@ -289,26 +294,26 @@ MU_TEST(test_fs_lock_the_hashfile_uuid_pins_the_filesystem) {
 	if (uuid_parse(FL_UUID_A, a))
 		abort();
 	fl_begin();
-	fs_lock_pin(null_uuid);
-	pinned_by_null = fs_lock_pinned();
-	fs_lock_pin(a);
-	pinned = fs_lock_pinned();
+	fs_lock_pin(&fl_lock, null_uuid);
+	pinned_by_null = fs_lock_pinned(&fl_lock);
+	fs_lock_pin(&fl_lock, a);
+	pinned = fs_lock_pinned(&fl_lock);
 
 	skips_before = fl_unsupported_skips();
 	fl_answers(FL_UUID_B, false, true);
-	refused = lock_root(fl_probe, "/b", &wrong);
+	refused = lock_root(&fl_lock, fl_probe, "/b", &wrong);
 	skips = fl_unsupported_skips();
-	unusable = fs_lock_roots_unusable();
-	after_refusal = *fs_lock_get();
-	failed_then = fs_lock_seed_failed();
+	unusable = fs_lock_roots_unusable(&fl_lock);
+	after_refusal = *fs_lock_get(&fl_lock);
+	failed_then = fs_lock_seed_failed(&fl_lock);
 
 	fl_answers(FL_UUID_A, false, false);
-	taken = lock_root(fl_probe, "/a", &right);
+	taken = lock_root(&fl_lock, fl_probe, "/a", &right);
 	calls = fl_calls;
 	asked_btrfs_only = fl_btrfs_only;
-	after_lock = *fs_lock_get();
-	fs_lock_root_seeded();
-	failed_after = fs_lock_seed_failed();
+	after_lock = *fs_lock_get(&fl_lock);
+	fs_lock_root_seeded(&fl_lock);
+	failed_after = fs_lock_seed_failed(&fl_lock);
 	err = fl_end();
 
 	mu_check(!pinned_by_null);
@@ -350,28 +355,28 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 		abort();
 	fl_begin();
 	fl_ret = 1;
-	unpinned = lock_root(fl_probe, "/a", &st);
-	failed = fs_lock_seed_failed();
-	unusable = fs_lock_roots_unusable();
-	pinned_after = fs_lock_pinned();
+	unpinned = lock_root(&fl_lock, fl_probe, "/a", &st);
+	failed = fs_lock_seed_failed(&fl_lock);
+	unusable = fs_lock_roots_unusable(&fl_lock);
+	pinned_after = fs_lock_pinned(&fl_lock);
 
-	fs_lock_reset();
-	failed_reset = fs_lock_seed_failed();
-	fs_lock_pin(a);
-	pinned_probe = lock_root(fl_probe, "/a", &st);
-	failed_pinned = fs_lock_seed_failed();
-	unusable_pinned = fs_lock_roots_unusable();
+	fs_lock_reset(&fl_lock);
+	failed_reset = fs_lock_seed_failed(&fl_lock);
+	fs_lock_pin(&fl_lock, a);
+	pinned_probe = lock_root(&fl_lock, fl_probe, "/a", &st);
+	failed_pinned = fs_lock_seed_failed(&fl_lock);
+	unusable_pinned = fs_lock_roots_unusable(&fl_lock);
 
 	fl_answers(FL_UUID_A, false, true);
-	then_ok = lock_root(fl_probe, "/a", &st);
-	fs_lock_root_seeded();
-	failed_after = fs_lock_seed_failed();
+	then_ok = lock_root(&fl_lock, fl_probe, "/a", &st);
+	fs_lock_root_seeded(&fl_lock);
+	failed_after = fs_lock_seed_failed(&fl_lock);
 
-	fs_lock_reset();
-	fs_lock_root_unlocked();
-	unlocked_failed = fs_lock_seed_failed();
-	fs_lock_root_unusable();
-	counted = fs_lock_roots_unusable() == 1;
+	fs_lock_reset(&fl_lock);
+	fs_lock_root_unlocked(&fl_lock);
+	unlocked_failed = fs_lock_seed_failed(&fl_lock);
+	fs_lock_root_unusable(&fl_lock);
+	counted = fs_lock_roots_unusable(&fl_lock) == 1;
 	err = fl_end();
 
 	mu_check(!unpinned);
@@ -396,8 +401,8 @@ static void fl_lock_unknown(void)
 	struct statx st = fl_dir(8, 1);
 
 	fl_answers(FL_UUID_A, false, false);
-	if (!lock_root(fl_probe, "/a", &st) ||
-	    fs_lock_get()->dedupe != DEDUPE_SUPPORT_UNKNOWN)
+	if (!lock_root(&fl_lock, fl_probe, "/a", &st) ||
+	    fs_lock_get(&fl_lock)->dedupe != DEDUPE_SUPPORT_UNKNOWN)
 		abort();
 }
 
@@ -416,17 +421,17 @@ MU_TEST(test_fs_lock_a_files_answer_settles_the_filesystem) {
 	fl_begin();
 	fl_lock_unknown();
 	skips_before = fl_unsupported_skips();
-	yes = fs_lock_settle("/a/f", DEDUPE_SUPPORT_YES);
-	after_yes = fs_lock_get()->dedupe;
-	tries_yes = fs_lock_get()->dedupe_probe_tries;
+	yes = fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_YES);
+	after_yes = fs_lock_get(&fl_lock)->dedupe;
+	tries_yes = fs_lock_get(&fl_lock)->dedupe_probe_tries;
 	skips_yes = fl_unsupported_skips();
-	reported_yes = fs_lock_report_unusable();
+	reported_yes = fs_lock_report_unusable(&fl_lock);
 	err_yes = g_strdup(fl_err->str);
 
-	fs_lock_reset();
+	fs_lock_reset(&fl_lock);
 	fl_lock_unknown();
-	no = fs_lock_settle("/a/f", DEDUPE_SUPPORT_NO);
-	after_no = fs_lock_get()->dedupe;
+	no = fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_NO);
+	after_no = fs_lock_get(&fl_lock)->dedupe;
 	skips_no = fl_unsupported_skips();
 	err = fl_end();
 
@@ -462,12 +467,12 @@ MU_TEST(test_fs_lock_inconclusive_answers_stop_at_the_cap) {
 	fl_begin();
 	fl_lock_unknown();
 	for (unsigned int i = 1; i < FS_PROBE_MAX_TRIES; i++)
-		all_went_on &= fs_lock_settle("/a/f", DEDUPE_SUPPORT_UNKNOWN);
-	tries_before_last = fs_lock_get()->dedupe_probe_tries;
+		all_went_on &= fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_UNKNOWN);
+	tries_before_last = fs_lock_get(&fl_lock)->dedupe_probe_tries;
 	err_before_last = g_strdup(fl_err->str);
-	last = fs_lock_settle("/a/f", DEDUPE_SUPPORT_UNKNOWN);
-	tries = fs_lock_get()->dedupe_probe_tries;
-	dedupe = fs_lock_get()->dedupe;
+	last = fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_UNKNOWN);
+	tries = fs_lock_get(&fl_lock)->dedupe_probe_tries;
+	dedupe = fs_lock_get(&fl_lock)->dedupe;
 	err = fl_end();
 
 	snprintf(want, sizeof(want), " - %u file(s) were asked and none",
@@ -499,12 +504,12 @@ MU_TEST(test_fs_lock_unaskable_files_stop_at_their_own_cap) {
 	fl_begin();
 	fl_lock_unknown();
 	for (unsigned int i = 1; i < FS_PROBE_MAX_UNASKED; i++)
-		all_went_on &= fs_lock_settle_unasked("/a/f", "it is too small");
-	unasked_before_last = fs_lock_get()->dedupe_probe_unasked;
+		all_went_on &= fs_lock_settle_unasked(&fl_lock, "/a/f", "it is too small");
+	unasked_before_last = fs_lock_get(&fl_lock)->dedupe_probe_unasked;
 	err_before_last = g_strdup(fl_err->str);
-	last = fs_lock_settle_unasked("/a/f", "it is too small");
-	unasked = fs_lock_get()->dedupe_probe_unasked;
-	tries = fs_lock_get()->dedupe_probe_tries;
+	last = fs_lock_settle_unasked(&fl_lock, "/a/f", "it is too small");
+	unasked = fs_lock_get(&fl_lock)->dedupe_probe_unasked;
+	tries = fs_lock_get(&fl_lock)->dedupe_probe_tries;
 	err = fl_end();
 
 	snprintf(want, sizeof(want), "gave up after %u file(s) that were too "
@@ -533,21 +538,21 @@ MU_TEST(test_fs_lock_an_unsettled_filesystem_is_reported_by_what_was_tried) {
 	char *err_none, *err_unasked, *err;
 
 	fl_begin();
-	unlocked = fs_lock_report_unusable();
+	unlocked = fs_lock_report_unusable(&fl_lock);
 	fl_lock_unknown();
-	none = fs_lock_report_unusable();
+	none = fs_lock_report_unusable(&fl_lock);
 	err_none = g_strdup(fl_err->str);
 	g_string_truncate(fl_err, 0);
 
 	for (int i = 0; i < 3; i++)
-		fs_lock_settle_unasked("/a/f", "it is not writable");
-	some_unasked = fs_lock_report_unusable();
+		fs_lock_settle_unasked(&fl_lock, "/a/f", "it is not writable");
+	some_unasked = fs_lock_report_unusable(&fl_lock);
 	err_unasked = g_strdup(fl_err->str);
 	g_string_truncate(fl_err, 0);
 
-	fs_lock_settle("/a/f", DEDUPE_SUPPORT_UNKNOWN);
-	fs_lock_settle("/a/f", DEDUPE_SUPPORT_UNKNOWN);
-	some_tried = fs_lock_report_unusable();
+	fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_UNKNOWN);
+	fs_lock_settle(&fl_lock, "/a/f", DEDUPE_SUPPORT_UNKNOWN);
+	some_tried = fs_lock_report_unusable(&fl_lock);
 	err = fl_end();
 
 	mu_check(!unlocked);
@@ -580,11 +585,11 @@ MU_TEST(test_fs_lock_a_walker_never_counts_a_root) {
 
 	fl_begin();
 	fl_answers(FL_UUID_A, false, true);
-	if (!lock_root(fl_probe, "/a", &root))
+	if (!lock_root(&fl_lock, fl_probe, "/a", &root))
 		abort();
-	same = fs_lock_same_fs("/a/dir", &root);
-	other = fs_lock_same_fs("/a/mnt", &mount);
-	unusable = fs_lock_roots_unusable();
+	same = fs_lock_same_fs(&fl_lock, "/a/dir", &root);
+	other = fs_lock_same_fs(&fl_lock, "/a/mnt", &mount);
+	unusable = fs_lock_roots_unusable(&fl_lock);
 	err = fl_end();
 
 	mu_check(same);
@@ -602,17 +607,15 @@ MU_TEST(test_fs_lock_only_btrfs_and_xfs_are_known_by_name) {
 	struct statfs btrfs = { .f_type = BTRFS_SUPER_MAGIC };
 	struct statfs xfs = { .f_type = XFS_SB_MAGIC };
 	struct statfs ext4 = { .f_type = EXT4_SUPER_MAGIC };
-	bool was = force_fs_probe;
+	struct fs_lock lock = { .force_probe = false };
 	bool b, x, e, forced_b, forced_x;
 
-	force_fs_probe = false;
-	b = is_fs_allowlisted(&btrfs);
-	x = is_fs_allowlisted(&xfs);
-	e = is_fs_allowlisted(&ext4);
-	force_fs_probe = true;
-	forced_b = is_fs_allowlisted(&btrfs);
-	forced_x = is_fs_allowlisted(&xfs);
-	force_fs_probe = was;
+	b = is_fs_allowlisted(&lock, &btrfs);
+	x = is_fs_allowlisted(&lock, &xfs);
+	e = is_fs_allowlisted(&lock, &ext4);
+	lock.force_probe = true;
+	forced_b = is_fs_allowlisted(&lock, &btrfs);
+	forced_x = is_fs_allowlisted(&lock, &xfs);
 
 	mu_check(b);
 	mu_check(x);

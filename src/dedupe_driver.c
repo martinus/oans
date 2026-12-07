@@ -148,7 +148,7 @@ int scan_files(struct filescan *fs, const struct options *cfg,
 	 * deduplicate" and exiting 0. The most common cause is XFS on a kernel
 	 * older than 6.4 scanned without root (its UUID needs libblkid).
 	 */
-	if (!ret && fs_lock_seed_failed()) {
+	if (!ret && fs_lock_seed_failed(filescan_fs_lock(fs))) {
 		eprintf("Error: none of the given paths are on a filesystem oans "
 			"can deduplicate. It needs FIDEDUPERANGE, which btrfs "
 			"and XFS provide; for XFS on a kernel older than 6.4, "
@@ -161,7 +161,7 @@ int scan_files(struct filescan *fs, const struct options *cfg,
 	 * FIDEDUPERANGE. Nothing was proved, so say so rather than exiting 0 on
 	 * a filesystem that may well be unusable.
 	 */
-	if (!ret && fs_lock_report_unusable())
+	if (!ret && fs_lock_report_unusable(filescan_fs_lock(fs)))
 		ret = 1;
 
 	/* Only once the walk actually ran: after a failure every pattern would
@@ -220,7 +220,7 @@ int scan_files(struct filescan *fs, const struct options *cfg,
 	 *
 	 * Sync the locked filesystem informations in the hashfile
 	 */
-	uuid_copy(dbfile_cfg.fs_uuid, fs_lock_get()->uuid);
+	uuid_copy(dbfile_cfg.fs_uuid, fs_lock_get(filescan_fs_lock(fs))->uuid);
 	ret = dbfile_sync_config(db, &dbfile_cfg);
 	if (ret)
 		return ret;

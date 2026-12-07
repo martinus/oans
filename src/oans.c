@@ -192,7 +192,8 @@ static int run(const struct run_request *req, struct dbhandle *db,
 	 * an unmount goes on narrowing every run, exiting 0 each time. Losing
 	 * *every* root already fails hard above, before any pruning.
 	 */
-	if (!ret && (fs_lock_roots_unusable() || sr->dropped)) {
+	if (!ret && (fs_lock_roots_unusable(filescan_fs_lock(&fs)) ||
+		     sr->dropped)) {
 		ret = EXIT_INCOMPLETE;
 		*incomplete = true;
 	}

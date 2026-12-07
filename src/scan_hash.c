@@ -1002,6 +1002,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 				.fileid = file->fileid,
 				.fd = job.fd,
 				.readonly_subvol = cfg->readonly_subvol,
+				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
 				.tprogress = tprogress,
 			    }, layout_key))
 		return;
@@ -1084,7 +1085,8 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 	 * value that cannot change between its generation windows (#197). The
 	 * probe is cached per device, so this is a hash lookup per file.
 	 */
-	bool rdonly_subvol = cfg->readonly_subvol(job.fd);
+	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,
+						  job.fd);
 
 	tprogress->status = thread_waiting_lock;
 	if (scanw_unit(cfg->writer, &file_done_ops,

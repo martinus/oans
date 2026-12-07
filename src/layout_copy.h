@@ -70,7 +70,8 @@ struct layout_copy_file {
 	int64_t			fileid;
 	int			fd;
 	/* Whether `fd` is in a read-only subvolume, asked only on a hit. */
-	bool			(*readonly_subvol)(int fd);
+	bool			(*readonly_subvol)(const void *ctx, int fd);
+	const void		*readonly_subvol_ctx;
 	struct pscan_thread	*tprogress;
 };
 

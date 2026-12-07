@@ -43,106 +43,53 @@
 #define	XFS_SB_MAGIC		0x58465342	/* 'XFSB' */
 #endif
 
-/*
- * Set while seeding the roots -- on the main thread, before any walker
- * exists -- and thereafter read by the walkers. The dedupe verdict and its
- * counters are touched only by the single file consumer, so none of it needs
- * a lock.
- */
-static struct locked_fs locked_fs;
-
-/*
- * Test hook (DUPEREMOVE_FORCE_FS_PROBE): drop the allowlist fast path so the
- * probe decides for btrfs and XFS too. Without it the accept branch is
- * unreachable in tests -- the only filesystems known to answer yes are exactly
- * the two that never reach the probe (test_fs_probe.py).
- *
- * Read once in fs_lock_init(), on the main thread: probe_fs() runs on the
- * walker threads (the btrfs per-device recheck), and a lazy getenv() there
- * would be a race between workers for no reason.
- */
-static bool force_fs_probe;
-
-/*
- * Set when a seeded root is rejected because it could not be locked onto a
- * supported filesystem: its UUID could not be read (e.g. XFS on a pre-6.4
- * kernel run without root) or it lives on a different fs than the one the
- * hashfile is locked on. Together with a zero seed count this turns an
- * otherwise silent "Nothing to deduplicate" no-op into a hard error.
- */
-static bool seed_fs_lock_failed;
-static unsigned int nr_roots_seeded;
-
-/*
- * Scan roots named explicitly by the user (argv, or a "-" stdin list) that
- * could not be resolved or stat()ed (#146), or live on another filesystem
- * (#282).
- *
- * Distinct from the general skip counters: a root is *user input*, so failing
- * to use one is always worth an error, where a file met mid-walk that the
- * scanner cannot open is a routine event on a real NAS tree. Nothing here
- * counts a root dropped by the user's own configuration - an --exclude match,
- * --min-filesize, a read-only subvolume - since those are the user asking for
- * the skip.
- */
-static unsigned int nr_roots_unusable;
-
-/*
- * Cache of devices already confirmed to belong to the locked filesystem.
- *
- * On btrfs, fs_lock_same_fs() verifies each directory lives on the locked fs
- * by comparing its fs UUID, because subvolumes have distinct st_dev values so
- * a plain device compare can't span them. That costs an open()+statfs()+ioctl
- * per directory. Since the answer is stable per device, remember each
- * confirmed device and skip the recheck for every later directory on the same
- * subvolume. The walker threads share it, hence the mutex.
- */
-static GHashTable *verified_devs;	/* set of dev_t */
-static GMutex verified_dev_lock;
-
-static bool verified_dev_get(dev_t dev)
+static bool verified_dev_get(struct fs_lock *lock, dev_t dev)
 {
 	bool found;
 
-	g_mutex_lock(&verified_dev_lock);
-	found = verified_devs &&
-		g_hash_table_contains(verified_devs,
+	g_mutex_lock(&lock->verified_dev_lock);
+	found = lock->verified_devs &&
+		g_hash_table_contains(lock->verified_devs,
 				      GSIZE_TO_POINTER((gsize)dev));
-	g_mutex_unlock(&verified_dev_lock);
+	g_mutex_unlock(&lock->verified_dev_lock);
 	return found;
 }
 
-static void verified_dev_put(dev_t dev)
+static void verified_dev_put(struct fs_lock *lock, dev_t dev)
 {
-	g_mutex_lock(&verified_dev_lock);
-	if (!verified_devs)
-		verified_devs = g_hash_table_new(g_direct_hash, g_direct_equal);
-	g_hash_table_add(verified_devs, GSIZE_TO_POINTER((gsize)dev));
-	g_mutex_unlock(&verified_dev_lock);
+	g_mutex_lock(&lock->verified_dev_lock);
+	if (!lock->verified_devs)
+		lock->verified_devs = g_hash_table_new(g_direct_hash,
+						       g_direct_equal);
+	g_hash_table_add(lock->verified_devs, GSIZE_TO_POINTER((gsize)dev));
+	g_mutex_unlock(&lock->verified_dev_lock);
 }
 
-void fs_lock_init(void)
+void fs_lock_init(struct fs_lock *lock)
 {
-	force_fs_probe = test_hook(HOOK_FORCE_FS_PROBE) != NULL;
+	*lock = (struct fs_lock){
+		.force_probe = test_hook(HOOK_FORCE_FS_PROBE) != NULL,
+	};
+	g_mutex_init(&lock->verified_dev_lock);
 }
 
-void fs_lock_reset(void)
+void fs_lock_reset(struct fs_lock *lock)
 {
-	memset(&locked_fs, 0, sizeof(locked_fs));
-	seed_fs_lock_failed = false;
-	nr_roots_seeded = 0;
-	nr_roots_unusable = 0;
-	fs_lock_free();
+	memset(&lock->fs, 0, sizeof(lock->fs));
+	lock->seed_failed = false;
+	lock->roots_seeded = 0;
+	lock->roots_unusable = 0;
+	fs_lock_free(lock);
 }
 
-void fs_lock_free(void)
+void fs_lock_free(struct fs_lock *lock)
 {
-	g_clear_pointer(&verified_devs, g_hash_table_destroy);
+	g_clear_pointer(&lock->verified_devs, g_hash_table_destroy);
 }
 
-const struct locked_fs *fs_lock_get(void)
+const struct locked_fs *fs_lock_get(const struct fs_lock *lock)
 {
-	return &locked_fs;
+	return &lock->fs;
 }
 
 static inline void mnt_unref_table_cleanup(struct libmnt_table **tb)
@@ -175,8 +122,8 @@ struct fs_probe {
  * unit tests drive every lock transition with a stand-in. The public functions
  * pass probe_fs().
  */
-typedef int (*fs_probe_fn)(const char *path, struct fs_probe *probe,
-			   bool btrfs_only);
+typedef int (*fs_probe_fn)(const struct fs_lock *lock, const char *path,
+			   struct fs_probe *probe, bool btrfs_only);
 
 /*
  * The filesystems oans knows how to deduplicate on by name. This is a fast
@@ -184,11 +131,12 @@ typedef int (*fs_probe_fn)(const char *path, struct fs_probe *probe,
  * (#224). Keeping the two named here means the validated filesystems never
  * depend on the probe -- their behaviour is exactly what it always was.
  */
-static bool is_fs_allowlisted(const struct statfs *fs)
+static bool is_fs_allowlisted(const struct fs_lock *lock,
+			      const struct statfs *fs)
 {
 	/* Test hook, read once in fs_lock_init(): pretend nothing is known so
 	 * the probe path runs on btrfs and XFS too. */
-	if (force_fs_probe)
+	if (lock->force_probe)
 		return false;
 
 	return fs->f_type == BTRFS_SUPER_MAGIC || fs->f_type == XFS_SB_MAGIC;
@@ -211,7 +159,8 @@ static bool is_fs_allowlisted(const struct statfs *fs)
  * a root, printed a libblkid error at default verbosity and counted it as an
  * unsupported filesystem.
  */
-static int probe_fs(const char *path, struct fs_probe *probe, bool btrfs_only)
+static int probe_fs(const struct fs_lock *lock, const char *path,
+		    struct fs_probe *probe, bool btrfs_only)
 {
 	struct statx st;
 	struct statfs fs;
@@ -240,7 +189,7 @@ static int probe_fs(const char *path, struct fs_probe *probe, bool btrfs_only)
 		return 1;
 	}
 	probe->is_btrfs = fs.f_type == BTRFS_SUPER_MAGIC;
-	probe->supported = is_fs_allowlisted(&fs);
+	probe->supported = is_fs_allowlisted(lock, &fs);
 
 	if (probe->is_btrfs) {
 		dprintf("probe_fs: %s lives on btrfs\n", dpath);
@@ -353,9 +302,9 @@ static int probe_fs(const char *path, struct fs_probe *probe, bool btrfs_only)
  * A root refused before it could be locked onto a supported filesystem.
  * Returns false, which the seeding hands back.
  */
-static bool seed_reject(void)
+static bool seed_reject(struct fs_lock *lock)
 {
-	seed_fs_lock_failed = true;
+	lock->seed_failed = true;
 	return false;
 }
 
@@ -366,14 +315,14 @@ static bool seed_reject(void)
  * with no message and exit 0, and a replay kept dropping it. A filesystem
  * mounted below a root stays out as before, and -v says so.
  */
-static bool other_fs(const char *path, bool root)
+static bool other_fs(struct fs_lock *lock, const char *path, bool root)
 {
 	if (root) {
 		declare_display_path(disp, path);
 
 		eprintf("Skipping %s: it is on another filesystem than the "
 			"first path, and one run scans one filesystem\n", disp);
-		nr_roots_unusable++;
+		lock->roots_unusable++;
 	} else if (verbose) {
 		declare_display_path(disp, path);
 
@@ -387,14 +336,15 @@ static bool other_fs(const char *path, bool root)
  * Whether `path` lives on the locked filesystem, once one is locked: a root
  * (`root`) or a directory found below one.
  */
-static bool same_fs(fs_probe_fn probe_fn, const char *path,
-		    const struct statx *st, bool root)
+static bool same_fs(struct fs_lock *lock, fs_probe_fn probe_fn,
+		    const char *path, const struct statx *st, bool root)
 {
 	struct fs_probe probe = {0,};
 	dev_t dev;
 
-	if (!locked_fs.is_btrfs)
-		return locked_fs.dev == stx_to_dev(st) || other_fs(path, root);
+	if (!lock->fs.is_btrfs)
+		return lock->fs.dev == stx_to_dev(st) ||
+		       other_fs(lock, path, root);
 
 	/*
 	 * On btrfs each subvolume has a distinct st_dev, so verify by fs UUID
@@ -402,28 +352,29 @@ static bool same_fs(fs_probe_fn probe_fn, const char *path,
 	 * devices already confirmed to be on the locked fs and skip the recheck.
 	 */
 	dev = stx_to_dev(st);
-	if (verified_dev_get(dev))
+	if (verified_dev_get(lock, dev))
 		return true;
 
-	if (probe_fn(path, &probe, true)) {
+	if (probe_fn(lock, path, &probe, true)) {
 		if (root)
-			nr_roots_unusable++;
+			lock->roots_unusable++;
 		return false;
 	}
 
-	if (!probe.is_btrfs || uuid_compare(probe.uuid, locked_fs.uuid) != 0)
-		return other_fs(path, root);
+	if (!probe.is_btrfs || uuid_compare(probe.uuid, lock->fs.uuid) != 0)
+		return other_fs(lock, path, root);
 
-	verified_dev_put(dev);
+	verified_dev_put(lock, dev);
 	return true;
 }
 
 /* Lock onto the filesystem of the root at `path`, which `probe` describes. */
-static void lock_onto(const struct statx *st, const struct fs_probe *probe)
+static void lock_onto(struct fs_lock *lock, const struct statx *st,
+		      const struct fs_probe *probe)
 {
-	uuid_copy(locked_fs.uuid, probe->uuid);
-	locked_fs.dev = stx_to_dev(st);
-	locked_fs.is_btrfs = probe->is_btrfs;
+	uuid_copy(lock->fs.uuid, probe->uuid);
+	lock->fs.dev = stx_to_dev(st);
+	lock->fs.is_btrfs = probe->is_btrfs;
 	/*
 	 * If it is a filesystem oans knows by name it is usable as-is;
 	 * otherwise the verdict waits for a file to be asked for FIDEDUPERANGE
@@ -439,21 +390,21 @@ static void lock_onto(const struct statx *st, const struct fs_probe *probe)
 	 * whether it can be deduped, so a replay onto an unrecognised
 	 * filesystem still has to ask.
 	 */
-	locked_fs.dedupe = probe->supported ? DEDUPE_SUPPORT_YES
+	lock->fs.dedupe = probe->supported ? DEDUPE_SUPPORT_YES
 					    : DEDUPE_SUPPORT_UNKNOWN;
 }
 
-static bool lock_root(fs_probe_fn probe_fn, const char *path,
-		      const struct statx *st)
+static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
+		      const char *path, const struct statx *st)
 {
 	struct fs_probe probe = {0,};
 
 	/* No hashfile UUID: lock onto this root's filesystem. */
-	if (uuid_is_null(locked_fs.uuid)) {
+	if (uuid_is_null(lock->fs.uuid)) {
 		dprintf("Empty hashfile, locking on the current file\n");
-		if (probe_fn(path, &probe, false))
-			return seed_reject();
-		lock_onto(st, &probe);
+		if (probe_fn(lock, path, &probe, false))
+			return seed_reject(lock);
+		lock_onto(lock, st, &probe);
 		return true;
 	}
 
@@ -461,79 +412,81 @@ static bool lock_root(fs_probe_fn probe_fn, const char *path,
 	 * The hashfile pinned the UUID, but no root has been locked yet: this
 	 * one must be on that filesystem, and supplies the runtime data.
 	 */
-	if (locked_fs.dev == 0) {
-		if (probe_fn(path, &probe, false))
-			return seed_reject();
+	if (lock->fs.dev == 0) {
+		if (probe_fn(lock, path, &probe, false))
+			return seed_reject(lock);
 
-		if (uuid_compare(probe.uuid, locked_fs.uuid) != 0) {
+		if (uuid_compare(probe.uuid, lock->fs.uuid) != 0) {
 			declare_display_path(disp, path);
 			/* 36-byte uuid + NUL; not UUID_STR_LEN, which older libuuid lacks */
 			char found[37], locked[37];
 
 			/* One call: a line in pieces breaks the live block (#179). */
 			uuid_unparse(probe.uuid, found);
-			uuid_unparse(locked_fs.uuid, locked);
+			uuid_unparse(lock->fs.uuid, locked);
 			eprintf("%s lives on fs %s while the hashfile is locked "
 				"on fs %s.\n", disp, found, locked);
 			filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
-			nr_roots_unusable++;
-			return seed_reject();
+			lock->roots_unusable++;
+			return seed_reject(lock);
 		}
 
-		lock_onto(st, &probe);
+		lock_onto(lock, st, &probe);
 		return true;
 	}
 
-	return same_fs(probe_fn, path, st, true);
+	return same_fs(lock, probe_fn, path, st, true);
 }
 
-bool fs_lock_pinned(void)
+bool fs_lock_pinned(const struct fs_lock *lock)
 {
-	return !uuid_is_null(locked_fs.uuid);
+	return !uuid_is_null(lock->fs.uuid);
 }
 
-void fs_lock_pin(const uuid_t uuid)
+void fs_lock_pin(struct fs_lock *lock, const uuid_t uuid)
 {
 	if (!uuid_is_null(uuid))
-		uuid_copy(locked_fs.uuid, uuid);
+		uuid_copy(lock->fs.uuid, uuid);
 }
 
-bool fs_lock_root(const char *path, const struct statx *st)
+bool fs_lock_root(struct fs_lock *lock, const char *path,
+		  const struct statx *st)
 {
-	return lock_root(probe_fs, path, st);
+	return lock_root(lock, probe_fs, path, st);
 }
 
-void fs_lock_root_unlocked(void)
+void fs_lock_root_unlocked(struct fs_lock *lock)
 {
-	seed_reject();
+	seed_reject(lock);
 }
 
-void fs_lock_root_unusable(void)
+void fs_lock_root_unusable(struct fs_lock *lock)
 {
-	nr_roots_unusable++;
+	lock->roots_unusable++;
 }
 
-void fs_lock_root_seeded(void)
+void fs_lock_root_seeded(struct fs_lock *lock)
 {
-	nr_roots_seeded++;
+	lock->roots_seeded++;
 }
 
-bool fs_lock_same_fs(const char *path, const struct statx *st)
+bool fs_lock_same_fs(struct fs_lock *lock, const char *path,
+		     const struct statx *st)
 {
 	/* Every path asked about is below a seeded root, so a root is locked:
 	 * nothing here writes the lock, which the walkers share. */
-	abort_on(locked_fs.dev == 0);
-	return same_fs(probe_fs, path, st, false);
+	abort_on(lock->fs.dev == 0);
+	return same_fs(lock, probe_fs, path, st, false);
 }
 
-unsigned int fs_lock_roots_unusable(void)
+unsigned int fs_lock_roots_unusable(const struct fs_lock *lock)
 {
-	return nr_roots_unusable;
+	return lock->roots_unusable;
 }
 
-bool fs_lock_seed_failed(void)
+bool fs_lock_seed_failed(const struct fs_lock *lock)
 {
-	return seed_fs_lock_failed && nr_roots_seeded == 0;
+	return lock->seed_failed && lock->roots_seeded == 0;
 }
 
 /*
@@ -544,34 +497,34 @@ bool fs_lock_seed_failed(void)
  * user is least likely to guess); FS_PROBE_MAX_UNASKED files that could not be
  * asked; and a walk that ended without the question ever being put.
  */
-static void report_fs_unusable(void)
+static void report_fs_unusable(const struct fs_lock *lock)
 {
-	if (locked_fs.dedupe == DEDUPE_SUPPORT_NO)
+	if (lock->fs.dedupe == DEDUPE_SUPPORT_NO)
 		eprintf("Error: this filesystem does not support "
 			"FIDEDUPERANGE.\n");
-	else if (locked_fs.dedupe_probe_unasked >= FS_PROBE_MAX_UNASKED)
+	else if (lock->fs.dedupe_probe_unasked >= FS_PROBE_MAX_UNASKED)
 		eprintf("Error: could not determine whether this filesystem "
 			"supports FIDEDUPERANGE - gave up after %u file(s) that "
 			"were too small (under two blocks) or not writable, "
 			"before any file could answer.\n",
-			locked_fs.dedupe_probe_unasked);
-	else if (locked_fs.dedupe_probe_tries)
+			lock->fs.dedupe_probe_unasked);
+	else if (lock->fs.dedupe_probe_tries)
 		eprintf("Error: could not determine whether this filesystem "
 			"supports FIDEDUPERANGE - %u file(s) were asked and "
 			"none could answer. A stacking filesystem such as "
 			"overlayfs reports its lower filesystem's refusal this "
-			"way.\n", locked_fs.dedupe_probe_tries);
-	else if (locked_fs.dedupe_probe_unasked)
+			"way.\n", lock->fs.dedupe_probe_tries);
+	else if (lock->fs.dedupe_probe_unasked)
 		eprintf("Error: no file could test whether this filesystem "
 			"supports FIDEDUPERANGE - %u file(s) were too small "
 			"(under two blocks) or not writable.\n",
-			locked_fs.dedupe_probe_unasked);
+			lock->fs.dedupe_probe_unasked);
 	else
 		eprintf("Error: no file was available to test whether this "
 			"filesystem supports FIDEDUPERANGE.\n");
 
-	if (locked_fs.dedupe != DEDUPE_SUPPORT_NO &&
-	    locked_fs.dedupe_probe_unasked)
+	if (lock->fs.dedupe != DEDUPE_SUPPORT_NO &&
+	    lock->fs.dedupe_probe_unasked)
 		eprintf("A file can be asked, and deduplicated, only if the user "
 			"running oans may write to it or owns it.\n");
 	eprintf("oans needs FIDEDUPERANGE to deduplicate; it is known to work "
@@ -579,9 +532,9 @@ static void report_fs_unusable(void)
 }
 
 /* Settled as unusable: say so. The caller stops the walk. */
-static bool settle_refuse(void)
+static bool settle_refuse(const struct fs_lock *lock)
 {
-	report_fs_unusable();
+	report_fs_unusable(lock);
 	filescan_count_skip(SCAN_SKIP_UNSUPPORTED_FS);
 	return false;
 }
@@ -590,7 +543,8 @@ static bool settle_refuse(void)
  * A file that cannot host the probe: the walk offers the next one, until
  * FS_PROBE_MAX_UNASKED of them have gone by with the question still open.
  */
-bool fs_lock_settle_unasked(const char *path, const char *why)
+bool fs_lock_settle_unasked(struct fs_lock *lock, const char *path,
+			    const char *why)
 {
 	if (verbose) {
 		declare_display_path(disp, path);
@@ -598,9 +552,9 @@ bool fs_lock_settle_unasked(const char *path, const char *why)
 		vprintf("Not asking %s about FIDEDUPERANGE support: %s\n",
 			disp, why);
 	}
-	if (++locked_fs.dedupe_probe_unasked < FS_PROBE_MAX_UNASKED)
+	if (++lock->fs.dedupe_probe_unasked < FS_PROBE_MAX_UNASKED)
 		return true;
-	return settle_refuse();
+	return settle_refuse(lock);
 }
 
 /*
@@ -608,15 +562,16 @@ bool fs_lock_settle_unasked(const char *path, const char *why)
  * inconclusive result moves on to the next file rather than condemning the
  * tree, until FS_PROBE_MAX_TRIES of them have.
  */
-bool fs_lock_settle(const char *path, enum dedupe_support answer)
+bool fs_lock_settle(struct fs_lock *lock, const char *path,
+		    enum dedupe_support answer)
 {
 	switch (answer) {
 	case DEDUPE_SUPPORT_YES:
-		locked_fs.dedupe = DEDUPE_SUPPORT_YES;
+		lock->fs.dedupe = DEDUPE_SUPPORT_YES;
 		vprintf("Filesystem supports FIDEDUPERANGE; scanning.\n");
 		return true;
 	case DEDUPE_SUPPORT_UNKNOWN:
-		if (++locked_fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES) {
+		if (++lock->fs.dedupe_probe_tries < FS_PROBE_MAX_TRIES) {
 			declare_display_path(disp, path);
 
 			vprintf("Could not settle FIDEDUPERANGE support from "
@@ -625,11 +580,11 @@ bool fs_lock_settle(const char *path, enum dedupe_support answer)
 		}
 		break;			/* budget spent; report what we know */
 	case DEDUPE_SUPPORT_NO:
-		locked_fs.dedupe = DEDUPE_SUPPORT_NO;
+		lock->fs.dedupe = DEDUPE_SUPPORT_NO;
 		break;
 	}
 
-	return settle_refuse();
+	return settle_refuse(lock);
 }
 
 /*
@@ -642,11 +597,11 @@ bool fs_lock_settle(const char *path, enum dedupe_support answer)
  * has already said so. Nor is an interrupted run, whose exit status belongs to
  * the signal rather than to a question the user cut short.
  */
-bool fs_lock_report_unusable(void)
+bool fs_lock_report_unusable(const struct fs_lock *lock)
 {
-	if (interrupted() || locked_fs.dedupe != DEDUPE_SUPPORT_UNKNOWN)
+	if (interrupted() || lock->fs.dedupe != DEDUPE_SUPPORT_UNKNOWN)
 		return false;
 
-	report_fs_unusable();
+	report_fs_unusable(lock);
 	return true;
 }

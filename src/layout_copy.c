@@ -179,7 +179,8 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 
 	/* Where the file lives is this file's business, not the donor's. */
 	u.flags = FILE_SCAN_CHECKED |
-		(f->readonly_subvol(f->fd) ? FILE_RO_SUBVOL : 0);
+		(f->readonly_subvol(f->readonly_subvol_ctx, f->fd) ?
+		 FILE_RO_SUBVOL : 0);
 
 	f->tprogress->status = thread_waiting_lock;
 	/* Declined, or the batch is gone: hash it instead. */

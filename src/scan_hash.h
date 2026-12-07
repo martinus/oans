@@ -93,8 +93,12 @@ struct scan_hash_cfg {
 	bool			checkpoints;
 	/* Dedupe follows: leave each hashed file in the page cache for it. */
 	bool			keep_cached;
-	/* Whether an open file is in a read-only btrfs subvolume (#197). */
-	bool			(*readonly_subvol)(int fd);
+	/*
+	 * Whether an open file is in a read-only btrfs subvolume (#197), asked
+	 * with readonly_subvol_ctx.
+	 */
+	bool			(*readonly_subvol)(const void *ctx, int fd);
+	const void		*readonly_subvol_ctx;
 };
 
 /* Bucket 0 plus one per power of two; fits the u64 occupancy mask. */

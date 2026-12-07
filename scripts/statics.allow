@@ -30,13 +30,6 @@ filerec num_filerecs 1
 find_dupes db 1
 find_dupes search 1
 find_dupes search_delay_us 1
-fs_lock force_fs_probe 1
-fs_lock locked_fs 1
-fs_lock nr_roots_seeded 1
-fs_lock nr_roots_unusable 1
-fs_lock seed_fs_lock_failed 1
-fs_lock verified_dev_lock 1
-fs_lock verified_devs 1
 hash-tree allocs_dupe_blocks_list 1
 hash-tree allocs_file_block 1
 hashfile_admin rm_status 1

@@ -35,9 +35,8 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 	struct statx st = { .stx_mode = S_IFREG | 0444, .stx_size = 1 << 20,
 			    .stx_uid = geteuid() };
 	struct sigaction sa = { .sa_handler = probe_alarm }, old;
-	unsigned int tries = fs_lock_get()->dedupe_probe_tries;
-	unsigned int unasked = fs_lock_get()->dedupe_probe_unasked;
-	enum dedupe_support dedupe = fs_lock_get()->dedupe;
+	struct fs_lock lock;
+	struct locked_fs before;
 	char path[PATH_MAX];
 	bool settled;
 
@@ -48,18 +47,23 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 	if (mkfifo(path, 0444))
 		abort();
 
+	fs_lock_init(&lock);
+	before = *fs_lock_get(&lock);
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGALRM, &sa, &old);
 	alarm(2);
-	settled = fs_dedupe_probe_settled(path, &st);
+	settled = fs_dedupe_probe_settled(&lock, path, &st);
 	alarm(0);
 	sigaction(SIGALRM, &old, NULL);
 	unlink(path);
 
 	mu_check(settled);
-	mu_check(fs_lock_get()->dedupe_probe_tries == tries);
-	mu_check(fs_lock_get()->dedupe_probe_unasked == unasked);
-	mu_check(fs_lock_get()->dedupe == dedupe);
+	mu_check(fs_lock_get(&lock)->dedupe_probe_tries ==
+		 before.dedupe_probe_tries);
+	mu_check(fs_lock_get(&lock)->dedupe_probe_unasked ==
+		 before.dedupe_probe_unasked);
+	mu_check(fs_lock_get(&lock)->dedupe == before.dedupe);
+	fs_lock_free(&lock);
 }
 
 MU_TEST(test_is_file_renamed) {
