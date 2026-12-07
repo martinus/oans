@@ -168,6 +168,10 @@ annotated — synchronization that happens entirely inside GLib.
 - If you touch the man page, edit `docs/man/oans.md` and run `make doc` to
   regenerate `oans.8` (needs `pandoc`). No pandoc installed? `make pandoc`
   fetches a prebuilt one into `.pandoc/` from PyPI, and `make doc` picks it up.
+- New to the code? [`docs/architecture.md`](docs/architecture.md) maps the
+  layers, the threads and the hashfile. A new source file goes into a layer in
+  `scripts/layers.txt`; then run `make arch-doc` to update the doc's layer
+  graph, which `make lint` checks.
 - New code should read like the code around it — match the existing style.
 
 ## License
