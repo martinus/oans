@@ -387,13 +387,40 @@ static int compile_one(struct glob_set *gs, bool raw, GRegex **out, char **err)
 	return ret;
 }
 
+/*
+ * GLib JIT-compiles a GRegex on its first match, not in g_regex_new(), and
+ * that first match writes the regex unlocked. Two walkers matching one regex
+ * for the first time at once ran pcre2_jit_compile() on it concurrently: a
+ * data race inside PCRE2 (uninstrumented, so TSAN is blind to it), seen as a
+ * leaked JIT block under ASAN. A per-pattern regex is first matched only by
+ * attribute(), i.e. on whichever walkers first meet an excluded path. One
+ * match here, with the match flags used later (0), compiles each one on the
+ * calling thread, before any walker exists.
+ */
+static void jit_now(GRegex *re)
+{
+	if (re)
+		g_regex_match(re, "", 0, NULL);
+}
+
 int glob_set_compile(struct glob_set *gs, char **err)
 {
 	g_clear_pointer(&gs->re, g_regex_unref);
 	g_clear_pointer(&gs->re_raw, g_regex_unref);
 
-	return compile_one(gs, false, &gs->re, err) ||
-	       compile_one(gs, true, &gs->re_raw, err);
+	if (compile_one(gs, false, &gs->re, err) ||
+	    compile_one(gs, true, &gs->re_raw, err))
+		return 1;
+
+	jit_now(gs->re);
+	jit_now(gs->re_raw);
+	for (unsigned int i = 0; i < gs->pats->len; i++) {
+		struct glob_pat *gp = g_ptr_array_index(gs->pats, i);
+
+		jit_now(gp->re);
+		jit_now(gp->re_raw);
+	}
+	return 0;
 }
 
 /*
