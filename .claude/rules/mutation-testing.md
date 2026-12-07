@@ -28,6 +28,11 @@ Covers `tests/unit/` only, not the integration suite. Per-subject findings:
   - an idleness check a deleted wait still satisfies;
   - a vacuous empty-file scenario;
   - "a fresh file shares nothing", also true when fiemap maps nothing.
+  - every option in one parse: a lost `break` that also sets the next
+    case's field stays invisible (8 survivors in `cli.c`; one option per
+    row, compared against the defaults, kills them);
+  - a copy into a destination that already holds the expected value
+    (`config_to_stored()` into a zeroed `sc`): start it at the opposite.
 - **Read survivor counts by function, never as a total** (`report.py`).
   Absent and weak tests give the same total: `src/util.c` at 213/413 was 5-9%
   survival where tested (`ctrl_seq_len`, `sanitize_ctrl`) and 85-94% in four
