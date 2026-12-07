@@ -279,10 +279,11 @@ integration-valgrind: oans
 # Every header compiles on its own, so what a file includes is what it uses and
 # a header can move without its includers' include order holding it up.
 # -fsyntax-only, minus the dependency-file flags, which would write a "-.d".
-# Twice, with and without the ownership checks: they change what a header uses.
+# Twice, without and with the ownership checks: they change what a header uses.
+# -U, since a DEBUG or SANITIZE build's CFLAGS already defines the macro.
 .PHONY: check-headers
 check-headers:
-	@status=0; for h in src/*.h; do for o in "" $(OWNERSHIP_CHECKS); do \
+	@status=0; for h in src/*.h; do for o in -UOANS_OWNERSHIP_CHECKS $(OWNERSHIP_CHECKS); do \
 		printf '#include "%s"\n' "$$(basename $$h)" | \
 		$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $$o -Werror -Isrc \
 			-fsyntax-only -x c - || { echo "$$h is not self-contained $$o"; status=1; }; \

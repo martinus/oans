@@ -70,16 +70,16 @@
 #define DEDUPE_MAX_INFLIGHT	2
 
 /*
- * A batch's life, one way only. LOADING from dedupe_begin_batch() while the
- * producer loads and pushes its groups; SEALED from dedupe_seal_batch(), once
- * every item is pushed; REAPED in free_batch(), once every item finished. The
- * in-flight FIFO holds a batch from its begin to its reap, so at most its last
- * batch is LOADING, and a reap while it is (#227) is visible there.
+ * A batch's life, one way only: LOADING from dedupe_begin_batch() while the
+ * producer loads and pushes its groups, SEALED from dedupe_seal_batch() once
+ * every item is pushed. It joins the in-flight FIFO at its seal, so the batch
+ * being loaded is phase.open_batch, not a list entry. free_batch() frees a
+ * SEALED batch; a checking build poisons it, so a second reap or seal sees
+ * neither state.
  */
 enum batch_state {
-	BATCH_LOADING,
+	BATCH_LOADING,	/* 0: calloc's */
 	BATCH_SEALED,
-	BATCH_REAPED,
 };
 
 struct dedupe_batch {
@@ -88,8 +88,9 @@ struct dedupe_batch {
 	GPtrArray		*held;		/* filerecs to put at completion */
 	unsigned int		seq_hi;		/* generation watermark on completion */
 	_Atomic int		outstanding;	/* work items not yet finished */
-	/* Written by the producer under producer_mutex; workers read it
-	 * there (batch_maybe_complete_locked()). */
+	/* LOADING from the calloc; dedupe_seal_batch() sets SEALED under
+	 * producer_mutex, and workers read it there
+	 * (batch_maybe_complete_locked()). */
 	enum batch_state	state;
 	bool			cut_short;	/* a group was skipped on a signal */
 	struct list_head	list;		/* in-flight FIFO, generation order */
@@ -145,9 +146,15 @@ static struct dedupe_phase {
 	char			dedupe_pool_token;
 	GMutex			producer_mutex;	/* guards the in-flight list + counts */
 	GCond			producer_cond;	/* producer waits; workers/seal signal */
-	/* Every batch from its begin to its reap, the one loading last. */
+	/* Every batch from its seal to its reap, in generation order. */
 	struct list_head	inflight_batches;
 	unsigned int		inflight_count;
+	/*
+	 * The batch the producer is loading into, between dedupe_begin_batch()
+	 * and dedupe_seal_batch(); NULL the rest of the time. Producer thread
+	 * only; read by the L2 checks in free_batch() and dedupe_drain().
+	 */
+	struct dedupe_batch	*open_batch;
 	/*
 	 * Set when a reaped batch was cut short by a signal: from then on no
 	 * batch moves the watermark, not even a later one that did finish,
@@ -1333,30 +1340,19 @@ struct results_tree *dedupe_batch_extents(struct dedupe_batch *b)
 	return &b->res_extents;
 }
 
-/* Whether the producer is loading a batch: only the newest one can be. */
-static bool batch_loading(void)
-{
-	return !list_empty(&phase.inflight_batches) &&
-	       list_last_entry(&phase.inflight_batches, struct dedupe_batch,
-			       list)->state == BATCH_LOADING;
-}
-
 struct dedupe_batch *dedupe_begin_batch(unsigned int seq_hi)
 {
 	struct dedupe_batch *b = calloc(1, sizeof(*b));
 
-	abort_on(!b);	/* OOM; calloc zeroed outstanding */
+	abort_on(!b);	/* OOM; calloc zeroed outstanding, state LOADING */
 	init_results_tree(&b->res_files);
 	init_results_tree(&b->res_extents);
 	b->held = g_ptr_array_new();
 	b->seq_hi = seq_hi;
-	b->state = BATCH_LOADING;
-	g_mutex_lock(&phase.producer_mutex);
-	ownership_check(!batch_loading(),
+	INIT_LIST_HEAD(&b->list);
+	ownership_check(phase.open_batch == NULL,
 			"the producer loads one batch at a time");
-	list_add_tail(&b->list, &phase.inflight_batches);
-	phase.inflight_count++;
-	g_mutex_unlock(&phase.producer_mutex);
+	phase.open_batch = b;
 	return b;
 }
 
@@ -1411,11 +1407,10 @@ static void free_batch(struct dedupe_batch *b)
 	 * block-hash search sat in the middle of the load. Reaps belong before
 	 * dedupe_begin_batch.
 	 */
-	rule_check(!batch_loading(),
+	rule_check(phase.open_batch == NULL,
 		   "L2: no batch is reaped while one is loading (#227)");
 	ownership_check(b->state == BATCH_SEALED,
 			"a batch is reaped once, after its seal");
-	b->state = BATCH_REAPED;
 
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
@@ -1429,7 +1424,7 @@ static void free_batch(struct dedupe_batch *b)
 	for (i = 0; i < b->held->len; i++)
 		filerec_put(g_ptr_array_index(b->held, i));
 	g_ptr_array_free(b->held, TRUE);
-	ownership_poison(b, sizeof(*b));	/* a stale seal sees no state */
+	ownership_poison(b, sizeof(*b));	/* a stale reap sees no state */
 	free(b);
 }
 
@@ -1470,14 +1465,17 @@ void dedupe_await_slot(void)
 	g_mutex_unlock(&phase.producer_mutex);
 }
 
-/* Finish a batch: every item is pushed. Reap it (and any earlier ready batch)
- * if it is already complete. */
+/* Finish a batch: mark it sealed, enqueue it in generation order, and reap it
+ * (and any earlier ready batch) if it is already complete. */
 void dedupe_seal_batch(struct dedupe_batch *b)
 {
-	g_mutex_lock(&phase.producer_mutex);
-	ownership_check(b->state == BATCH_LOADING,
+	ownership_check(phase.open_batch == b && b->state == BATCH_LOADING,
 			"a batch is sealed once, after its begin");
+	phase.open_batch = NULL;
+	g_mutex_lock(&phase.producer_mutex);
 	b->state = BATCH_SEALED;
+	list_add_tail(&b->list, &phase.inflight_batches);
+	phase.inflight_count++;
 	reap_ready_locked();
 	g_mutex_unlock(&phase.producer_mutex);
 }
@@ -1511,6 +1509,7 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 	phase.total_dedupe_passes = 0;
 	phase.leading_spaces = 0;
 	phase.single_groups_skipped = 0;
+	phase.open_batch = NULL;
 	phase.watermark_frozen = false;
 	phase.inflight_count = 0;
 	INIT_LIST_HEAD(&phase.inflight_batches);
@@ -1552,7 +1551,7 @@ void dedupe_drain(void)
 	/* It would wait for a batch only the caller can seal, and reap the
 	 * ones before it mid-load (#227): a drain belongs before
 	 * dedupe_begin_batch(). */
-	rule_check(!batch_loading(),
+	rule_check(phase.open_batch == NULL,
 		   "L2: no drain while a batch is loading (#227)");
 	while (phase.inflight_count > 0) {
 		reap_ready_locked();

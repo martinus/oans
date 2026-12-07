@@ -37,7 +37,34 @@ bool prop_scale_resolved;
 
 char *exec_path;
 
+/*
+ * After every test: no filerec may still hold a ref. dedupe_phase_end() checks
+ * the same (filerec_check_unreferenced()), but it aborts in whichever later
+ * test ends a phase; this fails the test that leaked the ref, and names the
+ * filerec (each test names its own).
+ */
+static void teardown_no_filerec_referenced(void)
+{
+	struct filerec *f;
+	bool leaked = false;
+
+	list_for_each_entry(f, &filerec_head, rec_list) {
+		if (!f->refs)
+			continue;
+		if (!leaked) {
+			minunit_fail++;
+			printf("F\n");
+		}
+		leaked = true;
+		printf("the test left filerec %s with %u refs\n",
+		       f->filename, f->refs);
+		f->refs = 0;	/* so the next test is not blamed too */
+	}
+	(void)fflush(stdout);
+}
+
 MU_TEST_SUITE(test_suite) {
+	MU_SUITE_CONFIGURE(NULL, teardown_no_filerec_referenced);
 	MU_RUN(test_running_checksum_survives_save_restore);
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);

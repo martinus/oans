@@ -316,6 +316,13 @@ static void own_registry_call(void *arg)
 	free_all_filerecs();
 	f = mkfilerec(1);
 	filerec_get(f);
+	/*
+	 * A put that drops the last ref frees, and filerec_free() has the same
+	 * check with the same text: hold a second ref so the put's own check is
+	 * the one that can fire.
+	 */
+	if (c->call == OWN_PUT)
+		filerec_get(f);
 	if (c->elsewhere) {
 		registry_owner.thread = c->other;
 		registry_owner.claimed = true;

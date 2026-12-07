@@ -133,14 +133,18 @@ The numbering is the architecture review's.
     (`sizeof` stays 88): the unit suite links objects built without the
     checks beside TUs built with them, so a struct must not change shape.
 - **L2, no reap while a batch loads (#227)**: a batch is `BATCH_LOADING`
-  (`dedupe_begin_batch()`) -> `BATCH_SEALED` (`dedupe_seal_batch()`) ->
-  `BATCH_REAPED` (`free_batch()`), and sits in the in-flight FIFO from its
-  begin, so only the newest can be loading. The global `open_batch` is gone.
-  Checked: one loading batch at a time, one seal, a reap only after the
-  seal; and in every build (`rule_check()`, once per batch), no reap and no
-  drain while one is loading. The plan said "refs taken at load, so none is
-  live at 0"; the code takes them at the push, and this check is what keeps
-  that safe.
+  from `dedupe_begin_batch()` (`phase.open_batch`) and `BATCH_SEALED` from
+  `dedupe_seal_batch()`, which puts it on the in-flight FIFO, as before
+  step 4.7: moving the enqueue to the begin was equivalent for today's
+  callers but a release change the checks did not need. `free_batch()` frees
+  a sealed batch; there is no reaped state (a checking build poisons the
+  batch, so a second reap sees neither state). Checked: one loading batch at
+  a time, one seal, a reap only after the seal; and in every build
+  (`rule_check()`, once per batch), no reap and no drain while one is
+  loading. The drain check is new in release; the reap check was the old
+  `abort_on(open_batch != NULL)`. The plan said "refs taken at load, so none
+  is live at 0"; the code takes them at the push, and this check is what
+  keeps that safe.
 - **L3, search workers hold plain filerec pointers until wait-idle (#123)**:
   `free_batch()` asserts `extents_search_idle()`, as before.
 - **L4, the hash tree is freed before its filerecs**: `filerec_free()`
@@ -152,7 +156,9 @@ The numbering is the architecture review's.
   calling thread (`main()`, and the unit runner's); `filerec_new/find/get/put`
   and every free check `confined_to()`.
 - **No filerec is referenced at the phase end**: `dedupe_phase_end()` calls
-  `filerec_check_unreferenced()` after the drain.
+  `filerec_check_unreferenced()` after the drain. It is process-wide, so the
+  unit runner also checks after every test (`main.c`'s teardown): a leaked
+  ref fails the test that leaked it, not the next one to end a phase.
 - **Poison on free**: `free_<type>()` (`memstats.h`) fills a filerec, group,
   extent, block, token or reaped batch with 0xdb (`valgrind.md`).
 - Each check has a test that trips it in a child and runs the same body
@@ -160,7 +166,10 @@ The numbering is the architecture review's.
   integration suite runs with them on under `SANITIZE=` (none fires).
   `bugs/run_dedupe.txt` puts back the hand-over after the push, #227 as a
   reap inside `dedupe_push()`, a tree pushed twice, a worker's own refs and
-  unrecorded refs; `bugs/hash-tree.txt` a block left in its file's tree.
+  unrecorded refs; `bugs/hash-tree.txt` a block left in its file's tree
+  (caught by the duplicate-offset abort before L4: the property test
+  reuses its filerecs). No hash-tree.c bug reaches L4 first in the suite;
+  the free order it guards is `oans.c`'s.
 
 ## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
 

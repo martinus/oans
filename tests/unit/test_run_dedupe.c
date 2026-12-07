@@ -2325,7 +2325,7 @@ static void own_begin_twice(void *arg)
 	dedupe_begin_batch(2);
 }
 
-/* The in-flight FIFO holds at most one loading batch, its newest. */
+/* The producer loads one batch, phase.open_batch, at a time. */
 MU_TEST(test_ownership_the_producer_loads_one_batch_at_a_time) {
 	bool sealed = false;
 
@@ -2358,8 +2358,8 @@ MU_TEST(test_ownership_a_batch_is_sealed_once) {
 	mu_assert_int_eq(CHILD_EXITED, in_child(own_seal, &twice, NULL));
 }
 
-/* Reap a batch that is still loading (taken off the FIFO by hand, so only the
- * transition is wrong), or one sealed. */
+/* Reap a batch that is still loading (no longer the open batch, so the L2
+ * check passes and only its state is wrong), or one sealed. */
 static void own_reap(void *arg)
 {
 	struct dedupe_batch *b = dedupe_begin_batch(1);
@@ -2368,14 +2368,11 @@ static void own_reap(void *arg)
 		dedupe_seal_batch(b);	/* nothing in flight: reaped here */
 		return;
 	}
-	g_mutex_lock(&phase.producer_mutex);
-	list_del(&b->list);
-	phase.inflight_count--;
-	g_mutex_unlock(&phase.producer_mutex);
+	phase.open_batch = NULL;
 	free_batch(b);
 }
 
-/* SEALED -> REAPED, never LOADING -> REAPED. */
+/* A reap frees a SEALED batch, never a LOADING one. */
 MU_TEST(test_ownership_a_batch_is_reaped_only_after_its_seal) {
 	bool sealed = false;
 

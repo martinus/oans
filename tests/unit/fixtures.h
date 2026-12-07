@@ -433,6 +433,8 @@ struct fm_file {
  * is made unbuffered so abort_at()'s own "ERROR: file:line" line is kept too.
  * A test asserts both sides: the broken call aborts naming its rule, and the
  * same body with the call made legal exits, so the abort is that check's.
+ * The first 8191 bytes of the child's output are kept and searched; the rest
+ * is read and dropped, so a chatty child cannot block on a full pipe.
  *
  * The child must start no thread: ThreadSanitizer kills a child of a
  * multithreaded parent that does (die_after_fork), and the suite's parent has
@@ -474,6 +476,8 @@ enum child_end { CHILD_EXITED, CHILD_ABORTED, CHILD_OTHER };
 
 		n = read(pipefd[0], full ? scratch : out + len,
 			 full ? sizeof(scratch) : sizeof(out) - 1 - len);
+		if (n < 0 && errno == EINTR)
+			continue;
 		if (n <= 0)
 			break;
 		if (!full)
@@ -481,7 +485,9 @@ enum child_end { CHILD_EXITED, CHILD_ABORTED, CHILD_OTHER };
 	}
 	out[len] = '\0';
 	close(pipefd[0]);
-	if (waitpid(pid, &status, 0) != pid)
+	while ((n = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
+		;
+	if (n != pid)
 		return CHILD_OTHER;
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
 		return CHILD_EXITED;

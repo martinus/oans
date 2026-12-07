@@ -278,9 +278,11 @@
 
 # the whole-file tree is pushed twice (L1)
 # Every group in it reaches a second worker, and the walk reads groups the
-# first ones may have freed; the extent groups are never deduped. Caught by
-# the L1 check in every test that pushes both trees, among them
-# test_dedupe_io_culls_against_the_target_not_pairwise.
+# first ones may have freed; the extent groups are never deduped. Caught
+# first by test_dedupe_phase_counts_a_lone_member_and_reaps_in_order, whose
+# lone member takes the batch's ref twice (refs 2, not 1); a later test that
+# pushes a whole-file group then aborts on the L1 check (the producer reads
+# no group it pushed).
 <<<
 	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
 ===
