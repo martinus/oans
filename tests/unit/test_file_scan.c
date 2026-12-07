@@ -36,6 +36,7 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 			    .stx_uid = geteuid() };
 	struct sigaction sa = { .sa_handler = probe_alarm }, old;
 	struct fs_lock lock;
+	struct scan_walk walk = {0};
 	struct scan_stats stats = {0};
 	struct locked_fs before;
 	char path[PATH_MAX];
@@ -53,7 +54,7 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGALRM, &sa, &old);
 	alarm(2);
-	settled = fs_dedupe_probe_settled(&lock, path, &st);
+	settled = fs_dedupe_probe_settled(&lock, &walk, path, &st);
 	alarm(0);
 	sigaction(SIGALRM, &old, NULL);
 	unlink(path);

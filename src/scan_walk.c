@@ -45,43 +45,15 @@
 
 #define WALK_STOP	((void *)1)	/* queue sentinel */
 
-static struct {
-	GAsyncQueue	*dirq;		/* char* directories to visit */
-	GAsyncQueue	*fileq;		/* struct scan_item* for the consumer */
-	/*
-	 * Outstanding directories, plus a +1 "seeding" token held until
-	 * scan_walk_start() releases it, so the count can't hit zero while
-	 * roots are still being queued. process_dir() enqueues a directory's
-	 * files before dirq_finished() decrements, so when this reaches zero
-	 * every file has been queued: we then stop the walkers and tell the
-	 * consumer no more are coming.
-	 */
-	gint		dir_pending;
-	unsigned int	nthreads;
-	GThread		**threads;
-	const struct scan_walk_ops *ops;
-	void		*ctx;		/* handed to every op */
-	struct scan_stats *stats;	/* the caller's skip counters */
-	bool		recurse;
-	/*
-	 * Stops the walk, not just the hashing. Set by the consumer (once the
-	 * filesystem is proved unusable) and polled by the walker threads, so
-	 * it is atomic for the reason interrupt.c documents: `volatile` orders
-	 * nothing across threads and ThreadSanitizer is right to say so.
-	 * Relaxed on both sides -- the flag carries no data.
-	 */
-	_Atomic bool	abort;
-} walk;
-
-static bool walk_aborted(void)
+static bool walk_aborted(struct scan_walk *w)
 {
-	return atomic_load_explicit(&walk.abort, memory_order_relaxed) ||
-	       (walk.ops->stopped && walk.ops->stopped(walk.ctx));
+	return atomic_load_explicit(&w->abort, memory_order_relaxed) ||
+	       (w->ops->stopped && w->ops->stopped(w->ctx));
 }
 
-void scan_walk_abort(void)
+void scan_walk_abort(struct scan_walk *w)
 {
-	atomic_store_explicit(&walk.abort, true, memory_order_relaxed);
+	atomic_store_explicit(&w->abort, true, memory_order_relaxed);
 }
 
 /*
@@ -90,25 +62,25 @@ void scan_walk_abort(void)
  * devices - see #126); a directory passed over because --recurse was not given
  * is the user's own choice, not a skip worth reporting.
  */
-static bool walk_takes(bool reg, bool dir)
+static bool walk_takes(struct scan_walk *w, bool reg, bool dir)
 {
-	if (reg || (dir && walk.recurse))
+	if (reg || (dir && w->recurse))
 		return true;
 	if (!dir)
-		filescan_count_skip(walk.stats, SCAN_SKIP_NOT_REGULAR);
+		filescan_count_skip(w->stats, SCAN_SKIP_NOT_REGULAR);
 	return false;
 }
 
-static void dirq_stop_walkers(void)
+static void dirq_stop_walkers(struct scan_walk *w)
 {
 	unsigned int i;
 
-	for (i = 0; i < walk.nthreads; i++)
-		g_async_queue_push(walk.dirq, WALK_STOP);
-	g_async_queue_push(walk.fileq, WALK_STOP);
+	for (i = 0; i < w->nthreads; i++)
+		g_async_queue_push(w->dirq, WALK_STOP);
+	g_async_queue_push(w->fileq, WALK_STOP);
 }
 
-void scan_walk_push_dir(char *path)
+void scan_walk_push_dir(struct scan_walk *w, char *path)
 {
 	/*
 	 * Callers pass strdup()'s result. GLib refuses a NULL item, and with
@@ -117,21 +89,22 @@ void scan_walk_push_dir(char *path)
 	 */
 	if (!path) {
 		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(w->stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
-	g_atomic_int_inc(&walk.dir_pending);
-	g_async_queue_push(walk.dirq, path);
+	g_atomic_int_inc(&w->dir_pending);
+	g_async_queue_push(w->dirq, path);
 }
 
 /* Called when a directory is done (or to release the seeding token). */
-static void dirq_finished(void)
+static void dirq_finished(struct scan_walk *w)
 {
-	if (g_atomic_int_dec_and_test(&walk.dir_pending))
-		dirq_stop_walkers();
+	if (g_atomic_int_dec_and_test(&w->dir_pending))
+		dirq_stop_walkers(w);
 }
 
-void scan_walk_push_file(const char *path, const struct statx *st)
+void scan_walk_push_file(struct scan_walk *w, const char *path,
+			 const struct statx *st)
 {
 	size_t n = strlen(path) + 1;
 	struct scan_item *it = malloc(sizeof(*it) + n);
@@ -144,11 +117,11 @@ void scan_walk_push_file(const char *path, const struct statx *st)
 	}
 	it->st = *st;
 	memcpy(it->path, path, n);
-	g_async_queue_push(walk.fileq, it);
+	g_async_queue_push(w->fileq, it);
 }
 
 /* Read one directory: queue subdirs, hand regular files to the consumer. */
-static void process_dir(const char *path)
+static void process_dir(struct scan_walk *w, const char *path)
 {
 	struct dirent *entry;
 	struct statx st;
@@ -163,7 +136,7 @@ static void process_dir(const char *path)
 
 		eprintf("Error %d: %s while opening directory %s\n",
 			errno, strerror(errno), disp);
-		filescan_count_errno_skip(walk.stats, errno);
+		filescan_count_errno_skip(w->stats, errno);
 		return;
 	}
 
@@ -189,7 +162,7 @@ static void process_dir(const char *path)
 
 		eprintf("Out of memory while scanning directory %s\n",
 			disp);
-		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(w->stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
 
@@ -210,7 +183,7 @@ static void process_dir(const char *path)
 				eprintf("Error %d: %s while reading directory %s\n",
 					errno, strerror(errno),
 					disp);
-				filescan_count_errno_skip(walk.stats, errno);
+				filescan_count_errno_skip(w->stats, errno);
 			}
 			break;
 		}
@@ -226,7 +199,7 @@ static void process_dir(const char *path)
 		 * two.
 		 */
 		if (entry->d_type != DT_UNKNOWN &&
-		    !walk_takes(entry->d_type == DT_REG,
+		    !walk_takes(w, entry->d_type == DT_REG,
 				entry->d_type == DT_DIR))
 			continue;
 
@@ -240,7 +213,7 @@ static void process_dir(const char *path)
 			eprintf("Skipping \"%s/%s\": name length %zu exceeds NAME_MAX (%d)\n",
 				disp,
 				dname, namelen, NAME_MAX);
-			filescan_count_skip(walk.stats, SCAN_SKIP_PATH_TOO_LONG);
+			filescan_count_skip(w->stats, SCAN_SKIP_PATH_TOO_LONG);
 			continue;
 		}
 		/* memcpy, not strcpy: namelen is already known, so this avoids a
@@ -266,30 +239,30 @@ static void process_dir(const char *path)
 
 			eprintf("Failed to stat %s: %s\n",
 				disp, strerror(errno));
-			filescan_count_errno_skip(walk.stats, errno);
+			filescan_count_errno_skip(w->stats, errno);
 			continue;
 		}
 
 		if (entry->d_type == DT_UNKNOWN &&
-		    !walk_takes(S_ISREG(st.stx_mode), S_ISDIR(st.stx_mode)))
+		    !walk_takes(w, S_ISREG(st.stx_mode), S_ISDIR(st.stx_mode)))
 			continue;
 
-		if (!walk.ops->admit(child, &st, walk.ctx))
+		if (!w->ops->admit(child, &st, w->ctx))
 			continue;
 
 		if (S_ISREG(st.stx_mode))
-			scan_walk_push_file(child, &st);
-		else if (walk.recurse)
-			scan_walk_push_dir(strdup(child));
+			scan_walk_push_file(w, child, &st);
+		else if (w->recurse)
+			scan_walk_push_dir(w, strdup(child));
 	}
 }
 
 static gpointer walk_thread(gpointer arg)
 {
-	(void)arg;
+	struct scan_walk *w = arg;
 
 	for (;;) {
-		char *path = g_async_queue_pop(walk.dirq);
+		char *path = g_async_queue_pop(w->dirq);
 
 		if (path == WALK_STOP)
 			break;
@@ -301,59 +274,60 @@ static gpointer walk_thread(gpointer arg)
 		 * WALK_STOP would never be pushed and the consumer would block
 		 * on an empty queue forever - the counter still has to unwind.
 		 */
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
+		if (!interrupted() && !walk_aborted(w))
+			process_dir(w, path);
 		free(path);
-		dirq_finished();
+		dirq_finished(w);
 	}
 
 	return NULL;
 }
 
-void scan_walk_begin(const struct scan_walk_ops *ops, void *ctx,
-		     struct scan_stats *stats,
+void scan_walk_begin(struct scan_walk *w, const struct scan_walk_ops *ops,
+		     void *ctx, struct scan_stats *stats,
 		     unsigned int nthreads, bool recurse)
 {
-	walk.ops = ops;
-	walk.ctx = ctx;
-	walk.stats = stats;
-	walk.nthreads = nthreads ? nthreads : 1;
-	walk.recurse = recurse;
-	walk.threads = NULL;
-	atomic_store_explicit(&walk.abort, false, memory_order_relaxed);
-	walk.dirq = g_async_queue_new();
-	walk.fileq = g_async_queue_new();
-	walk.dir_pending = 1;	/* seeding token; released by scan_walk_start() */
+	w->ops = ops;
+	w->ctx = ctx;
+	w->stats = stats;
+	w->nthreads = nthreads ? nthreads : 1;
+	w->recurse = recurse;
+	w->threads = NULL;
+	atomic_store_explicit(&w->abort, false, memory_order_relaxed);
+	w->dirq = g_async_queue_new();
+	w->fileq = g_async_queue_new();
+	w->dir_pending = 1;	/* seeding token; released by scan_walk_start() */
 }
 
-void scan_walk_start(void)
+void scan_walk_start(struct scan_walk *w)
 {
 	unsigned int i;
 
-	walk.threads = calloc(walk.nthreads, sizeof(*walk.threads));
-	abort_on(!walk.threads);
+	w->threads = calloc(w->nthreads, sizeof(*w->threads));
+	abort_on(!w->threads);
 
-	for (i = 0; i < walk.nthreads; i++)
-		walk.threads[i] = g_thread_new("walker", walk_thread, NULL);
+	for (i = 0; i < w->nthreads; i++)
+		w->threads[i] = g_thread_new("walker", walk_thread, w);
 
 	/*
 	 * Release the seeding token now the roots are queued. If nothing was
 	 * queued this drops the count to zero and stops the walkers at once;
 	 * otherwise the last directory to finish does it.
 	 */
-	dirq_finished();
+	dirq_finished(w);
 }
 
-struct scan_item *scan_walk_next(void)
+struct scan_item *scan_walk_next(struct scan_walk *w)
 {
-	struct scan_item *it = g_async_queue_pop(walk.fileq);
+	struct scan_item *it = g_async_queue_pop(w->fileq);
 
 	return it == WALK_STOP ? NULL : it;
 }
 
-bool scan_walk_next_within(uint64_t usec, struct scan_item **it)
+bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
+			   struct scan_item **it)
 {
-	struct scan_item *got = g_async_queue_timeout_pop(walk.fileq, usec);
+	struct scan_item *got = g_async_queue_timeout_pop(w->fileq, usec);
 
 	if (!got)
 		return false;
@@ -361,24 +335,24 @@ bool scan_walk_next_within(uint64_t usec, struct scan_item **it)
 	return true;
 }
 
-void scan_walk_finish(void)
+void scan_walk_finish(struct scan_walk *w)
 {
 	void *left;
 	unsigned int i;
 
 	/* No threads when scan_walk_start() never ran. */
-	for (i = 0; walk.threads && i < walk.nthreads; i++)
-		g_thread_join(walk.threads[i]);
-	free(walk.threads);
-	walk.threads = NULL;
+	for (i = 0; w->threads && i < w->nthreads; i++)
+		g_thread_join(w->threads[i]);
+	free(w->threads);
+	w->threads = NULL;
 
 	/* Whatever a consumer that left early did not take. */
-	while ((left = g_async_queue_try_pop(walk.fileq)))
+	while ((left = g_async_queue_try_pop(w->fileq)))
 		if (left != WALK_STOP)
 			free(left);
-	g_async_queue_unref(walk.dirq);
-	g_async_queue_unref(walk.fileq);
-	walk.dirq = walk.fileq = NULL;
+	g_async_queue_unref(w->dirq);
+	g_async_queue_unref(w->fileq);
+	w->dirq = w->fileq = NULL;
 }
 
 /*

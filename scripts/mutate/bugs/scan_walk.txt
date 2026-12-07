@@ -21,15 +21,15 @@
 <<<
 	if (!path) {
 		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(w->stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
-	g_atomic_int_inc(&walk.dir_pending);
+	g_atomic_int_inc(&w->dir_pending);
 ===
-	g_atomic_int_inc(&walk.dir_pending);
+	g_atomic_int_inc(&w->dir_pending);
 	if (!path) {
 		eprintf("Out of memory queueing a directory; skipping it\n");
-		filescan_count_skip(walk.stats, SCAN_SKIP_UNREADABLE);
+		filescan_count_skip(w->stats, SCAN_SKIP_UNREADABLE);
 		return;
 	}
 >>>
@@ -38,51 +38,51 @@
 # After Ctrl-C or an abort the count never reaches zero: the consumer waits
 # for files no walker will ever send.
 <<<
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
+		if (!interrupted() && !walk_aborted(w))
+			process_dir(w, path);
 		free(path);
-		dirq_finished();
+		dirq_finished(w);
 ===
-		if (interrupted() || walk_aborted()) {
+		if (interrupted() || walk_aborted(w)) {
 			free(path);
 			continue;
 		}
-		process_dir(path);
+		process_dir(w, path);
 		free(path);
-		dirq_finished();
+		dirq_finished(w);
 >>>
 
 # one walker is never told to stop
 # The consumer gets its end, and the join waits on the last walker forever.
 <<<
-	for (i = 0; i < walk.nthreads; i++)
-		g_async_queue_push(walk.dirq, WALK_STOP);
+	for (i = 0; i < w->nthreads; i++)
+		g_async_queue_push(w->dirq, WALK_STOP);
 ===
-	for (i = 1; i < walk.nthreads; i++)
-		g_async_queue_push(walk.dirq, WALK_STOP);
+	for (i = 1; i < w->nthreads; i++)
+		g_async_queue_push(w->dirq, WALK_STOP);
 >>>
 
 # no seeding token
 # A walk seeded with nothing drops the count below zero, never to zero; one
 # seeded with a directory can end before the walkers have listed it.
 <<<
-	walk.dir_pending = 1;	/* seeding token; released by scan_walk_start() */
+	w->dir_pending = 1;	/* seeding token; released by scan_walk_start() */
 ===
-	walk.dir_pending = 0;	/* seeding token; released by scan_walk_start() */
+	w->dir_pending = 0;	/* seeding token; released by scan_walk_start() */
 >>>
 
 # a directory is counted done before its files are queued
 # The stop then overtakes them in the file queue, and the consumer ends the
 # walk with files still behind it.
 <<<
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
+		if (!interrupted() && !walk_aborted(w))
+			process_dir(w, path);
 		free(path);
-		dirq_finished();
+		dirq_finished(w);
 ===
-		dirq_finished();
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
+		dirq_finished(w);
+		if (!interrupted() && !walk_aborted(w))
+			process_dir(w, path);
 		free(path);
 >>>
 
@@ -105,38 +105,38 @@
 # A filesystem proved unable to dedupe stops the hashing, but the walkers
 # readdir/statx the whole tree after the error is on screen (#224).
 <<<
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
+		if (!interrupted() && !walk_aborted(w))
+			process_dir(w, path);
 ===
 		if (!interrupted())
-			process_dir(path);
+			process_dir(w, path);
 >>>
 
 # the walkers ignore Ctrl-C (#201)
 # The run winds down only once the whole tree has been listed.
 <<<
-		if (!interrupted() && !walk_aborted())
-			process_dir(path);
+		if (!interrupted() && !walk_aborted(w))
+			process_dir(w, path);
 ===
-		if (!walk_aborted())
-			process_dir(path);
+		if (!walk_aborted(w))
+			process_dir(w, path);
 >>>
 
 # the walkers ignore the caller's stop
 # A write batch lost to a failed hashfile write (#274) stops the hashing, not
 # the listing.
 <<<
-	return atomic_load_explicit(&walk.abort, memory_order_relaxed) ||
-	       (walk.ops->stopped && walk.ops->stopped(walk.ctx));
+	return atomic_load_explicit(&w->abort, memory_order_relaxed) ||
+	       (w->ops->stopped && w->ops->stopped(w->ctx));
 ===
-	return atomic_load_explicit(&walk.abort, memory_order_relaxed);
+	return atomic_load_explicit(&w->abort, memory_order_relaxed);
 >>>
 
 # the next walk inherits the last one's abort
 # One scan per process was assumed: a second walk stops before it starts and
 # lists nothing.
 <<<
-	atomic_store_explicit(&walk.abort, false, memory_order_relaxed);
+	atomic_store_explicit(&w->abort, false, memory_order_relaxed);
 ===
 >>>
 
@@ -146,9 +146,9 @@
 # A resumed checkpoint is no longer hashed before what the walk finds (#159),
 # and which of two hardlinks the consumer meets first changes.
 <<<
-	g_async_queue_push(walk.fileq, it);
+	g_async_queue_push(w->fileq, it);
 ===
-	g_async_queue_push_front(walk.fileq, it);
+	g_async_queue_push_front(w->fileq, it);
 >>>
 
 # without --recurse a subdirectory is still checked
@@ -156,7 +156,7 @@
 # counted as skipped, and a mount below the root is reported as another
 # filesystem the user never asked to scan.
 <<<
-	if (reg || (dir && walk.recurse))
+	if (reg || (dir && w->recurse))
 ===
 	if (reg || dir)
 >>>
@@ -165,6 +165,6 @@
 # Every admit() and stopped() gets the context scan_walk_begin() was handed:
 # the scan's filter and its writer. Without it the filter reads a NULL scan.
 <<<
-	walk.ctx = ctx;
+	w->ctx = ctx;
 ===
 >>>

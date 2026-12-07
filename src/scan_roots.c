@@ -313,7 +313,7 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
 		if (!check_child(r, paths[i], &st))
 			continue;
 
-		scan_walk_push_file(paths[i], &st);
+		scan_walk_push_file(r->walk, paths[i], &st);
 		seeded++;
 	}
 
@@ -408,9 +408,9 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 
 	g_ptr_array_add(r->paths, g_strdup(path));
 	if (S_ISREG(st.stx_mode))
-		scan_walk_push_file(path, &st);
+		scan_walk_push_file(r->walk, path, &st);
 	else
-		scan_walk_push_dir(strdup(path));
+		scan_walk_push_dir(r->walk, strdup(path));
 	fs_lock_root_seeded(r->lock);
 	return 0;
 }

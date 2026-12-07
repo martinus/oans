@@ -18,6 +18,7 @@ struct dbhandle;
 struct fs_lock;
 struct scan_stats;
 struct subvol_cache;
+struct scan_walk;
 
 /*
  * Part of struct filescan. The filter's fields are set by filescan_init() and
@@ -40,6 +41,8 @@ struct scan_rootset {
 	struct scan_stats *stats;
 	/* The scan's read-only subvolume cache (subvol_cache.h). */
 	struct subvol_cache *subvols;
+	/* The walk the roots and checkpointed files are seeded into. */
+	struct scan_walk *walk;
 	/*
 	 * The realpath'd roots, in the order given. Only the checkpoint seeder
 	 * reads them: a hashfile may hold checkpoints for trees this run was

@@ -13,6 +13,7 @@
 #include "scan_roots.h"
 #include "scan_seen.h"
 #include "scan_stats.h"
+#include "scan_walk.h"
 #include "subvol_cache.h"
 
 struct scan_writer;
@@ -91,6 +92,8 @@ struct filescan {
 	/* The one filesystem the scan covers; outlives the scan. */
 	struct fs_lock		lock;		/* fs_lock.h */
 	struct scan_rootset	roots;		/* scan_roots.h */
+	/* The directory walk: walker threads and their queues. */
+	struct scan_walk	walk;		/* scan_walk.h */
 	struct scan_seen	seen;		/* scan_seen.h */
 	/* The csum workers' donor table (#206); its counters outlive the scan. */
 	struct layout_copy	layout;		/* layout_copy.h */
