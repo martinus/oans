@@ -42,31 +42,6 @@
 #include "dedupe_queue.h"
 #include "run_dedupe.h"
 
-/*
- * Everything one dedupe phase keeps between dedupe_phase_begin() and
- * dedupe_phase_end(). One instance: a process runs one phase at a time, and
- * begin resets every field but the locks, so a second phase starts from zero.
- */
-static struct dedupe_phase {
-	/* What each group's dedupe reads and counts (dedupe_plan.h). */
-	struct dedupe_env	env;
-	/*
-	 * Groups push_results() found with fewer than two members, over the
-	 * phase. Producer thread only. One -v line at the end instead of one
-	 * line per group: the loaders are not meant to produce them, and when
-	 * GET_DUPLICATE_FILES did (a window holding only a group's target) a
-	 * first scan printed thousands.
-	 */
-	unsigned long long	single_groups_skipped;
-	/* The pool and the batches in flight (dedupe_queue.h). */
-	struct dedupe_queue	queue;
-} phase = {
-	.queue = {
-		.inflight_batches = LIST_HEAD_INIT(phase.queue.inflight_batches),
-	},
-};
-
-
 void print_dupes_table(struct results_tree *res, bool whole_file)
 {
 	struct rb_root *root = &res->root;
@@ -151,8 +126,8 @@ static inline struct dupe_extents *producer_dext(struct dupe_extents *dext)
  * tree is stable here: this runs on the producer thread before any of this
  * batch's items can be dequeued. Errors are fatal.
  */
-static void push_results(struct dedupe_batch *batch, struct results_tree *res,
-			 bool whole_file)
+static void push_results(struct dedupe_phase *ph, struct dedupe_batch *batch,
+			 struct results_tree *res, bool whole_file)
 {
 	struct rb_node *node;
 	struct dupe_extents *dext;
@@ -185,7 +160,7 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 		if (dext->de_num_dupes < 2) {
 			dprintf("Skipping extent - insufficient duplicates (%u)\n",
 				dext->de_num_dupes);
-			phase.single_groups_skipped++;
+			ph->single_groups_skipped++;
 			continue;
 		}
 		if (nr < res->num_dupes)	/* nr > num_dupes can't happen */
@@ -230,7 +205,7 @@ static void push_results(struct dedupe_batch *batch, struct results_tree *res,
 		/* The worker's from here on: the pool may run it at once. */
 		sorted[i]->de_owner = DEXT_WORKER;
 #endif
-		pool_push(phase.queue.dedupe_pool, item);
+		pool_push(ph->queue.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		/* Byte analog of add_queued: lets the renderer clamp the total
 		 * up for block-hash-discovered groups not in the upfront sum. */
@@ -248,7 +223,8 @@ struct results_tree *dedupe_batch_extents(struct dedupe_batch *b)
 	return &b->res_extents;
 }
 
-void dedupe_push(struct dedupe_batch *b, bool whole_file)
+void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b,
+		 bool whole_file)
 {
 	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
 
@@ -262,84 +238,90 @@ void dedupe_push(struct dedupe_batch *b, bool whole_file)
 	if (RB_EMPTY_ROOT(&res->root))
 		return;
 
-	atomic_store_explicit(&phase.env.leading_spaces,
+	atomic_store_explicit(&ph->env.leading_spaces,
 			      num_digits(atomic_fetch_add_explicit(
-				      &phase.env.total_dedupe_passes,
+				      &ph->env.total_dedupe_passes,
 				      res->num_dupes,
 				      memory_order_relaxed) + res->num_dupes),
 			      memory_order_relaxed);
 
-	push_results(b, res, whole_file);
+	push_results(ph, b, res, whole_file);
 }
 
 /* run_dedupe.h's batch calls, on the phase's one queue (dedupe_queue.c). */
-struct dedupe_batch *dedupe_begin_batch(unsigned int seq_hi)
+struct dedupe_batch *dedupe_begin_batch(struct dedupe_phase *ph,
+				       unsigned int seq_hi)
 {
-	return dedupe_queue_begin_batch(&phase.queue, seq_hi);
+	return dedupe_queue_begin_batch(&ph->queue, seq_hi);
 }
 
-void dedupe_seal_batch(struct dedupe_batch *b)
+void dedupe_seal_batch(struct dedupe_phase *ph, struct dedupe_batch *b)
 {
-	dedupe_queue_seal_batch(&phase.queue, b);
+	dedupe_queue_seal_batch(&ph->queue, b);
 }
 
-void dedupe_await_slot(void)
+void dedupe_await_slot(struct dedupe_phase *ph)
 {
-	dedupe_queue_await_slot(&phase.queue);
+	dedupe_queue_await_slot(&ph->queue);
 }
 
-void dedupe_drain(void)
+void dedupe_drain(struct dedupe_phase *ph)
 {
-	dedupe_queue_drain(&phase.queue);
+	dedupe_queue_drain(&ph->queue);
 }
 
 /*
- * Open the streaming dedupe phase: one pool for the whole phase. on_complete is
+ * Open the streaming dedupe phase: one pool for the whole ph-> on_complete is
  * invoked (producer thread) as each batch is reaped, in generation order, to
  * advance the durable dedupe_seq watermark.
  */
-void dedupe_phase_begin(void (*on_complete)(void *ctx, unsigned int seq_hi),
+void dedupe_phase_begin(struct dedupe_phase *ph,
+			void (*on_complete)(void *ctx, unsigned int seq_hi),
 			void *on_complete_ctx,
 			const struct dedupe_io_ops *io,
 			const struct dedupe_sink_ops *sink,
 			unsigned int nthreads)
 {
 	/*
-	 * Every field but the locks, before any worker exists: a second phase
-	 * in one process (the unit suite, a future multi-run) must not report
-	 * the first one's counts.
+	 * Every field, before any worker exists: a second phase on one struct
+	 * (the unit suite reuses one) must not report the first one's counts.
+	 * The queue's locks are set up here and cleared by dedupe_phase_end().
 	 */
-	phase.env.io = io;
-	phase.env.sink = sink;
+	g_mutex_init(&ph->queue.producer_mutex);
+	g_cond_init(&ph->queue.producer_cond);
+	ph->env.io = io;
+	ph->env.sink = sink;
 	/* The report carries this as net_shared_measured, and the printer
 	 * prints the net-change line on it: this gates the fiemap work that
 	 * produces net_shared, so reporting it without computing it would
 	 * print a hard 0. */
-	phase.env.report_net_shared = !isatty(STDOUT_FILENO);
-	phase.env.curr_dedupe_pass = 0;
-	phase.env.total_dedupe_passes = 0;
-	phase.env.leading_spaces = 0;
-	phase.env.tally.dest_changed = 0;
-	phase.env.tally.dest_differs = 0;
-	phase.env.tally.dest_errors = 0;
-	phase.env.tally.dest_already_shared = 0;
-	phase.single_groups_skipped = 0;
+	ph->env.report_net_shared = !isatty(STDOUT_FILENO);
+	ph->env.curr_dedupe_pass = 0;
+	ph->env.total_dedupe_passes = 0;
+	ph->env.leading_spaces = 0;
+	ph->env.tally.dest_changed = 0;
+	ph->env.tally.dest_differs = 0;
+	ph->env.tally.dest_errors = 0;
+	ph->env.tally.dest_already_shared = 0;
+	ph->single_groups_skipped = 0;
 
-	dedupe_queue_open(&phase.queue, on_complete, on_complete_ctx,
-			  &phase.env, nthreads);
+	dedupe_queue_open(&ph->queue, on_complete, on_complete_ctx,
+			  &ph->env, nthreads);
 }
 
 /*
  * Close the dedupe phase: drain every in-flight batch (reaping in generation
  * order so the watermark lands on the last completed generation), tear down the
- * pool, and return the figures for one summary spanning the whole phase. This
+ * pool, and return the figures for one summary spanning the whole ph-> This
  * prints nothing; the front end prints the report (dedupe_report_print()).
  */
-struct dedupe_report dedupe_phase_end(void)
+struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)
 {
 	struct dedupe_report r = { 0 };
 
-	dedupe_queue_close(&phase.queue);
+	dedupe_queue_close(&ph->queue);
+	g_cond_clear(&ph->queue.producer_cond);
+	g_mutex_clear(&ph->queue.producer_mutex);
 
 	/* Every batch was reaped, and with it every ref. */
 	filerec_check_unreferenced();
@@ -347,11 +329,11 @@ struct dedupe_report dedupe_phase_end(void)
 	pdedupe_end();
 	pdedupe_counters(&r.groups, &r.reclaimed, &r.net_shared);
 	/* Read after the pool joined: every worker's increments are in. */
-	r.dest_changed = phase.env.tally.dest_changed;
-	r.dest_differs = phase.env.tally.dest_differs;
-	r.dest_errors = phase.env.tally.dest_errors;
-	r.dest_already_shared = phase.env.tally.dest_already_shared;
-	r.single_groups_skipped = phase.single_groups_skipped;
-	r.net_shared_measured = phase.env.report_net_shared;
+	r.dest_changed = ph->env.tally.dest_changed;
+	r.dest_differs = ph->env.tally.dest_differs;
+	r.dest_errors = ph->env.tally.dest_errors;
+	r.dest_already_shared = ph->env.tally.dest_already_shared;
+	r.single_groups_skipped = ph->single_groups_skipped;
+	r.net_shared_measured = ph->env.report_net_shared;
 	return r;
 }

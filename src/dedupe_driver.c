@@ -315,6 +315,7 @@ static void load_failed(struct dedupe_driver *dd, unsigned int seq_lo)
 static void stream_load_batch(struct dedupe_driver *dd,
 			      const struct options *cfg,
 			      struct dbhandle *pdb, bool inmem,
+			      struct dedupe_phase *ph,
 			      struct dedupe_batch *batch,
 			      unsigned int seq_lo, unsigned int seq_hi,
 			      unsigned int first_seq)
@@ -331,7 +332,7 @@ static void stream_load_batch(struct dedupe_driver *dd,
 			"(%u, %u]; deduping what was loaded\n", seq_lo, seq_hi);
 		load_failed(dd, seq_lo);
 	}
-	dedupe_push(batch, true);
+	dedupe_push(ph, batch, true);
 
 	if (cfg->only_whole_files)
 		return;
@@ -370,7 +371,7 @@ static void stream_load_batch(struct dedupe_driver *dd,
 			find_additional_dedupe(dedupe_batch_extents(batch));
 		free_hash_tree(&dups_tree);
 	}
-	dedupe_push(batch, false);
+	dedupe_push(ph, batch, false);
 
 	/*
 	 * A file with a duplicate block that the search matched to nothing is
@@ -399,6 +400,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	const struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
+	struct dedupe_phase phase = {0};
 	unsigned int pass = 0;
 
 	/*
@@ -413,8 +415,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
-	dedupe_phase_begin(dedupe_advance_seq, dd, &dedupe_io_sys, &sink,
-			   cfg->io_threads);
+	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
+			   &sink, cfg->io_threads);
 
 	for (unsigned int i = first_seq; i < max; i += stride) {
 		unsigned int hi = i + stride < max ? i + stride : max;
@@ -434,7 +436,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 			break;
 		}
 
-		dedupe_await_slot();		/* bound to 2 batches in flight */
+		dedupe_await_slot(&phase);		/* bound to 2 batches in flight */
 
 		/*
 		 * The block-hash search (--dedupe-options=partial) walks the
@@ -452,16 +454,17 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		 * overlap.
 		 */
 		if (cfg->do_block_hash)
-			dedupe_drain();
+			dedupe_drain(&phase);
 
 		pdedupe_set_batch(++pass);
-		batch = dedupe_begin_batch(hi);
-		stream_load_batch(dd, cfg, pdb, inmem, batch, i, hi, first_seq);
-		dedupe_seal_batch(batch);
+		batch = dedupe_begin_batch(&phase, hi);
+		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, i, hi,
+				  first_seq);
+		dedupe_seal_batch(&phase, batch);
 		interrupt_test_batch_tick();
 	}
 
-	*report = dedupe_phase_end();
+	*report = dedupe_phase_end(&phase);
 	dedupe_report_print(report, elapsed_seconds());
 
 	if (!inmem)

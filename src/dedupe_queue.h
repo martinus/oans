@@ -78,8 +78,9 @@ struct dedupe_work_item {
 
 /*
  * The pool and the batches in flight, from dedupe_queue_open() to
- * dedupe_queue_close(). Part of the phase (run_dedupe.c); the open resets every
- * field but the locks.
+ * dedupe_queue_close(). Part of the phase (struct dedupe_phase, run_dedupe.h);
+ * the open resets every field but the locks, which dedupe_phase_begin() sets
+ * up.
  */
 struct dedupe_queue {
 	GThreadPool		*dedupe_pool;

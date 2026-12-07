@@ -47,7 +47,7 @@
 		/* The worker's from here on: the pool may run it at once. */
 		sorted[i]->de_owner = DEXT_WORKER;
 #endif
-		pool_push(phase.queue.dedupe_pool, item);
+		pool_push(ph->queue.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		/* Byte analog of add_queued: lets the renderer clamp the total
 		 * up for block-hash-discovered groups not in the upfront sum. */
@@ -62,7 +62,7 @@
 #ifdef OANS_OWNERSHIP_CHECKS
 		sorted[i]->de_owner = DEXT_WORKER;
 #endif
-		pool_push(phase.queue.dedupe_pool, item);
+		pool_push(ph->queue.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		pdedupe_add_pushed_work(dext_work(sorted[i]));
 >>>
@@ -88,9 +88,9 @@
 		/* The worker's from here on: the pool may run it at once. */
 		sorted[i]->de_owner = DEXT_WORKER;
 #endif
-		pool_push(phase.queue.dedupe_pool, item);
+		pool_push(ph->queue.dedupe_pool, item);
 ===
-		pool_push(phase.queue.dedupe_pool, item);
+		pool_push(ph->queue.dedupe_pool, item);
 #ifdef OANS_OWNERSHIP_CHECKS
 		sorted[i]->de_owner = DEXT_WORKER;
 #endif
@@ -110,7 +110,7 @@
 ===
 	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
 
-	dedupe_await_slot();	/* reap what finished while this one loaded */
+	dedupe_await_slot(ph);	/* reap what finished while this one loaded */
 	pdedupe_set_activity(whole_file ? "deduplicating identical files"
 >>>
 
