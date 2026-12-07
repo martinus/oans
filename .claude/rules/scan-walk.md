@@ -45,5 +45,5 @@ paths:
 
 - `DUPEREMOVE_SCAN_STATS=1`: end-of-scan stderr line with csum-queue `pops`/`empty-waits` and write-lock `acquisitions`/`contended`/`lock-wait`; tells producer starvation from lock contention. Normal: ~3 `dbfile_lock()` per file in-memory, ~2 with `--hashfile`.
 - Do not raise the walker cap (~8 on btrfs): 16/32 add no wall, `sys` 16 → 46 s from b-tree lock contention (`btrfs_search_slot`/`_raw_spin_lock`).
-- Do not decouple or double walkers: walker count 4..32 at fixed `--io-threads` measured flat; the csum pool is the bottleneck. `DUPEREMOVE_WALK_THREADS` (overrides only the walker count) exists solely as the `bench.py --walk-threads` hook.
+- Do not decouple or double walkers: walker count 4..32 at fixed `--io-threads` measured flat; the csum pool is the bottleneck. `DUPEREMOVE_WALK_THREADS` (overrides only the walker count) exists for `bench.py --walk-threads` and for `ab-compare.py`, which sets 1: with several walkers the file ids, hence member order and target ties, follow thread timing (#380).
 - Cold-walk cost is btrfs metadata I/O (`statx→btrfs_iget→btree`), SQLite <2%: parallelizing the consumer won't help.
