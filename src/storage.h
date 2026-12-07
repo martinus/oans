@@ -35,10 +35,9 @@
 /*
  * Upper bound for the auto-detected csum (hashing) pool on known
  * non-rotational storage. Hashers are read-latency bound (about 1.1 CPU used
- * across 8 of them), so more of them deepen the device's I/O queue: a cold
- * bench.py run with walkers held at 8 measured `many` 10.98 s at 8 hashers
- * and 6.28 s at 32, `realistic` 5.62 -> 4.49 s. 32 is the first measured
- * point, not a tuned optimum; a later benchmark is to set it.
+ * across 8 of them), so more of them deepen the device's I/O queue. Swept
+ * 8..48 on NVMe (32 cores): gains flatten at 24-32, 48 is no better. The
+ * numbers are in .claude/rules/io-threads.md.
  */
 #define HASH_THREADS_CAP	32
 
