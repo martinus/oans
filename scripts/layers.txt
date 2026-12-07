@@ -47,5 +47,5 @@ layer engines
 
 # main() and the command line.
 layer front
-  modules: oans opt dedupe_report
+  modules: oans cli opt dedupe_report
   uses: engines model hashfile platform base

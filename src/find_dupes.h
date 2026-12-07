@@ -12,6 +12,16 @@ int find_additional_dedupe(struct results_tree *extents);
  * freeing filerecs those workers would be reading (#123). */
 bool extents_search_idle(void);
 
-void extents_search_init(void);
+/*
+ * The search's slice of the run's configuration, built by the front end from
+ * the frozen config. extents_search_init() copies it.
+ */
+struct search_params {
+	unsigned int	nthreads;	/* --cpu-threads */
+	bool		same_file;	/* match a file's extents against itself */
+	char		*hashfile;	/* each worker opens it; NULL: in memory */
+};
+
+void extents_search_init(const struct search_params *p);
 void extents_search_free(void);
 #endif	/* __FIND_DUPES_H__ */

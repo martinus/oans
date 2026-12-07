@@ -3,8 +3,30 @@
 
 #include <sys/types.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "dbfile.h"
+#include "hash_core.h"
+
+/*
+ * The scan's slice of the run's configuration. The front end builds it from
+ * the frozen config, right before filescan_init(), which copies it.
+ */
+struct filescan_params {
+	char		*hashfile;	/* NULL: in memory, so no checkpoints */
+	uint64_t	min_filesize;	/* skip regular files smaller than this */
+	uint64_t	max_filesize;	/* ... and larger than this; 0: no limit */
+	unsigned int	io_threads;	/* walkers and csum workers (0: one walker) */
+	unsigned int	batch_size;	/* files per generation (-B) */
+	bool		recurse;	/* -r */
+	bool		skip_readonly_subvols;
+	bool		keep_cached;	/* -d follows: leave files in the page cache */
+	/*
+	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test hooks'
+	 * block_batch_max and old_hole_digests are scan_hash_start()'s.
+	 */
+	struct hash_params hash;
+};
 
 /*
  * The hashfile's dedupe watermark: generations at or below it are deduped.
@@ -63,7 +85,12 @@ bool filescan_fd_is_readonly_subvol(int fd);
  */
 void filescan_free_late(void);
 
-void filescan_init(void);
+/*
+ * Set up a scan with `p` (copied): the writer, the exclude set, the hashing
+ * workers. The copy outlives filescan_free(): the dedupe phase still asks
+ * filescan_fd_is_readonly_subvol().
+ */
+void filescan_init(const struct filescan_params *p);
 void filescan_free(void);
 
 #endif	/* __FILE_SCAN_H__ */

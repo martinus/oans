@@ -17,14 +17,23 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/*
+ * The run's configuration: what the command line asked for (cli_parse()),
+ * amended by a replay of the hashfile's stored scan config and by the storage
+ * defaults, then frozen. The front end alone sees it (`make lint-arch`: opt is
+ * a front-layer module); every layer below gets its own slice of it as an
+ * argument - filescan_params, search_params, dedupe_phase_begin()'s thread
+ * count, a hashfile handle's inmem flag.
+ */
 struct options {
 	int run_dedupe;
 	bool recurse_dirs : 1;
 	/*
-	 * Worker-thread counts. cpu_threads is defaulted before option parsing;
-	 * io_threads stays 0 (== auto) until apply_storage_defaults() resolves it
-	 * from the scan target's storage once the roots are known. A non-zero
-	 * value here means the user set it explicitly and auto-tuning is skipped.
+	 * Worker-thread counts. cpu_threads is defaulted by cli_parse() before
+	 * it reads the options; io_threads stays 0 (== auto) until
+	 * apply_storage_defaults() resolves it from the scan target's storage
+	 * once the roots are known. A non-zero value here means the user set it
+	 * explicitly and auto-tuning is skipped.
 	 */
 	unsigned int io_threads;
 	unsigned int cpu_threads;
@@ -49,7 +58,5 @@ struct options {
 	uint64_t max_filesize;	/* skip regular files larger than this; 0 = no limit */
 	bool progress_json : 1;	/* stream JSONL progress to stderr, no ANSI UI */
 };
-
-extern struct options options;
 
 #endif	/* __OPT_H__ */

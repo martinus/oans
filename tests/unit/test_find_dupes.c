@@ -49,7 +49,7 @@ MU_TEST(test_block_len) {
  *
  * It is the only one that needs saving. The reachable code also reads `debug`,
  * which no test in this file assigns - a future one that does should save it
- * here too. `options.dedupe_same_file` is *not* read: only search_extent()
+ * here too. The search's `same_file` is *not* read: only search_extent()
  * consults it, and these call compare_extents() directly.
  */
 struct fd_fixture {
@@ -360,9 +360,7 @@ MU_TEST(test_a_short_final_block_shortens_the_recorded_run) {
  */
 struct search_fixture {
 	struct fd_fixture fd;
-	unsigned int saved_cpu_threads;
 	int saved_quiet;
-	bool saved_same_file;
 };
 
 /*
@@ -377,8 +375,6 @@ static void search_end(struct search_fixture *s)
 {
 	extents_search_free();
 	search_delay_us = 0;
-	options.cpu_threads = s->saved_cpu_threads;
-	options.dedupe_same_file = s->saved_same_file;
 	quiet = s->saved_quiet;
 	fd_end(&s->fd);
 }
@@ -386,13 +382,15 @@ static void search_end(struct search_fixture *s)
 static void search_begin(struct search_fixture *s, struct dbhandle *db)
 {
 	struct dbfile_config cfg = {0};
+	/* In memory, like every memdb() handle: NULL is what the workers open. */
+	const struct search_params sp = {
+		.nthreads = 2,
+		.same_file = false,
+		.hashfile = NULL,
+	};
 
 	fd_begin(&s->fd);			/* sets the global blocksize */
-	s->saved_cpu_threads = options.cpu_threads;
 	s->saved_quiet = quiet;
-	s->saved_same_file = options.dedupe_same_file;
-	options.cpu_threads = 2;
-	options.dedupe_same_file = false;
 	/* Silences find_additional_dedupe()'s banner. The progress bar it also
 	 * starts cannot be: psearch_progress_thread() printf()s unguarded. */
 	quiet = 1;
@@ -411,7 +409,7 @@ static void search_begin(struct search_fixture *s, struct dbhandle *db)
 	if (dbfile_sync_config(db, &cfg))
 		abort();
 
-	extents_search_init();
+	extents_search_init(&sp);
 }
 
 /* Between scenarios: the trees and the filerec registry go, and so do the rows,
@@ -558,7 +556,7 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 			  "a file was matched against itself by default");
 
 		/* ...and does when it is asked. */
-		options.dedupe_same_file = true;
+		search.params.same_file = true;
 		mu_check(find_additional_dedupe(&s.fd.res) == 0);
 		mu_assert(s.fd.res.num_dupes == 1,
 			  "dedupe_same_file did not enable a self match");

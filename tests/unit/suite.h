@@ -63,7 +63,6 @@
 #include "fs_lock.h"
 #include "u128set.h"
 #include "prune.h"
-#include "opt.h"
 #include "util.h"
 #include "term.h"
 #include "debug.h"

@@ -23,7 +23,6 @@
 #include "debug.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
-#include "opt.h"
 
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 				     bool readonly);
@@ -860,6 +859,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 static struct dbhandle *open_handle(char *filename, bool readonly)
 {
 	struct dbhandle *result = calloc(1, sizeof(struct dbhandle));
+	result->inmem = !filename;
 	result->db = __dbfile_open_handle(filename, false, readonly);
 
 	if (!result->db)
@@ -1267,11 +1267,12 @@ static void cleanup_dbhandle(void *db)
 	dbfile_close_handle(db);
 }
 
-struct dbhandle *dbfile_open_handle_thread(struct threads_pool *pool)
+struct dbhandle *dbfile_open_handle_thread(struct threads_pool *pool,
+					   char *filename)
 {
 	struct dbhandle *db;
 	dbfile_lock();
-	db = dbfile_open_handle(options.hashfile);
+	db = dbfile_open_handle(filename);
 	dbfile_unlock();
 
 	if (db)
