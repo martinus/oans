@@ -84,7 +84,7 @@ The report was often not the cause:
   - `./test` prints `N tests, M assertions, F failures`. A test missing from
     the `MU_RUN` list never runs; `make lint` checks the list.
   - The integration suite prints `skipped=K`; a dedupe test skips without
-    reflink. On such a box compare the failure list with an `origin/master`
+    reflink. On such a box compare the failure list with an `origin/main`
     build and let CI's btrfs and XFS jobs be the real check.
 
 ### 5. Write the scar down in the same commit
@@ -119,7 +119,7 @@ local leg in parallel); write the scar and PR text meanwhile. Add for the
 code you touched:
 
 - dedupe phase or lifetime change: `make integration-valgrind`;
-- SQL: `scripts/bench-queries.py` against `origin/master` must say `same`;
+- SQL: `scripts/bench-queries.py` against `origin/main` must say `same`;
 - a refactor: `scripts/gates.sh --ab`.
 
 CI is the gate, not local green: it alone caught #267's thread race,
@@ -129,7 +129,7 @@ issue, read-only: the branch stays as CI saw it.
 
 ### 8. Merge, reset, read the list again
 
-Green means merge. Reset the working branch onto `master` and read every
+Green means merge. Reset the working branch onto `main` and read every
 open issue again; new ones arrive while you work. Stop watching the merged
 PR and cancel any check-in armed for it.
 
@@ -138,7 +138,7 @@ PR and cancel any check-in armed for it.
 Same calls every time. Owner `martinus` and repo `oans` are separate fields.
 
 1. Push: `git push -u origin <branch>`.
-2. Create: `create_pull_request`, head `<branch>`, base `master`, the body.
+2. Create: `create_pull_request`, head `<branch>`, base `main`, the body.
    The server adds a footer and a session link.
 3. Remove the footer: `update_pull_request` with the same body, then
    `pull_request_read` method `get` and read the body back (`CLAUDE.md`,
@@ -157,13 +157,13 @@ Same calls every time. Owner `martinus` and repo `oans` are separate fields.
    means the head is not the one CI checked: re-read the checks on the new
    head, never force.
 7. Let go: `delete_trigger` the check-in, `unsubscribe_pr_activity`.
-8. Back onto master:
+8. Back onto main:
 
    ```sh
    old=$(git rev-parse HEAD)
-   git fetch origin master
-   git diff origin/master "$old" --stat   # must be empty: all of it merged
-   git checkout -B <branch> origin/master
+   git fetch origin main
+   git diff origin/main "$old" --stat   # must be empty: all of it merged
+   git checkout -B <branch> origin/main
    git push --force-with-lease=<branch>:"$old" -u origin <branch>
    ```
 
@@ -185,6 +185,6 @@ Same calls every time. Owner `martinus` and repo `oans` are separate fields.
 
 ## When it is over
 
-Nothing open, `master` green. Report which issues closed in which PR, what you
+Nothing open, `main` green. Report which issues closed in which PR, what you
 filed, what you chose not to do, and what still waits on the reader. A release
 is not part of the loop: `scripts/release.sh` runs only when the reader asks.

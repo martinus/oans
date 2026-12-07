@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/martinus/oans/discussions
     about: For setup/usage questions, prefer Discussions over an issue.
   - name: NAS / server quick-start
-    url: https://github.com/martinus/oans/blob/master/docs/nas-quickstart.md
+    url: https://github.com/martinus/oans/blob/main/docs/nas-quickstart.md
     about: Step-by-step guide for scheduled, monitored dedupe on a NAS.

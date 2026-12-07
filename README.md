@@ -88,7 +88,7 @@ make && sudo make install
 suite uses to steer a run; `oans --version` then says so.
 
 > **Arch Linux:** `PKGBUILD`s live in [`packaging/aur/`](packaging/aur) (`oans`
-> for releases, `oans-git` for `master`).
+> for releases, `oans-git` for `main`).
 
 ```sh
 # 1. First run: hash the tree and deduplicate it (-r recurse, -d dedupe)

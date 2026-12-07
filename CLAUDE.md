@@ -58,7 +58,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | every pre-PR gate (gcc, clang, PIE, DEBUG, ASAN+UBSAN, TSAN, valgrind unit, affected mutation replay, verify.sh), about 2 min | `scripts/gates.sh` |
 | did this exact tree already pass? | `scripts/gates.sh --status` |
 | refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
-| performance A/B against a git ref | `scripts/bench.py --bin base=build:origin/master --bin new=./oans`, or `gates.sh --perf` |
+| performance A/B against a git ref | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf` |
 | worktree for a branch; landing it after a squash merge | `scripts/wt.sh new <branch> [base]`, `scripts/wt.sh land <branch> [next]` |
 | one rerun of a failing leg | `scripts/gates.sh --legs <leg>` |
 
@@ -75,7 +75,7 @@ Write a new helper script into `scripts/` (with a usage docstring) when a step n
 
 ## Workflow
 
-- Branch from `origin/master` (`scripts/wt.sh new`, or `git fetch origin && git checkout -b <branch> origin/master`). Local `master` may be stale or held by another worktree. Park a worktree afterwards with `git checkout --detach origin/master`.
+- Branch from `origin/main` (`scripts/wt.sh new`, or `git fetch origin && git checkout -b <branch> origin/main`). Local `main` may be stale or held by another worktree. Park a worktree afterwards with `git checkout --detach origin/main`.
 - Every `gh` command needs `--repo martinus/oans` (GitHub fork).
 - A closing keyword closes every issue it names ("Also fixes #284 item 1" closed all of #284). For part of an issue write "part of #N" or "see #N"; "Fixes" only for issues the PR finishes.
 - Merge a PR only when the user says "merge it". Rhythm: branch, PR, wait; the user often asks for `/simplify` first. Merge with `--squash`: the local permission classifier blocks `gh pr merge --merge`.

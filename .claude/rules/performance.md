@@ -11,7 +11,7 @@ paths:
 ```sh
 # perf self/caller views, perf stat, syscall summary
 scripts/perf-profile.sh --cold -- -dr --hashfile=/tmp/prof.db ~/git
-scripts/bench.py -p mixed --bin base=build:origin/master --bin new=./oans  # A/B
+scripts/bench.py -p mixed --bin base=build:origin/main --bin new=./oans  # A/B
 scripts/bench.py -p git --walk-threads 4,8,16,32           # thread sweep
 scripts/bench.py -p git --variant a: --variant b:DUPEREMOVE_FOO=1  # env
 # canonical dedupe A/B
@@ -26,7 +26,7 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 
 - `scripts/bench.py` is the scan harness; never add a `bench-*.sh` (it replaced `bench-scan.sh`, `bench-scan-cold.sh`, `bench-ram.sh`; `scripts/demo/*` is the GIF). `ab-compare.py` compares output, not speed, so it is not a bench script.
 - Matrix of binaries × io-threads × walk-threads × env variants on trees from `scripts/demo/gen.py`, interleaved rounds; `median` is the headline, `--rss` adds peak RSS. Needs btrfs/xfs (checks reflink); scans `-rq`.
-- `--bin LABEL=build:REF` builds REF once per commit SHA, cached in `~/.cache/oans-bins` (from `git archive`, no worktree), so a moving ref like `origin/master` never serves a stale build.
+- `--bin LABEL=build:REF` builds REF once per commit SHA, cached in `~/.cache/oans-bins` (from `git archive`, no worktree), so a moving ref like `origin/main` never serves a stale build.
 - With exactly two binaries it prints a `delta` line: median wall % plus the largest min-max spread, inside which a delta is noise. It warns when both binaries are byte-identical.
 - Profiles are `PROFILES` keys: `realistic` (default regression check), `mixed` (bandwidth-bound hashing), `bigfile` (idle tail; `--io-threads 2`), `many` (~250k tiny; find_dupes pool + walk), `big` (read buffers; `--rss`), `fragmented` (8 × 512 MiB at ~32k extents; `--warm`, `--io-threads 2`), `git` (`--external`, default `~/git`). ~10 s cold.
 - Only `fragmented` has many extents per file (real trees ~1), so only it sees per-file extent-list cost, like the O(extents²) `get_extent` scan (49% of CPU until #134). `_fragment` must `sync` before rewriting, or no CoW happens and it yields ~6k extents, not ~32k.
@@ -35,7 +35,7 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 ## The two exceptions
 
 - `scripts/bench-dedupe.py` times dedupe, since `bench.py` only scans and dedupe mutates the tree, costly only larger-than-RAM. It times hash and hash+dedupe of N `--reflink=never` copies cold under a `MemoryMax`-capped `systemd-run --user --scope`, restores them between rounds, `--verify` checks `btrfs filesystem du -s`, reuses `bench.py`'s `drop_caches`/reflink helpers and builder (`--baseline build:REF`), and produces `docs/benchmarks.md`'s larger-than-RAM numbers. `build:897a222` (pure-upstream base) is the only valid baseline; `../duperemove` and `../dm-backports` carry fork commits.
-- `scripts/bench-queries.py` runs each dedupe-phase query from the dbfile sources named in `SOURCES`, at `--base` (default `origin/master`) and in the working tree (via `cc -E`), on cached synthetic hashfiles (`blocks`, `fragmented`, `snapshots`, `manyfiles`; `--workdir`); exit 1 if results differ. Run it for any `GET_DUPLICATE_*`/`COUNT_*` change and read the temp-write column: it exposed #260, #265, #270, which time hides on a fast disk.
+- `scripts/bench-queries.py` runs each dedupe-phase query from the dbfile sources named in `SOURCES`, at `--base` (default `origin/main`) and in the working tree (via `cc -E`), on cached synthetic hashfiles (`blocks`, `fragmented`, `snapshots`, `manyfiles`; `--workdir`); exit 1 if results differ. Run it for any `GET_DUPLICATE_*`/`COUNT_*` change and read the temp-write column: it exposed #260, #265, #270, which time hides on a fast disk.
 
 ## Method
 

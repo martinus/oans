@@ -160,7 +160,7 @@ annotated — synchronization that happens entirely inside GLib.
 
 ## Pull requests
 
-- Branch from `master`, keep the change focused, and describe what you measured.
+- Branch from `main`, keep the change focused, and describe what you measured.
 - **Performance claims must be backed by a measurement.** A/B two distinctly
   named binaries, interleave the runs, and confirm they actually differ before
   trusting numbers. See [`docs/benchmarks.md`](docs/benchmarks.md).

@@ -13,11 +13,11 @@ argument-hint: "X.Y.Z"
 ```sh
 scripts/release.sh prepare X.Y.Z          # bump man pages, run verify.sh, open the PR
 #   → review & merge the "Bump version to X.Y.Z" PR
-scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged master + create the GH release
+scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged main + create the GH release
 ```
 
 - `prepare` refuses on a dirty tree or an existing tag. `publish` refuses
-  until the bump is on `origin/master`, then tags and releases; without a
+  until the bump is on `origin/main`, then tags and releases; without a
   `NOTES` file it seeds notes from the commit log.
 - Publishing fires `.github/workflows/release.yml`: it builds and attaches
   `oans-X.Y.Z-linux-x86_64.tar.gz` + `.sha256` (built on Ubuntu 22.04 for a

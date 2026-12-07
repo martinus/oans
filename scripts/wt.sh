@@ -4,10 +4,10 @@
 # .claude/worktrees/<branch>.
 #
 #   scripts/wt.sh new BRANCH [BASE]   worktree + branch from BASE (default
-#                                     origin/master, fetched first), pushed at once
+#                                     origin/main, fetched first), pushed at once
 #                                     so a crash loses nothing
 #   scripts/wt.sh land BRANCH [NEXT]  after BRANCH's PR was squash-merged: rebase
-#                                     NEXT (stacked on BRANCH) onto origin/master
+#                                     NEXT (stacked on BRANCH) onto origin/main
 #                                     and force-push it, then remove BRANCH's
 #                                     worktree and its local and remote branch
 #   scripts/wt.sh ls                  every worktree: branch, PR, state, dirty
@@ -31,7 +31,7 @@ path_of() { git -C "$main" worktree list --porcelain | awk -v b="refs/heads/$1" 
 cmd=${1:-}; shift || true
 case "$cmd" in
 new)
-	b=${1:?branch}; base=${2:-origin/master}
+	b=${1:?branch}; base=${2:-origin/main}
 	git -C "$main" fetch -q origin
 	git -C "$main" worktree add -q -b "$b" "$wtdir/$b" "$base"
 	git -C "$wtdir/$b" push -q -u origin "$b" 2>/dev/null || echo "wt: push of $b failed; push after the first commit" >&2
@@ -53,18 +53,18 @@ land)
 	fi
 	git -C "$main" fetch -q origin
 	if [ -n "$next" ] && git -C "$main" merge-base --is-ancestor "$b" "$next"; then
-		git -C "$np" rebase -q --onto origin/master "$b" "$next" ||
+		git -C "$np" rebase -q --onto origin/main "$b" "$next" ||
 			die "rebase of $next conflicts in $np; resolve, 'git rebase --continue', re-run land"
 	fi
 	if [ -n "$next" ]; then
 		git -C "$np" push -q --force-with-lease="$next:$lease" origin "$next"
-		echo "wt: $next is on origin/master and pushed ($(git -C "$np" rev-list --count origin/master.."$next") commits)"
+		echo "wt: $next is on origin/main and pushed ($(git -C "$np" rev-list --count origin/main.."$next") commits)"
 	fi
 	[ -n "$bp" ] && git -C "$main" worktree remove --force "$bp"
 	git -C "$main" branch -D "$b" >/dev/null
 	git -C "$main" push -q origin --delete "$b" 2>/dev/null || true
 	if [ -z "$(git -C "$main" status --porcelain)" ] && ! git -C "$main" symbolic-ref -q HEAD >/dev/null; then
-		git -C "$main" checkout -q --detach origin/master
+		git -C "$main" checkout -q --detach origin/main
 	fi
 	echo "wt: $b landed and removed"
 	;;
