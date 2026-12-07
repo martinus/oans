@@ -44,5 +44,11 @@ manifests that `#include` the sources they need plus their `test_*.c`.
   before `suite.h`, so every declaration and call in the TU names the test's
   stand-in, then `#undef`s them and declares the real ones for the stand-in
   to forward to. Nothing in `src/` changes, and only that TU is affected.
+  - **A name `src/tsan.h` already defines** (`g_mutex_lock` and the rest,
+    in the TSAN build) is renamed around one source only, with
+    `#pragma push_macro`/`#undef`/`#define`/`pop_macro` (`tu_dbfile.c`'s
+    lock stand-ins for `results-tree.c`); a plain `#define` redefines the
+    macro and fails `-Werror` in that leg. The stand-ins forward to the
+    restored name, so they keep the TSAN annotations.
 - **Adding a subject is two edits**: the `test_*.c` and its `#include` in the
   right `tu_*.c` (plus `TEST_INLINED` if it needs a static).
