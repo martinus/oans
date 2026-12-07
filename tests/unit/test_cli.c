@@ -572,9 +572,11 @@ MU_TEST(test_cli_help_version_and_usage) {
 
 /*
  * The stored scan config carries exactly the scan-shaping options. Every field
- * a value no other field has, so a dropped or crossed copy shows; the ones it
- * does not carry (threads, -B, the hashfile, --progress) stay as the command
- * line set them, which is why --io-threads and -B still apply on a replay.
+ * a value no other field has, and every destination starts out holding the
+ * opposite of what the copy must put there, so a dropped or crossed copy
+ * shows in both directions. The ones it does not carry (threads, -B, the
+ * hashfile, --progress) stay as the command line set them, which is why
+ * --io-threads and -B still apply on a replay.
  */
 MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	struct options from = {
@@ -584,7 +586,10 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 		.min_filesize = 4096, .max_filesize = 8192,
 		.io_threads = 9, .cpu_threads = 10, .batch_size = 11,
 	};
-	struct scan_config sc = {0};
+	/* The opposite of `from` in every field config_to_stored() writes. */
+	struct scan_config sc = {
+		.dedupe_same_file = 1, .min_filesize = 1, .max_filesize = 0,
+	};
 	struct options to = {
 		.run_dedupe = 0, .dedupe_same_file = true,
 		.min_filesize = 1, .max_filesize = 0,
@@ -619,10 +624,14 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	mu_assert_string_eq("h.db", to.hashfile);
 	mu_check(to.progress_json);
 
-	/* And back the other way, every flag off, so a copy stuck at a
-	 * constant fails one of the two directions. */
+	/* And back the other way, every flag the other way round, so a copy
+	 * stuck at a constant fails one of the two directions. `from` holds
+	 * the opposite of the stored values, and so does `sc` again before it
+	 * is written. */
 	memset(&sc, 0, sizeof(sc));
 	sc.dedupe_same_file = 1;
+	sc.min_filesize = 5;
+	sc.max_filesize = 6;
 	config_from_stored(&from, &sc);
 	mu_assert_int_eq(0, from.run_dedupe);
 	mu_check(!from.recurse_dirs);
@@ -631,6 +640,14 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	mu_check(!from.only_whole_files);
 	mu_check(!from.do_block_hash);
 	mu_check(from.dedupe_same_file);
+	mu_check(from.min_filesize == 5);
+	mu_check(from.max_filesize == 6);
+	sc = (struct scan_config) {
+		.run_dedupe = 1, .recurse = 1, .skip_zeroes = 1,
+		.skip_readonly_subvols = 1, .only_whole_files = 1,
+		.do_block_hash = 1, .dedupe_same_file = 0,
+		.min_filesize = 4096, .max_filesize = 8192,
+	};
 	config_to_stored(&from, &sc);
 	mu_assert_int_eq(0, sc.run_dedupe);
 	mu_assert_int_eq(0, sc.recurse);
@@ -639,6 +656,8 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	mu_assert_int_eq(0, sc.only_whole_files);
 	mu_assert_int_eq(0, sc.do_block_hash);
 	mu_assert_int_eq(1, sc.dedupe_same_file);
+	mu_check(sc.min_filesize == 5);
+	mu_check(sc.max_filesize == 6);
 }
 
 /* An explicit --io-threads survives; auto (0) becomes the storage's pick. */
@@ -735,4 +754,268 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	mu_assert_int_eq(2, sp.io_threads);
 	se = config_search_params(&o);
 	mu_assert_int_eq(7, se.nthreads);
+}
+
+/*
+ * Everything a parse decides, flattened, so one option at a time can be
+ * compared against the defaults field by field: an option that falls through
+ * into the next case sets a field it does not own, which a test passing every
+ * option at once cannot see.
+ */
+struct cli_snap {
+	int		run_dedupe;
+	bool		recurse, skip_zeroes, skip_ro, whole, block_hash;
+	bool		same_file, progress_json, stdin_list, no_color;
+	unsigned int	io_threads, cpu_threads, batch_size, blocksize;
+	uint64_t	min_filesize, max_filesize;
+	const char	*hashfile;	/* NULL or the parse's string */
+	enum run_mode	mode;
+	int		nfiles, nexcludes, verbose, debug, quiet;
+	const char	*file0;		/* the first operand, or NULL */
+};
+
+static struct cli_snap cli_snap_defaults(void)
+{
+	return (struct cli_snap) {
+		.same_file = true, .cpu_threads = cli_default_cpu_threads(),
+		.batch_size = 1024, .blocksize = DEFAULT_BLOCKSIZE,
+		.min_filesize = 1, .mode = RUN_SCAN, .nfiles = 1, .file0 = "dir",
+	};
+}
+
+static struct cli_snap cli_snap_of(const struct cli_run *r)
+{
+	const struct options *o = &r->req.opts;
+
+	return (struct cli_snap) {
+		.run_dedupe = o->run_dedupe, .recurse = o->recurse_dirs,
+		.skip_zeroes = o->skip_zeroes,
+		.skip_ro = o->skip_readonly_subvols,
+		.whole = o->only_whole_files, .block_hash = o->do_block_hash,
+		.same_file = o->dedupe_same_file,
+		.progress_json = o->progress_json,
+		.stdin_list = r->req.stdin_list, .no_color = r->req.no_color,
+		.io_threads = o->io_threads, .cpu_threads = o->cpu_threads,
+		.batch_size = o->batch_size, .blocksize = r->blocksize,
+		.min_filesize = o->min_filesize, .max_filesize = o->max_filesize,
+		.hashfile = o->hashfile, .mode = r->req.mode,
+		.nfiles = r->req.nfiles, .nexcludes = r->req.nexcludes,
+		.verbose = r->verbose, .debug = r->debug, .quiet = r->quiet,
+		.file0 = r->req.nfiles ? r->req.files[0] : NULL,
+	};
+}
+
+/* The first field where `got` differs from `want`, or NULL. */
+static const char *cli_snap_diff(const struct cli_snap *want,
+				 const struct cli_snap *got)
+{
+#define CLI_SNAP_FIELD(f) do { if (want->f != got->f) return #f; } while (0)
+#define CLI_SNAP_STR(f) do {						\
+		if ((want->f == NULL) != (got->f == NULL) ||		\
+		    (want->f && strcmp(want->f, got->f)))		\
+			return #f;					\
+	} while (0)
+	CLI_SNAP_FIELD(run_dedupe);
+	CLI_SNAP_FIELD(recurse);
+	CLI_SNAP_FIELD(skip_zeroes);
+	CLI_SNAP_FIELD(skip_ro);
+	CLI_SNAP_FIELD(whole);
+	CLI_SNAP_FIELD(block_hash);
+	CLI_SNAP_FIELD(same_file);
+	CLI_SNAP_FIELD(progress_json);
+	CLI_SNAP_FIELD(stdin_list);
+	CLI_SNAP_FIELD(no_color);
+	CLI_SNAP_FIELD(io_threads);
+	CLI_SNAP_FIELD(cpu_threads);
+	CLI_SNAP_FIELD(batch_size);
+	CLI_SNAP_FIELD(blocksize);
+	CLI_SNAP_FIELD(min_filesize);
+	CLI_SNAP_FIELD(max_filesize);
+	CLI_SNAP_FIELD(mode);
+	CLI_SNAP_FIELD(nfiles);
+	CLI_SNAP_FIELD(nexcludes);
+	CLI_SNAP_FIELD(verbose);
+	CLI_SNAP_FIELD(debug);
+	CLI_SNAP_FIELD(quiet);
+	CLI_SNAP_STR(hashfile);
+	CLI_SNAP_STR(file0);
+#undef CLI_SNAP_FIELD
+#undef CLI_SNAP_STR
+	return NULL;
+}
+
+static void w_none(struct cli_snap *s) { (void)s; }
+static void w_dedupe(struct cli_snap *s) { s->run_dedupe = 1; }
+static void w_recurse(struct cli_snap *s) { s->recurse = true; }
+static void w_bs64k(struct cli_snap *s) { s->blocksize = 64 * 1024; }
+static void w_verbose(struct cli_snap *s) { s->verbose = 1; }
+static void w_debug(struct cli_snap *s) { s->debug = s->verbose = 1; }
+static void w_hashfile(struct cli_snap *s) { s->hashfile = "h.db"; }
+static void w_io3(struct cli_snap *s) { s->io_threads = 3; }
+static void w_cpu5(struct cli_snap *s) { s->cpu_threads = 5; }
+static void w_zeroes(struct cli_snap *s) { s->skip_zeroes = true; }
+static void w_skip_ro(struct cli_snap *s) { s->skip_ro = true; }
+static void w_partial(struct cli_snap *s) { s->block_hash = true; }
+static void w_nosame(struct cli_snap *s) { s->same_file = false; }
+static void w_whole(struct cli_snap *s) { s->whole = true; }
+static void w_batch7(struct cli_snap *s) { s->batch_size = 7; }
+static void w_json_progress(struct cli_snap *s) { s->progress_json = true; }
+static void w_quiet(struct cli_snap *s) { s->quiet = 1; }
+static void w_no_color(struct cli_snap *s) { s->no_color = true; }
+static void w_min2k(struct cli_snap *s) { s->min_filesize = 2048; }
+static void w_max3k(struct cli_snap *s) { s->max_filesize = 3072; }
+static void w_exclude(struct cli_snap *s) { s->nexcludes = 1; }
+static void w_stdin(struct cli_snap *s) { s->stdin_list = true; s->file0 = "-"; }
+/* A report mode: --hashfile=h.db and no operand. */
+#define W_MODE(name, m)							\
+	static void name(struct cli_snap *s)				\
+	{ s->mode = m; s->hashfile = "h.db"; s->nfiles = 0; s->file0 = NULL; }
+W_MODE(w_list, RUN_LIST)
+W_MODE(w_stats, RUN_STATS)
+W_MODE(w_history, RUN_HISTORY)
+W_MODE(w_json, RUN_JSON)
+W_MODE(w_prune, RUN_PRUNE_BLOCKS)
+#undef W_MODE
+static void w_remove(struct cli_snap *s)
+{
+	s->mode = RUN_REMOVE;
+	s->hashfile = "h.db";
+}
+
+/*
+ * One option per parse (plus "dir", unless the row names its own operands),
+ * every other field at its default. A value option is also given as a
+ * separate word: an argument made optional reads NULL there, and an option
+ * made to take one swallows the operand after it.
+ */
+MU_TEST(test_cli_one_option_sets_only_its_field) {
+	static const struct {
+		const char *args[5];	/* NULL-terminated */
+		bool own_operands;
+		void (*want)(struct cli_snap *);
+	} rows[] = {
+		{ { "-d" }, false, w_dedupe },
+		{ { "-r" }, false, w_recurse },
+		{ { "-b", "64K" }, false, w_bs64k },
+		{ { "-b64K" }, false, w_bs64k },
+		{ { "-v" }, false, w_verbose },
+		{ { "--debug" }, false, w_debug },
+		{ { "--hashfile=h.db" }, false, w_hashfile },
+		{ { "--hashfile", "h.db" }, false, w_hashfile },
+		{ { "--io-threads=3" }, false, w_io3 },
+		{ { "--io-threads", "3" }, false, w_io3 },
+		{ { "--cpu-threads=5" }, false, w_cpu5 },
+		{ { "--cpu-threads", "5" }, false, w_cpu5 },
+		{ { "--skip-zeroes" }, false, w_zeroes },
+		{ { "--skip-readonly-subvols" }, false, w_skip_ro },
+		{ { "--no-skip-readonly-subvols" }, false, w_none },
+		{ { "--dedupe-options=partial" }, false, w_partial },
+		{ { "--dedupe-options", "partial" }, false, w_partial },
+		{ { "--dedupe-options=nosame" }, false, w_nosame },
+		{ { "--dedupe-options=only_whole_files" }, false, w_whole },
+		{ { "--dedupe-options=same,nopartial,noonly_whole_files" }, false,
+		  w_none },
+		{ { "-B", "7" }, false, w_batch7 },
+		{ { "--batchsize=7" }, false, w_batch7 },
+		{ { "--batchsize", "7" }, false, w_batch7 },
+		{ { "--progress=json" }, false, w_json_progress },
+		{ { "--progress", "json" }, false, w_json_progress },
+		{ { "-q" }, false, w_quiet },
+		{ { "--quiet" }, false, w_quiet },
+		{ { "--no-color" }, false, w_no_color },
+		{ { "-m", "2K" }, false, w_min2k },
+		{ { "--min-filesize=2K" }, false, w_min2k },
+		{ { "--min-filesize", "2K" }, false, w_min2k },
+		{ { "--max-filesize=3K" }, false, w_max3k },
+		{ { "--max-filesize", "3K" }, false, w_max3k },
+		{ { "--exclude=*.iso" }, false, w_exclude },
+		{ { "--exclude", "*.iso" }, false, w_exclude },
+		{ { "-L", "--hashfile=h.db" }, true, w_list },
+		{ { "--stats", "--hashfile=h.db" }, true, w_stats },
+		{ { "--history", "--hashfile=h.db" }, true, w_history },
+		{ { "--json", "--hashfile=h.db" }, true, w_json },
+		{ { "--prune-block-hashes", "--hashfile=h.db" }, true, w_prune },
+		{ { "-R", "--hashfile=h.db", "dir" }, true, w_remove },
+		{ { "-" }, true, w_stdin },
+		/* The operand right after a flag is still an operand. */
+		{ { "--quiet", "dir" }, true, w_quiet },
+		{ { "-q", "dir" }, true, w_quiet },
+		{ { "--no-color", "dir" }, true, w_no_color },
+		{ { "--skip-zeroes", "dir" }, true, w_zeroes },
+	};
+	static char msg[512];
+
+	for (size_t i = 0; i < ARRAY_SIZE(rows); i++) {
+		_cleanup_(cli_done) struct cli_run r;
+		const char *a[ARRAY_SIZE(rows[i].args) + 2] = { NULL };
+		struct cli_snap want = cli_snap_defaults(), got;
+		const char *field;
+		size_t n = 0;
+
+		while (rows[i].args[n]) {
+			a[n] = rows[i].args[n];
+			n++;
+		}
+		if (!rows[i].own_operands)
+			a[n++] = "dir";
+		cli(&r, a[0], a[1], a[2], a[3], a[4], a[5], NULL);
+		snprintf(msg, sizeof(msg), "row %zu (%s %s): status %d, "
+			 "stderr \"%s\"", i, a[0], a[1] ? a[1] : "",
+			 (int)r.status, r.err);
+		mu_assert(r.status == CLI_RUN && !*r.err && !*r.out, msg);
+
+		rows[i].want(&want);
+		got = cli_snap_of(&r);
+		field = cli_snap_diff(&want, &got);
+		snprintf(msg, sizeof(msg), "row %zu (%s %s): %s is not what the "
+			 "option alone sets", i, a[0], a[1] ? a[1] : "",
+			 field ? field : "");
+		mu_assert(field == NULL, msg);
+	}
+}
+
+/* The lower bound is 1, inclusive (#284); 0 stays refused. */
+MU_TEST(test_cli_one_is_the_smallest_size_and_count) {
+	struct cli_run r;
+
+	cli(&r, "-m", "1", "-B", "1", "--max-filesize=1", "--io-threads=1",
+	    "--cpu-threads=1", "dir", NULL);
+	mu_assert_int_eq(CLI_RUN, r.status);
+	mu_assert_string_eq("", r.err);
+	mu_check(r.req.opts.min_filesize == 1);
+	mu_check(r.req.opts.max_filesize == 1);
+	mu_assert_int_eq(1, r.req.opts.batch_size);
+	mu_assert_int_eq(1, r.req.opts.io_threads);
+	mu_assert_int_eq(1, r.req.opts.cpu_threads);
+	cli_done(&r);
+
+	cli(&r, "-m", "0", "dir", NULL);
+	cli_refuses(&r, "Error: --min-filesize must be from 1 to "
+		    "18446744073709551615, \"0\" found\n");
+	cli_done(&r);
+	cli(&r, "--max-filesize=0", "dir", NULL);
+	cli_refuses(&r, "Error: --max-filesize must be from 1 to "
+		    "18446744073709551615, \"0\" found\n");
+	cli_done(&r);
+	cli(&r, "-B", "0", "dir", NULL);
+	cli_refuses(&r, "Error: -B must be from 1 to 2147483648, \"0\" found\n");
+	cli_done(&r);
+}
+
+/*
+ * The last --hashfile wins, and the earlier string is freed (the ASAN leg sees
+ * a leak); only the one in use is excluded from the scan.
+ */
+MU_TEST(test_cli_a_second_hashfile_replaces_the_first) {
+	_cleanup_(cli_done) struct cli_run r;
+	_cleanup_(freep) char *first = absolute_path("cli-first.db");
+	_cleanup_(freep) char *second = absolute_path("cli-second.db");
+
+	cli(&r, "--hashfile=cli-first.db", "--hashfile", "cli-second.db",
+	    "dir", NULL);
+	mu_assert_int_eq(CLI_RUN, r.status);
+	mu_assert_string_eq("cli-second.db", r.req.opts.hashfile);
+	exclude_compile();
+	mu_check(is_excluded(second, false));
+	mu_check(!is_excluded(first, false));
 }
