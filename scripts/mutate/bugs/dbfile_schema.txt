@@ -328,3 +328,14 @@
 ===
 "where files.id = ?1 and not exists "					\
 >>>
+
+# a handle never knows it is the in-memory database
+# The in-memory database has no WAL, so dbfile_describe_file() must take
+# dbfile_lock() itself there, or it reads the shared-cache connection while a
+# dedupe worker commits. Until step 5.1 that check asked the global options
+# whether a --hashfile was given; now the handle carries the answer from open.
+<<<
+	result->inmem = !filename;
+===
+	result->inmem = false;
+>>>

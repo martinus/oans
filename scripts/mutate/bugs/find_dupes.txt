@@ -114,7 +114,7 @@
 # for the rest of the progress thread's 100ms sleep, and any shorter delay is
 # hidden behind that.
 <<<
-	threads_pool_wait_idle(&search_pool);
+	threads_pool_wait_idle(&search.pool);
 ===
 >>>
 

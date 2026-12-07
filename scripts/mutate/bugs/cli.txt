@@ -1,0 +1,290 @@
+# file: src/cli.c
+#
+# The command line and the run's config: what cli_parse() accepts and refuses,
+# the stored scan config's fields, the storage defaults, and the slice each
+# layer gets of the frozen config.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/cli.txt
+#
+# Most of these fail silently: a value taken that should have been refused
+# runs the scan with a setting nobody asked for, and exits 0. The tests are in
+# tests/unit/test_cli.c.
+
+# ---------------------------------------------------------------- #284
+
+# a thread count with trailing junk is taken
+# strtoul() alone read `8x` as 8. Caught by test_cli_thread_counts.
+<<<
+	if (!isdigit((unsigned char)arg[0]) || *end || errno || v < 1 ||
+===
+	if (!isdigit((unsigned char)arg[0]) || errno || v < 1 ||
+>>>
+
+# a thread count has no upper bound
+# `-1` became 4294967295 threads, which tripped an abort_on() in the scan.
+# Caught by test_cli_thread_counts ("1025", "-1").
+<<<
+	if (!isdigit((unsigned char)arg[0]) || *end || errno || v < 1 ||
+	    v > max) {
+===
+	if (!isdigit((unsigned char)arg[0]) || *end || errno || v < 1) {
+>>>
+
+# zero threads is taken
+# --io-threads=0 is the internal "auto", so it silently meant "decide for me";
+# --cpu-threads=0 started a pool of no thread. Caught by
+# test_cli_thread_counts.
+<<<
+	if (!isdigit((unsigned char)arg[0]) || *end || errno || v < 1 ||
+===
+	if (!isdigit((unsigned char)arg[0]) || *end || errno ||
+>>>
+
+# -B narrows before it is checked
+# 4G narrowed to 0 and divided by zero after the scan. Caught by
+# test_cli_size_options.
+<<<
+			if (parse_size_opt("-B", optarg, 1ULL << 31, &n))
+===
+			if (parse_size_opt("-B", optarg, UINT64_MAX, &n))
+>>>
+
+# -b is checked after it narrows
+# 2^32 + 4K passed as 4K. Re-derived: the check reads the narrowed value.
+# Caught by test_cli_blocksize ("4294971392").
+<<<
+			if (bs < MIN_BLOCKSIZE || bs > MAX_BLOCKSIZE ||
+===
+			if ((unsigned int)bs < MIN_BLOCKSIZE ||
+			    (unsigned int)bs > MAX_BLOCKSIZE ||
+>>>
+
+# ---------------------------------------------------------------- #318
+
+# -b takes a size that is no multiple of 4K
+# 5000 was accepted: a hash block ending inside a filesystem block can never
+# be shared whole. Caught by test_cli_blocksize.
+<<<
+			if (bs < MIN_BLOCKSIZE || bs > MAX_BLOCKSIZE ||
+			    bs % MIN_BLOCKSIZE) {
+===
+			if (bs < MIN_BLOCKSIZE || bs > MAX_BLOCKSIZE) {
+>>>
+
+# -R with no paths does nothing and exits 0
+# Caught by test_cli_report_modes.
+<<<
+		if (rm_only_opt && !numfiles) {
+===
+		if (rm_only_opt && !numfiles && 0) {
+>>>
+
+# a bad option prints getopt's line and no hint
+# `-?` was in the getopt string and fell into the error branch with no output
+# at all; every bad option now says where to look. Caught by
+# test_cli_help_version_and_usage.
+<<<
+			/* getopt named the bad option; say where to look. */
+			usage();
+			return CLI_EXIT_FAILURE;
+===
+			return CLI_EXIT_FAILURE;
+>>>
+
+# ---------------------------------------------------------------- #282
+
+# a relative --hashfile is excluded as spelled
+# The walk compares absolute paths, so the hashfile and its -wal/-shm were
+# hashed. Caught by test_cli_the_hashfile_and_its_sidecars_are_excluded.
+<<<
+		_cleanup_(freep) char *abs = absolute_path(o->hashfile);
+===
+		_cleanup_(freep) char *abs = strdup(o->hashfile);
+>>>
+
+# ---------------------------------------------------------------- the rest
+
+# a rejected --exclude pattern is ignored
+# Carrying on scans a wider tree than asked for, and exits 0. Caught by
+# test_cli_a_bad_exclude_stops_the_run.
+<<<
+			if (add_exclude_pattern(optarg))
+				return CLI_EXIT_FAILURE;
+===
+			(void)add_exclude_pattern(optarg);
+>>>
+
+# the count bound is off by one
+# --io-threads=1024 is the documented maximum. Caught by
+# test_cli_thread_counts.
+<<<
+	    v > max) {
+===
+	    v >= max) {
+>>>
+
+# -b refuses its own maximum
+# Caught by test_cli_blocksize ("1M").
+<<<
+			if (bs < MIN_BLOCKSIZE || bs > MAX_BLOCKSIZE ||
+===
+			if (bs < MIN_BLOCKSIZE || bs >= MAX_BLOCKSIZE ||
+>>>
+
+# --debug stops implying -v
+# Caught by test_cli_short_forms_and_verbosity.
+<<<
+			debug = 1;
+			verbose = 1;
+===
+			debug = 1;
+>>>
+
+# --no-skip-readonly-subvols stops undoing --skip-readonly-subvols
+# Caught by test_cli_no_skip_readonly_subvols_undoes_the_skip.
+<<<
+			o->skip_readonly_subvols = false;
+===
+			break;
+>>>
+
+# a `no` prefix in --dedupe-options is dropped, not inverted
+# `nosame` then meant `same`. Caught by test_cli_dedupe_options.
+<<<
+			invert = 1;
+===
+			invert = 0;
+>>>
+
+# partial and only_whole_files together are taken
+# Caught by test_cli_dedupe_options.
+<<<
+	if (o->only_whole_files && o->do_block_hash) {
+===
+	if (o->only_whole_files && o->do_block_hash && 0) {
+>>>
+
+# a range that admits no file is taken
+# Every file is then skipped, and the run exits 0 having scanned nothing.
+# Caught by test_cli_size_options.
+<<<
+	if (o->max_filesize && o->max_filesize < o->min_filesize) {
+===
+	if (o->max_filesize && o->min_filesize < o->max_filesize) {
+>>>
+
+# a range of one size is refused
+# --min-filesize=1K --max-filesize=1K admits exactly the 1 KiB files. Caught
+# by test_cli_size_options.
+<<<
+	if (o->max_filesize && o->max_filesize < o->min_filesize) {
+===
+	if (o->max_filesize && o->max_filesize <= o->min_filesize) {
+>>>
+
+# two report modes at once are taken
+# Caught by test_cli_report_modes.
+<<<
+	if (report_count > 1) {
+===
+	if (report_count > 2) {
+>>>
+
+# a report mode without a hashfile is taken
+# Caught by test_cli_report_modes.
+<<<
+		if (!o->hashfile) {
+			eprintf("Error: --hashfile= option is required with "
+===
+		if (!o->hashfile && 0) {
+			eprintf("Error: --hashfile= option is required with "
+>>>
+
+# any '-' among the operands reads the list from stdin
+# Caught by test_cli_file_list_and_replay.
+<<<
+	if (numfiles == 1 && strcmp(argv[optind], "-") == 0)
+===
+	if (numfiles >= 1 && strcmp(argv[optind], "-") == 0)
+>>>
+
+# --version stops ending the parse
+# A later option is then read, and a bad one turns --version into a failure.
+# Caught by test_cli_help_version_and_usage.
+<<<
+		case VERSION_OPTION:
+			return CLI_VERSION;
+===
+		case VERSION_OPTION:
+			break;
+>>>
+
+# a replay forgets the stored --max-filesize
+# #285 was the same loss through the printed hint: from then on the job scans
+# exactly what it was set up to skip. Caught by
+# test_config_the_stored_scan_config_round_trips.
+<<<
+	o->max_filesize = sc->max_filesize;
+===
+	o->max_filesize = sc->min_filesize;
+>>>
+
+# a run stores no --skip-readonly-subvols
+# A replay then hashes every snapshot again. Caught by
+# test_config_the_stored_scan_config_round_trips.
+<<<
+	sc->skip_readonly_subvols = o->skip_readonly_subvols;
+===
+	sc->skip_readonly_subvols = 0;
+>>>
+
+# the storage default overrides an explicit --io-threads
+# Caught by test_config_storage_defaults_keep_an_explicit_io_threads.
+<<<
+	if (o->io_threads)		/* explicit --io-threads (0 == auto) */
+		return;
+===
+>>>
+
+# -d stops implying that the scan keeps files cached
+# Caught by test_config_each_slice_comes_from_the_frozen_config and
+# test_config_slice_flags_follow_their_options.
+<<<
+		.keep_cached = cfg->run_dedupe,
+===
+		.keep_cached = false,
+>>>
+
+# partial stops implying block hashes
+# The search then finds nothing to match: --dedupe-options=partial is a no-op
+# that exits 0. Caught by test_config_each_slice_comes_from_the_frozen_config.
+<<<
+			.block_hashes = cfg->do_block_hash,
+===
+			.block_hashes = false,
+>>>
+
+# only_whole_files stops dropping extent hashes
+# Caught by test_config_slice_flags_follow_their_options.
+<<<
+			.extent_hashes = !cfg->only_whole_files,
+===
+			.extent_hashes = true,
+>>>
+
+# the search is sized by --io-threads
+# The two thread counts are easy to swap; the search pool is --cpu-threads.
+# Caught by test_config_each_slice_comes_from_the_frozen_config.
+<<<
+		.nthreads = cfg->cpu_threads,
+===
+		.nthreads = cfg->io_threads,
+>>>
+
+# the search ignores `nosame`
+# Caught by test_config_each_slice_comes_from_the_frozen_config.
+<<<
+		.same_file = cfg->dedupe_same_file,
+===
+		.same_file = true,
+>>>
