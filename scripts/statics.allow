@@ -27,7 +27,6 @@ find_dupes search 1
 find_dupes search_delay_us 1
 hash-tree allocs_dupe_blocks_list 1
 hash-tree allocs_file_block 1
-hashfile_admin rm_status 1
 interrupt caught_signal 1
 interrupt file_raise_done 1
 interrupt limit_batches 1

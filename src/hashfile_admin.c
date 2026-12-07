@@ -96,21 +96,26 @@ static int rm_one(struct dbhandle *db, const char *name)
 	return 0;
 }
 
-static int rm_status;
+/* One -R run: the hashfile, and the status of its first failure. */
+struct rm_run {
+	struct dbhandle	*db;
+	int		status;
+};
 
-static int rm_one_path(char *path, void *db)
+static int rm_one_path(char *path, void *arg)
 {
-	int ret = rm_one(db, path);
+	struct rm_run *rm = arg;
+	int ret = rm_one(rm->db, path);
 
-	if (ret && !rm_status)
-		rm_status = ret < 0 ? -1 : 1;
+	if (ret && !rm->status)
+		rm->status = ret < 0 ? -1 : 1;
 	return 0;
 }
 
 int rm_db_files(char *hashfile, int numfiles, char **files)
 {
-	int i, ret = 0;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct rm_run rm = {0};
 
 	if (!hashfile_exists(hashfile, "nothing to remove"))
 		return -1;
@@ -120,12 +125,12 @@ int rm_db_files(char *hashfile, int numfiles, char **files)
 		return -1;
 	}
 
-	for (i = 0; i < numfiles; i++) {
+	rm.db = db;
+	for (int i = 0; i < numfiles; i++) {
 		if (strcmp(files[i], "-") == 0)
-			for_each_stdin_line(rm_one_path, db);
+			for_each_stdin_line(rm_one_path, &rm);
 		else
-			rm_one_path(files[i], db);
+			rm_one_path(files[i], &rm);
 	}
-	ret = rm_status;
-	return ret;
+	return rm.status;
 }
