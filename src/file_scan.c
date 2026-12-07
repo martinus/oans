@@ -520,8 +520,8 @@ static const struct scanw_ops seq_ops = { .work = seq_work };
 /*
  * Returns nonzero on fatal errors only
  * This function queues the file for a csum worker (scan_hash_queue())
- * The caller must call check_root() or check_child() before and must not call
- * this if path is not a regular file.
+ * The roots' filter must have taken path first (scan_roots_add() for a root,
+ * scan_roots_admit() below one), and it must be a regular file when listed.
  */
 static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 		       struct statx *st)

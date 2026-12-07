@@ -40,9 +40,16 @@ struct filescan_params {
  * a run that ends before it. Zero it before filescan_init(); only the
  * functions below touch its fields.
  *
- * Everything except the walk's filter (roots), which the walker threads read
- * once it is set, belongs to the single consumer thread, so none of it is
- * locked (.claude/rules/scan-walk.md).
+ * Nothing here is locked (.claude/rules/scan-walk.md). The consumer thread
+ * owns it all; other threads only read fields that do not change while they
+ * run:
+ * - the walker threads read the roots' filter fields (admit), and `writer`
+ *   and `batch_lost` (stopped, through filescan_batch_lost());
+ * - the csum workers use `writer`, whose own write lock serializes them.
+ * `writer` and the filter are set by filescan_init(), before any of those
+ * threads exists. filescan_free() closes the writer and sets `batch_lost`
+ * only after scan_walk_finish() has joined the walkers (filescan_walk_run())
+ * and scan_hash_drain() the csum workers.
  */
 struct filescan {
 	/* The scan's slice of the frozen configuration; never written again. */

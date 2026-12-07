@@ -47,20 +47,28 @@ MU_TEST(test_seen_inode) {
 /*
  * The file set the prune reads: a set bit means the walk confirmed that row's
  * file on disk, so a bit set for the wrong id would keep a deleted file's row
- * for good. It grows past its first 1024 words keeping what it had, ignores
+ * for good. Marking an id twice keeps it marked (two hardlinks to an
+ * up-to-date file mark one row twice). It grows past its first 1024 words
+ * keeping what it had, also for an id exactly at a doubled capacity, ignores
  * an id that is no rowid, and is empty again once freed.
  */
 MU_TEST(test_seen_files) {
 	struct scan_seen s = {0};
 	const int64_t far = 1024 * 64 * 3 + 5;
+	const int64_t edge = 1024 * 64 * 2;	/* the first bit of word 2048 */
 
 	mu_check(!scan_seen_file(&s, 1));	/* empty: nothing seen */
 	scan_seen_mark_file(&s, 40);
+	scan_seen_mark_file(&s, 40);		/* a second hardlink */
 	scan_seen_mark_file(&s, -1);
 	mu_check(scan_seen_file(&s, 40));
 	mu_check(!scan_seen_file(&s, 8));
 	mu_check(!scan_seen_file(&s, 41));
 	mu_check(!scan_seen_file(&s, -1));
+
+	scan_seen_mark_file(&s, edge);
+	mu_check(scan_seen_file(&s, edge));
+	mu_check(!scan_seen_file(&s, edge - 1));
 
 	scan_seen_mark_file(&s, far);
 	mu_check(scan_seen_file(&s, far));

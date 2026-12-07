@@ -30,6 +30,24 @@
 	return (s->files[word] >> ((size_t)id % 32)) & 1;
 >>>
 
+# marking an id twice unmarks it
+# Two hardlinks to an up-to-date file both mark its one row; a toggle leaves
+# it unmarked, and the prune stat()s it again.
+<<<
+	s->files[word] |= (uint64_t)1 << ((size_t)id % 64);
+===
+	s->files[word] ^= (uint64_t)1 << ((size_t)id % 64);
+>>>
+
+# the set does not grow for an id at exactly twice its capacity
+# Id 1024*64*2 is word 2048; growing only while ncap < word stops at 2048
+# words and writes one past the end.
+<<<
+		while (ncap <= word)
+===
+		while (ncap < word)
+>>>
+
 # a freed file set keeps its size
 # The prune frees the set; a later lookup then reads freed memory.
 <<<
