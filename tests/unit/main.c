@@ -354,6 +354,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
+	MU_RUN(test_model_mem_stats_prints_every_type_in_order);
 	MU_RUN(test_ownership_filerec_new_on_another_thread_aborts);
 	MU_RUN(test_ownership_filerec_find_on_another_thread_aborts);
 	MU_RUN(test_ownership_filerec_get_on_another_thread_aborts);

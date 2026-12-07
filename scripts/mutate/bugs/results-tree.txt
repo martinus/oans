@@ -137,3 +137,39 @@ unsigned int results_tree_remove_extent(struct results_tree *res,
 
 	return 0;
 >>>
+
+# ---------------------------------------------------------------- #366
+
+# a type drops out of the --debug memory statistics
+# memstats.c printed a fixed list of show_allocs_*() calls; now the model
+# hands it the list, and a type missing from it prints nothing.
+# Caught by test_model_mem_stats_prints_every_type_in_order.
+<<<
+		&allocs_filerec, &allocs_filerec_token,
+	};
+
+	print_mem_stats(types, ARRAY_SIZE(types), sqlite_used,
+===
+		&allocs_filerec,
+	};
+
+	print_mem_stats(types, ARRAY_SIZE(types), sqlite_used,
+>>>
+
+# the --debug memory statistics change order
+# Caught by test_model_mem_stats_prints_every_type_in_order.
+<<<
+		&allocs_file_block, &allocs_dupe_blocks_list,
+		&allocs_dupe_extents, &allocs_extent,
+		&allocs_filerec, &allocs_filerec_token,
+	};
+
+	print_mem_stats(
+===
+		&allocs_filerec, &allocs_filerec_token,
+		&allocs_file_block, &allocs_dupe_blocks_list,
+		&allocs_dupe_extents, &allocs_extent,
+	};
+
+	print_mem_stats(
+>>>

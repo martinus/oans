@@ -3,10 +3,3 @@
 # longer occurs: this list only shrinks. A count may only go down, and the lint
 # says when to lower it. After a deliberate change, regenerate with
 # `scripts/lint-arch.py --update` and review the diff.
-link memstats -> filerec
-link memstats -> hash-tree
-link memstats -> results-tree
-symbol filerec stdio
-symbol fs_lock stdio
-symbol hash-tree stdio
-symbol results-tree stdio

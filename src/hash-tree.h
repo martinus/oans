@@ -21,6 +21,7 @@
 #include "rbtree.h"
 
 #include "file_flags.h"
+#include "memstats.h"
 
 struct hash_tree {
 	struct rb_root	root;
@@ -62,4 +63,7 @@ struct file_block *find_filerec_block(struct filerec *file,
 
 void init_hash_tree(struct hash_tree *tree);
 void free_hash_tree(struct hash_tree *tree);
+declare_alloc_tracking_header(file_block)
+declare_alloc_tracking_header(dupe_blocks_list)
+
 #endif /* __HASH_TREE__ */

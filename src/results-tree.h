@@ -22,6 +22,7 @@
 #include "csum.h"
 #include "list.h"
 #include "rbtree.h"
+#include "memstats.h"
 
 /*
  * The locking, one policy per tree:
@@ -146,4 +147,16 @@ unsigned int results_tree_remove_extent(struct results_tree *res,
 /* Remove every member of dext and free it, under tree_mutex. */
 void results_tree_free_group(struct results_tree *res,
 			     struct dupe_extents *dext);
+
+declare_alloc_tracking_header(dupe_extents)
+declare_alloc_tracking_header(extent)
+
+/*
+ * print_mem_stats() for the whole model: blocks, groups, extents, filerecs.
+ * Here because results-tree is the one model module that already links
+ * filerec and may link hash-tree without a cycle; SQLite's figures come from
+ * the caller (dbfile_memory_usage()), as model and hashfile are peers.
+ */
+void model_mem_stats(uint64_t sqlite_used, uint64_t sqlite_highwater);
+
 #endif /* __RESULTS_TREE__ */

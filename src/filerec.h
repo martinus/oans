@@ -23,6 +23,7 @@
 #include "list.h"
 #include "rbtree.h"
 #include "dedupe_io.h"
+#include "memstats.h"
 
 /* Doubly-linked (kernel list_head) so an individual filerec can be removed in
  * O(1): the streaming dedupe phase frees filerecs per batch, in load order, not
@@ -120,5 +121,8 @@ void insert_filerec_token_rb(struct rb_root *root,
 			     struct filerec_token *token);
 void filerec_token_free(struct filerec_token *token);
 struct filerec_token *filerec_token_new(struct filerec *file);
+
+declare_alloc_tracking_header(filerec)
+declare_alloc_tracking_header(filerec_token)
 
 #endif /* __FILEREC__ */

@@ -23,15 +23,18 @@
 
 #include "memstats.h"
 
-void print_mem_stats(uint64_t sqlite_used, uint64_t sqlite_highwater)
+void print_mem_stats(struct alloc_stats *const *types, size_t n,
+		     uint64_t sqlite_used, uint64_t sqlite_highwater)
 {
 	printf("oans memory usage statistics:\n");
-	show_allocs_file_block();
-	show_allocs_dupe_blocks_list();
-	show_allocs_dupe_extents();
-	show_allocs_extent();
-	show_allocs_filerec();
-	show_allocs_filerec_token();
+	for (size_t i = 0; i < n; i++) {
+		unsigned long size = types[i]->size;
+		unsigned long long num = types[i]->num, max = types[i]->max;
+
+		printf("struct %s num: %llu sizeof: %lu total: %llu "
+		       "max: %llu max total: %llu\n", types[i]->type,
+		       num, size, size * num, max, size * max);
+	}
 	printf("Sqlite3 used: %"PRIu64"  highwater: %"PRIu64"\n",
 	       sqlite_used, sqlite_highwater);
 }

@@ -46,6 +46,7 @@ static void rt_unlock(GMutex *m);
 
 #include "test_hash_tree.c"
 #include "test_results_tree_lock.c"
+#include "test_memstats.c"
 #include "test_dbfile.c"
 #include "test_dedupe_load.c"
 #include "test_dbfile_report.c"

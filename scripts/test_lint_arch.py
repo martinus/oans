@@ -248,6 +248,26 @@ class LintArchTest(unittest.TestCase):
                               "const char **sl(void) { return slots; }\n")
         self.fails_with("new mutable global `slots` in db.o")
 
+    def test_update_keeps_a_line_s_reason(self):
+        self.f.append("db.c", "int counter;\nint c2(void) { static int buf;"
+                              " return ++buf; }\n"
+                              "extern struct o { int x; } options;\n"
+                              "int o1(void) { return options.x; }\n")
+        self.f.build()
+        self.f.lint("--update")
+        statics = self.f.dir / "statics.allow"
+        statics.write_text(statics.read_text().replace(
+            "db counter 1", "db counter 1  # why it stays"))
+        violations = self.f.dir / "violations.txt"
+        violations.write_text(violations.read_text().replace(
+            "options db 1", "options db 1 # read once"))
+        rc, out = self.f.lint("--update")
+        self.assertEqual(0, rc, out)
+        self.assertIn("db counter 1\t# why it stays\n", statics.read_text())
+        self.assertIn("db buf 1\n", statics.read_text())
+        self.assertIn("options db 1\t# read once\n", violations.read_text())
+        self.passes()
+
     def test_a_vanished_static_is_flagged(self):
         self.f.append("db.c", "int counter;\n")
         self.f.build()
