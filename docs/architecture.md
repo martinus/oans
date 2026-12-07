@@ -134,7 +134,7 @@ flowchart TD
     subgraph dedupe["dedupe phase: stream_duplicates() in dedupe_driver.c"]
         producer["producer, the main thread<br/>dbfile_load.c rows to dedupe_load.c groups<br/>find_dupes.c in partial mode"] -- "batches of groups, at most 2 in flight" --> workers["dedupe workers<br/>dedupe_queue.c, dedupe_plan.c, dedupe.c"]
         workers -- "FIDEDUPERANGE, FIEMAP<br/>through struct dedupe_io_ops" --> kernel[["kernel"]]
-        workers -- "struct dedupe_sink_ops" --> sink["dedupe_sink_hashfile<br/>dedupe_load.c"]
+        workers -- "struct dedupe_sink_ops" --> sink["dedupe_sink_hashfile(db)<br/>dedupe_load.c"]
     end
 
     sink --> db
@@ -196,6 +196,17 @@ writes the `--progress=json` stream. Every message the other threads print goes
 through the log sink ([`log.h`](../src/log.h)), which the front end points at
 the printer, so lines appear above the progress block instead of tearing it.
 
+None of a run's state is a global variable. The scan's lives in a
+`struct filescan` that `run()` ([`oans.c`](../src/oans.c)) owns; the hashfile
+configuration, the run's handle and the dedupe watermark in a
+`struct dedupe_driver` ([`dedupe_driver.h`](../src/dedupe_driver.h)) that
+`main()` owns; the dedupe phase's in a `struct dedupe_phase`
+([`run_dedupe.h`](../src/run_dedupe.h)) local to `stream_duplicates()`. Each
+is passed down as an argument. What stays global is process-wide by nature,
+such as signal state, the terminal's colours, the log level, the filerec
+registry and the hashfile's write lock; `make lint-arch` fails on any global
+not listed in `scripts/statics.allow`.
+
 ### Scan phase
 
 ```mermaid
@@ -214,16 +225,16 @@ flowchart TD
 
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
-| walker ([`scan_walk.c`](../src/scan_walk.c)) | `--io-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit` | nothing of its own; reads filter fields fixed before it started, and fills the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)), which has its own mutex |
-| consumer, the main thread ([`file_scan.c`](../src/file_scan.c)) | 1 | compares each file with its hashfile row, stores the row, queues hashing | `struct filescan`: the read transaction, the seen-inode and seen-file sets ([`scan_seen.c`](../src/scan_seen.c)), the generation counter; and the subvolume-id cache in [`subvol_cache.c`](../src/subvol_cache.c), which only it touches |
-| csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `--io-threads` | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c)) | the file it is hashing |
+| walker ([`scan_walk.c`](../src/scan_walk.c)) | `--io-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit` | nothing of its own. It reads the filter fields of `struct filescan`, fixed before it started, and writes to three members that are safe to share: the skip counters (atomics, [`scan_stats.c`](../src/scan_stats.c)), the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)) and the filesystem lock's verified-device set ([`fs_lock.c`](../src/fs_lock.c)), each under its own mutex |
+| consumer, the main thread ([`file_scan.c`](../src/file_scan.c)) | 1 | compares each file with its hashfile row, stores the row, queues hashing | `struct filescan` ([`file_scan.h`](../src/file_scan.h)): the read transaction, the generation counter, the seen-inode and seen-file sets ([`scan_seen.c`](../src/scan_seen.c)), the subvolume-id cache ([`subvol_cache.c`](../src/subvol_cache.c)), and the walk, the hashing pool, the layout-copy table, the filesystem lock and the skip counters as members the other threads reach through pointers |
+| csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `--io-threads` | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c), whose donor table has its own lock) | the file it is hashing; it reaches the scan's `struct scan_hash` (the work queue and its settings) as its thread argument |
 | progress printer | 1 | draws the display | its own state |
 
 The queues between walkers and consumer are unbounded, so a walker never waits
 for the consumer. The work queue sorts files into size classes and hands out
 the largest class first, so a huge file found last does not hash alone at the
-end. Only the consumer touches
-the per-file database state, which is why none of it needs a lock; the writer
+end. Only the consumer touches the per-file database state, which is why
+none of it needs a lock; the writer
 has its own lock and wraps each unit of work (a file row, a batch of block
 hashes, a checkpoint) in a savepoint, so one failed write loses that unit
 only.
@@ -255,7 +266,7 @@ flowchart TD
 
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
-| producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | loads a window of generations on its own read connection, fills the batch's results trees, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
+| producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a window of generations on its own read connection, fills the batch's results trees, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
 | dedupe worker ([`dedupe_queue.c`](../src/dedupe_queue.c)) | `--io-threads` | runs one group: plan, `FIDEDUPERANGE` rounds, report to the sink | the group it was handed; reads filerec fields, and opens and closes a member's descriptor under `filerec_fd_mutex` ([`filerec.c`](../src/filerec.c)) |
 | search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--cpu-threads`, partial mode only | matches block hashes into extent groups, each on its own read connection | its slice of the search |
 | progress printer | 1 | draws the display | its own state |
@@ -299,7 +310,7 @@ the C unit tests ([`tests/unit/`](../tests/unit)) pass fakes and recorders.
 | Seam | Declared in | Production | Used by these tests |
 | --- | --- | --- | --- |
 | `struct dedupe_io_ops`: open, close, `fstat`, `fstatfs`, `ioctl` (`FIDEDUPERANGE`, FIEMAP), `pread` | [`dedupe_io.h`](../src/dedupe_io.h) | `dedupe_io_sys`, the real system calls | [`test_run_dedupe.c`](../tests/unit/test_run_dedupe.c): an in-memory filesystem with per-block contents and physical addresses that answers `FIDEDUPERANGE` the way the kernel does, and can fail any call on demand |
-| `struct dedupe_sink_ops`: `remove_file()`, `commit_group()` | [`dedupe_sink.h`](../src/dedupe_sink.h) | `dedupe_sink_hashfile` ([`dedupe_load.c`](../src/dedupe_load.c)) | `test_run_dedupe.c` records every call; [`test_dedupe_load.c`](../tests/unit/test_dedupe_load.c) checks the SQL side of the real sink |
+| `struct dedupe_sink_ops`: `remove_file()`, `commit_group()` | [`dedupe_sink.h`](../src/dedupe_sink.h) | `dedupe_sink_hashfile(db)` ([`dedupe_load.c`](../src/dedupe_load.c)), writing to the run's handle | `test_run_dedupe.c` records every call; [`test_dedupe_load.c`](../tests/unit/test_dedupe_load.c) checks the SQL side of the real sink |
 | `struct hash_source` and `struct hash_sink`: where the bytes come from, where block hashes, progress and checkpoints go | [`hash_core.h`](../src/hash_core.h) | `scan_hash.c`'s `pread()` and scan-writer callbacks | [`test_hash_core.c`](../tests/unit/test_hash_core.c): an in-memory file and a recorder |
 | the log sink, `log_set_sink()` | [`log.h`](../src/log.h) | the progress printer's sink | `test_run_dedupe.c`, [`test_dedupe_report.c`](../tests/unit/test_dedupe_report.c) (the summary byte for byte), [`test_fs_lock.c`](../tests/unit/test_fs_lock.c) capture the output |
 | `struct scan_walk_ops`: `admit()`, `stopped()` | [`scan_walk.h`](../src/scan_walk.h) | `file_scan.c`'s filter | [`test_scan_walk.c`](../tests/unit/test_scan_walk.c) holds walkers mid-tree to stop a walk at a chosen point |
