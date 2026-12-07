@@ -52,7 +52,7 @@ from pathlib import Path
 
 # Reuse bench.py's cold-cache / reflink / file-count helpers, don't re-implement.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bench import cold_supported, count_files, drop_caches, _require_reflink_fs  # noqa: E402
+from bench import build_ref, cold_supported, count_files, drop_caches, _require_reflink_fs  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 # oans builds `oans`; the fork's upstream base (build:897a222) builds `duperemove`.
@@ -63,33 +63,14 @@ BINARY_NAMES = ("oans", "duperemove")
 # Binaries: oans, plus an optional comparison baseline (a path, or build:REF).
 # --------------------------------------------------------------------------- #
 def resolve_baseline(spec: str, workdir: Path) -> str:
-    """A path to an existing binary, or 'build:REF' to build one from a git ref
-    in a cached detached worktree (needs the build toolchain; source devenv on
-    the dev box first)."""
+    """A path to an existing binary, or 'build:REF' (bench.build_ref)."""
     if not spec.startswith("build:"):
         p = Path(os.path.expanduser(spec)).resolve()
         if not p.exists():
             sys.exit(f"--baseline: no such binary: {p}")
         return str(p)
 
-    ref = spec[len("build:"):]
-    wt = workdir / f"baseline-{ref}"
-    def built_binary():
-        return next((wt / n for n in BINARY_NAMES if (wt / n).exists()), None)
-
-    binary = built_binary()
-    if binary is None:
-        if not wt.exists():
-            subprocess.run(["git", "worktree", "add", "--detach", str(wt), ref],
-                           cwd=REPO, check=True)
-        print(f"building baseline {ref} (needs the build toolchain)...", file=sys.stderr)
-        if subprocess.run(["make", "-j", str(os.cpu_count() or 4)], cwd=wt).returncode:
-            sys.exit(f"baseline build failed in {wt}; build it yourself and pass "
-                     "--baseline PATH instead of build:REF")
-        binary = built_binary()
-        if binary is None:
-            sys.exit(f"baseline built but no {'/'.join(BINARY_NAMES)} binary in {wt}")
-    return str(binary.resolve())
+    return build_ref(spec[len("build:"):], BINARY_NAMES)
 
 
 # --------------------------------------------------------------------------- #
@@ -280,9 +261,9 @@ def main() -> None:
     ap.add_argument("--verify", action="store_true",
                     help="after timing, verify byte-identical sharing (btrfs)")
     ap.add_argument("--workdir", default="~/.oans-bench-dedupe",
-                    help="where the tree, hashfile and baseline build live")
+                    help="where the tree and hashfile live")
     ap.add_argument("--clean", action="store_true",
-                    help="remove the generated tree (and built baselines) on exit")
+                    help="remove the generated tree on exit")
     args = ap.parse_args()
 
     workdir = Path(os.path.expanduser(args.workdir)).resolve()
@@ -341,11 +322,8 @@ def main() -> None:
 
     if args.clean:
         shutil.rmtree(tree, ignore_errors=True)
-        for label, b in bins:
-            wt = Path(b).parent
-            if wt.parent == workdir and wt.name.startswith("baseline-"):
-                subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=REPO)
-        print("cleaned workdir tree/baselines", file=sys.stderr)
+        print("cleaned workdir tree (built baselines stay cached in ~/.cache/oans-bins)",
+              file=sys.stderr)
 
 
 if __name__ == "__main__":
