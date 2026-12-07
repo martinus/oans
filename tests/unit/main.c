@@ -111,6 +111,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_ellipsize_path_stays_inside_the_path);
 	MU_RUN(test_progress_json_dedupe_record_from_a_fixed_state);
 	MU_RUN(test_progress_tty_dedupe_block_from_a_fixed_state);
+	MU_RUN(test_progress_tty_worker_row_escapes_a_crafted_name);
+	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
 	MU_RUN(test_storage_describe);

@@ -25,7 +25,7 @@ struct pscan_thread {
 
 	/* Tracks data for the entire thread lifetime */
 	/* Summed by the progress thread while their owning worker updates them
-	 * (sum_scanned), so they are atomic rather than plain. Per-file
+	 * (progress_sum_scanned()), so they are atomic rather than plain. Per-file
 	 * granularity, so the default ordering costs nothing measurable. */
 	_Atomic uint64_t		total_scanned_files;
 	_Atomic uint64_t		total_scanned_bytes;

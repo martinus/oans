@@ -75,7 +75,7 @@ uint64_t pscan_eta_file_weight(void)
 
 /*
  * Seconds left, or -1 if nothing measurable yet. weight is the per-file work in
- * byte-equivalents. Pure, unit-tested (see tests.c).
+ * byte-equivalents. Pure, unit-tested (test_scan_eta in test_progress.c).
  */
 double scan_eta_seconds(uint64_t done_bytes, uint64_t done_files,
 			uint64_t total_bytes, uint64_t total_files,
@@ -221,13 +221,13 @@ void progress_sum_scanned(struct progress_state *ps)
 	}
 }
 
-void pscan_free_threads(void)
+void pscan_free_threads(struct progress_state *ps)
 {
-	for (unsigned int i = 0; i < pstate.scan.thread_count; i++)
-		free(pstate.scan.threads[i]);
-	free(pstate.scan.threads);
-	pstate.scan.threads = NULL;
-	pstate.scan.thread_count = 0;
+	for (unsigned int i = 0; i < ps->scan.thread_count; i++)
+		free(ps->scan.threads[i]);
+	free(ps->scan.threads);
+	ps->scan.threads = NULL;
+	ps->scan.thread_count = 0;
 }
 
 /*
@@ -236,10 +236,10 @@ void pscan_free_threads(void)
  * concurrent pscan_claim_slot() may look at it, and a still-idle slot there
  * would be handed to a second worker.
  */
-static struct pscan_thread *pscan_register_thread(pid_t tid,
+static struct pscan_thread *pscan_register_thread(struct pscan_global *scan,
+						  pid_t tid,
 						  enum pscan_thread_status status)
 {
-	struct pscan_global *scan = &pstate.scan;
 	struct pscan_thread *tprogress = calloc(1, sizeof(struct pscan_thread));
 	struct pscan_thread **threads;
 
@@ -380,7 +380,7 @@ struct pscan_thread *pscan_claim_slot(pid_t tid,
 	g_mutex_unlock(&scan->mutex);
 
 	if (!slot)
-		slot = pscan_register_thread(tid, status);
+		slot = pscan_register_thread(scan, tid, status);
 	return slot;
 }
 

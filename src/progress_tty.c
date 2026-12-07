@@ -125,7 +125,8 @@ static const char *stage_color(enum stage s)
 	}
 }
 
-/* Braille spinner cycle; one frame advances per render (see the timer loop). */
+/* Braille spinner cycle; one frame advances per render (the printer thread in
+ * progress_printer.c advances term.spin_frame). */
 static const char *const spinner_frames[] = {
 	"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
 };

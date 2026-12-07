@@ -126,7 +126,7 @@ void pscan_join(bool continues)
 	/* JSON mode draws no block: nothing to leave or wipe, just release the
 	 * scan slots (the dedupe phase re-claims its own). */
 	if (ps->json) {
-		pscan_free_threads();
+		pscan_free_threads(ps);
 		return;
 	}
 
@@ -156,7 +156,7 @@ void pscan_join(bool continues)
 	progress_home(ps);
 	progress_wipe(ps);
 	ps->term.drawn_lines = 0;
-	pscan_free_threads();
+	pscan_free_threads(ps);
 }
 
 /*
@@ -181,7 +181,7 @@ void progress_abandon(void)
 		progress_cursor_show(ps);
 		fflush(stdout);
 	}
-	pscan_free_threads();
+	pscan_free_threads(ps);
 }
 
 /* Erase the live block, print where it sat (that row becomes scrollback), then
@@ -347,7 +347,7 @@ void pdedupe_end(void)
 	if (ps->json)
 		progress_json_emit(ps, JP_DEDUPE);
 
-	pscan_free_threads();
+	pscan_free_threads(ps);
 	ps->dd.phase = false;
 }
 

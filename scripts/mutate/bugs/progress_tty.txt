@@ -13,3 +13,15 @@
 				pct = 99;
 ===
 >>>
+
+# a crafted file name reaches the worker row raw (#353)
+# Whoever names a file in the scanned tree picks these bytes: an ESC clears
+# the screen or rewrites the summary. Caught by
+# test_progress_tty_worker_row_escapes_a_crafted_name.
+<<<
+	if (has_ctrl(t->file_path)) {
+		sanitize_ctrl(t->file_path, clean, sizeof(clean));
+		src = clean;
+	}
+===
+>>>

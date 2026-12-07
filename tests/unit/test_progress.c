@@ -111,7 +111,7 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	mu_check(got == &file);
 	mu_check(!slot_is_idle(slot));
 
-	pscan_free_threads();
+	pscan_free_threads(&pstate);
 	memset(&scan_workq, 0, sizeof(scan_workq));
 }
 
@@ -248,6 +248,58 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 	mu_assert_string_eq("", err);
 	mu_check(ps.term.drawn_lines == 5);
 	mu_check(ps.dd.shown_pct == 99);
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * #353 on the fixed-state path: a file name is untrusted, so a control byte in
+ * a worker's path reaches the block escaped, never raw. An ESC here would let
+ * whoever named the file clear the screen or rewrite the summary.
+ */
+MU_TEST(test_progress_tty_worker_row_escapes_a_crafted_name) {
+	struct progress_state ps;
+	struct pscan_thread slot, *slots[1];
+	struct capture cap;
+	char *out, *err;
+
+	dedupe_state(&ps, slots, &slot);
+	strcpy(slot.file_path, "/tree/\x1b[2Jx");
+	capture_start(&cap);
+	progress_tty_render(&ps);
+	capture_stop(&cap, &out, &err);
+
+	mu_check(strchr(out, '\x1b') == NULL);
+	mu_check(g_str_has_prefix(out,
+		"  1  deduping   /tree/\\x1b[2Jx  512 B/1.0 KiB (50.00%)\n"));
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * A hashing record before the first byte is hashed: no rate and no ETA, not a
+ * rate of 0 B/s. The unit suite never calls start_timer(), so elapsed is the
+ * system's uptime here, well past the one-second guard on the rate.
+ */
+MU_TEST(test_progress_json_hash_record_before_the_first_byte) {
+	struct progress_state ps;
+	struct capture cap;
+	char *out, *err;
+
+	memset(&ps, 0, sizeof(ps));
+	ps.scan.listing_completed = true;
+	ps.scan.total_files_count = 4;
+	ps.scan.total_bytes_count = 4096;
+	ps.eta_file_weight = 32 << 10;
+	capture_start(&cap);
+	progress_json_emit(&ps, progress_json_phase(&ps));
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "{\"phase\":\"hashing\",\"elapsed_sec\":"));
+	mu_check(g_str_has_suffix(err,
+		",\"files\":0,\"files_total\":4,\"bytes\":0,"
+		"\"bytes_total\":4096}\n"));
 	g_free(out);
 	g_free(err);
 }

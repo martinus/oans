@@ -12,8 +12,8 @@
  *   progress_printer.c  the printer thread, the phases' start and end, and
  *                       the log sink that prints above the block
  *
- * The renderers and the printer take the state as an argument; only the
- * public entry points (progress.h) name the instance, `pstate`.
+ * Every internal function takes the state (or a part of it) as an argument;
+ * only the public entry points (progress.h) name the instance, `pstate`.
  */
 
 #include <stdbool.h>
@@ -198,7 +198,7 @@ double scan_eta_seconds(uint64_t done_bytes, uint64_t done_files,
 			uint64_t total_bytes, uint64_t total_files,
 			uint64_t weight, double elapsed);
 double dedupe_eta_seconds(uint64_t done, uint64_t total, double elapsed);
-void pscan_free_threads(void);
+void pscan_free_threads(struct progress_state *ps);
 void ellipsize_path(const char *path, char *out, size_t out_len, int cols);
 
 /* progress_tty.c: the live block. */
