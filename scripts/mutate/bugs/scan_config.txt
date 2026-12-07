@@ -92,6 +92,19 @@
 				"the paths and options to update it.\n");
 >>>
 
+# the replay ignores a stored pattern that no longer parses
+# The same bug one level up: apply_scan_config() refuses, and the replay
+# carries on without the pattern, scanning (and pruning) a wider tree than
+# the job was set up for. Caught by
+# test_scan_config_a_replay_stops_on_what_it_cannot_apply.
+<<<
+	if (apply_scan_config(o, replay))
+		return 1;
+===
+	if (apply_scan_config(o, replay))
+		return 0;
+>>>
+
 # ---------------------------------------------------------------- #146
 
 # a vanished replayed root is not counted

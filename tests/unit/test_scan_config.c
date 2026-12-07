@@ -440,3 +440,101 @@ MU_TEST(test_scan_config_store_then_replay) {
 		g_free(err[i]);
 	}
 }
+
+/*
+ * The replay's three outcomes through replay_scan_config() itself, on a
+ * hashfile whose stored root exists, so only the case under test can stop
+ * it. A stored --exclude that no longer parses stops the run before any root
+ * is looked at: run anyway, it scans a wider tree than the job was set up
+ * for. A config it cannot read (a table gone) stops it with that reason
+ * alone. A good one answers 0 with the root, printing nothing under -q.
+ */
+MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
+	char dir[PATH_MAX], *path, *root, *roots[1];
+	char *excludes[] = { "*.ok", "[" };
+	const char *refusal = "Error: could not read the stored scan "
+			      "configuration; refusing to replay it.\n";
+	struct scan_config stored = {
+		.run_dedupe = 1, .recurse = 1, .dedupe_same_file = 1,
+		.min_filesize = 1, .roots = roots, .nroots = 1,
+		.excludes = excludes, .nexcludes = 2,
+	};
+	struct options o[3] = { 0 };
+	struct scan_config replay[3] = { 0 };
+	int ret[3], dropped[3] = { -1, -1, -1 };
+	int saved_q = quiet;
+	char *out[3], *err[3];
+	struct dbhandle *db;
+	struct capture c;
+	size_t len;
+
+	scratch_make(dir, "replay");
+	root = g_strdup_printf("%s/root", dir);
+	path = g_strdup_printf("%s/h.db", dir);
+	if (mkdir(root, 0755))
+		abort();
+	roots[0] = root;
+	for (int i = 0; i < 3; i++)
+		o[i].hashfile = path;
+	db = dbfile_open_handle(path);
+	if (!db || dbfile_store_scan_config(db, &stored))
+		abort();
+	quiet = 0;
+
+	exclude_free();
+	capture_start(&c);
+	ret[0] = replay_scan_config(db, &o[0], &replay[0], &dropped[0]);
+	capture_stop(&c, &out[0], &err[0]);
+	exclude_free();
+
+	stored.nexcludes = 1;		/* only "*.ok" */
+	if (dbfile_store_scan_config(db, &stored))
+		abort();
+	quiet = 1;
+	capture_start(&c);
+	ret[2] = replay_scan_config(db, &o[2], &replay[2], &dropped[2]);
+	capture_stop(&c, &out[2], &err[2]);
+	exclude_free();
+	quiet = 0;
+
+	exec(db, "DROP TABLE scan_excludes");
+	capture_start(&c);
+	ret[1] = replay_scan_config(db, &o[1], &replay[1], &dropped[1]);
+	capture_stop(&c, &out[1], &err[1]);
+	exclude_free();
+	dbfile_close_handle(db);
+	quiet = saved_q;
+	scratch_remove(dir);
+
+	mu_assert_int_eq(1, ret[0]);
+	mu_assert_string_eq("", out[0]);
+	mu_check(strstr(err[0], "Error: stored --exclude pattern from a "
+			"previous run is no longer valid"));
+	mu_assert_int_eq(-1, dropped[0]);	/* stopped before the roots */
+
+	mu_assert_int_eq(1, ret[1]);
+	mu_assert_string_eq("", out[1]);
+	len = strlen(err[1]);
+	mu_check(len >= strlen(refusal));
+	/* The reason is the last thing said: nothing went on to the roots. */
+	mu_assert_string_eq(refusal, err[1] + len - strlen(refusal));
+	mu_assert_int_eq(-1, dropped[1]);
+	mu_assert_int_eq(0, replay[1].nroots);
+
+	mu_assert_int_eq(0, ret[2]);
+	mu_assert_string_eq("", out[2]);
+	mu_assert_string_eq("", err[2]);
+	mu_assert_int_eq(0, dropped[2]);
+	mu_assert_int_eq(1, replay[2].nroots);
+	mu_assert_string_eq(root, replay[2].roots[0]);
+	mu_assert_int_eq(1, o[2].run_dedupe);
+	mu_check(o[2].recurse_dirs);
+
+	for (int i = 0; i < 3; i++) {
+		scan_config_free(&replay[i]);
+		g_free(out[i]);
+		g_free(err[i]);
+	}
+	g_free(root);
+	g_free(path);
+}
