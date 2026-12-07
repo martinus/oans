@@ -293,8 +293,9 @@ reclaimed number; wording unchanged from today.
 
 ## 11. Implementation map (for later, not part of this review)
 
-All in `src/progress.{c,h}`; call sites in `oans.c`, `dedupe_driver.c`,
-`find_dupes.c`, `run_dedupe.c` already exist and mostly stay put.
+All in `src/progress*.{c,h}` (map in `progress_int.h`); call sites in `oans.c`,
+`dedupe_driver.c`, `find_dupes.c`, `run_dedupe.c` already exist and mostly
+stay put.
 
 - Add a single `enum stage { STAGE_SCAN, STAGE_HASH, STAGE_DEDUPE, STAGE_DONE }`
   with a per-stage state (`pending/running/done`) array, advanced by the existing
@@ -305,7 +306,7 @@ All in `src/progress.{c,h}`; call sites in `oans.c`, `dedupe_driver.c`,
   `psearch_progress_thread` bar into **one** renderer: worker lines, blank, stage
   line, bar, detail line. `psearch` stops drawing its own bar and just feeds
   `search_processed/total` into the shared renderer as the dedupe detail-line
-  sub-activity (it already does this when `pdd.phase` is set — extend it to
+  sub-activity (it already does this when `dd.phase` is set — extend it to
   always).
 - Add a small colour helper: a `colour(role)` → SGR-code table gated on
   `tty && !NO_COLOR`, plus a `sgr(...)` wrapper. Braille spinner-frame table and

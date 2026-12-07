@@ -50,20 +50,6 @@ struct pscan_thread {
 	_Atomic gint64			waiting_since;
 };
 
-struct pscan_global {
-	/* Written by the listing/scan producer and read concurrently by the
-	 * progress thread to render the bar, so these are atomic too. */
-	_Atomic uint64_t	total_files_count;
-	_Atomic uint64_t	total_bytes_count;
-	_Atomic uint64_t	files_examined;	/* visited during listing */
-	_Atomic bool		listing_completed;
-
-	/* Each thread tracks its own progress separately */
-	GMutex			mutex;
-	unsigned int		thread_count;
-	struct pscan_thread	**threads;
-};
-
 void pscan_finish_listing(void);
 
 /* Copy a path into a fixed status-line buffer (NUL-terminated; a path too long
@@ -149,7 +135,7 @@ void pscan_slot_waiting(struct pscan_thread *slot, bool waiting);
  * The log sink (log.h) that prints above the live progress block, which owns
  * the bottom of the screen. main() installs it with log_set_sink(); everything
  * then prints through the dprintf/vprintf/qprintf/eprintf macros, never by
- * calling this. One call per whole line; see progress.c for why.
+ * calling this. One call per whole line; see progress_printer.c for why.
  */
 void progress_log_sink(FILE *stream, const char *fmt, va_list args);
 

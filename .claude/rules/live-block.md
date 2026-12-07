@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/progress.{c,h}"
+  - "src/progress*.{c,h}"
   - "src/log.{c,h}"
   - "src/report.c"
   - "tests/integration/test_progress_tty.py"
@@ -8,14 +8,15 @@ paths:
 
 Nothing prints past the live progress block (#179):
 
-- The redraw moves up `drawn_lines`, so all output while a block is up goes through the `log.h` macros (`dprintf`/`vprintf`/`qprintf`/`eprintf`), never bare `printf`. They call `log_printf()`, which hands each message to the sink `main()` installs, `progress_log_sink()` (mechanism in `progress.c`). `log.c` knows nothing of the block; a unit test without the sink prints plainly.
-- Route on `printer || block_live()` (#179): `pscan_join(continues=true)` … `pdedupe_begin()` keeps a block up with no printer.
+- Layout (#371, map in `progress_int.h`): `progress.c` holds the one `struct progress_state pstate` and the counters the engines write; `progress_tty.c` and `progress_json.c` render the state they are handed; `progress_printer.c` runs the printer thread, the phase starts and ends, and the log sink. Only `progress.c` and the public entry points in `progress_printer.c` name `pstate`. Links point from tty/json to `progress.c` and from the printer to all three; a call back into a renderer from `progress.c` is a link cycle `make lint-arch` fails (`progress_copy_path()` lives in `progress.c` for that reason).
+- The redraw moves up `drawn_lines`, so all output while a block is up goes through the `log.h` macros (`dprintf`/`vprintf`/`qprintf`/`eprintf`), never bare `printf`. They call `log_printf()`, which hands each message to the sink `main()` installs, `progress_log_sink()` (mechanism in `progress_printer.c`). `log.c` knows nothing of the block; a unit test without the sink prints plainly.
+- Route on `printer.thread || progress_block_live()` (#179): `pscan_join(continues=true)` … `pdedupe_begin()` keeps a block up with no printer.
 - Route whole lines (one call = one redraw); `report_scan_skips()` builds a `GString` first.
-- Non-tty is untouched (`block_live()` needs `tty`). `tests/integration/test_progress_tty.py` replays a pty; invariant: no worker-slot row survives a run.
+- Non-tty is untouched (`progress_block_live()` needs `term.tty`). `tests/integration/test_progress_tty.py` replays a pty; invariant: no worker-slot row survives a run.
 - #203: `print_above_block()` writes to the caller's `FILE *`; the block is stdout-only. Keep both `fflush`es (erase before message, message before redraw) or streams interleave.
   - `--progress=json` shares stderr with diagnostics; consumers skip unparsable lines. Write each record as one buffer, not several `fprintf()`s (#286), or an `eprintf()` lands inside it.
-- #286: redraw only if `block_live()` held before the message (pipes got a block dump per `-v` line; the search printer redrew a dead block).
-- #286: `print_progress()` renders into a buffer; `put_fitted()` cuts each line to visible columns (escapes 0, UTF-8 glyph 1) and excess workers fold into "… N more", because wrapped rows make `drawn_lines` undercount. `test_a_narrow_short_terminal_strands_nothing` needs both geometries.
-  - Render into `R`, never a swapped `stdout` (unlocked writers; TSan).
+- #286: redraw only if `progress_block_live()` held before the message (pipes got a block dump per `-v` line; the search printer redrew a dead block).
+- #286: `progress_tty_render()` renders into a buffer; `put_fitted()` cuts each line to visible columns (escapes 0, UTF-8 glyph 1) and excess workers fold into "… N more", because wrapped rows make `drawn_lines` undercount. `test_a_narrow_short_terminal_strands_nothing` needs both geometries.
+  - Render into `render_to(ps)` (`term.rout`), never a swapped `stdout` (unlocked writers; TSan).
   - `log_printf()` preserves `errno` around any sink, because callers count by it (`filescan_count_errno_skip(errno)`) and `open_memstream()`/`free()` clobbered it.
 - #286: `main()` calls `progress_abandon()` on exit to restore the cursor a failed scan or signal left hidden; it writes nothing after a finished block.

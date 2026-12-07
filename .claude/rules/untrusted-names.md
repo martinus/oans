@@ -1,7 +1,7 @@
 ---
 paths:
   - "src/term.{c,h}"
-  - "src/progress.c"
+  - "src/progress_tty.c"
   - "src/exclude.c"
   - "src/report.c"
   - "scripts/lint-escape.py"

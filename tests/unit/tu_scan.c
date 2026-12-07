@@ -11,6 +11,7 @@
 #include "file_scan.c"
 #include "scan_hash.c"
 #include "progress.c"
+#include "progress_tty.c"
 #include "find_dupes.c"
 
 /*
