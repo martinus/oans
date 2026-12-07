@@ -41,3 +41,19 @@
 
 # ---------------------------------------------------------------- filerecs
 
+# ---------------------------------------------------------------- L4
+
+# a removed block stays linked into its file's block_tree
+# The hash tree frees the block, but the file's offset tree still holds its
+# node: find_filerec_block() walks into freed memory, and so does the next
+# insert into that tree. The filerec's free is where the L4 check (the hash
+# tree is freed before its filerecs, and leaves their block trees empty)
+# catches what the walk survives. Caught by
+# test_prop_the_hash_tree_counts_what_it_holds, whose next case inserts into
+# the stale trees.
+<<<
+	rb_erase(&block->b_file_next, &file->block_tree);
+	list_del(&block->b_list);
+===
+	list_del(&block->b_list);
+>>>
