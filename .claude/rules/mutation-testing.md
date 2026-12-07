@@ -33,7 +33,7 @@ Per-subject findings: `dedupe-model-tests.md`, `dbfile-tests.md`, `find-dupes.md
 ```sh
 scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fiemap.txt   # one bug file: seconds
 scripts/gates.sh --legs mutation                        # bug files affected vs the base
-make mutation-replay                                    # every bug file: several minutes
+make mutation-replay                                    # every bug file: about 7 minutes on 32 cores
 scripts/mutate/mutate.py --file src/glob.c --diff       # only what you changed
 scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 ```

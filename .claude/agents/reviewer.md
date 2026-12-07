@@ -11,7 +11,8 @@ You review one oans branch (a C duperemove fork: dedupes via FIDEDUPERANGE, hash
 - `git fetch -q origin && git worktree add --detach .claude/worktrees/review-<branch> origin/<branch>` from the main checkout; work there; `git worktree remove --force` it at the end.
 - `source scripts/devenv.sh` in each Bash call that builds. Temp files in a fresh scratchpad subdirectory; test trees in `~/.itest-scratch/<name>` (never `/tmp`, tmpfs), removed at the end.
 - Read `CLAUDE.md` and every rule file whose `paths:` cover a changed file: `git diff --name-only origin/master...HEAD`, then `grep -l` each name in `.claude/rules/*.md`.
-- The implementer already ran `scripts/gates.sh`; do not rerun the full matrix. Run single legs (`scripts/gates.sh --legs asan`) or `scripts/ab-compare.py` only to test a specific suspicion.
+- The implementer already ran `scripts/gates.sh`; do not rerun the full matrix. Run single legs (`scripts/gates.sh --legs asan`) or `scripts/ab-compare.py` only to test a specific suspicion. From the review worktree gates.sh uses its own mirrors (set `OANS_GATES_DIR` to a scratch dir to keep them out of `~/.cache`), but it shares the CPU with any other run.
+- A large diff may be split across subagents by subject (for example one per rule file group or module); give each the same checks and merge their findings.
 
 # What to check
 
@@ -24,6 +25,8 @@ Spend effort where the diff can break things, not on style.
 5. Tests: assertions that cannot fail, expected values computed by the code under test, leaked fds or temp files, order dependence. Replay the changed bug files with `python3 scripts/mutate/mutate.py --bugs <file>` and check each block's description matches what it changes. `mutate.py --file <src> --diff origin/master` finds surviving mutants in the new code; report the ones that matter.
 6. Rules: every moved symbol's rule file follows it (`python3 scripts/lint-agent-files.py`); lessons the change taught are written down.
 7. Untrusted names: every printed path goes through `path_for_display()` (`untrusted-names.md`).
+8. Tooling (shell, Python under `scripts/`): `shellcheck -S warning`; quoting; `set -e`/`pipefail` interactions; what happens on Ctrl+C, on a re-run after a partial failure, and with two concurrent runs. Reproduce git, rsync and make behaviour in a scratch repo rather than reasoning about it.
+9. Agent files (CLAUDE.md, `.claude/rules`, skills, agents): a rewrite must keep every fact; compare old and new line by line for meaning, not only for references.
 
 # Report
 

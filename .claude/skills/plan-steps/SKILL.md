@@ -22,9 +22,9 @@ Merging is allowed only when the user said so for this plan ("continue working a
 4. Fixes: `SendMessage` the confirmed findings to the implementer (its context is intact). Fix one-line nits yourself.
 5. Gate check: `cd <worktree> && scripts/gates.sh --status`. A stamp for the current tree means the gates passed; do not rerun them. No stamp: ask the implementer to rerun them.
 6. PR: write the body to a scratch file, `gh pr create --repo martinus/oans --base master --head <branch> --body-file <file>` (base the parent branch while it is unmerged), then link it. Read the body back for a server-added footer.
-7. CI: watch the PR and end the turn; 12 checks take about 10 minutes. While CI runs, start the next step's implementer on a branch stacked on this one: CI time then overlaps implementation time.
+7. CI: watch the PR and end the turn; 12 checks take about 10 minutes. While CI runs, the next step's implementer can work on a branch stacked on this one, so CI time overlaps implementation time.
 8. Merge on all-green: squash, with `expectedHeadSha` set to the head CI checked.
-9. Land: `scripts/wt.sh land <branch> <next-branch>` rebases the next branch onto `origin/master`, force-pushes it, and removes the merged worktree and branches. Retarget the next PR's base to `master`.
+9. Land: `scripts/wt.sh land <branch> <next-branch>` rebases the next branch onto `origin/master`, force-pushes it, and removes the merged worktree and branches. Run it only once the next implementer has reported (its worktree clean; `wt.sh` refuses otherwise), because the rebase rewrites the branch under it; until then leave the merged branch in place, since `land` needs it as the rebase's old base. Retarget the next PR's base to `master`.
 
 ## Between steps
 
