@@ -6,6 +6,8 @@ paths:
   - "scripts/arch-violations.txt"
   - "scripts/statics.allow"
   - "Makefile"
+  - "src/cli.{c,h}"
+  - "src/opt.h"
 ---
 
 # The architecture ratchet (`make lint-arch`)
@@ -21,6 +23,29 @@ paths:
   sink. The table comes in as an argument, like `dedupe_io_ops`. An allowed
   edge (`run_dedupe -> dbfile` was one) is not a listed violation, so
   removing it changes neither list: check the graph with `--verbose`.
+- **The config is frozen in front, and each layer gets a slice** (step 5.1).
+  `cli_parse()` (`src/cli.c`) turns argv into a `struct run_request`: the
+  `struct options`, the mode, the operands, the user's excludes. `main()`
+  applies the replay (`config_from_stored()`) and `apply_storage_defaults()`
+  to it and then calls `run()`, which takes it `const`. There is no global
+  `options`. The slices are built from the frozen config and passed as
+  arguments:
+  - `config_scan_params()` → `filescan_init()` (`struct filescan_params`,
+    whose `hash` is the `struct hash_params` `scan_hash_start()` takes);
+  - `config_search_params()` → `extents_search_init()`
+    (`struct search_params`);
+  - `cfg->io_threads` → `dedupe_phase_begin()`;
+  - `struct dbhandle`'s `inmem`, set at open from the filename.
+  A layer keeps its slice beside the state it already had (`scan.params`,
+  `search.params`), so no new global.
+  - **Enforced**: `opt` is a front module, so an `opt.h` include below front
+    is an include violation. `options.` outside front fails the options
+    check, and a new global named `options` fails statics. Inside front the
+    compiler enforces it: `run()` and its callees see `const struct options *`.
+  - **A new option**: a field in `struct options`, parsed in `cli_parse()`.
+    A lower layer that reads it gets a field in its slice, filled in
+    `config_*_params()`. `test_cli.c` checks that every slice field comes
+    from the frozen config, not from the command line alone.
 - **`scripts/lint-arch.py` checks**: include edges (comments stripped), link
   edges (`nm`), cycles (Tarjan, per graph), boundary symbols (`sqlite3_*`
   only in hashfile; `getenv` only in `test_hooks.c`; stdio output only in

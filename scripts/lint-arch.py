@@ -61,7 +61,7 @@ BOUNDARY = (
     # test_hooks.c is test_hooks_load()'s getenv(), and nothing else's.
     ("getenv", lambda s: s in ("getenv", "secure_getenv"), {"test_hooks"},
      True, "no new environment reads: a DUPEREMOVE_* hook goes in "
-     "OANS_TEST_HOOK_LIST (test_hooks.h), configuration through options"),
+     "OANS_TEST_HOOK_LIST (test_hooks.h), configuration through cli.c"),
     ("stdio", lambda s: s in STDIO, {"base"}, False,
      "print through log.h's macros (eprintf, vprintf, qprintf, dprintf) "
      "or a base-layer function instead"),

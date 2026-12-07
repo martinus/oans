@@ -63,13 +63,8 @@
 #include "storage.h"
 #include "tsan.h"
 
-#include "opt.h"
+#include "cli.h"
 
-
-static int stdin_filelist = 0;
-static unsigned int list_only_opt = 0;
-static unsigned int rm_only_opt = 0;
-static unsigned int stats_only_opt = 0;
 
 /*
  * Exit status for a run that completed but covered less than it was asked to:
@@ -82,15 +77,6 @@ static unsigned int stats_only_opt = 0;
  * systemd unit could never notice it and OnFailure= never fired.
  */
 #define EXIT_INCOMPLETE		2
-static unsigned int prune_blocks_opt = 0;
-static unsigned int history_only_opt = 0;
-static unsigned int json_only_opt = 0;
-static int opt_no_color = 0;
-
-/* User-supplied --exclude patterns, captured for the self-describing hashfile
- * (the auto-added hashfile sidecar patterns are re-derived each run, not here). */
-static char **user_excludes;
-static int n_user_excludes;
 static struct dbfile_config dbfile_cfg;
 
 static void print_file(char *filename, char *ino, char *subvol)
@@ -528,14 +514,14 @@ static int print_metrics_json(char *filename)
  * existing one checks first: a typo in the path used to leave an empty
  * hashfile behind (#284). Prints why and answers false when it is missing.
  */
-static bool hashfile_exists(const char *what)
+static bool hashfile_exists(const char *hashfile, const char *what)
 {
 	/* longpath-ok: the hashfile itself. */
-	if (access(options.hashfile, F_OK) == 0)
+	if (access(hashfile, F_OK) == 0)
 		return true;
 	/* escape-ok: oans's own --hashfile argument. */
 	eprintf("Error: %s, and there is no hashfile %s: %s\n", what,
-		options.hashfile, strerror(errno));
+		hashfile, strerror(errno));
 	return false;
 }
 
@@ -559,7 +545,7 @@ static int prune_block_hashes(char *filename)
 	uint64_t before_bytes = 0, after_bytes = 0;
 	int64_t dropped;
 
-	if (!hashfile_exists("nothing to prune"))
+	if (!hashfile_exists(filename, "nothing to prune"))
 		return -1;
 	db = dbfile_open_handle(filename);
 	if (!db) {
@@ -694,16 +680,16 @@ static int rm_one_path(char *path, void *db)
 	return 0;
 }
 
-static int rm_db_files(int numfiles, char **files)
+static int rm_db_files(char *hashfile, int numfiles, char **files)
 {
 	int i, ret = 0;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
-	if (!hashfile_exists("nothing to remove"))
+	if (!hashfile_exists(hashfile, "nothing to remove"))
 		return -1;
-	db = dbfile_open_handle(options.hashfile);
+	db = dbfile_open_handle(hashfile);
 	if (!db) {
-		eprintf("Error: Could not open \"%s\"\n", options.hashfile);
+		eprintf("Error: Could not open \"%s\"\n", hashfile);
 		return -1;
 	}
 
@@ -727,80 +713,6 @@ static void print_version(void)
 	printf("oans %s%s%s\n", VERSTRING, s ? s : "",
 	       OANS_TEST_HOOKS ? "" : " (without test hooks)");
 }
-
-/* adapted from ocfs2-tools */
-static int parse_dedupe_opts(const char *raw_opts)
-{
-	_cleanup_(freep) char *opts;
-	char *token, *next, *p, *arg;
-	int print_usage = false;
-	int invert, ret = 0;
-
-	opts = strdup(raw_opts);
-
-	for (token = opts; token && *token; token = next) {
-		p = strchr(token, ',');
-		next = NULL;
-		invert = 0;
-
-		if (p) {
-			*p = '\0';
-			next = p + 1;
-		}
-
-		arg = strstr(token, "no");
-		if (arg == token) {
-			invert = 1;
-			token += strlen("no");
-		}
-
-		if (strcmp(token, "same") == 0) {
-			options.dedupe_same_file = !invert;
-		} else if (strcmp(token, "partial") == 0) {
-			options.do_block_hash = !invert;
-		} else if (strcmp(token, "only_whole_files") == 0) {
-			options.only_whole_files = !invert;
-		} else {
-			print_usage = true;
-			break;
-		}
-	}
-
-	if (print_usage) {
-		eprintf("Bad dedupe options specified. Valid dedupe "
-			"options are:\n"
-			"\t[no]same\n"
-			"\t[no]only_whole_files\n"
-			"\t[no]partial\n");
-		ret = EINVAL;
-	}
-
-	return ret;
-}
-
-enum {
-	DEBUG_OPTION = CHAR_MAX + 1,
-	HELP_OPTION,
-	VERSION_OPTION,
-	HASHFILE_OPTION,
-	IO_THREADS_OPTION,
-	CPU_THREADS_OPTION,
-	SKIP_ZEROES_OPTION,
-	SKIP_RO_SUBVOLS_OPTION,
-	NO_SKIP_RO_SUBVOLS_OPTION,
-	DEDUPE_OPTS_OPTION,
-	QUIET_OPTION,
-	EXCLUDE_OPTION,
-	BATCH_SIZE_OPTION,
-	NO_COLOR_OPTION,
-	MIN_FILESIZE_OPTION,
-	MAX_FILESIZE_OPTION,
-	STATS_OPTION,
-	PRUNE_BLOCKS_OPTION,
-	HISTORY_OPTION,
-	JSON_OPTION,
-	PROGRESS_OPTION,
-};
 
 static int add_one_stdin_file(char *path, void *db)
 {
@@ -834,13 +746,6 @@ static int scan_files_from_cmdline(int numfiles, char **files, struct dbhandle *
 	}
 
 	return 0;
-}
-
-/* One-line synopsis, printed on a usage error (e.g. run with no arguments). */
-static void usage(void)
-{
-	eprintf("Usage: oans [options] <file|dir>...\n"
-		"Try 'oans --help' for more information.\n");
 }
 
 /*
@@ -900,320 +805,12 @@ static void help(void)
 "  -h, --help                  show this help and exit\n"
 "\n"
 "Full reference: man 8 oans (or docs/man/oans.md in the source tree).\n");
-	exit(0);
 }
 
-/*
- * Ok this is doing more than just parsing options.
- */
-/*
- * A whole number in [1, max] for option `opt`, or an error (#284). strtoul()
- * alone took `8x` as 8 and `-1` as 4294967295 threads, which then tripped an
- * abort_on() in the scan.
- */
-static int parse_count(const char *opt, const char *arg, unsigned long max,
-		       unsigned int *out)
-{
-	char *end;
-	unsigned long v;
-
-	errno = 0;
-	v = strtoul(arg, &end, 10);
-	if (!isdigit((unsigned char)arg[0]) || *end || errno || v < 1 ||
-	    v > max) {
-		eprintf("Error: %s takes a whole number from 1 to %lu, "
-			"\"%s\" found\n", opt, max, arg);
-		return -1;
-	}
-	*out = (unsigned int)v;
-	return 0;
-}
-
-/* A size option into *out, or an error when it is not in [1, max]. */
-static int parse_size_opt(const char *opt, const char *arg, uint64_t max,
-			  uint64_t *out)
-{
-	if (parse_size(arg, out))
-		return -1;
-	if (*out < 1 || *out > max) {
-		eprintf("Error: %s must be from 1 to %" PRIu64 ", \"%s\" "
-			"found\n", opt, max, arg);
-		return -1;
-	}
-	return 0;
-}
-
-#define MAX_THREADS	1024
-
-static int parse_options(int argc, char **argv, int *filelist_idx)
-{
-	int c, numfiles;
-
-	static struct option long_ops[] = {
-		{ "debug", 0, NULL, DEBUG_OPTION },
-		{ "help", 0, NULL, HELP_OPTION },
-		{ "version", 0, NULL, VERSION_OPTION },
-		{ "hashfile", 1, NULL, HASHFILE_OPTION },
-		{ "io-threads", 1, NULL, IO_THREADS_OPTION },
-		{ "cpu-threads", 1, NULL, CPU_THREADS_OPTION },
-		{ "skip-zeroes", 0, NULL, SKIP_ZEROES_OPTION },
-		{ "skip-readonly-subvols", 0, NULL, SKIP_RO_SUBVOLS_OPTION },
-		{ "no-skip-readonly-subvols", 0, NULL, NO_SKIP_RO_SUBVOLS_OPTION },
-		{ "dedupe-options", 1, NULL, DEDUPE_OPTS_OPTION },
-		{ "quiet", 0, NULL, QUIET_OPTION },
-		{ "exclude", 1, NULL, EXCLUDE_OPTION },
-		{ "batchsize", 1, NULL, BATCH_SIZE_OPTION },
-		{ "no-color", 0, NULL, NO_COLOR_OPTION },
-		{ "min-filesize", 1, NULL, MIN_FILESIZE_OPTION },
-		{ "max-filesize", 1, NULL, MAX_FILESIZE_OPTION },
-		{ "stats", 0, NULL, STATS_OPTION },
-		{ "prune-block-hashes", 0, NULL, PRUNE_BLOCKS_OPTION },
-		{ "history", 0, NULL, HISTORY_OPTION },
-		{ "json", 0, NULL, JSON_OPTION },
-		{ "progress", 1, NULL, PROGRESS_OPTION },
-		{ NULL, 0, NULL, 0}
-	};
-
-	if (argc < 2) {
-		usage();
-		exit(1);
-	}
-
-	while ((c = getopt_long(argc, argv, "b:vdrhLRqB:m:", long_ops, NULL))
-	       != -1) {
-		switch (c) {
-		case 'b': {
-			uint64_t bs;
-
-			/* Checked before narrowing: 2^32 + 4K used to pass as
-			 * 4K (#284). */
-			if (parse_size(optarg, &bs))
-				return EINVAL;
-			/* A multiple of 4K, the smallest filesystem block: a
-			 * block that ends inside one can never be shared whole
-			 * (5000 used to be accepted). A power of two is not
-			 * needed; fill_buffer() keeps the block grid. */
-			if (bs < MIN_BLOCKSIZE || bs > MAX_BLOCKSIZE ||
-			    bs % MIN_BLOCKSIZE) {
-				eprintf("Error: Blocksize must be a multiple of "
-					"%uK from %uK to %uM, %s found\n",
-					MIN_BLOCKSIZE / 1024, MIN_BLOCKSIZE / 1024,
-					MAX_BLOCKSIZE / (1024 * 1024), optarg);
-				return EINVAL;
-			}
-			blocksize = (unsigned int)bs;
-			break;
-		}
-		case 'd':
-			options.run_dedupe = 1;
-			break;
-		case 'r':
-			options.recurse_dirs = true;
-			break;
-		case VERSION_OPTION:
-			print_version();
-			exit(0);
-		case DEBUG_OPTION:
-			debug = 1;
-			verbose = 1;
-			break;
-		case 'v':
-			verbose = 1;
-			break;
-		case 'h':
-			help(); /* Never returns */
-			break;
-		case HASHFILE_OPTION:
-			options.hashfile = strdup(optarg);
-			break;
-		case IO_THREADS_OPTION:
-			if (parse_count("--io-threads", optarg, MAX_THREADS,
-					&options.io_threads))
-				return EINVAL;
-			break;
-		case CPU_THREADS_OPTION:
-			if (parse_count("--cpu-threads", optarg, MAX_THREADS,
-					&options.cpu_threads))
-				return EINVAL;
-			break;
-		case SKIP_ZEROES_OPTION:
-			options.skip_zeroes = true;
-			break;
-		case SKIP_RO_SUBVOLS_OPTION:
-			options.skip_readonly_subvols = true;
-			break;
-		case NO_SKIP_RO_SUBVOLS_OPTION:
-			options.skip_readonly_subvols = false;
-			break;
-		case DEDUPE_OPTS_OPTION:
-			if (parse_dedupe_opts(optarg))
-				return EINVAL;
-			break;
-		case 'L':
-			list_only_opt = 1;
-			break;
-		case 'R':
-			rm_only_opt = 1;
-			break;
-		case PRUNE_BLOCKS_OPTION:
-			prune_blocks_opt = 1;
-			break;
-		case STATS_OPTION:
-			stats_only_opt = 1;
-			break;
-		case HISTORY_OPTION:
-			history_only_opt = 1;
-			break;
-		case JSON_OPTION:
-			json_only_opt = 1;
-			break;
-		case PROGRESS_OPTION:
-			if (strcmp(optarg, "json") != 0) {
-				eprintf("Error: --progress only supports 'json', "
-					"'%s' found\n", optarg);
-				return EINVAL;
-			}
-			options.progress_json = true;
-			break;
-		case QUIET_OPTION:
-		case 'q':
-			quiet = 1;
-			break;
-		case NO_COLOR_OPTION:
-			opt_no_color = 1;
-			break;
-		case MIN_FILESIZE_OPTION:
-		case 'm':
-			if (parse_size_opt("--min-filesize", optarg, UINT64_MAX,
-					   &options.min_filesize))
-				return EINVAL;
-			break;
-		case MAX_FILESIZE_OPTION:
-			if (parse_size_opt("--max-filesize", optarg, UINT64_MAX,
-					   &options.max_filesize))
-				return EINVAL;
-			break;
-		case EXCLUDE_OPTION:
-			/*
-			 * A rejected pattern is a typo in the command line, and
-			 * carrying on would scan a wider tree than asked for -
-			 * silently, since the run would still exit 0.
-			 * add_exclude_pattern() has already said what is wrong.
-			 */
-			if (add_exclude_pattern(optarg))
-				return EINVAL;
-			user_excludes = realloc(user_excludes,
-				(n_user_excludes + 1) * sizeof(*user_excludes));
-			abort_on(!user_excludes);
-			user_excludes[n_user_excludes++] = strdup(optarg);
-			break;
-		case BATCH_SIZE_OPTION:
-		case 'B': {
-			uint64_t n;
-
-			/* 0, or anything that narrowed to 0 like 4G, divided by
-			 * zero after the scan (#284). */
-			if (parse_size_opt("-B", optarg, 1ULL << 31, &n))
-				return EINVAL;
-			options.batch_size = (unsigned int)n;
-			break;
-		}
-		case HELP_OPTION:
-			help();
-			break;
-		case '?':
-		default:
-			/* getopt named the bad option; say where to look. */
-			usage();
-			return 1;
-		}
-	}
-
-	numfiles = argc - optind;
-
-	if (options.only_whole_files && options.do_block_hash) {
-		eprintf("Error: using both only_whole_files and partial "
-			"options have no meaning\n");
-		return 1;
-	}
-
-	/*
-	 * Always add the hashfile and its wal etc to the exclude list
-	 * A wildcard would be easier but may exclude extra files silently,
-	 * this would be confusing for the user.
-	 */
-	if (options.hashfile != NULL) {
-		_cleanup_(freep) char *abs = absolute_path(options.hashfile);
-		char tmp[PATH_MAX + 10] = {0,};
-
-		add_exclude_path(abs);
-		snprintf(tmp, PATH_MAX + 9, "%s-wal", abs);
-		add_exclude_path(tmp);
-		snprintf(tmp, PATH_MAX + 9, "%s-shm", abs);
-		add_exclude_path(tmp);
-	}
-
-	*filelist_idx = optind;
-	if (numfiles == 1 && strcmp(argv[optind], "-") == 0)
-		stdin_filelist = 1;
-
-	if (options.max_filesize && options.max_filesize < options.min_filesize) {
-		eprintf("Error: --max-filesize (%"PRIu64") is below "
-			"--min-filesize (%"PRIu64"); no file could be "
-			"scanned.\n", options.max_filesize, options.min_filesize);
-		return 1;
-	}
-
-	/* -L/-R/--stats/--history/--json are mutually exclusive report modes. */
-	unsigned int report_count = list_only_opt + rm_only_opt + stats_only_opt
-				  + history_only_opt + json_only_opt
-				  + prune_blocks_opt;
-	/* Every report mode but -R takes no file list. */
-	bool nofile_report = report_count && !rm_only_opt;
-
-	if (report_count > 1) {
-		eprintf("Error: use only one of '-L', '-R', '--stats', "
-			"'--history', '--json', '--prune-block-hashes'.\n");
-		return 1;
-	}
-
-	if (report_count) {
-		if (!options.hashfile) {
-			eprintf("Error: --hashfile= option is required with "
-				"'-L', '-R', '--stats', '--history', '--json' "
-				"or '--prune-block-hashes'.\n");
-			return 1;
-		}
-		if (rm_only_opt && !numfiles) {
-			eprintf("Error: -R takes the paths to remove, or '-' "
-				"to read them from standard input\n");
-			return 1;
-		}
-		if (nofile_report && numfiles) {
-			eprintf("Error: -L/--stats/--history/--json/"
-				"--prune-block-hashes do not take a file list "
-				"argument\n");
-			return 1;
-		}
-	}
-
-	/*
-	 * A bare `oans --hashfile=X` (no files) is allowed: main() replays the
-	 * scan config stored in the hashfile. Without a hashfile there is nothing
-	 * to replay, so a file list is still required.
-	 */
-	if (!nofile_report && numfiles == 0 && !options.hashfile) {
-		eprintf("Error: a file list argument is required.\n");
-		return 1;
-	}
-
-	return 0;
-}
-
-static void print_header(void)
+static void print_header(const struct options *cfg)
 {
 	vprintf("Using %uK blocks\n", blocksize / 1024);
-	vprintf("Using %s hashing\n", options.do_block_hash ? "block+extent" : "extent");
+	vprintf("Using %s hashing\n", cfg->do_block_hash ? "block+extent" : "extent");
 #ifdef	DEBUG_BUILD
 	printf("Debug build, performance may be impacted.\n");
 #endif
@@ -1228,8 +825,9 @@ static void print_header(void)
  * Report-only path (no -d): load the dupe groups for generations (seq_lo,
  * seq_hi] and print them. The dedupe path uses the streaming pipeline below.
  */
-static void report_duplicates(struct dbhandle *db, unsigned int seq_lo,
-			      unsigned int seq_hi, unsigned int first_seq)
+static void report_duplicates(const struct options *cfg, struct dbhandle *db,
+			      unsigned int seq_lo, unsigned int seq_hi,
+			      unsigned int first_seq)
 {
 	int ret;
 	struct results_tree res;
@@ -1246,7 +844,7 @@ static void report_duplicates(struct dbhandle *db, unsigned int seq_lo,
 	print_dupes_table(&res, true);
 	free_results_tree(&res);
 
-	if (!options.only_whole_files) {
+	if (!cfg->only_whole_files) {
 		init_results_tree(&res);
 
 		vprintf("Loading duplicated hashes...\n");
@@ -1255,7 +853,7 @@ static void report_duplicates(struct dbhandle *db, unsigned int seq_lo,
 			goto out;
 
 		vprintf("Found %llu identical extents\n", res.num_extents);
-		if (options.do_block_hash) {
+		if (cfg->do_block_hash) {
 			ret = dedupe_load_block_hashes(db, &dups_tree,
 						       seq_lo, seq_hi);
 			if (ret)
@@ -1327,7 +925,8 @@ static void load_failed(unsigned int seq_lo)
 }
 
 /* Load one generation window's groups into a batch and submit them. */
-static void stream_load_batch(struct dbhandle *pdb, bool inmem,
+static void stream_load_batch(const struct options *cfg,
+			      struct dbhandle *pdb, bool inmem,
 			      struct dedupe_batch *batch,
 			      unsigned int seq_lo, unsigned int seq_hi,
 			      unsigned int first_seq)
@@ -1346,7 +945,7 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
 	}
 	dedupe_push(batch, true);
 
-	if (options.only_whole_files)
+	if (cfg->only_whole_files)
 		return;
 
 	pdedupe_set_activity("loading duplicate extents");
@@ -1360,7 +959,7 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
 		load_failed(seq_lo);
 	}
 
-	if (options.do_block_hash) {
+	if (cfg->do_block_hash) {
 		struct hash_tree dups_tree;
 
 		/*
@@ -1392,7 +991,7 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
 	 * for the whole run. Every filerec this batch references holds its ref
 	 * now that it is pushed.
 	 */
-	if (options.do_block_hash)
+	if (cfg->do_block_hash)
 		filerec_free_unreferenced();
 }
 
@@ -1403,12 +1002,12 @@ static void stream_load_batch(struct dbhandle *pdb, bool inmem,
  * the whole-file and extent passes. dedupe_seq advances in generation order as
  * batches complete (see dedupe_advance_seq), preserving the Ctrl+C invariant.
  */
-static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
-			     unsigned int max, unsigned int stride,
-			     struct dedupe_report *report)
+static int stream_duplicates(const struct options *cfg, struct dbhandle *db,
+			     unsigned int first_seq, unsigned int max,
+			     unsigned int stride, struct dedupe_report *report)
 {
-	bool inmem = !options.hashfile;
-	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(options.hashfile);
+	bool inmem = !cfg->hashfile;
+	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
 	unsigned int pass = 0;
 
 	/*
@@ -1424,7 +1023,7 @@ static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
 
 	g_dedupe_write_db = dbfile_get_handle();
 	dedupe_phase_begin(dedupe_advance_seq, &dedupe_io_sys,
-			   &dedupe_sink_hashfile);
+			   &dedupe_sink_hashfile, cfg->io_threads);
 
 	for (unsigned int i = first_seq; i < max; i += stride) {
 		unsigned int hi = i + stride < max ? i + stride : max;
@@ -1461,12 +1060,12 @@ static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
 		 * pipelining in partial mode; the default mode keeps the full
 		 * overlap.
 		 */
-		if (options.do_block_hash)
+		if (cfg->do_block_hash)
 			dedupe_drain();
 
 		pdedupe_set_batch(++pass);
 		batch = dedupe_begin_batch(hi);
-		stream_load_batch(pdb, inmem, batch, i, hi, first_seq);
+		stream_load_batch(cfg, pdb, inmem, batch, i, hi, first_seq);
 		dedupe_seal_batch(batch);
 		interrupt_test_batch_tick();
 	}
@@ -1494,7 +1093,8 @@ static int stream_duplicates(struct dbhandle *db, unsigned int first_seq,
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
  */
-static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
+static int process_duplicates(const struct options *cfg, struct dbhandle *db,
+			      struct dedupe_report *report)
 {
 	unsigned int max = get_max_dedupe_seq(db);
 	unsigned int first_seq = dedupe_seq;	/* bumped inside the loop */
@@ -1507,7 +1107,7 @@ static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 
 	if (env_val > 0)
 		files_per_pass = (unsigned int)env_val;
-	stride = files_per_pass / options.batch_size;
+	stride = files_per_pass / cfg->batch_size;
 
 	if (stride < 1)
 		stride = 1;
@@ -1527,8 +1127,8 @@ static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 	 *   - estimate the dup-group total so the bar and ETA have a scale.
 	 * The pdedupe_set_activity() calls are harmless no-ops without a live block.
 	 */
-	if (options.hashfile)
-		qprintf("Hashfile \"%s\" written\n", options.hashfile);
+	if (cfg->hashfile)
+		qprintf("Hashfile \"%s\" written\n", cfg->hashfile);
 
 	/*
 	 * An interrupted scan stops here. The batch is already committed
@@ -1543,7 +1143,7 @@ static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 	if (interrupted())
 		return 0;
 
-	if (options.run_dedupe)
+	if (cfg->run_dedupe)
 		pdedupe_begin(passes);
 
 	pdedupe_set_activity("checking for deleted files");
@@ -1575,8 +1175,11 @@ static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 	(void)dbfile_create_search_indexes(db);
 
 	/* Spawn a dedicated thread pool for block-based lookup */
-	if (options.do_block_hash)
-		extents_search_init();
+	if (cfg->do_block_hash) {
+		struct search_params sp = config_search_params(cfg);
+
+		extents_search_init(&sp);
+	}
 
 	/*
 	 * Scale the bar. first_seq (the phase-start dedupe_seq) is the "old"
@@ -1585,24 +1188,24 @@ static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 	 * when there are no passes: it is pure display, and there would be
 	 * nothing to describe.
 	 */
-	if (options.run_dedupe && passes) {
+	if (cfg->run_dedupe && passes) {
 		uint64_t groups, bytes;
 
 		pdedupe_set_activity("analyzing duplicates");
-		dbfile_count_dupe_work(db, first_seq, options.only_whole_files,
+		dbfile_count_dupe_work(db, first_seq, cfg->only_whole_files,
 				       &groups, &bytes);
 		pdedupe_set_estimate(groups);
 		pdedupe_set_work_total(bytes);
 	}
 
-	if (options.run_dedupe) {
+	if (cfg->run_dedupe) {
 		/*
 		 * Streaming producer: it owns the per-batch loads, advances
 		 * dedupe_seq as batches complete (in generation order), and
 		 * prints the summary. Filerecs are held per batch and released
 		 * at batch completion - no free_all_filerecs() between batches.
 		 */
-		ret = stream_duplicates(db, first_seq, max, stride, report);
+		ret = stream_duplicates(cfg, db, first_seq, max, stride, report);
 	} else {
 		for (unsigned int i = first_seq; i < max; i += stride) {
 			unsigned int hi = i + stride < max ? i + stride : max;
@@ -1613,11 +1216,11 @@ static int process_duplicates(struct dbhandle *db, struct dedupe_report *report)
 			/* Report path is sequential; drop the previous window's
 			 * filerecs, which report_duplicates() recreates. */
 			free_all_filerecs();
-			report_duplicates(db, i, hi, first_seq);
+			report_duplicates(cfg, db, i, hi, first_seq);
 		}
 	}
 
-	if (options.do_block_hash)
+	if (cfg->do_block_hash)
 		extents_search_free();
 	return ret;
 }
@@ -1771,22 +1374,24 @@ static void report_scan_skips(const uint64_t *skips)
 	g_string_free(out, TRUE);
 }
 
-static int scan_files(char **roots, int nroots, struct dbhandle *db,
+static int scan_files(const struct options *cfg, bool stdin_list,
+		      char **roots, int nroots, struct dbhandle *db,
 		      uint64_t *files_scanned, uint64_t *skips)
 {
 	int ret;
+	struct filescan_params params = config_scan_params(cfg);
 	/* Run the progress thread whenever there's an output to feed - the live
 	 * display (unless -q) or the JSON stream. The run/join calls must gate on
 	 * the same thing, so decide once. */
-	bool want_progress = !quiet || options.progress_json;
+	bool want_progress = !quiet || cfg->progress_json;
 
-	filescan_init();
+	filescan_init(&params);
 	filescan_walk_begin();
 	if (want_progress)
 		pscan_run();
 
 	/* Seed the walk with the roots (this only queues them). */
-	if (stdin_filelist)
+	if (stdin_list)
 		ret = add_files_from_stdin(db);
 	else
 		ret = scan_files_from_cmdline(nroots, roots, db);
@@ -1842,8 +1447,8 @@ static int scan_files(char **roots, int nroots, struct dbhandle *db,
 		 * failure, which is what "a live block" and "a live printer" being
 		 * different things keeps producing.
 		 */
-		bool dedupe_live = options.run_dedupe && !verbose &&
-				   !options.progress_json && !interrupted() &&
+		bool dedupe_live = cfg->run_dedupe && !verbose &&
+				   !cfg->progress_json && !interrupted() &&
 				   !ret && isatty(STDOUT_FILENO);
 
 		pscan_join(dedupe_live);
@@ -1883,20 +1488,12 @@ static int scan_files(char **roots, int nroots, struct dbhandle *db,
 	return 0;
 }
 
-/* Apply a replayed scan config to the global options (see scan_config). */
-static int apply_scan_config(const struct scan_config *sc)
+/* Apply a replayed scan config to the run's config (see scan_config). */
+static int apply_scan_config(struct options *o, const struct scan_config *sc)
 {
 	int i;
 
-	options.run_dedupe = sc->run_dedupe;
-	options.recurse_dirs = sc->recurse;
-	options.skip_zeroes = sc->skip_zeroes;
-	options.skip_readonly_subvols = sc->skip_readonly_subvols;
-	options.only_whole_files = sc->only_whole_files;
-	options.do_block_hash = sc->do_block_hash;
-	options.dedupe_same_file = sc->dedupe_same_file;
-	options.min_filesize = sc->min_filesize;
-	options.max_filesize = sc->max_filesize;
+	config_from_stored(o, sc);
 
 	/*
 	 * A stored pattern that no longer parses must stop the run, for the
@@ -1947,7 +1544,7 @@ static int apply_scan_config(const struct scan_config *sc)
 		cmd = g_string_new(NULL);
 		/* escape-ok: oans's own --hashfile argument. */
 		g_string_append_printf(cmd, "oans %s --hashfile=%s", opts,
-				       options.hashfile);
+				       o->hashfile);
 		for (i = 0; i < sc->nexcludes; i++) {
 			gchar *q = g_shell_quote(sc->excludes[i]);
 
@@ -1963,7 +1560,7 @@ static int apply_scan_config(const struct scan_config *sc)
 		}
 		eprintf("WARNING: the stored configuration for %s has no -d, so "
 			"this run will hash but not deduplicate.\n",
-			options.hashfile);
+			o->hashfile);
 		/* escape-ok: the stored roots were escaped above. */
 		eprintf("         Re-run once with -d and the paths to update "
 			"it:\n           %s\n", cmd->str);
@@ -2013,7 +1610,8 @@ static int drop_missing_roots(struct scan_config *sc, int *dropped)
  * itself does) so replay is independent of the working directory. Best-effort:
  * a failure only means the next run needs its arguments again.
  */
-static void persist_scan_config(struct dbhandle *db, char **roots, int nroots)
+static void persist_scan_config(const struct run_request *req,
+				struct dbhandle *db, char **roots, int nroots)
 {
 	struct scan_config sc = {0};
 	char **abs = calloc(nroots, sizeof(*abs));
@@ -2043,18 +1641,10 @@ static void persist_scan_config(struct dbhandle *db, char **roots, int nroots)
 			root, strerror(errno));
 	}
 
-	sc.run_dedupe = options.run_dedupe;
-	sc.recurse = options.recurse_dirs;
-	sc.skip_zeroes = options.skip_zeroes;
-	sc.skip_readonly_subvols = options.skip_readonly_subvols;
-	sc.only_whole_files = options.only_whole_files;
-	sc.do_block_hash = options.do_block_hash;
-	sc.dedupe_same_file = options.dedupe_same_file;
-	sc.min_filesize = options.min_filesize;
-	sc.max_filesize = options.max_filesize;
+	config_to_stored(&req->opts, &sc);
 	sc.roots = abs;
-	sc.excludes = user_excludes;
-	sc.nexcludes = n_user_excludes;
+	sc.excludes = req->excludes;
+	sc.nexcludes = req->nexcludes;
 
 	if (dbfile_store_scan_config(db, &sc))
 		eprintf("Warning: could not store scan configuration in the "
@@ -2066,60 +1656,128 @@ static void persist_scan_config(struct dbhandle *db, char **roots, int nroots)
 }
 
 /*
- * Apply the storage-derived defaults from the backing storage of the first scan
- * target: the scan-ETA rotational weight, and (unless the user passed
- * --io-threads) the io-threads default. Spinning disks are seek-bound and want
- * fewer concurrent readers than SSDs; a multi-device btrfs pool scales with its
- * spindle count. One storage_detect() serves both, so the weight is set before
- * the io-threads early return.
+ * The run proper, on the frozen config: scan the roots, store the config,
+ * find and (with -d) dedupe the duplicates, record the run. Sets *incomplete
+ * when it exits EXIT_INCOMPLETE.
  */
-static void apply_storage_defaults(const char *root)
+static int run(const struct run_request *req, struct dbhandle *db,
+	       char **roots, int numfiles, bool replaying, int roots_dropped,
+	       bool *incomplete)
 {
-	struct storage_profile p = {0};
+	const struct options *cfg = &req->opts;
+	int ret;
+	uint64_t files_scanned = 0;
+	uint64_t scan_skips[SCAN_SKIP__COUNT] = {0};
 
-	/*
-	 * Detect the backing storage once: it sizes both the io-threads default
-	 * and the scan-ETA per-file weight. The weight must be set even when
-	 * io-threads is fixed below by an explicit flag, so a NAS/HDD still gets
-	 * the rotational weight.
-	 */
-	if (root)
-		storage_detect(root, &p);
-	pscan_set_storage_rotational(p.rotational && p.rotational_known);
+	print_header(cfg);
 
-	if (options.io_threads)		/* explicit --io-threads (0 == auto) */
-		return;
-
-	/*
-	 * storage_recommend_io_threads() returns the plain CPU-count default for
-	 * unknown media, so a failed detect (zeroed profile) still yields a sane
-	 * value.
-	 */
-	options.io_threads = storage_recommend_io_threads(&p, get_num_cpus());
-
-	if (verbose) {
-		char desc[96];
-
-		storage_describe(&p, desc, sizeof(desc));
-		vprintf("Storage: %s; using --io-threads=%u (override to change)\n",
-			desc, options.io_threads);
+	ret = dbfile_prune_unscanned_files(db);
+	if (ret) {
+		eprintf("Unable to prune unscanned files\n");
+		return ret;
 	}
+
+	ret = scan_files(cfg, req->stdin_list, roots, numfiles, db,
+			 &files_scanned, scan_skips);
+	if (ret)
+		return ret;
+
+	report_scan_skips(scan_skips);
+
+	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
+	if (!replaying && !req->stdin_list && cfg->hashfile)
+		persist_scan_config(req, db, roots, numfiles);
+
+	/*
+	 * process_duplicates() does the post-scan prep (prune deleted files,
+	 * build the find-dupes indexes, count groups) under the live dedupe
+	 * block, so those seconds animate instead of freezing the display.
+	 */
+	{
+		struct dedupe_report report = { 0 };
+		uint64_t groups, reclaimed;
+
+		if (process_duplicates(cfg, db, &report))
+			ret = 1;
+		groups = report.groups;
+		reclaimed = report.reclaimed;
+
+		/* Terminal event for --progress=json (a no-op otherwise); before the
+		 * hashfile-only history record so in-memory runs report it too. */
+		pscan_json_done(files_scanned, groups, reclaimed);
+
+		/*
+		 * Append this run to the hashfile's history (fuels
+		 * --history/--json) - but not an interrupted one, which covered
+		 * an arbitrary prefix of the tree. Recording it would make
+		 * --history read as a completed scan of everything, and its
+		 * skip counters would look like a healthy run's.
+		 */
+		if (cfg->hashfile && !interrupted()) {
+			struct run_record rec = {
+				.ts = time(NULL),
+				.duration_ms = (int64_t)(elapsed_seconds() * 1000.0),
+				.files_scanned = files_scanned,
+				.reclaimed = reclaimed,
+				.groups = groups,
+				.deduped = cfg->run_dedupe,
+				.skip_permission = scan_skips[SCAN_SKIP_PERMISSION],
+				.skip_unreadable = scan_skips[SCAN_SKIP_UNREADABLE],
+				.skip_path_too_long = scan_skips[SCAN_SKIP_PATH_TOO_LONG],
+				.skip_unsupported_fs = scan_skips[SCAN_SKIP_UNSUPPORTED_FS],
+				.readonly_subvols = scan_skips[SCAN_SKIP_READONLY_SUBVOL],
+			};
+			dbfile_record_run(db, &rec);
+		}
+	}
+
+	/*
+	 * Reclaim space if a prune this run left the hashfile mostly free - but
+	 * never on the way out of a Ctrl-C. A VACUUM rewrites the whole file and
+	 * cannot be interrupted, so it is the longest thing an interrupted run
+	 * could still do, and the run that was asked to stop is the last one that
+	 * should do it. The next complete run compacts instead.
+	 */
+	if (cfg->hashfile && !interrupted())
+		dbfile_maybe_vacuum(db);
+
+	/*
+	 * Report the unusable root only once the run is otherwise complete: the
+	 * remaining roots are still scanned and deduped, exactly as before. An
+	 * existing failure keeps its own status - this must not mask a real one.
+	 */
+	/*
+	 * A replayed root that has vanished counts too, and is the case that
+	 * matters most: a timer whose stored config lost one of three shares to
+	 * an unmount goes on narrowing every run, exiting 0 each time. Losing
+	 * *every* root already fails hard above, before any pruning.
+	 */
+	if (!ret && (fs_lock_roots_unusable() || roots_dropped)) {
+		ret = EXIT_INCOMPLETE;
+		*incomplete = true;
+	}
+	return ret;
 }
 
 int main(int argc, char **argv)
 {
-	int ret, filelist_idx = 0;
+	int ret;
 	int numfiles;
 	char **roots;
 	bool replaying = false;
-	uint64_t files_scanned = 0;
-	uint64_t scan_skips[SCAN_SKIP__COUNT] = {0};
 	int roots_dropped = 0;	/* replayed roots that no longer exist (#146) */
 	bool incomplete = false, signalled = false;
 	struct scan_config replay = {0};
+	_cleanup_(run_request_free) struct run_request req = {0};
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
-	char stdbuf[BUFSIZ];
+	/*
+	 * static: stdout keeps this buffer until exit() flushes it, after main()
+	 * has returned. A buffer in main()'s frame would be flushed from a dead
+	 * frame (C11 7.21.5.6), and a partial line - a progress line without
+	 * its '\n' - would be written from freed stack.
+	 */
+	static char stdbuf[BUFSIZ];
 	setvbuf(stdout, stdbuf, _IOLBF, BUFSIZ);
 
 	/* Before any thread starts: every message prints above the live
@@ -2132,25 +1790,22 @@ int main(int argc, char **argv)
 
 	init_filerec();
 
-	/*
-	 * cpu_threads (the block-search pool) has no storage dependency, so
-	 * default it here to the core count, capped: beyond a handful of threads
-	 * we mostly add lock contention and a wall of progress lines. An explicit
-	 * --cpu-threads (parsed below) overrides. io_threads stays 0 (== auto)
-	 * and is resolved from the scan target's storage once the roots are
-	 * known, in apply_storage_defaults().
-	 */
-	options.cpu_threads = get_num_cpus();
-	if (options.cpu_threads > AUTO_THREADS_CAP)
-		options.cpu_threads = AUTO_THREADS_CAP;
-
-	ret = parse_options(argc, argv, &filelist_idx);
-	if (ret) {
+	/* Help, the version and a refused command line end the run here. */
+	switch (cli_parse(argc, argv, &req)) {
+	case CLI_RUN:
+		break;
+	case CLI_HELP:
+		help();
+		exit(0);
+	case CLI_VERSION:
+		print_version();
+		exit(0);
+	case CLI_EXIT_FAILURE:
 		exit(1);
 	}
 
-	color_init(opt_no_color);
-	progress_set_json(options.progress_json);
+	color_init(req.no_color);
+	progress_set_json(req.opts.progress_json);
 	start_timer();
 
 	/*
@@ -2177,18 +1832,28 @@ int main(int argc, char **argv)
 	 * says 1 for every failure (#275, #284).
 	 */
 	ret = INT_MIN;
-	if (list_only_opt)
-		ret = list_db_files(options.hashfile);
-	else if (rm_only_opt)
-		ret = rm_db_files(argc - filelist_idx, &argv[filelist_idx]);
-	else if (stats_only_opt)
-		ret = print_hashfile_stats(options.hashfile);
-	else if (history_only_opt)
-		ret = print_hashfile_history(options.hashfile);
-	else if (json_only_opt)
-		ret = print_metrics_json(options.hashfile);
-	else if (prune_blocks_opt)
-		ret = prune_block_hashes(options.hashfile);
+	switch (req.mode) {
+	case RUN_LIST:
+		ret = list_db_files(req.opts.hashfile);
+		break;
+	case RUN_REMOVE:
+		ret = rm_db_files(req.opts.hashfile, req.nfiles, req.files);
+		break;
+	case RUN_STATS:
+		ret = print_hashfile_stats(req.opts.hashfile);
+		break;
+	case RUN_HISTORY:
+		ret = print_hashfile_history(req.opts.hashfile);
+		break;
+	case RUN_JSON:
+		ret = print_metrics_json(req.opts.hashfile);
+		break;
+	case RUN_PRUNE_BLOCKS:
+		ret = prune_block_hashes(req.opts.hashfile);
+		break;
+	case RUN_SCAN:
+		break;
+	}
 	if (ret != INT_MIN)
 		return ret ? 1 : 0;
 	ret = 0;
@@ -2198,13 +1863,14 @@ int main(int argc, char **argv)
 	 * hashfile to read it from: opening one creates it, and a typo in the
 	 * path then left an empty hashfile behind (#284).
 	 */
-	if (argc == filelist_idx && !stdin_filelist &&
-	    !hashfile_exists("no files given to scan or replay")) {
+	if (req.nfiles == 0 && !req.stdin_list &&
+	    !hashfile_exists(req.opts.hashfile,
+			     "no files given to scan or replay")) {
 		ret = 1;
 		goto out;
 	}
 
-	db = dbfile_open_handle(options.hashfile);
+	db = dbfile_open_handle(req.opts.hashfile);
 	if (!db) {
 		ret = 1;	/* EXIT STATUS in the man page (#284) */
 		goto out;
@@ -2218,14 +1884,14 @@ int main(int argc, char **argv)
 
 	dedupe_seq = dbfile_cfg.dedupe_seq;
 
-	numfiles = argc - filelist_idx;
-	roots = &argv[filelist_idx];
+	numfiles = req.nfiles;
+	roots = req.files;
 
 	/*
 	 * Self-describing hashfile: with no file arguments, replay the scan
 	 * config (options + roots + excludes) the last run stored.
 	 */
-	if (numfiles == 0 && !stdin_filelist) {
+	if (numfiles == 0 && !req.stdin_list) {
 		int have = dbfile_load_scan_config(db, &replay);
 
 		if (have < 0) {
@@ -2239,12 +1905,12 @@ int main(int argc, char **argv)
 				"stored scan configuration to replay.\n"
 				"Run once with the paths to record it, e.g.:\n"
 				"  oans -dr --hashfile=%s <dir>...\n",
-				options.hashfile);
+				req.opts.hashfile);
 			ret = 1;
 			goto out;
 		}
 
-		if (apply_scan_config(&replay)) {
+		if (apply_scan_config(&req.opts, &replay)) {
 			ret = 1;
 			goto out;
 		}
@@ -2267,94 +1933,14 @@ int main(int argc, char **argv)
 	 * would probe whatever happens to be called that in the cwd - so it
 	 * gets the default for unknown media.
 	 */
-	apply_storage_defaults(stdin_filelist ? NULL : roots[0]);
-
-	print_header();
-
-	ret = dbfile_prune_unscanned_files(db);
-	if (ret) {
-		eprintf("Unable to prune unscanned files\n");
-		goto out;
-	}
-
-	ret = scan_files(roots, numfiles, db, &files_scanned, scan_skips);
-	if (ret)
-		goto out;
-
-	report_scan_skips(scan_skips);
-
-	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
-	if (!replaying && !stdin_filelist && options.hashfile)
-		persist_scan_config(db, roots, numfiles);
+	apply_storage_defaults(&req.opts, req.stdin_list ? NULL : roots[0]);
 
 	/*
-	 * process_duplicates() does the post-scan prep (prune deleted files,
-	 * build the find-dupes indexes, count groups) under the live dedupe
-	 * block, so those seconds animate instead of freezing the display.
+	 * The config is frozen from here on: run() and everything it starts see
+	 * it only through `const`, and each layer gets its slice as an argument.
 	 */
-	{
-		struct dedupe_report report = { 0 };
-		uint64_t groups, reclaimed;
-
-		if (process_duplicates(db, &report))
-			ret = 1;
-		groups = report.groups;
-		reclaimed = report.reclaimed;
-
-		/* Terminal event for --progress=json (a no-op otherwise); before the
-		 * hashfile-only history record so in-memory runs report it too. */
-		pscan_json_done(files_scanned, groups, reclaimed);
-
-		/*
-		 * Append this run to the hashfile's history (fuels
-		 * --history/--json) - but not an interrupted one, which covered
-		 * an arbitrary prefix of the tree. Recording it would make
-		 * --history read as a completed scan of everything, and its
-		 * skip counters would look like a healthy run's.
-		 */
-		if (options.hashfile && !interrupted()) {
-			struct run_record rec = {
-				.ts = time(NULL),
-				.duration_ms = (int64_t)(elapsed_seconds() * 1000.0),
-				.files_scanned = files_scanned,
-				.reclaimed = reclaimed,
-				.groups = groups,
-				.deduped = options.run_dedupe,
-				.skip_permission = scan_skips[SCAN_SKIP_PERMISSION],
-				.skip_unreadable = scan_skips[SCAN_SKIP_UNREADABLE],
-				.skip_path_too_long = scan_skips[SCAN_SKIP_PATH_TOO_LONG],
-				.skip_unsupported_fs = scan_skips[SCAN_SKIP_UNSUPPORTED_FS],
-				.readonly_subvols = scan_skips[SCAN_SKIP_READONLY_SUBVOL],
-			};
-			dbfile_record_run(db, &rec);
-		}
-	}
-
-	/*
-	 * Reclaim space if a prune this run left the hashfile mostly free - but
-	 * never on the way out of a Ctrl-C. A VACUUM rewrites the whole file and
-	 * cannot be interrupted, so it is the longest thing an interrupted run
-	 * could still do, and the run that was asked to stop is the last one that
-	 * should do it. The next complete run compacts instead.
-	 */
-	if (options.hashfile && !interrupted())
-		dbfile_maybe_vacuum(db);
-
-	/*
-	 * Report the unusable root only once the run is otherwise complete: the
-	 * remaining roots are still scanned and deduped, exactly as before. An
-	 * existing failure keeps its own status - this must not mask a real one.
-	 */
-	/*
-	 * A replayed root that has vanished counts too, and is the case that
-	 * matters most: a timer whose stored config lost one of three shares to
-	 * an unmount goes on narrowing every run, exiting 0 each time. Losing
-	 * *every* root already fails hard above, before any pruning.
-	 */
-	if (!ret && (fs_lock_roots_unusable() || roots_dropped)) {
-		ret = EXIT_INCOMPLETE;
-		incomplete = true;
-	}
+	ret = run(&req, db, roots, numfiles, replaying, roots_dropped,
+		  &incomplete);
 
 out:
 	/* Whatever block a phase did not end - a failed scan, a signal in the

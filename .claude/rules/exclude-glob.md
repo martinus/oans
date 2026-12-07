@@ -5,6 +5,7 @@ paths:
   - "tests/unit/test_exclude.c"
   - "tests/unit/test_glob.c"
   - "tests/integration/test_exclude.py"
+  - "src/cli.c"
 ---
 
 # --exclude matching (src/glob.{c,h})
@@ -26,7 +27,8 @@ paths:
 - **Compile once (`exclude_compile()` in `filescan_init()`)** on the main
   thread before walkers exist; read-only afterwards, so no lock. Never lazy or
   later.
-- Hashfile and `-wal`/`-shm` go in via `add_exclude_path()` (literal), never as
-  globs: `*` or `[` in that path must not be a wildcard.
+- Hashfile and `-wal`/`-shm` go in via `add_exclude_path()` (literal, from
+  `cli_parse()`), never as globs: `*` or `[` in that path must not be a
+  wildcard.
 - Per-pattern match counts back the "matched nothing" warning;
   `glob_set_stat()` enumerates **user** patterns only.

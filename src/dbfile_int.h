@@ -54,6 +54,11 @@ struct stmts {
 struct dbhandle {
 	sqlite3 *db;
 	struct stmts stmts;
+	/*
+	 * Opened with no filename: the shared-cache in-memory database, which
+	 * has no WAL, so its users take dbfile_lock() themselves. Set at open.
+	 */
+	bool inmem;
 };
 
 #if (SQLITE_VERSION_NUMBER < 3007015)

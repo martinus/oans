@@ -52,7 +52,6 @@
 #include "prune.h"
 #include "util.h"
 #include "term.h"
-#include "opt.h"
 #include "fiemap.h"
 #include "dedupe.h"
 #include "progress.h"
@@ -77,11 +76,20 @@ static void mark_inode_seen(uint64_t ino, uint64_t subvol);
 static void mark_file_seen(int64_t id);
 static void seed_checkpointed_files(struct dbhandle *db);
 /*
- * The scan's batched writer (dbfile_scan.h): every hashfile write of the scan
- * is one scanw_unit() on it. Opened in filescan_init() and closed in
- * filescan_free(), while no worker is running.
+ * What filescan_init() set up for the run.
+ *
+ * - params: the scan's slice of the frozen configuration, copied in
+ *   filescan_init() and never written again. Read by the walkers (the
+ *   filter), the consumer and, through filescan_fd_is_readonly_subvol(), the
+ *   dedupe phase, so it is not cleared by filescan_free().
+ * - writer: the scan's batched writer (dbfile_scan.h): every hashfile write of
+ *   the scan is one scanw_unit() on it. Opened in filescan_init() and closed
+ *   in filescan_free(), while no worker is running.
  */
-static struct scan_writer *scan_writer;
+static struct {
+	struct filescan_params	params;
+	struct scan_writer	*writer;
+} scan;
 /* Whether the closed writer lost its batch: filescan_batch_lost() outlives it. */
 static bool scan_batch_lost;
 static struct dbhandle *scan_read_db;	/* listing handle whose reads we batch */
@@ -90,7 +98,7 @@ static double scan_read_start;
 
 bool filescan_batch_lost(void)
 {
-	return scan_writer ? scanw_batch_lost(scan_writer) : scan_batch_lost;
+	return scan.writer ? scanw_batch_lost(scan.writer) : scan_batch_lost;
 }
 
 /*
@@ -110,7 +118,7 @@ static void scan_read_flush(void)
 	dbfile_snapshot_end(scan_read_db);
 	scan_read_open = false;
 
-	scanw_checkpoint(scan_writer);
+	scanw_checkpoint(scan.writer);
 }
 
 /* Seconds until the listing read transaction is due for a refresh. */
@@ -141,10 +149,10 @@ static void scan_read_tick(struct dbhandle *db)
 /* Flush and drop the writer. Call while no worker thread is running. */
 static void scan_writer_close(void)
 {
-	if (!scan_writer)
+	if (!scan.writer)
 		return;
-	scan_batch_lost = scanw_close(scan_writer);
-	scan_writer = NULL;
+	scan_batch_lost = scanw_close(scan.writer);
+	scan.writer = NULL;
 }
 
 /*
@@ -200,7 +208,7 @@ bool filescan_fd_is_readonly_subvol(int fd)
 	 * false by construction. Bail before the fstat so the common case pays
 	 * nothing for a feature only --no-skip-readonly-subvols can reach.
 	 */
-	if (!fs_lock_get()->is_btrfs || options.skip_readonly_subvols)
+	if (!fs_lock_get()->is_btrfs || scan.params.skip_readonly_subvols)
 		return false;
 
 	if (fstat(fd, &st))
@@ -247,26 +255,26 @@ static bool scan_filter(const char *path, const struct statx *st)
 		return false;
 	}
 
-	if (S_ISREG(st->stx_mode) && st->stx_size < options.min_filesize) {
+	if (S_ISREG(st->stx_mode) && st->stx_size < scan.params.min_filesize) {
 		if (verbose) {
 			declare_display_path(disp, path);
 
 			vprintf("Skipping file below --min-filesize: %s "
 				"(%llu < %"PRIu64")\n", disp, st->stx_size,
-				options.min_filesize);
+				scan.params.min_filesize);
 		}
 		filescan_count_skip(SCAN_SKIP_TOO_SMALL);
 		return false;
 	}
 
-	if (S_ISREG(st->stx_mode) && options.max_filesize &&
-	    st->stx_size > options.max_filesize) {
+	if (S_ISREG(st->stx_mode) && scan.params.max_filesize &&
+	    st->stx_size > scan.params.max_filesize) {
 		if (verbose) {
 			declare_display_path(disp, path);
 
 			vprintf("Skipping file above --max-filesize: %s "
 				"(%llu > %"PRIu64")\n", disp, st->stx_size,
-				options.max_filesize);
+				scan.params.max_filesize);
 		}
 		filescan_count_skip(SCAN_SKIP_TOO_LARGE);
 		return false;
@@ -294,7 +302,7 @@ static bool scan_filter(const char *path, const struct statx *st)
 	 * and before the locked-fs probe so a snapshot costs one ioctl rather
 	 * than a full probe. Non-btrfs filesystems have no subvolumes at all.
 	 */
-	if (fs_lock_get()->is_btrfs && options.skip_readonly_subvols &&
+	if (fs_lock_get()->is_btrfs && scan.params.skip_readonly_subvols &&
 	    dev_is_readonly_subvol(stx_to_dev(st), path)) {
 		if (verbose) {
 			declare_display_path(disp, path);
@@ -361,7 +369,7 @@ void filescan_walk_begin(void)
 	const char *walk_override;
 	unsigned int walk_nthreads;
 
-	walk_nthreads = options.io_threads ? options.io_threads : 1;
+	walk_nthreads = scan.params.io_threads ? scan.params.io_threads : 1;
 	/*
 	 * Experiment (DUPEREMOVE_WALK_THREADS): decouple the walker count from the
 	 * csum/dedupe pools so a walker sweep can test whether extra directory-
@@ -377,7 +385,7 @@ void filescan_walk_begin(void)
 	if (scan_root_paths)
 		g_ptr_array_free(scan_root_paths, TRUE);
 	scan_root_paths = g_ptr_array_new_with_free_func(g_free);
-	scan_walk_begin(&walk_ops, walk_nthreads, options.recurse_dirs);
+	scan_walk_begin(&walk_ops, walk_nthreads, scan.params.recurse);
 	fs_lock_reset();
 }
 
@@ -510,7 +518,7 @@ static int64_t store_file_row(struct file *dbfile, char *path, bool file_renamed
 	 * The id even if keeping the unit failed: that loses the batch, which
 	 * stops the scan before the id is used.
 	 */
-	scanw_unit(scan_writer, &ops, &u);
+	scanw_unit(scan.writer, &ops, &u);
 	return u.fileid;
 }
 
@@ -528,7 +536,7 @@ static unsigned int scan_next_seq(void)
 	if (seq == 0)
 		seq = dedupe_seq + 1;
 
-	if (options.batch_size != 0 && ++counter >= options.batch_size) {
+	if (scan.params.batch_size != 0 && ++counter >= scan.params.batch_size) {
 		seq++;
 		counter = 0;
 	}
@@ -576,7 +584,7 @@ static bool walk_would_reach(const char *root, const char *path)
 		p = strchr(p + 1, '/');
 		if (!p)
 			return true;		/* the file's own component */
-		if (!options.recurse_dirs)
+		if (!scan.params.recurse)
 			return false;
 		*p = '\0';
 		/* longpath-ok: as for the file below; declining is safe. */
@@ -594,7 +602,7 @@ static void seed_checkpointed_files(struct dbhandle *db)
 	int n, seeded = 0;
 
 	/* No hashfile, no checkpoints. */
-	if (!options.hashfile)
+	if (!scan.params.hashfile)
 		return;
 	if (dbfile_load_checkpointed_paths(db, &paths, &n))
 		return;
@@ -779,7 +787,7 @@ static bool scan_row_ok(const char *path, int64_t fileid, uint64_t size,
 		}
 	}
 
-	scanw_unit(scan_writer, &mark_checked_ops, &fileid);
+	scanw_unit(scan.writer, &mark_checked_ops, &fileid);
 	return true;
 }
 
@@ -932,7 +940,7 @@ static int __scan_file(char *path, struct dbhandle *db, struct statx *st)
 		struct seq_unit u = { .fileid = dbfile.id, .seq = seq };
 
 		fileid = dbfile.id;
-		scanw_unit(scan_writer, &seq_ops, &u);
+		scanw_unit(scan.writer, &seq_ops, &u);
 	} else {
 		fileid = store_file_row(&dbfile, path, file_renamed);
 	}
@@ -1153,12 +1161,13 @@ static void seen_inodes_free(void)
 	u128set_free(&seen_inodes);
 }
 
-void filescan_init(void)
+void filescan_init(const struct filescan_params *p)
 {
+	scan.params = *p;
 	fs_lock_init();
 
-	scan_writer = scanw_open(options.hashfile);
-	abort_on(!scan_writer);
+	scan.writer = scanw_open(scan.params.hashfile);
+	abort_on(!scan.writer);
 #if OANS_TEST_HOOKS
 	{
 		/*
@@ -1173,7 +1182,7 @@ void filescan_init(void)
 		test_hook_uint(HOOK_WRITE_FAIL_AT, UINT_MAX, &f.nth);
 		f.loses_batch = test_hook(HOOK_WRITE_FAIL_LOSES_BATCH);
 		if (f.nth)
-			scanw_set_fault(scan_writer, &f);
+			scanw_set_fault(scan.writer, &f);
 	}
 #endif
 	seen_inodes_init();
@@ -1192,16 +1201,11 @@ void filescan_init(void)
 	 */
 	layout_copy_init(!getenv("DUPEREMOVE_NO_LAYOUT_COPY"));
 	scan_hash_start(&(struct scan_hash_cfg){
-		.writer = scan_writer,
-		.nworkers = options.io_threads,
-		.hash = {
-			.blocksize = blocksize,
-			.block_hashes = options.do_block_hash,
-			.skip_zeroes = options.skip_zeroes,
-			.extent_hashes = !options.only_whole_files,
-		},
-		.checkpoints = options.hashfile != NULL,
-		.keep_cached = options.run_dedupe,
+		.writer = scan.writer,
+		.nworkers = scan.params.io_threads,
+		.hash = scan.params.hash,
+		.checkpoints = scan.params.hashfile != NULL,
+		.keep_cached = scan.params.keep_cached,
 		.readonly_subvol = filescan_fd_is_readonly_subvol,
 	});
 }

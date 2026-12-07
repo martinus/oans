@@ -1487,7 +1487,8 @@ void dedupe_seal_batch(struct dedupe_batch *b)
  */
 void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 			const struct dedupe_io_ops *io,
-			const struct dedupe_sink_ops *sink)
+			const struct dedupe_sink_ops *sink,
+			unsigned int nthreads)
 {
 	GError *err = NULL;
 	const char *delay = test_hook(HOOK_DEDUPE_DELAY_MS);
@@ -1520,10 +1521,10 @@ void dedupe_phase_begin(void (*on_complete)(unsigned int seq_hi),
 	phase.dedupe_dest_errors = 0;
 	phase.dedupe_dest_already_shared = 0;
 
-	vprintf("Using %u threads for dedupe phase\n", options.io_threads);
+	vprintf("Using %u threads for dedupe phase\n", nthreads);
 
 	phase.dedupe_pool = g_thread_pool_new((GFunc) dedupe_worker, NULL,
-					options.io_threads, TRUE, &err);
+					nthreads, TRUE, &err);
 	if (err) {
 		/*
 		 * Fatal: the phase cannot run without a pool, and limping on

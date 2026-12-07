@@ -43,7 +43,14 @@
 
 #include "find_dupes.h"
 
-static struct threads_pool search_pool;
+/*
+ * The search's pool, and its slice of the run's configuration: copied by
+ * extents_search_init(), read by the workers and find_additional_dedupe().
+ */
+static struct {
+	struct threads_pool	pool;
+	struct search_params	params;
+} search;
 
 
 /*
@@ -280,7 +287,7 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
 			continue;
 
 		found_file = found_block->b_file;
-		if (!options.dedupe_same_file && file == found_file)
+		if (!search.params.same_file && file == found_file)
 			continue;
 
 		/*
@@ -313,11 +320,13 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 	unsigned int num_extents, i;
 
 	if (!db) {
-		db = dbfile_open_handle_thread(&search_pool);
+		db = dbfile_open_handle_thread(&search.pool,
+					       search.params.hashfile);
 
 		if (!db) {
 			eprintf("ERROR: Couldn't open db file %s\n",
-				options.hashfile == NULL ? "(null)" : options.hashfile);
+				search.params.hashfile == NULL ? "(null)" :
+				search.params.hashfile);
 			return;
 		}
 		/* Up to cpu_threads of these run at once; a smaller per-connection
@@ -402,7 +411,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 
 	qprintf("Using %u threads to search within extents for "
 		"additional dedupe. This process will take some time, during "
-		"which oans can safely be ctrl-c'd.\n", options.cpu_threads);
+		"which oans can safely be ctrl-c'd.\n", search.params.nthreads);
 
 	psearch_run(num_filerec);
 
@@ -438,7 +447,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 		ctxt->file = file;
 		ctxt->dupe_extents = dupe_extents;
 
-		threads_pool_push(&search_pool, ctxt);
+		threads_pool_push(&search.pool, ctxt);
 	}
 
 	/*
@@ -456,7 +465,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 	 * immediately, and otherwise it joins the progress printer, not the pool
 	 * - it only ever outlasted the workers by accident.
 	 */
-	threads_pool_wait_idle(&search_pool);
+	threads_pool_wait_idle(&search.pool);
 
 	psearch_join();
 
@@ -475,20 +484,21 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
  */
 bool extents_search_idle(void)
 {
-	return threads_pool_is_idle(&search_pool);
+	return threads_pool_is_idle(&search.pool);
 }
 
-void extents_search_init(void)
+void extents_search_init(const struct search_params *p)
 {
 	const char *delay = test_hook(HOOK_SEARCH_DELAY_MS);
 
 	if (delay)
 		search_delay_us = (useconds_t)strtoul(delay, NULL, 10) * 1000;
 
-	setup_pool(&search_pool, find_dupes_thread, NULL, options.cpu_threads);
+	search.params = *p;
+	setup_pool(&search.pool, find_dupes_thread, NULL, search.params.nthreads);
 }
 
 void extents_search_free(void)
 {
-	free_pool(&search_pool);
+	free_pool(&search.pool);
 }

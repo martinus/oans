@@ -15,7 +15,6 @@
 #include "term.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
-#include "opt.h"
 
 int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 				uint64_t loff, uint64_t poff)
@@ -511,7 +510,7 @@ int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 	/* in-memory databases has no wal support,
 	 * so we must do the lock by ourselves
 	 */
-	if (!options.hashfile)
+	if (db->inmem)
 		dbfile_lock();
 
 	ret = sqlite3_bind_int64(stmt, 1, ino);
@@ -553,7 +552,7 @@ int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 	ret = 0;
 
 out:
-	if (!options.hashfile)
+	if (db->inmem)
 		dbfile_unlock();
 	return ret;
 }

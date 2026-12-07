@@ -2023,3 +2023,53 @@ MU_TEST(test_dbfile_the_format_matches_the_golden_file) {
 	g_free(golden);
 	mu_assert(!*msg, msg);
 }
+
+/*
+ * A handle says whether it is the in-memory database, set at open from the
+ * filename: the in-memory one has no WAL, so dbfile_describe_file() takes the
+ * write lock itself there and only there. It used to ask the global options
+ * whether a --hashfile was given, which is the same answer only as long as
+ * every handle is opened on that one name.
+ */
+MU_TEST(test_dbfile_a_handle_knows_whether_it_is_in_memory) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *mem = memdb();
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *file = NULL;
+	_cleanup_(file_cleanup) struct file f = {0};
+	char dir[PATH_MAX], path[PATH_MAX + 16];
+	uint64_t before, after, contended, wait_ns;
+
+	mu_check(mem->inmem);
+	dbfile_get_lock_stats(&before, &contended, &wait_ns);
+	mu_check(dbfile_describe_file(mem, 4242, 4243, &f) == 0);
+	dbfile_get_lock_stats(&after, &contended, &wait_ns);
+	mu_check(after == before + 1);
+
+	snprintf(dir, sizeof(dir), "%s/oans-inmem-XXXXXX", test_scratch_dir());
+	if (!mkdtemp(dir))
+		abort();
+	snprintf(path, sizeof(path), "%s/hashfile", dir);
+	file = dbfile_open_handle(path);
+	if (!file)
+		abort();
+	{
+		static const char *const sidecars[] = { "", "-wal", "-shm" };
+		bool inmem = file->inmem;
+		int ret;
+
+		dbfile_get_lock_stats(&before, &contended, &wait_ns);
+		ret = dbfile_describe_file(file, 4242, 4243, &f);
+		dbfile_get_lock_stats(&after, &contended, &wait_ns);
+		dbfile_close_handle(file);
+		file = NULL;
+		for (size_t i = 0; i < ARRAY_SIZE(sidecars); i++) {
+			char p[PATH_MAX + 32];
+
+			snprintf(p, sizeof(p), "%s%s", path, sidecars[i]);
+			unlink(p);
+		}
+		rmdir(dir);
+		mu_check(!inmem);
+		mu_check(ret == 0);
+		mu_check(after == before);
+	}
+}

@@ -3,9 +3,9 @@
 - `oans` (a duperemove fork) finds duplicate extents and dedupes them via the
   `FIDEDUPERANGE` ioctl (atomic, byte-verified). Hashes live in a SQLite
   **hashfile** (WAL, `synchronous=OFF`, `cache_size=-65536` = 64 MB).
-- C sources: `src/` (main `src/oans.c`). C unit suite: `tests/unit/`, one file
-  per subject behind a single-translation-unit manifest. Man-page sources:
-  `docs/man/`.
+- C sources: `src/` (main `src/oans.c`, command line `src/cli.c`). C unit
+  suite: `tests/unit/`, one file per subject behind a single-translation-unit
+  manifest. Man-page sources: `docs/man/`.
 - `make install` adds a `duperemove` compat symlink. The `DUPEREMOVE*` env vars
   and the `DuperemoveTest` python base class keep the old name on purpose.
 - Dev box: `source scripts/devenv.sh` once per shell, so `make`,

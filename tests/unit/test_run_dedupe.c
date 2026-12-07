@@ -119,29 +119,26 @@ static bool rs_row_is(unsigned int k, unsigned int i, int f, uint64_t poff)
  * starting a printer when the suite runs on a terminal, and resets the
  * progress counters the report's groups and reclaimed come from.
  */
-static void rd_begin_io(int *saved_threads, int *saved_quiet,
+static void rd_begin_io(int *saved_quiet,
 			const struct dedupe_io_ops *io)
 {
-	*saved_threads = options.io_threads;
 	*saved_quiet = quiet;
-	options.io_threads = 1;
 	quiet = 1;
 	rd_nseqs = 0;
 	rs_reset();
 	pdedupe_begin(0);
-	dedupe_phase_begin(rd_on_complete, io, &rs_sink);
+	dedupe_phase_begin(rd_on_complete, io, &rs_sink, 1);
 }
 
-static void rd_begin(int *saved_threads, int *saved_quiet)
+static void rd_begin(int *saved_quiet)
 {
-	rd_begin_io(saved_threads, saved_quiet, &dedupe_io_sys);
+	rd_begin_io(saved_quiet, &dedupe_io_sys);
 }
 
-static struct dedupe_report rd_end(int saved_threads, int saved_quiet)
+static struct dedupe_report rd_end(int saved_quiet)
 {
 	struct dedupe_report r = dedupe_phase_end();
 
-	options.io_threads = saved_threads;
 	quiet = saved_quiet;
 	return r;
 }
@@ -152,16 +149,16 @@ static struct dedupe_report rd_end(int saved_threads, int saved_quiet)
  * from the phase starts from zero again.
  */
 MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
-	int threads, q;
+	int q;
 	struct dedupe_report r;
 
-	rd_begin(&threads, &q);
+	rd_begin(&q);
 	phase.dedupe_dest_changed = 3;
 	phase.dedupe_dest_differs = 5;
 	phase.dedupe_dest_errors = 7;
 	phase.dedupe_dest_already_shared = 11;
 	phase.single_groups_skipped = 13;
-	r = rd_end(threads, q);
+	r = rd_end(q);
 	/* Each field from its own counter: distinct values catch a swap. */
 	mu_check(r.dest_changed == 3);
 	mu_check(r.dest_differs == 5);
@@ -170,8 +167,8 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 	mu_check(r.single_groups_skipped == 13);
 	mu_check(r.net_shared_measured == !isatty(STDOUT_FILENO));
 
-	rd_begin(&threads, &q);
-	r = rd_end(threads, q);
+	rd_begin(&q);
+	r = rd_end(q);
 	mu_check(r.dest_changed == 0);
 	mu_check(r.dest_differs == 0);
 	mu_check(r.dest_errors == 0);
@@ -187,13 +184,13 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
  * the watermark, in order.
  */
 MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
-	int threads, q;
+	int q;
 	unsigned char digest[DIGEST_LEN] = { 0x5a };
 	struct dedupe_batch *b;
 	struct filerec *f;
 	struct dedupe_report r;
 
-	rd_begin(&threads, &q);
+	rd_begin(&q);
 
 	b = dedupe_begin_batch(4);
 	f = filerec_new("/rd/lone", 4242, 8192);
@@ -209,7 +206,7 @@ MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
 	b = dedupe_begin_batch(9);
 	dedupe_seal_batch(b);
 
-	r = rd_end(threads, q);
+	r = rd_end(q);
 	mu_check(r.single_groups_skipped == 1);
 	mu_check(r.groups == 0);
 	mu_check(rd_nseqs == 2);
@@ -222,22 +219,22 @@ MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
  * phase - and only that phase: the next one moves it again.
  */
 MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
-	int threads, q;
+	int q;
 	struct dedupe_batch *b;
 
-	rd_begin(&threads, &q);
+	rd_begin(&q);
 	b = dedupe_begin_batch(3);
 	b->cut_short = true;	/* as a worker skipping a group on SIGINT */
 	dedupe_seal_batch(b);
 	b = dedupe_begin_batch(5);
 	dedupe_seal_batch(b);
-	rd_end(threads, q);
+	rd_end(q);
 	mu_check(rd_nseqs == 0);
 
-	rd_begin(&threads, &q);
+	rd_begin(&q);
 	b = dedupe_begin_batch(7);
 	dedupe_seal_batch(b);
-	rd_end(threads, q);
+	rd_end(q);
 	mu_check(rd_nseqs == 1);
 	mu_check(rd_seqs[0] == 7);
 }
@@ -671,7 +668,6 @@ static void rd_log_sink(FILE *stream [[maybe_unused]], const char *fmt,
 }
 
 struct fk_run {
-	int		threads;
 	int		quiet;
 };
 
@@ -685,7 +681,7 @@ static void fk_begin(struct fk_run *run)
 	rd_log_len = 0;
 	rd_log[0] = '\0';
 	log_set_sink(rd_log_sink);
-	rd_begin_io(&run->threads, &run->quiet, &fk_io);
+	rd_begin_io(&run->quiet, &fk_io);
 	/* The net-change figure reads FIEMAP_EXTENT_SHARED, which the fake
 	 * does not model; isatty() would make it depend on the terminal. */
 	phase.report_net_shared = false;
@@ -693,7 +689,7 @@ static void fk_begin(struct fk_run *run)
 
 static struct dedupe_report fk_end(struct fk_run *run)
 {
-	struct dedupe_report r = rd_end(run->threads, run->quiet);
+	struct dedupe_report r = rd_end(run->quiet);
 
 	log_set_sink(NULL);
 	/* Pairs with the workers' last unlock: their writes are visible. */

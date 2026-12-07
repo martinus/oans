@@ -66,7 +66,7 @@ TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
 		hash-tree.c results-tree.c fiemap.c \
 		glob.c csum.c interrupt.c longpath.c storage.c prune.c u128set.c \
 		fs_lock.c scan_walk.c hash_core.c scan_hash.c run_dedupe.c \
-		dedupe.c
+		dedupe.c cli.c
 TEST_SKIP    := $(addprefix src/,$(TEST_INLINED:.c=.o)) src/oans.o
 TEST_LINKED  := $(filter-out $(TEST_SKIP),$(OBJECTS))
 TEST_SOURCES := $(sort $(wildcard tests/unit/tu_*.c)) tests/unit/main.c

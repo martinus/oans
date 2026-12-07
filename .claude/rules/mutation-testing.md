@@ -28,6 +28,11 @@ Covers `tests/unit/` only, not the integration suite. Per-subject findings:
   - an idleness check a deleted wait still satisfies;
   - a vacuous empty-file scenario;
   - "a fresh file shares nothing", also true when fiemap maps nothing.
+  - every option in one parse: a lost `break` that also sets the next
+    case's field stays invisible (8 survivors in `cli.c`; one option per
+    row, compared against the defaults, kills them);
+  - a copy into a destination that already holds the expected value
+    (`config_to_stored()` into a zeroed `sc`): start it at the opposite.
 - **Read survivor counts by function, never as a total** (`report.py`).
   Absent and weak tests give the same total: `src/util.c` at 213/413 was 5-9%
   survival where tested (`ctrl_seq_len`, `sanitize_ctrl`) and 85-94% in four
@@ -103,7 +108,8 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
   never includes it. `oans.c` (1,394 mutants) used to come back
   `survived`. To sweep one, put it in a test TU first. `run_dedupe.c` and
   `dedupe.c` are in `tu_run_dedupe.c` (`bugs/run_dedupe.txt`,
-  `bugs/dedupe.txt`).
+  `bugs/dedupe.txt`). The option parsing moved out of `oans.c` into
+  `cli.c`, which is in `tu_cli.c` (`bugs/cli.txt`).
 - **Never edit `mutate_core.py` here.** It is vendored from unordered_dense
   (hermetic suite `scripts/test_mutate.py` there); nanobench has the same
   copy. Change it there, run that suite, re-copy into all three, update each

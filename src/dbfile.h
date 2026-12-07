@@ -117,10 +117,11 @@ void file_cleanup(struct file *f);
 void dbfile_set_cache_kb(struct dbhandle *db, unsigned int kb);
 
 /*
- * Open the database (options.hashfile)
+ * Open the database `filename` (NULL: the in-memory one) for a pool worker.
  * On success, the handle is registered to be freed when the thread pool is freed
  */
-struct dbhandle *dbfile_open_handle_thread(struct threads_pool *pool);
+struct dbhandle *dbfile_open_handle_thread(struct threads_pool *pool,
+					   char *filename);
 
 void dbfile_lock(void);
 void dbfile_unlock(void);
