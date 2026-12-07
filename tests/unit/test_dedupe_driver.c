@@ -48,7 +48,7 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	g_dedupe_write_db = db;
 	load_failed_any = false;
 	load_failed_at = 0;
-	mu_assert_int_eq(0, (int)dedupe_seq);
+	dedupe_seq = 0;		/* a first scan; restored below */
 	blocksize = 8192;
 
 	dedupe_advance_seq(5);
@@ -118,14 +118,15 @@ static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
  * and prints the groups it would dedupe: two files with one digest are a
  * group, the deleted third copy is pruned before the load so it is not in
  * it, and a file with a digest of its own is in none. Nothing is deduped, so
- * the report it fills stays as the caller zeroed it.
+ * the report, which only the dedupe phase fills, keeps what the caller put
+ * there.
  */
 MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	char dir[PATH_MAX], f1[PATH_MAX], f2[PATH_MAX], f3[PATH_MAX];
 	char *path, *deleted, *want, *line1, *line2;
 	struct dbhandle *db = dd_hashfile(dir, &path);
 	struct options cfg = { .batch_size = 1024, .dedupe_same_file = true };
-	struct dedupe_report report = {0};
+	struct dedupe_report report = { .groups = 77, .reclaimed = 88 };
 	unsigned int saved_seq = dedupe_seq;
 	int saved_q = quiet, saved_v = verbose, ret;
 	struct capture c;
@@ -171,7 +172,7 @@ MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	mu_check(!strstr(out, f3));
 	mu_check(!strstr(out, deleted));
 	mu_assert_string_eq("", err);
-	mu_check(report.groups == 0 && report.reclaimed == 0);
+	mu_check(report.groups == 77 && report.reclaimed == 88);
 	g_free(want);
 	g_free(line1);
 	g_free(line2);
