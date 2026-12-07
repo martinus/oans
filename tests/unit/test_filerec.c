@@ -425,14 +425,12 @@ MU_TEST(test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed) {
 /* Whether this build can read freed memory without reporting it. */
 static bool own_may_read_freed_memory(void)
 {
-	const char *preload = getenv("LD_PRELOAD");
-
 #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer) || \
 	defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
 	return false;	/* ASAN and TSAN both report the read */
 #endif
 	/* Valgrind's memcheck reports it too, and exits 42 (the CI leg). */
-	return !(preload && strstr(preload, "vgpreload"));
+	return !under_valgrind();
 }
 
 /* Read a freed object's bytes at `off` through a pointer the compiler cannot

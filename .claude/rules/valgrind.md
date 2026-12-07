@@ -5,6 +5,7 @@ paths:
   - "src/run_dedupe.c"
   - "src/dedupe.c"
   - "src/memstats.h"
+  - "tests/unit/fixtures.h"
 ---
 
 # Valgrind
@@ -34,3 +35,16 @@ valgrind --leak-check=full --track-origins=yes \
   stale read would otherwise return the old, plausible fields (valgrind
   missed the pushed-dext race). Release builds do not poison: a memset per
   free on the hot frees.
+- **A forked child runs under memcheck too, and its leak check sets the exit
+  code**: it reports what the child inherited and cannot reach (the parent's
+  GLib pool threads' blocks, `setenv()` strings), so a clean `_exit(0)` ends
+  in `--error-exitcode` 42. An `abort()` still ends in SIGABRT, and a
+  self-SIGKILL in SIGKILL, each after the leak report. `in_child()`
+  (`fixtures.h`) therefore ends a returned body under valgrind with a marker
+  line and `raise(SIGKILL)`; every legal run of the ownership tests read as
+  failed in all four CI shards before (#360). The children's leak reports
+  stay in the log and fail nothing.
+  - Valgrind writes its own `vgcore.<pid>` for a guest killed by a signal,
+    ignoring `PR_SET_DUMPABLE`; with `ulimit -c unlimited` the aborting
+    children left 3.5 GB in the tree, which `mutate.py` then copied into its
+    tmpfs lanes until the quota ran out. The child sets `RLIMIT_CORE` to 0.
