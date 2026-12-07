@@ -1,9 +1,9 @@
 /*
  * The hashfile and the in-memory model it loads into.
  *
- * The filerec tests are deliberately *not* here: filerec.c is linked rather
- * than #included, so they reach nothing static and only made the largest TU
- * larger - measured, 130 ms of the critical path at -O2.
+ * The filerec tests are deliberately *not* here: filerec.c has a TU of its
+ * own (tu_filerec.c), so they do not make the largest TU larger - measured,
+ * 130 ms of the critical path at -O2.
  *
  * One translation unit because the dedupe-phase loaders (dedupe_load.c) are
  * where the two meet: a loader test asserts on the results tree through

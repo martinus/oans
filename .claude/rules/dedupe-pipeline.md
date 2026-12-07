@@ -18,6 +18,9 @@ paths:
   - "scripts/mutate/bugs/dedupe.txt"
   - "scripts/mutate/bugs/dedupe_load.txt"
   - "src/results-tree.{c,h}"
+  - "src/ownership.h"
+  - "tests/unit/tu_filerec.c"
+  - "scripts/mutate/bugs/hash-tree.txt"
   - "tests/unit/test_dedupe_report.c"
 ---
 
@@ -53,10 +56,11 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   Ctrl+C it covers only finished generations. Empty windows advance it too.
 - **Filerec lifetime = batch refs** (`struct filerec.refs`, not `fd_refs`):
   one per loaded filerec, taken in `push_results()`, dropped in `free_batch`.
-  **Only the producer thread gets/puts/creates/finds**, so `filerec_by_fileid`
-  and `filerec_head` need no lock; workers read `filerec` fields. **Never
-  free a filerec a live batch references**; `free_all_filerecs()` is
-  teardown-only.
+  Taken at the push, not at the load: a filerec new to a loading batch has
+  `refs == 0` until its push (L2 below). **Only the producer thread
+  gets/puts/creates/finds/frees** (L6), so `filerec_by_fileid` and
+  `filerec_head` need no lock; workers read `filerec` fields. **Never free a
+  filerec a live batch references**; `free_all_filerecs()` is teardown-only.
 - **A results tree has one lock, its `tree_mutex`** (step 4.6; the policy
   is in `results-tree.h`, the tests in `dedupe-model-tests.md`). Workers
   remove through `results_tree_remove_extent()`/`results_tree_free_group()`,
@@ -82,15 +86,15 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
     `DUPEREMOVE_DEDUPE_DELAY_MS` forces the losing order
     (`test_partial_whole_file_members.py`, unit
     `test_nondupe_extents_ignore_whole_file_members`).
-- **A pushed dext belongs to the worker**, which may free it at once. Read
-  `dext_work()` etc. **before** `g_thread_pool_push()`; `push_results` asserts
-  sane per-group work.
+- **A pushed dext belongs to the worker** (L1), which may free it at once.
+  Read `dext_work()` etc. **before** `g_thread_pool_push()`, through
+  `producer_dext()`; `push_results` asserts sane per-group work.
 - **#227:** `--dedupe-options=partial` calls `dedupe_drain()` before
   `dedupe_begin_batch()` (`find_additional_dedupe()` walks the global filerec
   list). Default mode keeps full overlap; add no other drain points.
-  - **No reap while a batch is open**: between load and push its groups (e.g.
-    the reloaded min-id anchor) live only on refs a reap drops (heap UAF).
-    `free_batch()` asserts `open_batch == NULL`.
+  - **No reap while a batch is loading** (L2): between load and push its
+    groups (e.g. the reloaded min-id anchor) live only on refs a reap drops
+    (heap UAF). `free_batch()` and `dedupe_drain()` check it in every build.
   - `DUPEREMOVE_DEDUPE_DELAY_MS` keeps a batch in flight during the next load
     (`test_partial_cross_window.py`).
   - `filerec_free_unreferenced()` after the push frees block-loader filerecs
@@ -109,6 +113,63 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   hangs). Real triggers: `oans@` TasksMax, `RLIMIT_NPROC`.
 - **Run `make integration-valgrind` before a PR here** (`valgrind.md`, PR
   #105). It missed the pushed-dext race; review lifetimes by hand.
+
+## Ownership rules and their checks (step 4.7)
+
+The lifetimes above are rules, not types. `src/ownership.h` turns them into
+aborts naming the rule (`ownership rule broken: L1 ...`), compiled in with
+`OANS_OWNERSHIP_CHECKS` (`build-flags.md`) and to nothing in a release build.
+The numbering is the architecture review's.
+
+- **L1, a group belongs to one party**: `de_owner` (`enum dext_owner`,
+  `results-tree.h`) is `DEXT_PRODUCER` while the tree fills (loaders, the
+  partial-mode search) and set to `DEXT_WORKER` in `push_results()` just
+  before `pool_push()`. Checked: every producer read in `push_results()`
+  (`producer_dext()`), every insert (`insert_extent_list_free()`), and the
+  worker's entry (`dedupe_worker_body()`). The reap frees groups in either
+  state: by then the batch's workers finished. Not checked: the removes,
+  which tests call on groups never pushed.
+  - `de_owner` exists in every build, in the padding after `de_num_dupes`
+    (`sizeof` stays 88): the unit suite links objects built without the
+    checks beside TUs built with them, so a struct must not change shape.
+- **L2, no reap while a batch loads (#227)**: a batch is `BATCH_LOADING`
+  from `dedupe_begin_batch()` (`phase.open_batch`) and `BATCH_SEALED` from
+  `dedupe_seal_batch()`, which puts it on the in-flight FIFO, as before
+  step 4.7: moving the enqueue to the begin was equivalent for today's
+  callers but a release change the checks did not need. `free_batch()` frees
+  a sealed batch; there is no reaped state (a checking build poisons the
+  batch, so a second reap sees neither state). Checked: one loading batch at
+  a time, one seal, a reap only after the seal; and in every build
+  (`rule_check()`, once per batch), no reap and no drain while one is
+  loading. The drain check is new in release; the reap check was the old
+  `abort_on(open_batch != NULL)`. The plan said "refs taken at load, so none
+  is live at 0"; the code takes them at the push, and this check is what
+  keeps that safe.
+- **L3, search workers hold plain filerec pointers until wait-idle (#123)**:
+  `free_batch()` asserts `extents_search_idle()`, as before.
+- **L4, the hash tree is freed before its filerecs**: `filerec_free()`
+  checks the block tree is empty. Commented out upstream since 2015 because
+  `free_all_filerecs()` then ran with blocks loaded; every path frees the
+  hash tree first now (the partial-mode load before its push, the report
+  path at `out:`), so it holds as written.
+- **L6, the registry is the producer's**: `init_filerec()` claims it for the
+  calling thread (`main()`, and the unit runner's); `filerec_new/find/get/put`
+  and every free check `confined_to()`.
+- **No filerec is referenced at the phase end**: `dedupe_phase_end()` calls
+  `filerec_check_unreferenced()` after the drain. It is process-wide, so the
+  unit runner also checks after every test (`main.c`'s teardown): a leaked
+  ref fails the test that leaked it, not the next one to end a phase.
+- **Poison on free**: `free_<type>()` (`memstats.h`) fills a filerec, group,
+  extent, block, token or reaped batch with 0xdb (`valgrind.md`).
+- Each check has a test that trips it in a child and runs the same body
+  legally (`test_ownership_*`, `in_child()`, `unit-suite-layout.md`), and the
+  integration suite runs with them on under `SANITIZE=` (none fires).
+  `bugs/run_dedupe.txt` puts back the hand-over after the push, #227 as a
+  reap inside `dedupe_push()`, a tree pushed twice, a worker's own refs and
+  unrecorded refs; `bugs/hash-tree.txt` a block left in its file's tree
+  (caught by the duplicate-offset abort before L4: the property test
+  reuses its filerecs). No hash-tree.c bug reaches L4 first in the suite;
+  the free order it guards is `oans.c`'s.
 
 ## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
 

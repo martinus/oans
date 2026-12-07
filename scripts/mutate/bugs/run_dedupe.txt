@@ -181,9 +181,11 @@
 # into the progress total (~2^59: a frozen bar, an ETA of tens of millions of
 # hours). Without sanitizers a freed read is not reliably visible, so the test
 # poisons each pushed group with 0xdb before the producer's next instruction.
-# Caught by test_dedupe_push_reads_no_group_after_pushing_it.
+# Spelled as it shipped, a bare dext_work(); through producer_dext() the L1
+# check would abort it as well. Caught by
+# test_dedupe_push_reads_no_group_after_pushing_it.
 <<<
-		uint64_t w0 = dext_work(sorted[i]);
+		uint64_t w0 = dext_work(producer_dext(sorted[i]));
 
 		/* A single group can't verify a pebibyte; a value this big is
 		 * a corrupt dext, not work. (The freed-dext read this guards
@@ -199,10 +201,14 @@
 		/*
 		 * Reserve the slot before the push so a fast worker can't drive
 		 * outstanding to 0 (and race completion) before its item is
-		 * counted. Completion is still gated on fully_pushed, so the
+		 * counted. Completion is still gated on the seal, so the
 		 * count only matters once the producer has sealed the batch.
 		 */
 		atomic_fetch_add(&batch->outstanding, 1);
+#ifdef OANS_OWNERSHIP_CHECKS
+		/* The worker's from here on: the pool may run it at once. */
+		sorted[i]->de_owner = DEXT_WORKER;
+#endif
 		pool_push(phase.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		/* Byte analog of add_queued: lets the renderer clamp the total
@@ -215,9 +221,104 @@
 		item->whole_file = whole_file;
 
 		atomic_fetch_add(&batch->outstanding, 1);
+#ifdef OANS_OWNERSHIP_CHECKS
+		sorted[i]->de_owner = DEXT_WORKER;
+#endif
 		pool_push(phase.dedupe_pool, item);
 		pdedupe_add_queued(1);
 		pdedupe_add_pushed_work(dext_work(sorted[i]));
+>>>
+
+# ---------------------------------------------------------------- ownership (step 4.7)
+#
+# The lifetime rules the debug-build checks name (src/ownership.h; L1, L2, L6
+# in .claude/rules/dedupe-pipeline.md), each broken the way a change could
+# break it. The unit suite compiles the checks in, so a block is caught by the
+# check aborting the suite, by a test's own assertion, or both. None of these
+# shipped except #227, which shipped in oans.c (a drain inside the load) and is
+# spelled here as a reap inside dedupe_push(), the nearest the unit suite can
+# reach.
+
+# the group is handed to its worker after the push (L1)
+# The write lands in a group the worker may already be changing or have
+# freed, and a worker that starts first finds a group the producer still
+# claims. Caught by test_dedupe_push_reads_no_group_after_pushing_it: the
+# group it pushes for real is the copy taken at the push, still the
+# producer's, and the worker's L1 check aborts.
+<<<
+#ifdef OANS_OWNERSHIP_CHECKS
+		/* The worker's from here on: the pool may run it at once. */
+		sorted[i]->de_owner = DEXT_WORKER;
+#endif
+		pool_push(phase.dedupe_pool, item);
+===
+		pool_push(phase.dedupe_pool, item);
+#ifdef OANS_OWNERSHIP_CHECKS
+		sorted[i]->de_owner = DEXT_WORKER;
+#endif
+>>>
+
+# a reap in the middle of the load: #227 (L2)
+# Reaping what finished during a long load looks like a way to free memory
+# early, but the loading batch takes its filerec refs only at its push: a
+# cross-window anchor loaded into it lives on the reaped batch's ref alone,
+# and is freed under it. Caught by
+# test_dedupe_push_reaps_no_batch_while_one_loads (the L2 check aborts the
+# reap; without it, push_results() refs a freed filerec).
+<<<
+	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
+
+	pdedupe_set_activity(whole_file ? "deduplicating identical files"
+===
+	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
+
+	dedupe_await_slot();	/* reap what finished while this one loaded */
+	pdedupe_set_activity(whole_file ? "deduplicating identical files"
+>>>
+
+# the whole-file tree is pushed twice (L1)
+# Every group in it reaches a second worker, and the walk reads groups the
+# first ones may have freed; the extent groups are never deduped. Caught
+# first by test_dedupe_phase_counts_a_lone_member_and_reaps_in_order, whose
+# lone member takes the batch's ref twice (refs 2, not 1); a later test that
+# pushes a whole-file group then aborts on the L1 check (the producer reads
+# no group it pushed).
+<<<
+	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
+===
+	struct results_tree *res = &b->res_files;
+>>>
+
+# a worker pins its members with refs of its own (L6)
+# filerec refs have no lock: the producer gets and puts them, for every batch
+# at once, so a worker's ++ races the producer's on a filerec two batches
+# share. The put is missing too, as such a pin's often is. Caught by the
+# registry's owner check in the first test whose worker runs on the pool,
+# test_dedupe_push_reads_no_group_after_pushing_it among them.
+<<< additive
+	ret = dedupe_extent_list(dext, gp, whole_file_dedup, res, fiemap_bytes,
+				 freed_bytes, passno);
+===
+	{
+		struct extent *pin;
+
+		list_for_each_entry(pin, &dext->de_extents, e_list)
+			filerec_get(pin->e_file);
+	}
+	ret = dedupe_extent_list(dext, gp, whole_file_dedup, res, fiemap_bytes,
+				 freed_bytes, passno);
+>>>
+
+# a batch takes refs it never records, so its reap drops none
+# Every filerec the phase loaded outlives it, and the registry grows by every
+# window for the rest of the run. Caught by
+# test_dedupe_phase_counts_a_lone_member_and_reaps_in_order (the filerec is
+# still findable) and by the phase-end check that no filerec is referenced.
+<<<
+			filerec_get(extent->e_file);
+			g_ptr_array_add(batch->held, extent->e_file);
+===
+			filerec_get(extent->e_file);
 >>>
 
 # ---------------------------------------------------------------- the sink (step 4.5)

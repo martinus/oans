@@ -34,6 +34,7 @@
 
 #include "debug.h"
 #include "memstats.h"
+#include "ownership.h"
 
 declare_alloc_tracking(dupe_extents);
 declare_alloc_tracking(extent);
@@ -155,6 +156,10 @@ static struct dupe_extents *find_dupe_extents(struct results_tree *res,
 static void insert_extent_list_free(struct dupe_extents *dext,
 				    struct extent **e)
 {
+	/* A pushed group's members are its worker's, unlocked (L1). */
+	ownership_check(dext->de_owner == DEXT_PRODUCER,
+			"L1: nothing inserts into a group once it is pushed");
+
 	/* We keep this tree free of duplicates  */
 	if (insert_extent_rb(dext, *e) == 0) {
 		(*e)->e_parent = dext;

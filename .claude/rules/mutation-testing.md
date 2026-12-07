@@ -113,6 +113,11 @@ scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
   (0.23-0.71 s; the suite runs in 0.3 s). `default_syntax_tu()` must map a
   source to that TU for the `-fsyntax-only` pre-filter; mapping it to the
   runner makes the filter pass everything.
+  - **Keep each compile recipe on one line.** The pre-filter's command comes
+    from `make --always-make --dry-run`, read as compile_commands.json; a
+    recipe continued with `\` gives no entry, so the filter borrowed a
+    `src/` line (no `-Isrc`), every test TU failed on `csum.h`, and every
+    bug block in every file scored `compiler` while the baseline was green.
   - **Lanes build at `-O0`** (`MUTANT_CFLAGS`): 5.84 → 1.60 s per mutant vs
     shipping `-O2 -ggdb` plus hardening. Only 17 of `src/dbfile.c`'s 1,879
     verdicts differ, all statement deletions (a removed `return ret;`: UB).

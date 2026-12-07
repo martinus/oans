@@ -37,9 +37,12 @@ struct filerec {
 	/*
 	 * Lifetime refcount, distinct from fd_refs. In the streaming dedupe
 	 * phase a filerec can be referenced by more than one in-flight batch
-	 * (e.g. a cross-window anchor); each batch that loads it holds one ref
-	 * and drops it at batch completion. All get/put happen on the single
-	 * producer thread, so this needs no lock. filerec_new() starts at 0.
+	 * (e.g. a cross-window anchor); each batch that loads it holds one ref,
+	 * taken when the batch is pushed (not when it is loaded: between the
+	 * two a filerec new to the batch has none), and drops it at its reap.
+	 * All get/put happen on the single producer thread, so this needs no
+	 * lock (checked in a build with ownership checks, filerec.c).
+	 * filerec_new() starts at 0.
 	 */
 	unsigned int	refs;
 
@@ -54,6 +57,7 @@ struct filerec {
 	struct list_head	rec_list;	/* all filerecs */
 };
 
+/* Empty the registry; the calling thread owns it from now on (filerec.c). */
 void init_filerec(void);
 void free_all_filerecs(void);
 
@@ -68,6 +72,16 @@ struct filerec *filerec_find(int64_t fileid);
 void filerec_get(struct filerec *file);
 void filerec_put(struct filerec *file);
 void filerec_free_unreferenced(void);
+
+/*
+ * Abort unless no filerec holds a reference: true once the dedupe phase reaped
+ * its last batch. Only in a build with ownership checks (ownership.h).
+ */
+#ifdef OANS_OWNERSHIP_CHECKS
+void filerec_check_unreferenced(void);
+#else
+static inline void filerec_check_unreferenced(void) { }
+#endif
 
 /*
  * Open and close the file through `io` (dedupe_io.h): the dedupe phase's table,

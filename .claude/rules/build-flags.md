@@ -4,6 +4,7 @@ paths:
   - ".github/workflows/**"
   - "scripts/lint-build-flags.py"
   - "src/log.h"
+  - "src/ownership.h"
 ---
 
 # Build flags: WERROR must not drop -O2
@@ -37,3 +38,12 @@ paths:
   includes what it uses, so a module can move without its includers' order.
 - Optimized, the suite is ~2× faster (soak 221 s → 109 s); ~0.85 s startup is
   fixed.
+- **`OANS_OWNERSHIP_CHECKS`** (`src/ownership.h`, `dedupe-pipeline.md`) is
+  defined by the Makefile's `OWNERSHIP_CHECKS` for `DEBUG=1`, every
+  `SANITIZE=` build, and always for `tests/unit/*.o`, so the sources the
+  suite `#include`s (`TEST_INLINED`) are checked in every build of it,
+  mutation lanes included. Release objects compile the checks to nothing:
+  compare `objdump -d` per function before and after, with `__LINE__`
+  immediates masked. A check belongs in a source the suite `#include`s, and
+  a struct it touches keeps its layout either way. `make check-headers`
+  compiles every header with and without it.

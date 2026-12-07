@@ -53,10 +53,17 @@ paths:
 - **The ratchet is the default build** (`TEST_HOOKS=1`, `-O2`, FORTIFY);
   another links different symbols (no hooks, more statics at `-O0`).
   - `make` writes `.build-flags-stamp`: the compile flags (minus `-Werror` and
-    the version), so changing them rebuilds every object, and on line 2
+    the version), so changing them rebuilds every object (the unit suite's
+    `tests/unit/*.o` too: without it a `DEBUG=1` link mixed release unit
+    objects with ASAN `src/` ones), and on line 2
     `default` or the knobs that made it another build (`DEBUG`, `SANITIZE`,
     `C`, `TEST_HOOKS`, or `CFLAGS`/`CPPFLAGS`/`HARDENING` from the caller,
     read via `$(origin)` before the `override +=`s).
+  - **A target-specific flag on `$(OBJECTS)` is `private`.** A prerequisite
+    inherits its parent's target-specific variables, so the stamp recorded
+    `-DOANS_TEST_HOOKS` when a `src/` object reached it first and not when a
+    unit object did: `make` and `make test-build` rewrote it in turn, and
+    each rebuilt everything.
   - The script skips a non-default build, saying so, so `make check` works
     for a packager's `CFLAGS` and after `make SANITIZE=...`.
     **`LINT_ARCH_REQUIRED=1` turns the skip into a failure**: CI's step and

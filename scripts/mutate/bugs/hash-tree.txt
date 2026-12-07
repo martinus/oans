@@ -41,3 +41,23 @@
 
 # ---------------------------------------------------------------- filerecs
 
+# ---------------------------------------------------------------- L4
+
+# a removed block stays linked into its file's block_tree
+# The hash tree frees the block, but the file's offset tree still holds its
+# node: find_filerec_block() walks into freed memory, and so would the free of
+# the filerec, which is what the L4 check in filerec_free() is for (free the
+# hash tree before its filerecs). It is not what catches this here: the
+# property test reuses its filerecs, so its next case inserts at an offset
+# the stale tree still holds and the duplicate-offset abort_lineno() in
+# insert_block_into_filerec() fires first, as it did before step 4.7. No
+# hash-tree.c bug reaches the L4 check first in this suite (the free order it
+# guards lives in oans.c, which no test TU includes);
+# test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed trips it.
+# Caught by test_prop_the_hash_tree_counts_what_it_holds.
+<<<
+	rb_erase(&block->b_file_next, &file->block_tree);
+	list_del(&block->b_list);
+===
+	list_del(&block->b_list);
+>>>

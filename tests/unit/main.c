@@ -37,7 +37,34 @@ bool prop_scale_resolved;
 
 char *exec_path;
 
+/*
+ * After every test: no filerec may still hold a ref. dedupe_phase_end() checks
+ * the same (filerec_check_unreferenced()), but it aborts in whichever later
+ * test ends a phase; this fails the test that leaked the ref, and names the
+ * filerec (each test names its own).
+ */
+static void teardown_no_filerec_referenced(void)
+{
+	struct filerec *f;
+	bool leaked = false;
+
+	list_for_each_entry(f, &filerec_head, rec_list) {
+		if (!f->refs)
+			continue;
+		if (!leaked) {
+			minunit_fail++;
+			printf("F\n");
+		}
+		leaked = true;
+		printf("the test left filerec %s with %u refs\n",
+		       f->filename, f->refs);
+		f->refs = 0;	/* so the next test is not blamed too */
+	}
+	(void)fflush(stdout);
+}
+
 MU_TEST_SUITE(test_suite) {
+	MU_SUITE_CONFIGURE(NULL, teardown_no_filerec_referenced);
 	MU_RUN(test_running_checksum_survives_save_restore);
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
@@ -326,11 +353,29 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
+	MU_RUN(test_ownership_filerec_new_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_find_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_get_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_put_on_another_thread_aborts);
+	MU_RUN(test_ownership_filerec_free_on_another_thread_aborts);
+	MU_RUN(test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed);
+	MU_RUN(test_ownership_freed_model_objects_read_as_poison);
+	MU_RUN(test_ownership_the_producer_reads_no_group_it_pushed);
+	MU_RUN(test_ownership_nothing_inserts_into_a_pushed_group);
+	MU_RUN(test_ownership_a_worker_runs_only_a_group_pushed_to_it);
+	MU_RUN(test_ownership_the_producer_loads_one_batch_at_a_time);
+	MU_RUN(test_ownership_a_batch_is_sealed_once);
+	MU_RUN(test_ownership_a_batch_is_reaped_only_after_its_seal);
+	MU_RUN(test_ownership_no_batch_is_reaped_while_one_loads);
+	MU_RUN(test_ownership_no_drain_while_a_batch_loads);
+	MU_RUN(test_ownership_no_filerec_is_referenced_at_the_phase_end);
+	MU_RUN(test_dedupe_push_reaps_no_batch_while_one_loads);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
+	init_filerec();		/* this thread owns the filerec registry */
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();

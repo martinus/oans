@@ -27,6 +27,7 @@
 #include "debug.h"
 #include "memstats.h"
 #include "fiemap.h"
+#include "ownership.h"
 
 #include "filerec.h"
 
@@ -36,12 +37,27 @@ struct list_head filerec_head = LIST_HEAD_INIT(filerec_head);
 static struct rb_root filerec_by_fileid = RB_ROOT;
 unsigned long long num_filerecs = 0ULL;
 
+/*
+ * The registry - filerec_head, filerec_by_fileid, num_filerecs, and every
+ * filerec's refs - has no lock: one thread, the dedupe phase's producer, uses
+ * it. init_filerec() records which, and a build with ownership checks
+ * (ownership.h) aborts when another thread creates, finds, refs or frees a
+ * filerec. Workers only read a filerec's fields, and open and close it under
+ * filerec_fd_mutex.
+ */
+#define	RULE_REGISTRY	"L6: only the producer thread creates, finds, refs " \
+			"or frees a filerec"
+#ifdef OANS_OWNERSHIP_CHECKS
+static struct thread_owner registry_owner;
+#endif
+
 declare_alloc_tracking(filerec);
 declare_alloc_tracking(filerec_token);
 
 void init_filerec(void)
 {
 	INIT_LIST_HEAD(&filerec_head);
+	owner_claim(&registry_owner);
 }
 
 struct filerec_token *find_filerec_token_rb(struct rb_root *root,
@@ -151,6 +167,7 @@ struct filerec *filerec_find(int64_t fileid)
 	struct rb_node *n = filerec_by_fileid.rb_node;
 	struct filerec *file;
 
+	confined_to(&registry_owner, RULE_REGISTRY);
 	while (n) {
 		file = rb_entry(n, struct filerec, fileid_node);
 
@@ -197,6 +214,8 @@ struct filerec *filerec_new(const char *filename, int64_t fileid,
 			    uint64_t size)
 {
 	struct filerec *file;
+
+	confined_to(&registry_owner, RULE_REGISTRY);
 	file = filerec_alloc_insert(filename, fileid, size);
 	return file;
 }
@@ -204,13 +223,19 @@ struct filerec *filerec_new(const char *filename, int64_t fileid,
 static void filerec_free(struct filerec *file)
 {
 	if (file) {
-		free(file->filename);
-
+		confined_to(&registry_owner, RULE_REGISTRY);
 		/*
-		 * XXX: Enable this check when we are freeing
-		 * file_block's from free_all_filerecs()
+		 * The block-hash loader links each file_block into its file's
+		 * block_tree, and the hash tree owns the blocks: free it first,
+		 * or the tree is left pointing into this freed filerec (L4).
+		 * Every path does - the partial-mode load frees its hash tree
+		 * before the push and the report path before the next window -
+		 * which is why this check, commented out upstream since 2015
+		 * (free_all_filerecs() then ran with blocks still loaded), holds.
 		 */
-//		abort_on(!RB_EMPTY_ROOT(&file->block_tree));
+		ownership_check(RB_EMPTY_ROOT(&file->block_tree),
+				"L4: free the hash tree before its filerecs");
+		free(file->filename);
 		list_del(&file->rec_list);
 
 		if (!RB_EMPTY_NODE(&file->fileid_node))
@@ -222,11 +247,13 @@ static void filerec_free(struct filerec *file)
 
 void filerec_get(struct filerec *file)
 {
+	confined_to(&registry_owner, RULE_REGISTRY);
 	file->refs++;
 }
 
 void filerec_put(struct filerec *file)
 {
+	confined_to(&registry_owner, RULE_REGISTRY);
 	abort_on(file->refs == 0);
 	if (--file->refs == 0)
 		filerec_free(file);
@@ -251,6 +278,20 @@ void filerec_free_unreferenced(void)
 		filerec_free(file);
 	}
 }
+
+#ifdef OANS_OWNERSHIP_CHECKS
+void filerec_check_unreferenced(void)
+{
+	struct filerec *file;
+
+	confined_to(&registry_owner, RULE_REGISTRY);
+	list_for_each_entry(file, &filerec_head, rec_list)
+		ownership_check(file->refs == 0,
+				"a filerec is still referenced when the dedupe "
+				"phase ends (every batch drops its refs at its "
+				"reap)");
+}
+#endif
 
 void free_all_filerecs(void)
 {
