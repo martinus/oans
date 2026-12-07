@@ -73,7 +73,8 @@ passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
   insert into a pushed group would race its worker.
 - Producer loads on its own read connection (`dbfile_open_handle`). In-memory
   (no `--hashfile`, no WAL) it reuses the global handle under `dbfile_lock()`
-  (`inmem`).
+  (`inmem`); `dbfile_describe_file()` does the same from the handle's own
+  `inmem`, set at open.
 - **Stage 2.1:** `GET_DUPLICATE_EXTENTS` excludes whole-file members via
   `FILEDUP_MEMBER`, not by relying on deleted rows, so passes need no barrier
   and results trees hold disjoint filerecs. **Keep it a correlated probe**: a
@@ -251,8 +252,9 @@ function a unit test calls on its own.
     (`filerec`/`fiemap` are below hashfile, and would fail it). Check with
     `nm -u src/run_dedupe.o src/dedupe.o | grep dbfile_` and
     `grep dbfile src/run_dedupe.d src/dedupe.d`.
-  - `run_dedupe.c` takes `pool_push()` and `options` from `threads.h`; it
-    used to get them through `file_scan.h` -> `dbfile.h`.
+  - `run_dedupe.c` takes `pool_push()` from `threads.h` (it used to come
+    through `file_scan.h` -> `dbfile.h`) and its thread count as
+    `dedupe_phase_begin()`'s `nthreads`.
 - **The sink does the lock, one transaction per group, and the unlock**; the
   worker builds the rows first. The poff rescan (open + FIEMAP + close)
   stays before `commit_group()`, outside the lock (#325: it was half the

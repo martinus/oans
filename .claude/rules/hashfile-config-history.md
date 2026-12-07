@@ -1,7 +1,8 @@
 ---
 paths:
   - "src/oans.c"
-  - "src/opt.{c,h}"
+  - "src/cli.{c,h}"
+  - "src/opt.h"
   - "src/dbfile_history.c"
   - "src/dbfile_report.{c,h}"
   - "systemd/**"
@@ -13,7 +14,9 @@ paths:
 
 - **Each run stores its scan config** (`opt_*` keys in `config`, realpath'd
   roots, `--exclude` patterns in `scan_roots`/`scan_excludes`) via
-  `dbfile_store_scan_config`/`load_scan_config`.
+  `dbfile_store_scan_config`/`load_scan_config`. Which options are stored is
+  `config_to_stored()`/`config_from_stored()` in `cli.c`
+  (`test_config_the_stored_scan_config_round_trips`).
 - **A bare `oans --hashfile=FILE` replays it** (`apply_scan_config` +
   `drop_missing_roots`, no re-persist). `--io-threads`, `-B`, `-q`, `-v` and an
   extra `--exclude` still apply. Missing roots warn; if all are gone oans
@@ -26,7 +29,7 @@ paths:
 - **`-B` only sizes scan generations (#285)**; dedupe passes are
   `DEDUPE_FILES_PER_PASS`, so `-B 1` and `-B 1024` give the same passes and
   memory. Range 1..2^31 (0, or `4G` narrowed to 0, divided by zero).
-- **Run history:** `dbfile_record_run` (from `main()` after
+- **Run history:** `dbfile_record_run` (from `run()` after
   `process_duplicates`, with groups and reclaimed from the
   `struct dedupe_report` it fills; zero when no dedupe phase ran) appends to
   `run_history`; `--history` and `--json` read
@@ -34,7 +37,7 @@ paths:
   `pscan_files_scanned()` **inside `scan_files`** (later reads are 0), not
   `files_examined` (every visited file). Pinned by `test_history_metrics.py`.
 - **Report modes** `-L`/`-R`/`--stats`/`--history`/`--json` are mutually
-  exclusive (`report_count` in `parse_options`); all but `-R` are read-only.
+  exclusive (`report_count` in `cli_parse()`); all but `-R` are read-only.
   Their SQL is in `dbfile_report.c` (word for word from `oans.c`: old
   hashfiles lack columns); `oans.c` formats and prints what it returns.
 - **Scheduling:** `systemd/oans@.{service,timer}` (`make install-systemd`, not
