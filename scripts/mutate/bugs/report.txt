@@ -1,0 +1,109 @@
+# file: src/report.c
+#
+# What oans prints on stdout with stdio: the report modes (-L, --stats,
+# --history, --json), --prune-block-hashes and the scan summary.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/report.txt
+#
+# A report that is wrong is believed: these are what a dashboard alarms on and
+# what a user reads to decide whether the job works. The tests are in
+# tests/unit/test_report.c.
+
+# ---------------------------------------------------------------- #145, #149
+
+# --history hides a degraded run
+# #145: "0 B reclaimed" from a run that lost a subtree to a permissions
+# change reads exactly like a healthy run on a clean tree. Caught by
+# test_report_a_history_row_shows_a_degraded_run and
+# test_report_history_of_a_hashfile.
+<<<
+	if (row->skipped)
+		printf("  %s(%"PRId64" skipped)%s",
+		       col_yellow, row->skipped, col_reset);
+===
+>>>
+
+# --json says false when no config is stored
+# #149: null tells a consumer "no run has stored a configuration"; false is
+# what a job seeded without -d reports, the case the key exists to catch.
+# Caught by test_report_json_metrics_of_a_hashfile.
+<<<
+	       have_sc == 0 ? "null" : sc.run_dedupe ? "true" : "false");
+===
+	       sc.run_dedupe ? "true" : "false");
+>>>
+
+# ---------------------------------------------------------------- #202
+
+# -L prints a name unescaped
+# A crafted name rewrites the terminal of whoever lists the hashfile (#202).
+# Caught by test_report_list_escapes_the_names.
+<<<
+		printf("%s\n", disp);
+===
+		printf("%s\n", filename);
+>>>
+
+# --json passes a control byte through
+# An escape sequence in a name reaches the terminal of whoever reads the
+# JSON, and a raw control byte is invalid JSON besides. Caught by
+# test_report_json_strings_escape_quotes_controls_and_raw_bytes.
+<<<
+		size_t n = ctrl_seq_len(p, &cp);
+===
+		size_t n = 0;
+>>>
+
+# --json passes a byte that is not UTF-8 through
+# The object is then not valid JSON, and every consumer rejected the whole
+# of it for one Latin-1 file name. Caught by
+# test_report_json_strings_escape_quotes_controls_and_raw_bytes.
+<<<
+		} else {
+			printf("\\u%04x", c);
+		}
+===
+		} else {
+			putchar(c);
+		}
+>>>
+
+# ---------------------------------------------------------------- #160, #284
+
+# --stats calls block hashes unused when the stored config uses them
+# #160: the note is for block hashes no future run reads; said of a partial
+# job's, it tells the user to throw away what the next run needs. Caught by
+# test_report_stats_show_the_stored_scan_and_unused_block_hashes.
+<<<
+		if (have > 0 && !sc.do_block_hash)
+===
+		if (have > 0)
+>>>
+
+# --prune-block-hashes measures before closing
+# #160: in WAL mode the VACUUM reaches the main file only at the checkpoint
+# the close does, so the size taken before it is the old one and the run
+# claimed "0 B freed" after reclaiming most of the file. Caught by
+# test_report_prune_block_hashes_measures_after_closing.
+<<<
+	dbfile_close_handle(db);
+	db = NULL;
+
+	/* longpath-ok: the hashfile, named by the user, never scanned. */
+	if (stat(filename, &sb) == 0)
+		after_bytes = sb.st_size;
+===
+	/* longpath-ok: the hashfile, named by the user, never scanned. */
+	if (stat(filename, &sb) == 0)
+		after_bytes = sb.st_size;
+>>>
+
+# --prune-block-hashes creates a hashfile that is not there
+# #284: opening one creates it, so a typo in the path left an empty hashfile
+# behind and reported success. Caught by
+# test_report_a_missing_hashfile_is_not_created.
+<<<
+	if (!hashfile_exists(filename, "nothing to prune"))
+		return -1;
+===
+>>>

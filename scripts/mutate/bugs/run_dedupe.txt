@@ -235,9 +235,9 @@
 # in .claude/rules/dedupe-pipeline.md), each broken the way a change could
 # break it. The unit suite compiles the checks in, so a block is caught by the
 # check aborting the suite, by a test's own assertion, or both. None of these
-# shipped except #227, which shipped in oans.c (a drain inside the load) and is
-# spelled here as a reap inside dedupe_push(), the nearest the unit suite can
-# reach.
+# shipped except #227, which shipped in oans.c (a drain inside the load, in
+# what is dedupe_driver.c's stream_duplicates() now) and is spelled here as a
+# reap inside dedupe_push(), the nearest the unit suite can reach.
 
 # the group is handed to its worker after the push (L1)
 # The write lands in a group the worker may already be changing or have

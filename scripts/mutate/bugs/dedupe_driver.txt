@@ -1,0 +1,54 @@
+# file: src/dedupe_driver.c
+#
+# The run's phases: the dedupe watermark and the report path.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_driver.txt
+#
+# The watermark (dedupe_seq) is what the next run starts from; a wrong one
+# skips groups until their files change, and nothing reports it. The tests are
+# in tests/unit/test_dedupe_driver.c.
+
+# ---------------------------------------------------------------- #288
+
+# a failed load at generation 0 does not stop the watermark
+# #288 caps the watermark at the lower bound of the first window whose load
+# failed, and on a first scan that bound is 0: tested as a number, it is no
+# cap, and the next run never loads the groups that failed. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_window.
+<<<
+	if (load_failed_any && seq_hi > load_failed_at)
+===
+	if (load_failed_at && seq_hi > load_failed_at)
+>>>
+
+# a later failed window moves the cap past an earlier one
+# The earlier window's groups are then skipped by every later run. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_window.
+<<<
+	if (!load_failed_any || seq_lo < load_failed_at)
+		load_failed_at = seq_lo;
+===
+	load_failed_at = seq_lo;
+>>>
+
+# the watermark moves back
+# A late reap of an early batch would then make the next run redo every
+# generation after it. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_window.
+<<<
+	if (seq_hi <= dedupe_seq)
+		return;
+===
+>>>
+
+# ---------------------------------------------------------------- the report path
+
+# the deleted files are not pruned before the load
+# A stale hashfile then grows, and the dedupe phase loads phantom groups whose
+# members are gone. Caught by
+# test_dedupe_driver_report_mode_prints_the_groups.
+<<<
+		int64_t pruned = filescan_prune_deleted(db, &pr);
+===
+		int64_t pruned = 0;
+>>>

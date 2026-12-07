@@ -1,0 +1,49 @@
+# file: src/hashfile_admin.c
+#
+# Changing the hashfile without a scan: -R, the missing-hashfile check, and
+# the stdin line reader -R and the stdin scan share.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/hashfile_admin.txt
+#
+# Each of these answered "done" while leaving the hashfile as it was, or made
+# one where there was none. The tests are in tests/unit/test_hashfile_admin.c.
+
+# -R looks a name up as typed
+# #282: the walk stores absolute, resolved paths, so a relative name removed
+# nothing. Caught by
+# test_hashfile_admin_rm_resolves_relative_names_and_reports_misses.
+<<<
+	int removed = dbfile_remove_file_checked(db, abs);
+===
+	int removed = dbfile_remove_file_checked(db, name);
+>>>
+
+# -R says nothing about a name that had no row
+# #282: it said "Removed" and exited 0 for a path the hashfile never held.
+# Caught by test_hashfile_admin_rm_resolves_relative_names_and_reports_misses.
+<<<
+	if (removed == 0) {
+		eprintf("\"%s\" is not in the hashfile\n", disp);
+		return 1;
+	}
+===
+>>>
+
+# the stdin list has a length limit
+# #117: `oans -L | oans -R -` then silently kept exactly the deep files the
+# scan had just learned to store. Caught by
+# test_hashfile_admin_stdin_lines_have_no_length_limit.
+<<<
+		ret = cb(line, arg);
+===
+		ret = len < 4096 ? cb(line, arg) : 0;
+>>>
+
+# -R creates a hashfile that is not there
+# #284: opening one creates it, so a typo in the path left an empty hashfile
+# behind. Caught by test_hashfile_admin_rm_on_a_missing_hashfile_creates_none.
+<<<
+	if (!hashfile_exists(hashfile, "nothing to remove"))
+		return -1;
+===
+>>>

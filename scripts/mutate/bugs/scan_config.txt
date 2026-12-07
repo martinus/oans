@@ -1,0 +1,140 @@
+# file: src/scan_config.c
+#
+# The scan config a hashfile stores: which options it carries, how the replay
+# hint spells them, the replay of a bare `oans --hashfile=X` with its missing
+# roots, and the store after a scan.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_config.txt
+#
+# This is the unattended path (the systemd timer runs a bare replay), so each
+# of these fails where nobody looks: the job keeps running, exits 0 or 2 as
+# before, and covers or dedupes something other than what it was set up for.
+# The tests are in tests/unit/test_scan_config.c.
+
+# ---------------------------------------------------------------- fields
+
+# a replay forgets the stored --max-filesize
+# #285 was the same loss through the printed hint: from then on the job scans
+# exactly what it was set up to skip. Caught by
+# test_config_the_stored_scan_config_round_trips.
+<<<
+	o->max_filesize = sc->max_filesize;
+===
+	o->max_filesize = sc->min_filesize;
+>>>
+
+# a run stores no `nosame`
+# The replay then dedupes a file against itself again although the run that
+# stored the config said not to. Caught by
+# test_config_the_stored_scan_config_round_trips, whose destination starts out
+# holding the opposite value.
+<<<
+	sc->dedupe_same_file = o->dedupe_same_file;
+===
+>>>
+
+# a run stores no --skip-readonly-subvols
+# A replay then hashes every snapshot again. Caught by
+# test_config_the_stored_scan_config_round_trips.
+<<<
+	sc->skip_readonly_subvols = o->skip_readonly_subvols;
+===
+	sc->skip_readonly_subvols = 0;
+>>>
+
+# ---------------------------------------------------------------- #169, #285
+
+# the replay hint is said for the wrong config
+# A config seeded without -d replays as a hash-only job that reports 0 B
+# reclaimed forever, indistinguishable from a healthy one (#169); the hint is
+# what tells them apart, and one printed with -d stored is noise. Caught by
+# test_scan_config_a_replay_without_d_prints_the_whole_command.
+<<<
+	if (!sc->run_dedupe) {
+		struct scan_config with_d = *sc;
+===
+	if (sc->run_dedupe) {
+		struct scan_config with_d = *sc;
+>>>
+
+# the replay hint's command drops the stored excludes
+# #285: the printed command is a normal run, so it stores its own config, and
+# one without the stored excludes from then on scans and dedupes exactly what
+# the job was set up to skip. Caught by
+# test_scan_config_a_replay_without_d_prints_the_whole_command.
+<<<
+		for (i = 0; i < sc->nexcludes; i++) {
+			gchar *q = g_shell_quote(sc->excludes[i]);
+
+			g_string_append_printf(cmd, " --exclude=%s", q);
+			g_free(q);
+		}
+===
+>>>
+
+# the replay hint's command drops --skip-zeroes
+# The same #285 loss through the option string. Caught by
+# test_scan_config_options_spell_each_stored_setting.
+<<<
+	if (sc->skip_zeroes)
+		g_string_append(s, "--skip-zeroes ");
+===
+>>>
+
+# a stored pattern that no longer parses is skipped
+# Reachable since 1.6.0, when the glob parser replaced fnmatch: the replay
+# then scans a wider tree than the job was set up for, unattended. Caught by
+# test_scan_config_a_stored_pattern_that_no_longer_parses_stops.
+<<<
+				"the paths and options to update it.\n");
+			return 1;
+===
+				"the paths and options to update it.\n");
+>>>
+
+# ---------------------------------------------------------------- #146
+
+# a vanished replayed root is not counted
+# #146: the run then exits 0 instead of 2, so a timer whose stored config lost
+# one share to an unmount narrows every run and nothing notices. Caught by
+# test_scan_config_missing_roots_are_dropped_and_counted and
+# test_scan_config_store_then_replay.
+<<<
+			free(sc->roots[i]);
+			(*dropped)++;
+===
+			free(sc->roots[i]);
+>>>
+
+# the dropped roots stay in the count
+# The array is compacted but nroots is not shrunk: the scan walks freed
+# strings and scan_config_free() frees them a second time. Caught by
+# test_scan_config_missing_roots_are_dropped_and_counted.
+<<<
+	sc->nroots = live;
+	return live;
+===
+	return live;
+>>>
+
+# a replay with every stored root gone runs anyway
+# Scanning zero roots lets the stat prune wipe the whole hashfile (an
+# unmounted drive). Caught by test_scan_config_store_then_replay.
+<<<
+	if (live == 0) {
+===
+	if (live < 0) {
+>>>
+
+# a root that cannot be stored is dropped silently
+# The replay then covers less than the run that stored it, and the "all
+# roots gone" guard never fires: the root was never stored to go missing.
+# Caught by test_scan_config_store_then_replay.
+<<<
+		declare_display_path(root, roots[i]);
+
+		eprintf("Warning: not storing root \"%s\" in the hashfile: %s. "
+			"A later replay of this hashfile will not cover it.\n",
+			root, strerror(errno));
+===
+>>>
