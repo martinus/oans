@@ -14,165 +14,62 @@ paths:
   - "tests/integration/test_hardlinks.py"
 ---
 
-# Hashfile / SQLite gotchas
+# Layer boundary
 
-## The layer boundary
-
-- **Only `src/dbfile*.c` speak SQL.** `struct dbhandle` is opaque in
-  `dbfile.h`; its `sqlite3 *`, `struct stmts` and the raw-handle helpers
-  (`dbfile_query_u64`, `dbfile_begin_trans`, `sqlite3_stmt_cleanup`) are in
-  `dbfile_int.h`. Callers get functions on `struct dbhandle *`
-  (`dbfile_get_config`, `dbfile_group_begin`/`_commit`,
-  `dbfile_memory_usage`); report queries are in `dbfile_report.c`, which
-  returns plain data and never prints; the scan writer is `dbfile_scan.c`.
+- Only `src/dbfile*.c` speak SQL. `struct dbhandle` is opaque in `dbfile.h`; its `sqlite3 *`, `struct stmts` and the raw-handle helpers (`dbfile_query_u64`, `dbfile_begin_trans`, `sqlite3_stmt_cleanup`) are in `dbfile_int.h`. Callers get functions on `struct dbhandle *` (`dbfile_get_config`, `dbfile_group_begin`/`_commit`, `dbfile_memory_usage`). Report queries are in `dbfile_report.c` (returns plain data, never prints); the scan writer is `dbfile_scan.c`.
   - The unit suite's `suite.h` includes `dbfile_int.h`: fixtures run raw SQL.
-- **One file per subject, `dbfile_core.c` at the bottom.** `_core`: global
-  handle, write lock, transactions, `dbfile_query_u64`, close; it calls no
-  other `dbfile_*.c`. `_schema`: opening a handle (identify, pragmas,
-  tables, check) and `open_handle()`'s statement table, SQL included.
-  `_store`: one file's rows. `_load`: pass loaders and the work estimate.
-  `_history`: `config` table, scan config, `run_history`. `_maint`: search
-  indexes, removing files' rows, `VACUUM`. With `open_handle()` in `_core`, `_core` <->
-  `_schema` was a `lint-arch` link cycle (`dbfile_query_u64`).
-  - A static two files need loses `static` and is declared in
-    `dbfile_int.h` (`read_config`, `load_string_rows`, `hashfile_rebuilt`),
-    as are SQL fragments two files share (`FILEDUP_MEMBER`,
-    `EXTENTS_OLDER_COPY`; their bug blocks are `bugs/dbfile_int.txt`).
-  - All of them are `#include`d into `tu_dbfile.c` (and listed in
-    `TEST_INLINED`): one TU, so two files' statics must not share a name.
-- **The pass loaders hand over rows, not model objects.**
-  `dbfile_each_dupe_file`/`_extent`/`_block` and `dbfile_get_file_row` pass
-  plain `struct dbfile_*_row`s to a callback in the query's order (pointers
-  valid only during the call; a nonzero return stops the walk and comes
-  back as is). `dedupe_load.c` (engines) builds filerecs and the trees from
-  them, so no `dbfile_*.c` includes a model header (step 2.3; `lint-arch`).
-  It also holds the dedupe workers' write side, `dedupe_sink_hashfile`
-  (`dedupe-pipeline.md`).
-  An indirect call per row measured within noise of the inlined loop.
-  - `struct block_csum`/`extent_csum` (the stored hash rows) are in
-    `csum.h`, which both the hashing core and the store use:
-    `dbfile.c` including `file_scan.h` for them was the
-    `dbfile dbfile_scan file_scan` include cycle.
+- One file per subject, `dbfile_core.c` at the bottom:
+  - `_core`: global handle, write lock, transactions, `dbfile_query_u64`, close; calls no other `dbfile_*.c`.
+  - `_schema`: opening a handle (identify, pragmas, tables, check) and `open_handle()`'s statement table, SQL included. `open_handle()` in `_core` made `_core` <-> `_schema` a `lint-arch` link cycle (`dbfile_query_u64`).
+  - `_store`: one file's rows. `_load`: pass loaders and the work estimate. `_history`: `config` table, scan config, `run_history`. `_maint`: search indexes, removing files' rows, `VACUUM`.
+  - A static two files need loses `static` and is declared in `dbfile_int.h` (`read_config`, `load_string_rows`, `hashfile_rebuilt`), as are shared SQL fragments (`FILEDUP_MEMBER`, `EXTENTS_OLDER_COPY`; bug blocks in `bugs/dbfile_int.txt`).
+  - All are `#include`d into `tu_dbfile.c` (and listed in `TEST_INLINED`): one TU, so two files' statics must not share a name.
+- Pass loaders hand over rows, not model objects. `dbfile_each_dupe_file`/`_extent`/`_block` and `dbfile_get_file_row` pass plain `struct dbfile_*_row`s to a callback in the query's order (pointers valid during the call only; a nonzero return stops the walk and is returned). `dedupe_load.c` (engines) builds filerecs and trees from them, so no `dbfile_*.c` includes a model header (step 2.3; `lint-arch`). It also holds the dedupe workers' write side, `dedupe_sink_hashfile` (`dedupe-pipeline.md`). An indirect call per row measured within noise of the inlined loop.
+  - `struct block_csum`/`extent_csum` (stored hash rows) are in `csum.h`, shared by hashing core and store: `dbfile.c` including `file_scan.h` for them was the `dbfile dbfile_scan file_scan` include cycle.
 
-## Connections
+# Connections
 
-- **`cache_size = -65536` (64 MB) on every connection** (listing, writer,
-  dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open
-  none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3%
-  slower: 64 MB is the floor; don't raise it without a measurement. Per-handle
-  cache and `seen_inodes` (16 B/slot, `scan-walk.md`) memory work is
-  unexplored.
-- **One batched read transaction, refreshed ~10 s, not one per file** (`F_SETLK`
-  ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader
-  and writer are **separate connections** (`db` vs `wdb`/`scan_writer`).
+- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. Unexplored: per-handle cache and `seen_inodes` (16 B/slot, `scan-walk.md`) memory.
+- One batched read transaction, refreshed ~10 s, not one per file (`F_SETLK` ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader and writer are separate connections (`db` vs `wdb`/`scan_writer`).
 
-## Scan writer units (#274)
+# Scan writer units (#274)
 
-- **The scan writer is used only through `scanw_unit()`** (`dbfile_scan.c`);
-  no caller writes a begin/end pair. It takes the write lock, runs the
-  optional `ops->locked` (may decline), opens the unit, runs `ops->work`,
-  keeps or rolls back by its return, commits when due (`ops->commit`: now),
-  unlocks. Pairing by hand at nine sites was checked only in review
-  (`store_file_row()`'s rename failure once left a unit open).
-- **A failed write drops one unit, never the batch.** Each unit (row, block
-  flush, checkpoint, final digest) is a `SAVEPOINT` under the write lock. A
-  whole-batch rollback lost queued row ids, and `files.id` (`INTEGER PRIMARY
-  KEY`) was reused: one file's digest on another's row, exit 0.
-- **If SQLite drops the transaction itself** (failed `COMMIT`, `SQLITE_FULL`/
-  `SQLITE_IOERR`; `sqlite3_get_autocommit()`), `batch_lost()` stops walk,
-  listing and csum workers; exit 1, the next run rehashes.
-- Unit statements are prepared once per writer (`sp_exec()`;
-  `sqlite3_exec()` of `SAVEPOINT`/`RELEASE` text cost 8% wall). Finalize them
-  before closing the writer or the close fails as busy.
-- **A unit inside a unit aborts** (`unit_thread` guard before the lock): the
-  write lock is not recursive, so it would hang the scan.
-- **Fault seam: `scanw_set_fault()`** fails the Nth BEGIN, SAVEPOINT,
-  RELEASE, ROLLBACK, COMMIT or `scanw_fault_point()` (optionally rolling the
-  transaction back first). `DUPEREMOVE_WRITE_FAIL_AT=N` /
-  `_LOSES_BATCH` is the fault point in the final digest unit, pinned by
-  `test_write_failure.py`; each step by `test_dbfile_scan.c` and
-  `bugs/dbfile_scan.txt`.
+- Use the scan writer only through `scanw_unit()` (`dbfile_scan.c`); no caller writes a begin/end pair. It takes the write lock, runs the optional `ops->locked` (may decline), opens the unit, runs `ops->work`, keeps or rolls back by its return, commits when due (`ops->commit`: now), unlocks. Hand pairing at nine sites was review-only (`store_file_row()`'s rename failure once left a unit open).
+- A failed write drops one unit, never the batch: each unit (row, block flush, checkpoint, final digest) is a `SAVEPOINT` under the write lock. A whole-batch rollback lost queued row ids and reused `files.id` (`INTEGER PRIMARY KEY`): one file's digest on another's row, exit 0.
+- If SQLite drops the transaction itself (failed `COMMIT`, `SQLITE_FULL`/`SQLITE_IOERR`; `sqlite3_get_autocommit()`), `batch_lost()` stops walk, listing and csum workers; exit 1, the next run rehashes.
+- Unit statements are prepared once per writer (`sp_exec()`; `sqlite3_exec()` of `SAVEPOINT`/`RELEASE` text cost 8% wall). Finalize them before closing the writer, or the close fails as busy.
+- A nested unit aborts (`unit_thread` guard before the lock): the write lock is not recursive, so it would hang the scan.
+- Fault seam `scanw_set_fault()` fails the Nth BEGIN, SAVEPOINT, RELEASE, ROLLBACK, COMMIT or `scanw_fault_point()` (optionally rolling the transaction back first). `DUPEREMOVE_WRITE_FAIL_AT=N` / `_LOSES_BATCH` is the fault point in the final digest unit, pinned by `test_write_failure.py`; each step by `test_dbfile_scan.c` and `bugs/dbfile_scan.txt`.
 
-## Long readers block WAL checkpoints (#261)
+# Long readers block WAL checkpoints (#261)
 
-The WAL restarts only after a checkpoint copies all of it, and nothing newer
-than an open snapshot is copied (an 8 TB image gave a 513 GB WAL). For the
-listing read transaction and any new long-lived reader:
+The WAL restarts only after a checkpoint copies all of it, and nothing newer than an open snapshot is copied (an 8 TB image gave a 513 GB WAL). For the listing read transaction and any new long-lived reader:
 
-- **End it when the walk ends**, not when hashing ends.
-- **End it when the consumer waits > `COMMIT_INTERVAL_SEC`** in
-  `walk_fileq_pop()`; refreshes happen only when a file arrives.
-- **Commit the write batch between old and new snapshot** (`scan_read_tick()`).
-- Pinned (first rule) by `test_wal_checkpoint.py` with
-  `DUPEREMOVE_CHECKPOINT_PAUSE=N` (SIGSTOP at the Nth hash checkpoint); the
-  hook waits for the walk to end first, or CI flakes.
-- **Wrap every GLib hand-off call in `src/tsan.h`**; a missing
-  `g_async_queue_timeout_pop()` made every hand-off a race (exit 66).
-  `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib's
-  reuse of one for the next pool raced on Ubuntu's glib only (#353).
+- End it when the walk ends, not when hashing does.
+- End it when the consumer waits > `COMMIT_INTERVAL_SEC` in `walk_fileq_pop()`; refreshes happen only when a file arrives.
+- Commit the write batch between old and new snapshot (`scan_read_tick()`).
+- The first rule is pinned by `test_wal_checkpoint.py` with `DUPEREMOVE_CHECKPOINT_PAUSE=N` (SIGSTOP at the Nth hash checkpoint); the hook first waits for the walk to end, or CI flakes.
+- Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).
 
-## Query shape (#260, #265, #270)
+# Query shape (#260, #265, #270)
 
-- **Never build an `IN (...)` or `DISTINCT` set from an unsorted, tree-sized
-  row stream (#260)**: the temp B-tree rewrites ~a page per row (20.6 GiB for
-  a 450 MiB hashfile); `PRAGMA temp.cache_size` does not reach it and
-  `temp_store=memory` grows RAM with the window. Use `GROUP BY` (sequential
-  sorter runs) and probe older members per group via the digest index.
-- **Pass loaders read the window once (#265).** `GET_DUPLICATE_BLOCKS`/
-  `_EXTENTS` group it in `g0` and find each anchor (lowest earlier-pass rowid)
-  with one probe; rows come from the window's files (`cross join`, files
-  outer) plus anchors by rowid.
-- **Row order is part of the contract** (loader comments). Pinned by
-  `test_extent_groups_spanning_passes_load_with_their_older_member` (new
-  member has the lower id, like a resumed file, #159).
-- **No `AS MATERIALIZED`**: fails on SQLite < 3.35 (Debian 11, Ubuntu 20.04,
-  RHEL 8); same plan without it.
-- **Pre-analysis (#270):** `COUNT_*_WORK_SINCE` groups new rows and probes once
-  per group; `_ALL` (`seq_lo == 0`) has no window, no probe. Benchmark with
-  `scripts/bench-queries.py` (`performance.md`).
-  - **`group by +f.digest` in `_SINCE`**, or SQLite walks the whole digest
-    index (3 s instead of 0 on 2M files).
-  - **`count(w), sum(w)` over a NULL-giving `case`**, not a `where` on the
-    group (pushed into the subquery, probes twice).
+- Never build an `IN (...)` or `DISTINCT` set from an unsorted, tree-sized row stream (#260): the temp B-tree rewrites ~a page per row (20.6 GiB for a 450 MiB hashfile); `PRAGMA temp.cache_size` does not reach it and `temp_store=memory` grows RAM with the window. Use `GROUP BY` (sequential sorter runs) and probe older members per group via the digest index.
+- Pass loaders read the window once (#265): `GET_DUPLICATE_BLOCKS`/`_EXTENTS` group it in `g0` and find each anchor (lowest earlier-pass rowid) with one probe; rows come from the window's files (`cross join`, files outer) plus anchors by rowid.
+- Row order is part of the contract (loader comments). Pinned by `test_extent_groups_spanning_passes_load_with_their_older_member` (new member has the lower id, like a resumed file, #159).
+- No `AS MATERIALIZED`: fails on SQLite < 3.35 (Debian 11, Ubuntu 20.04, RHEL 8); same plan without it.
+- Pre-analysis (#270): `COUNT_*_WORK_SINCE` (`dbfile_load.c`) groups new rows and probes once per group; `_ALL` (`seq_lo == 0`) has no window, no probe. Benchmark with `scripts/bench-queries.py` (`performance.md`).
+  - `group by +f.digest` in `_SINCE`, or SQLite walks the whole digest index (3 s instead of 0 on 2M files).
+  - `count(w), sum(w)` over a NULL-giving `case`, not a `where` on the group (pushed into the subquery, probes twice).
   - `?1` appears in every form (always bound); `_ALL` writes `?1 > 0`.
-  - **`EXTENTS_OLDER_COPY` is the one definition of an older extent copy**,
-    shared by anchor probe and estimate (like `FILEDUP_MEMBER`); copies drift
-    and the bar stops short or waits at 99%.
+  - `EXTENTS_OLDER_COPY` is the one definition of an older extent copy, shared by anchor probe and estimate (like `FILEDUP_MEMBER`); copies drift and the bar stops short or waits at 99%.
 
-## Files and rows
+# Files and rows
 
-- Don't hand-delete `.hashfile-wal`/`.hashfile-shm`. They inherit the db mode:
-  `precreate_hashfile()` makes a new hashfile 0600 before `sqlite3_open_v2()`;
-  an empty one (`touch`ed, `file:` URI) is chmod'ed on `HASHFILE_NEW` from
-  `dbfile_identify()`, before the WAL pragma. **Never chmod a hashfile with
-  data on open.**
-- **Hardlinks:** `INSERT OR REPLACE` on `UNIQUE(ino, subvol)` can
-  cascade-delete other links' rows; `seen_inodes` guards it (else the
-  hashfile can empty with exit 0). Keep the regression test.
-- **Pruning stays stat-based**: `prune_missing_files()` (`prune.c`, engines)
-  drops rows whose path `stat()`s ENOENT or ENOTDIR (any other errno keeps
-  the row), then `dbfile_maybe_vacuum` at >=25% free. Never "delete rows not
-  walked": subdir scans and shared hashfiles would lose out-of-scope files.
-  Pinned by `test_prune_is_stat_based_not_scope_based`.
-  - **The hashfile side does no filesystem I/O**: it hands over
-    `{id, filename}` rows (`dbfile_each_file_path()`, table order, statement
-    finished before it returns) and removes the collected ids
-    (`dbfile_remove_file_ids()`). The stat()s and the gone-directory climb
-    are `prune.c`'s; `test_prune.c` drives them through the static
-    `prune_missing()` with a stand-in stat, so every errno and the stat()
-    count are tested without a filesystem.
-  - **The seen-oracle is the iterator's `skip(id)`, asked before the name is
-    read.** Reading every name and filtering in the callback cost 15% more
-    instructions on a 420k-file hashfile with nothing deleted.
-  - **A removal of >= half the files copies survivors out and back**
-    (`prune_by_rebuild()`, foreign keys off, search indexes dropped and
-    re-sorted by `dbfile_remove_file_ids()` itself, so no caller has to know;
-    the caller's later `dbfile_create_search_indexes()` is then a no-op).
-    Row-by-row deletes hit random `path_hash`/digest
-    index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s. Dropping
-    only the digest indexes still left ~22 s in `path_hash`. At 25% gone it
-    is ~even, at 50% 85 -> 29 s. Extent/block rows go back `order by rowid`:
-    the loaders elect by rowid (#279). `prune_tables` must list every child
-    of `files` (unit test reads the schema).
-  - Rows below the highest gone directory found so far (adjacent rows, whole
-    subtree) are not `stat()`ed.
+- Do not hand-delete `.hashfile-wal`/`.hashfile-shm`. They inherit the db mode: `precreate_hashfile()` makes a new hashfile 0600 before `sqlite3_open_v2()`; an empty one (`touch`ed, `file:` URI) is chmod'ed on `HASHFILE_NEW` from `dbfile_identify()`, before the WAL pragma. Never chmod a hashfile with data on open.
+- Hardlinks: `INSERT OR REPLACE` on `UNIQUE(ino, subvol)` can cascade-delete other links' rows; `seen_inodes` guards it (else the hashfile can empty with exit 0). Keep the regression test (`test_hardlinks.py`).
+- Pruning stays stat-based: `prune_missing_files()` (`prune.c`, engines) drops rows whose path `stat()`s ENOENT or ENOTDIR (any other errno keeps the row), then `dbfile_maybe_vacuum` at >=25% free. Never "delete rows not walked": subdir scans and shared hashfiles would lose out-of-scope files. Pinned by `test_prune_is_stat_based_not_scope_based`.
+  - The hashfile side does no filesystem I/O: it hands over `{id, filename}` rows (`dbfile_each_file_path()`, table order, statement finished before it returns) and removes the collected ids (`dbfile_remove_file_ids()`). The stat()s and the gone-directory climb are `prune.c`'s; `test_prune.c` drives them through the static `prune_missing()` with a stand-in stat, so every errno and the stat() count are tested without a filesystem.
+  - The seen-oracle is the iterator's `skip(id)`, asked before the name is read: reading every name and filtering in the callback cost 15% more instructions on a 420k-file hashfile with nothing deleted.
+  - Rows below the highest gone directory found so far (adjacent rows, whole subtree) are not `stat()`ed.
+  - A removal of >= half the files copies survivors out and back (`prune_by_rebuild()`, foreign keys off, search indexes dropped and re-sorted by `dbfile_remove_file_ids()` itself, invisible to callers; their later `dbfile_create_search_indexes()` is then a no-op). Row-by-row deletes hit random `path_hash`/digest index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s; dropping only the digest indexes still left ~22 s in `path_hash`. At 25% gone it is ~even, at 50% 85 -> 29 s.
+  - Extent/block rows go back `order by rowid`: the loaders elect by rowid (#279). `prune_tables` must list every child of `files` (a unit test reads the schema).

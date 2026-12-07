@@ -7,130 +7,54 @@ paths:
 
 # Mutation testing (the C unit suite)
 
-Covers `tests/unit/` only, not the integration suite. Per-subject findings:
-`dedupe-model-tests.md`, `dbfile-tests.md`, `find-dupes.md`,
-`fiemap-storage-tests.md`, `proptest.md`.
+Per-subject findings: `dedupe-model-tests.md`, `dbfile-tests.md`, `find-dupes.md`, `fiemap-storage-tests.md`, `proptest.md`.
 
 ## Method
 
-- **Order: write the tests, review them, sweep, then open the PR.** A review
-  edits tests, so a sweep before it must be re-run (minutes to an hour).
-- **The review is mandatory: 7 of 7 iterations found a test that could not
-  fail.** Ask of every assertion what would make it fail; **suspect the
-  fixture before the code**. Shapes seen:
-  - a fixture whose winner leads on every column (`min(id)` passed the #197
-    test);
+- Order: write the tests, review them, sweep, open the PR. A review edits tests, so an earlier sweep must be rerun (minutes to an hour).
+- Review every test: 7 of 7 iterations found one that could not fail. Ask of each assertion what would make it fail; suspect the fixture before the code. Shapes seen:
+  - a fixture whose winner leads on every column (`min(id)` passed the #197 test);
   - an assertion on state with no reader (`is_anchor`, #237);
-  - symmetric file layouts, so which side was written is unobservable (47 of
-    72 mutants);
-  - a helper wrapping `list_first_entry()` on a possibly-empty list: never
-    NULL, so `mu_check(t != NULL)` always holds;
+  - symmetric file layouts, so which side was written is unobservable (47 of 72 mutants);
+  - a helper wrapping `list_first_entry()` on a possibly-empty list: never NULL, so `mu_check(t != NULL)` always holds;
   - an idleness check a deleted wait still satisfies;
   - a vacuous empty-file scenario;
-  - "a fresh file shares nothing", also true when fiemap maps nothing.
-  - every option in one parse: a lost `break` that also sets the next
-    case's field stays invisible (8 survivors in `cli.c`; one option per
-    row, compared against the defaults, kills them);
-  - a copy into a destination that already holds the expected value
-    (`config_to_stored()` into a zeroed `sc`): start it at the opposite.
-- **Read survivor counts by function, never as a total** (`report.py`).
-  Absent and weak tests give the same total: `src/util.c` at 213/413 was 5-9%
-  survival where tested (`ctrl_seq_len`, `sanitize_ctrl`) and 85-94% in four
-  untested pure functions (`parse_size`, `human_size_snprintf`,
-  `human_duration_snprintf`, `num_digits`). Testing those: 94.
-  - `parse_size` is a `switch` fallthrough ladder: one missing
-    `mult *= 1024` makes `--max-filesize=10G` mean 10 MB. The integration
-    suite passes only `1K`/`1M`.
-- **Prove equivalent mutants one at a time.** Three in `src/util.c` that
-  looked equivalent were not; one wrote past a buffer. Proven there:
-  `memcpy(buf, "\\t", 3)` (third byte never read);
-  `u < ARRAY_SIZE(units) - 1` vs `<=` (`v >= 1024.0` fails first, UINT64_MAX
-  is 16 EiB).
-- **Then stop.** Triage, don't fix, residue in an ioctl, a `perror_sqlite` +
-  `goto out` pair, an `exit()` path, or `setrlimit`/`sysconf`/
-  `clock_gettime`/`backtrace` code; the next step there is a fault-injection
-  seam, not a bigger fixture. (`parse_size` returns an error since #284, so
-  its former `exit()` paths are tested.)
-- **A `caught` count is a lower bound on what a test guards, never the
-  measure.** No operator generates a design change, so what a bug file guards
-  is invisible to a sweep (the `src/glob.c` properties moved 0 mutants, the
-  hashfile ones 1, the storage property 0 while catching its bug block).
+  - "a fresh file shares nothing", also true when fiemap maps nothing;
+  - every option in one parse: a lost `break` that also sets the next case's field stays invisible (8 survivors in `cli.c`); one option per row, compared against the defaults, kills them;
+  - a copy into a destination already holding the expected value (`config_to_stored()` into a zeroed `sc`): start it at the opposite.
+- Read survivors per function (`report.py`), never as a total: absent and weak tests give the same total. `src/util.c` at 213/413 was 5-9% survival where tested (`ctrl_seq_len`, `sanitize_ctrl`) and 85-94% in four untested pure functions (`parse_size`, `human_size_snprintf`, `human_duration_snprintf`, `num_digits`); testing those: 94. The escapers and `human_*` are in `src/term.c` now.
+  - `parse_size` is a `switch` fallthrough ladder: one missing `mult *= 1024` makes `--max-filesize=10G` mean 10 MB. The integration suite passes only `1K`/`1M`.
+- Prove equivalent mutants one at a time: three in `src/util.c` that looked equivalent were not, one wrote past a buffer. Proven: `memcpy(buf, "\\t", 3)` (third byte never read); `u < ARRAY_SIZE(units) - 1` vs `<=` (`v >= 1024.0` fails first, UINT64_MAX is 16 EiB).
+- Then stop. Triage, don't fix, residue in an ioctl, a `perror_sqlite` + `goto out` pair, an `exit()` path, or `setrlimit`/`sysconf`/`clock_gettime`/`backtrace` code: it needs a fault-injection seam, not a bigger fixture. (`parse_size` returns an error since #284, so its former `exit()` paths are tested.)
+- A `caught` count is a lower bound on what a test guards: no operator generates a design change, so what a bug file guards is invisible to a sweep (the `src/glob.c` properties moved 0 mutants, the hashfile ones 1, the storage property 0 while catching its bug block).
 
 ## `scripts/mutate/mutate.py`
 
 ```sh
-scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fiemap.txt
-make mutation-replay                                    # every bug file, as CI does
+scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fiemap.txt   # one bug file: seconds
+scripts/gates.sh --legs mutation                        # bug files affected vs the base
+make mutation-replay                                    # every bug file: several minutes
 scripts/mutate/mutate.py --file src/glob.c --diff       # only what you changed
 scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 ```
 
-- **Always pass `--file`**; the default `src/csum.c` is rarely the question.
-- **`bugs/*.txt` are real oans bugs put back** (#147, #159, #186, #187, #191,
-  #202, #218, #280, #317), one block each. Add a block with every fix. A block that stops
-  applying means the code was rewritten: re-derive it, don't repair it.
-  - Re-derived means the same bug as the new code would spell it, still
-    caught by a named test. When a rewrite makes the old spelling impossible,
-    spell the nearest one: after step 4.4 every batch closes what it opened,
-    so #218 became "the close belongs to the call, not the batch".
-  - The first line names the target (`# file: src/util.c`), never the
-    filename (`escape.txt` needed a CI special case). `make mutation-replay`
-    runs every file; `make lint` refuses a missing `# file:` line or one
-    naming a nonexistent file.
-  - **Exactly one `# file:` line per bug file** (lint-enforced). The adapter
-    uses the first and silently applies later blocks to it: a `src/util.c`
-    block (`if (base < 1)`) applied to `src/storage.c`, was equivalent there,
-    and reported **`survived`**.
-- **`survived` is about `tests/unit/` only.** The integration suite is not in
-  the loop, so for the scan pipeline and progress block a survivor means
-  nothing. The dedupe workers are the exception since step 4.3: they run on
-  the fake filesystem (`dedupe-pipeline.md`), except the paths named there.
-- **No sanitizer by default.** Re-run a surprising survivor with
-  `--make-arg SANITIZE=address,undefined --make-arg CC=clang`.
-  - **`tests/lsan.supp` names three GLib functions and nothing wider, for
-    both legs.** A `leak:libglib-2.0` line hid every oans leak through GLib
-    containers (`GPtrArray`, `GHashTable`, `GRegex`, `GString`; a deleted
-    `g_free()` in `glob_set_free()` exited 0). `src/glob.c` survivors: plain
-    64, ASAN broad 64, ASAN narrow 50 (deleted `g_free`/`g_string_free`/
-    `g_regex_unref` or early `return`s).
-  - The end-to-end leg leaks nothing with no suppressions (checked on ext4
-    with `dedupe_probe_fd()` forced to `DEDUPE_SUPPORT_YES`; before #232,
-    `is_fs_supported()` stubbed) across scan, dedupe modes, `--io-threads=16`,
-    `--exclude`, `--progress=json`, in-memory, replay, `--stats`, `--json`.
-    Under `print_suppressions=1` the three never fire; they are insurance
-    against GLib caching more (measured on 2.80), so investigate a match.
-    Unverified: a successful `FIDEDUPERANGE` (ext4 refuses it).
-- **Keep `make test-build` separate from `make test`.** `make test` also runs
-  the suite, so a caught mutant would be scored `compiler`.
-- **A source no `tests/unit/tu_*.c` `#include`s is refused, not
-  swept.**
-  The tool appends `#error` to it and builds; success means the test binary
-  never includes it. `oans.c` (1,394 mutants) used to come back
-  `survived`. To sweep one, put it in a test TU first. `run_dedupe.c` and
-  `dedupe.c` are in `tu_run_dedupe.c` (`bugs/run_dedupe.txt`,
-  `bugs/dedupe.txt`). Everything but `main()` and `run()` moved out of
-  `oans.c` into `cli.c`, `report.c`, `scan_config.c`, `hashfile_admin.c`
-  and `dedupe_driver.c`, each in its own `tu_*.c` with a `bugs/*.txt`.
-- **Never edit `mutate_core.py` here.** It is vendored from unordered_dense
-  (hermetic suite `scripts/test_mutate.py` there); nanobench has the same
-  copy. Change it there, run that suite, re-copy into all three, update each
-  `mutate_core.sha256`. `make lint` fails on drift. Only
-  `scripts/mutate/mutate.py` (the ~130-line adapter) is oans's.
-- **A mutant costs one compile of the `tu_*.c` that includes the source**
-  (0.23-0.71 s; the suite runs in 0.3 s). `default_syntax_tu()` must map a
-  source to that TU for the `-fsyntax-only` pre-filter; mapping it to the
-  runner makes the filter pass everything.
-  - **Keep each compile recipe on one line.** The pre-filter's command comes
-    from `make --always-make --dry-run`, read as compile_commands.json; a
-    recipe continued with `\` gives no entry, so the filter borrowed a
-    `src/` line (no `-Isrc`), every test TU failed on `csum.h`, and every
-    bug block in every file scored `compiler` while the baseline was green.
-  - **Lanes build at `-O0`** (`MUTANT_CFLAGS`): 5.84 → 1.60 s per mutant vs
-    shipping `-O2 -ggdb` plus hardening. Only 17 of `src/dbfile.c`'s 1,879
-    verdicts differ, all statement deletions (a removed `return ret;`: UB).
-    Keep the warning flags: they decide `compiler` vs a test verdict.
-  - `--make-arg CFLAGS=...` overrides it. `--make-arg SANITIZE=...` gets
-    `-O1 -fsanitize=...` via the makefile's `override CFLAGS +=` regardless.
+- Pass `--file`; the default `src/csum.c` is rarely the question.
+- `scripts/gates.sh`'s `mutation` leg replays only the bug files whose `# file:` target (or the bug file itself) changed versus the base; `--full-mutation` replays all. CI's `mutation` job replays all: `make mutation-replay MUTATE_ARGS="--baseline-runs 1"`.
+- `bugs/*.txt` are real oans bugs put back (#147, #159, #186, #187, #191, #202, #218, #280, #317), one block each. Add a block with every fix. A block that stops applying means the code was rewritten: re-derive it, don't repair it.
+  - Re-derived: the same bug as the new code would spell it, still caught by a named test. If the old spelling became impossible, spell the nearest one: after step 4.4 every batch closes what it opened, so #218 became "the close belongs to the call, not the batch".
+  - The first line names the target (`# file: src/util.c`), never the bug file's name (`escape.txt` needed a CI special case). `make lint` refuses a missing `# file:` line or one naming a nonexistent file.
+  - Exactly one `# file:` line per bug file (lint-enforced): the adapter uses the first and silently applies later blocks to it. A `src/util.c` block (`if (base < 1)`) applied to `src/storage.c` was equivalent there and reported `survived`.
+- `survived` is about `tests/unit/` only: the integration suite is not in the loop, so for the scan pipeline and progress block a survivor means nothing. Exception since step 4.3: the dedupe workers run on the fake filesystem (`dedupe-pipeline.md`), except the paths named there.
+- No sanitizer by default. Rerun a surprising survivor with `--make-arg SANITIZE=address,undefined --make-arg CC=clang`.
+  - `tests/lsan.supp` names three GLib functions and nothing wider, for both legs. A `leak:libglib-2.0` line hid every oans leak through GLib containers (`GPtrArray`, `GHashTable`, `GRegex`, `GString`; a deleted `g_free()` in `glob_set_free()` exited 0). `src/glob.c` survivors: plain 64, ASAN broad 64, ASAN narrow 50 (deleted `g_free`/`g_string_free`/`g_regex_unref` or early `return`s).
+  - The end-to-end leg leaks nothing with no suppressions (checked on ext4 with `dedupe_probe_fd()` forced to `DEDUPE_SUPPORT_YES`; before #232, `is_fs_supported()` stubbed) across scan, dedupe modes, `--io-threads=16`, `--exclude`, `--progress=json`, in-memory, replay, `--stats`, `--json`. Under `print_suppressions=1` the three never fire; they are insurance against GLib caching more (measured on 2.80), so investigate a match. Unverified: a successful `FIDEDUPERANGE` (ext4 refuses it).
+- Keep `make test-build` separate from `make test`: `make test` also runs the suite, so a caught mutant would score `compiler`.
+- A source no `tests/unit/tu_*.c` `#include`s is refused, not swept: the tool appends `#error` and builds, and success means the test binary never includes it (`oans.c`, 1,394 mutants, used to come back `survived`). To sweep one, put it in a test TU first. `run_dedupe.c` and `dedupe.c` are in `tu_run_dedupe.c` (`bugs/run_dedupe.txt`, `bugs/dedupe.txt`). `oans.c` keeps only `main()` and `run()`; `cli.c`, `report.c`, `scan_config.c`, `hashfile_admin.c` and `dedupe_driver.c` each have a `tu_*.c` and a `bugs/*.txt`.
+- Do not edit `mutate_core.py` here: it is vendored from unordered_dense (hermetic suite `scripts/test_mutate.py` there), and nanobench has the same copy. Change it there, run that suite, re-copy into all three, update each `mutate_core.sha256`; `make lint` fails on drift. Only `scripts/mutate/mutate.py` (the ~130-line adapter) is oans's.
+- A mutant costs one compile of the `tu_*.c` that includes the source (0.23-0.71 s; the suite runs in 0.3 s). `default_syntax_tu()` must map a source to that TU for the `-fsyntax-only` pre-filter; mapping it to the runner makes the filter pass everything.
+  - Keep each compile recipe on one line: the pre-filter's command comes from `make --always-make --dry-run`, read as compile_commands.json, and a recipe continued with `\` gives no entry. The filter then borrowed a `src/` line (no `-Isrc`), every test TU failed on `csum.h`, and every bug block in every file scored `compiler` while the baseline was green.
+  - Lanes build at `-O0` (`MUTANT_CFLAGS`): 5.84 → 1.60 s per mutant vs shipping `-O2 -ggdb` plus hardening. Only 17 of the then `src/dbfile.c`'s 1,879 verdicts differed (now `src/dbfile_*.c`), all statement deletions (a removed `return ret;`: UB). Keep the warning flags: they decide `compiler` vs a test verdict.
+  - `--make-arg CFLAGS=...` overrides it. `--make-arg SANITIZE=...` gets `-O1 -fsanitize=...` via the makefile's `override CFLAGS +=` regardless.
 
 ## `scripts/mutate/report.py`
 
@@ -142,18 +66,7 @@ scripts/mutate/report.py before.json after.json     # what a change moved
 ```
 
 - Kill rate per function is over scored mutants (total minus `compiler`).
-- The diff names the mutants killed and any that **arrived** (a test stopped
-  covering something); a change in the total cannot show that.
-- **It refuses a per-mutant diff across a changed source.** Line numbers
-  move, so survivors land on the wrong function (a hand-made mapping once
-  blamed the untouched `extents_search_init`). Same source means identical
-  `(line, name)` multisets; otherwise it falls back to per-function counts
-  and says so.
-- **`scripts/mutate/test_report.py` is hermetic and runs in `make lint`.** A
-  wrong grouping persuades instead of failing (an early parser filed all 36
-  `read_rotational` mutants under `parent`, a word from a doc comment).
-  - The makefile runs it directly. **Never pipe it to `tail`**: `sh` returns
-    the last command's status, so the check could never fail.
-- **Keep it out of `mutate_core.py`.** Changing the vendored core is a
-  three-repo errand; this reads only the JSON, and only its C function parser
-  is oans-specific. Promote it if unordered_dense and nanobench want it.
+- The diff names the mutants killed and any that arrived (a test stopped covering something); a change in the total cannot show that.
+- It refuses a per-mutant diff across a changed source: line numbers move, so survivors land on the wrong function (a hand-made mapping once blamed the untouched `extents_search_init`). Same source means identical `(line, name)` multisets; otherwise it falls back to per-function counts and says so.
+- `scripts/mutate/test_report.py` is hermetic and runs in `make lint`, because a wrong grouping persuades instead of failing (an early parser filed all 36 `read_rotational` mutants under `parent`, a word from a doc comment). The makefile runs it directly; do not pipe it to `tail`: `sh` returns the last command's status, so the check could never fail.
+- Keep it out of `mutate_core.py`: changing the vendored core is a three-repo errand; this reads only the JSON, and only its C function parser is oans-specific. Promote it if unordered_dense and nanobench want it.

@@ -10,81 +10,25 @@ paths:
   - "tests/unit/tu_dbfile.c"
 ---
 
-# dbfile unit tests
+# Fixtures and handles
 
-`dbfile_open_handle(NULL)` opens the shared-cache in-memory SQLite that a run
-without `--hashfile` ships with, so the `src/dbfile_*.c` need no filesystem or scan.
+- `dbfile_open_handle(NULL)` opens the shared-cache in-memory SQLite a run without `--hashfile` uses, so the `src/dbfile_*.c` need no filesystem or scan.
+- All `memdb()` handles share one database; a second `dbfile_open_handle(NULL)` is not empty. Ask what a fresh hashfile answers before the test stores anything (run order: `unit-suite-layout.md`).
+- Fixtures need distinct values. `dbfile_get_run_summary` reads five error buckets by adjacent column index, so equal (0) buckets hide a dropped read. `dbfile_load_scan_config` reads both size limits through one scratch variable: delete only the additive key, or deleting `mfs = 0` (`max` silently becoming `min`) survives.
+- A `perror_sqlite` + `goto out` pair (e.g. all of `dbfile_describe_file`'s survivors) is residue; the next step is a fault-injection seam.
+- Test what fails silently (a vanished row, a digest from the wrong donor, a replay adopting a dead default: all exit 0). `bugs/dbfile_*.txt` put them back.
+- `dbfile_store_file_info()` writes no digest, `dbfile_update_scanned_file()` does; the startup prune deletes a digest-less row. `dbfile_load_scan_config()` returns 1 when a config was stored, 0 for none (`== 0` reads success as failure). `dbfile_load_checkpoint()` copies into caller-owned buffers; a zeroed `struct scan_checkpoint` writes through NULL.
+- `mu_check` (`src/minunit.h`, like `prop_check`) expands to a bare `return;`: never use it in a helper returning a value (clang refuses), and an `x && ...` guard after `mu_check(x != NULL)` is dead. Fixture-broken helpers `abort()` (`gs_hit()`, `exec()`). `mu_assert_string_eq` prints the actual value.
+- `dbfile_report.c`'s size summary has two paths (sizes buffer, or one query per figure) that agree on an odd row count, so only a stale `files` count tells them apart: more rows than counted must read `files` of them (the `n < files` bound guards the buffer; a report runs beside a writer), fewer a median of 0. Sweep residue (6): `-1` -> `-2` nByte, `>`/`>=` on the largest, the `_Static_assert`, the leak of a deleted `free(sizes)`.
+- "One transaction" is a count of commits: `sqlite3_commit_hook()` on the test's handle (per connection) counts one per explicit transaction and one per autocommitted statement. "After the lock" is `dbfile_get_lock_stats()`'s total moving by one, "before `BEGIN`" is `sqlite3_get_autocommit()` (`test_dedupe_sink_hashfile_*`).
+- Scan writer tests (`test_dbfile_scan.c`) read only after `scanw_close()`, through a reader opened before the writer. The memdb dies with its last handle; while a batch is open, shared cache answers other connections `SQLITE_LOCKED`, which `dbfile_query_u64()` reads as 0, so "the row is gone" would pass vacuously.
 
-- **All `memdb()` handles share one database**; a second
-  `dbfile_open_handle(NULL)` is not empty. Ask what a fresh hashfile answers
-  before the test stores anything.
-- Fixtures need distinct values. `dbfile_get_run_summary` reads five error
-  buckets by adjacent column index, so equal (0) buckets hide a dropped read.
-  `dbfile_load_scan_config` reads both size limits through one scratch
-  variable: delete only the additive key, or deleting `mfs = 0` (`max`
-  silently becoming `min`) survives.
-- A `perror_sqlite` + `goto out` pair (e.g. all of `dbfile_describe_file`'s
-  survivors) is residue; the next step is a fault-injection seam.
-- Test what fails silently (a vanished row, a digest from the wrong donor, a
-  replay adopting a dead default: all exit 0). `bugs/dbfile_*.txt` put them back.
-- `dbfile_store_file_info()` writes no digest, `dbfile_update_scanned_file()`
-  does; a digest-less row is deleted by the startup prune.
-  `dbfile_load_scan_config()` returns **1** when a config was stored, 0 for
-  none (`== 0` reads success as failure). `dbfile_load_checkpoint()` copies
-  into caller-owned buffers; a zeroed `struct scan_checkpoint` writes through
-  NULL.
-- `mu_check` expands to a bare `return;` (`minunit.h:149`, like
-  `prop_check`): never use it in a helper returning a value (clang refuses),
-  and an `x && ...` guard after `mu_check(x != NULL)` is dead. Fixture-broken
-  helpers `abort()` (`gs_hit()`, `exec()`). `mu_assert_string_eq` prints the
-  actual value.
-- **`dbfile_report.c`'s size summary has two paths** (sizes buffer, or one
-  query per figure) that agree on an odd row count, so only a stale `files`
-  count tells them apart: more rows than counted must read `files` of them
-  (the `n < files` bound guards the buffer; a report runs beside a writer),
-  fewer a median of 0. Sweep residue (6): `-1` -> `-2` nByte, `>`/`>=` on
-  the largest, the `_Static_assert`, the leak of a deleted `free(sizes)`.
+# Dedupe-phase loaders
 
-- **"One transaction" is a count of commits**: `sqlite3_commit_hook()` on
-  the test's handle (per connection) counts one per explicit transaction and
-  one per autocommitted statement. "After the lock" is
-  `dbfile_get_lock_stats()`'s total moving by one, "before `BEGIN`" is
-  `sqlite3_get_autocommit()` (`test_dedupe_sink_hashfile_*`).
-- **Scan writer tests (`test_dbfile_scan.c`) read only after
-  `scanw_close()`, through a reader opened before the writer.** The memdb
-  dies with its last handle; while a batch is open, shared cache answers
-  other connections `SQLITE_LOCKED`, which `dbfile_query_u64()` reads as 0,
-  so "the row is gone" would pass vacuously.
+Two levels: `test_dbfile.c`'s `*_rows_come_*` tests log the bare row stream of `dbfile_each_dupe_*` (no model), with fixtures where ids, generations, rowids and offsets disagree so every weaker `order by` fails. The tree-building tests are in `test_dedupe_load.c`; they need `memdb()` and `mkfilerec()`/`free_all_filerecs()` together.
 
-## The dedupe-phase loaders
-
-Two levels. `test_dbfile.c`'s `*_rows_come_*` tests log the bare row stream
-of `dbfile_each_dupe_*` (no model): fixtures where ids, generations, rowids
-and offsets disagree, so every weaker `order by` fails. The tree-building
-tests (`dedupe_load_*`) are in `test_dedupe_load.c`; they need `memdb()` and
-`mkfilerec()`/`free_all_filerecs()` together.
-
-- `GET_DUPLICATE_FILES` elects the target read-only first (#172: the kernel
-  will not write into one), then fewest extents, then lowest id, from
-  scan-time columns so **every window elects the same target** (#197).
-  Members load at `poff = 0` and skip `plan_cull_by_poff()` (#186).
-- **The winner must be one only the real ranking picks.** A lowest-id,
-  tidiest, oldest winner also passes a pre-#197 `min(id)` election; in the
-  tie-break case, names, inos and ids ascending together pass a comparator
-  with no tie-break.
-- **Row order is the election**: `order by is_target desc, f.id`,
-  `insert_extent_list_free()` appends, `dedupe_extent_list()` takes
-  `list_first_entry()`. Guard that, not a marker: `de_anchored` was written,
-  never read, and removed (#237); a reader for it would restore the per-pass
-  re-election #197 removed. `test_whole_file_dupes_load_at_poff_zero` and
-  `test_the_whole_file_target_prefers_readonly_then_least_fragmented` catch a
-  dropped `order by`.
-- String literals are not mutated, so `GET_DUPLICATE_*` SQL is guarded only
-  by `bugs/dbfile_schema.txt` (`open_handle()` prepares every statement) and
-  `bugs/dbfile_int.txt` (the shared `EXTENTS_OLDER_COPY`). Dropping the anchor-first `n` from
-  `GET_DUPLICATE_BLOCKS`' `order by` was caught by no test until the row
-  test. The inlined-file filter in the `grp` CTE shows only
-  when the group exists because of the inlined file.
-- `target_of()` wrapped `list_first_entry()`, which never returns NULL (an
-  empty list gives a head-derived pointer), so `mu_check(t != NULL)` held
-  whatever the loader did. A helper must be able to fail.
+- `GET_DUPLICATE_FILES` elects the target read-only first (#172: the kernel will not write into one), then fewest extents, then lowest id, from scan-time columns so every window elects the same target (#197; `dedupe-seq.md`). Members load at `poff = 0` and skip `plan_cull_by_poff()` (#186).
+- The winner must be one only the real ranking picks. A lowest-id, tidiest, oldest winner also passes a pre-#197 `min(id)` election; in the tie-break case, names, inos and ids ascending together pass a comparator with no tie-break.
+- Row order is the election: `order by is_target desc, f.id`, `insert_extent_list_free()` appends, `dedupe_extent_list()` takes `list_first_entry()`. Guard that, not a marker: `de_anchored` was written, never read, and removed (#237); a reader for it would restore the per-pass re-election #197 removed. `test_whole_file_dupes_load_at_poff_zero` and `test_the_whole_file_target_prefers_readonly_then_fewest_extents` catch a dropped `order by`.
+- String literals are not mutated, so `GET_DUPLICATE_*` SQL is guarded only by `bugs/dbfile_schema.txt` (`open_handle()` prepares every statement) and `bugs/dbfile_int.txt` (the shared `EXTENTS_OLDER_COPY`). Dropping the anchor-first `n` from `GET_DUPLICATE_BLOCKS`' `order by` was caught by no test until the row test. The inlined-file filter in the `grp` CTE shows only when the group exists because of the inlined file.
+- A helper must be able to fail: `target_of()` wrapped `list_first_entry()`, which never returns NULL (an empty list gives a head-derived pointer), so `mu_check(t != NULL)` held whatever the loader did.
