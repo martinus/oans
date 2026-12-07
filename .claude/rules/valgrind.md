@@ -4,6 +4,7 @@ paths:
   - "scripts/verify.sh"
   - "src/run_dedupe.c"
   - "src/dedupe.c"
+  - "src/memstats.h"
 ---
 
 # Valgrind
@@ -26,3 +27,10 @@ valgrind --leak-check=full --track-origins=yes \
   not in `check`; the CI `valgrind` job runs it on btrfs only (memory
   behaviour is fs-independent). It found the `dbfile_prepare` recreate-path
   UAF (fixed by passing `sqlite3 **`).
+- **Builds with ownership checks poison what they free** (0xdb,
+  `ownership_poison()`, `dedupe-pipeline.md`): filerecs, groups, extents,
+  blocks, tokens, reaped batches. Valgrind, ASAN and TSAN see a freed read
+  anyway (the poison test skips there); the poison is for the plain unit build and `make mutation-replay`, where a
+  stale read would otherwise return the old, plausible fields (valgrind
+  missed the pushed-dext race). Release builds do not poison: a memset per
+  free on the hot frees.

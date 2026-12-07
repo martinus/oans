@@ -50,5 +50,13 @@ manifests that `#include` the sources they need plus their `test_*.c`.
     lock stand-ins for `results-tree.c`); a plain `#define` redefines the
     macro and fails `-Werror` in that leg. The stand-ins forward to the
     restored name, so they keep the TSAN annotations.
+- **To test that something aborts, run it in `in_child()`** (`fixtures.h`):
+  a fork, stdout and stderr captured, `CHILD_ABORTED` only on SIGABRT with
+  the expected text (an ownership check prints its rule). Assert the legal
+  variant of the same body returns `CHILD_EXITED` too, or an abort from
+  anywhere passes. The child must start no thread (ThreadSanitizer's
+  `die_after_fork`): start it in the parent, or plant its id.
+- `filerec.c` is `#include`d by `tu_filerec.c` (it was linked): the unit
+  objects carry the ownership checks (`build-flags.md`), linked ones do not.
 - **Adding a subject is two edits**: the `test_*.c` and its `#include` in the
   right `tu_*.c` (plus `TEST_INLINED` if it needs a static).
