@@ -6,6 +6,7 @@ paths:
   - "src/file_scan.c"
   - "src/scan_hash.c"
   - "src/oans.c"
+  - "src/dedupe_driver.c"
   - "tests/integration/test_convergence.py"
 ---
 

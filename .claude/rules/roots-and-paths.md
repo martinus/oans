@@ -5,6 +5,8 @@ paths:
   - "tests/unit/test_fs_lock.c"
   - "src/util.c"
   - "src/oans.c"
+  - "src/scan_config.c"
+  - "src/hashfile_admin.c"
   - "src/cli.c"
   - "tests/integration/test_scan_scope.py"
 ---

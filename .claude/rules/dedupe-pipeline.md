@@ -3,6 +3,9 @@ paths:
   - "src/run_dedupe.{c,h}"
   - "src/dedupe_report.{c,h}"
   - "src/oans.c"
+  - "src/dedupe_driver.{c,h}"
+  - "tests/unit/test_dedupe_driver.c"
+  - "scripts/mutate/bugs/dedupe_driver.txt"
   - "src/filerec.{c,h}"
   - "src/find_dupes.c"
   - "src/threads.{c,h}"
@@ -30,7 +33,7 @@ paths:
 producer loading batch *i+1* while *i* dedupes; no drain between batches or
 passes. `run_dedupe.c` (`dedupe_phase_begin/end`, `dedupe_begin_batch`,
 `dedupe_push`, `dedupe_seal_batch`), driven by `stream_duplicates()`
-(`oans.c`). No `-d`: sequential `report_duplicates()`.
+(`dedupe_driver.c`). No `-d`: sequential `report_duplicates()`.
 
 - **The phase's state is one `struct dedupe_phase phase`** (step 4.1);
   `dedupe_phase_begin()` resets every field but the locks, `dedupe_dest_*`
@@ -170,7 +173,7 @@ The numbering is the architecture review's.
   unrecorded refs; `bugs/hash-tree.txt` a block left in its file's tree
   (caught by the duplicate-offset abort before L4: the property test
   reuses its filerecs). No hash-tree.c bug reaches L4 first in the suite;
-  the free order it guards is `oans.c`'s.
+  the free order it guards is `main()`'s (`oans.c`).
 
 ## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
 

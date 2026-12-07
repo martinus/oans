@@ -3,7 +3,7 @@ paths:
   - "src/dbfile_{schema,load}.c"
   - "src/dbfile_int.h"
   - "src/dedupe_load.c"
-  - "src/oans.c"
+  - "src/dedupe_driver.c"
   - "src/run_dedupe.c"
   - "tests/integration/test_cross_pass.py"
   - "tests/integration/test_pass_stride.py"

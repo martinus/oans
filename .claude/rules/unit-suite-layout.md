@@ -56,6 +56,14 @@ manifests that `#include` the sources they need plus their `test_*.c`.
   variant of the same body returns `CHILD_EXITED` too, or an abort from
   anywhere passes. The child must start no thread (ThreadSanitizer's
   `die_after_fork`): start it in the parent, or plant its id.
+- **To test what a front module prints, wrap the call in `capture_start()`/
+  `capture_stop()`** (`fixtures.h`, step 5.2): it redirects the file
+  descriptors, so `printf()` and the `log.h` macros land alike (the suite
+  installs no log sink). Decide inside, assert after: minunit prints its
+  verdicts on stdout. Files and on-disk hashfiles go in `scratch_make()`'s
+  directory under `test_scratch_dir()`, never `/tmp` (no fiemap there), and
+  `scratch_remove()` takes it away. Keep such fixtures small: 20,000
+  stored blocks doubled the suite's run time (`proptest.md`).
 - `filerec.c` is `#include`d by `tu_filerec.c` (it was linked): the unit
   objects carry the ownership checks (`build-flags.md`), linked ones do not.
 - **Adding a subject is two edits**: the `test_*.c` and its `#include` in the

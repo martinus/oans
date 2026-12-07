@@ -11,9 +11,10 @@ paths:
 - `--io-threads` sizes three pools (walkers, csum/read, dedupe). The default is
   refined **only when `--io-threads` was not passed** (`io_threads == 0`
   in the config), on the main thread once roots are known and after a replay
-  (`apply_storage_defaults()` in `cli.c`, called by `main()`). The result
-  reaches the walkers and hashers through `filescan_params.io_threads`, and
-  the dedupe pool through `dedupe_phase_begin()`.
+  (`apply_storage_defaults()` in `cli.c`, called by `open_scan()` in
+  `oans.c`). The result reaches the walkers and hashers through
+  `filescan_params.io_threads`, and the dedupe pool through
+  `dedupe_phase_begin()`.
 - `storage_detect()` (`src/storage.{c,h}`): rotational-ness and device count
   (btrfs via `BTRFS_IOC_FS_INFO`/`DEV_INFO` → `/sys/.../queue/rotational`).
   `storage_recommend_io_threads()`, pure and unit-tested: SSD/unknown

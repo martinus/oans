@@ -6,6 +6,7 @@ paths:
   - "src/scan_walk.c"
   - "src/csum.c"
   - "src/run_dedupe.c"
+  - "src/dedupe_driver.c"
   - "tests/unit/test_interrupt.c"
   - "tests/integration/test_signal_flush.py"
 ---
