@@ -16,9 +16,11 @@ probe per target: a lane takes the next job as soon as it is free, so the
 cores stay busy until the queue is empty. A lane prefers a job on the file it
 already has built, which saves the restore's rebuild.
 
-Verdicts are mutate_core's own (`evaluate`, `baseline`, `report`); only the
-scheduling is oans's. The run fails when a block survives, when the tool could
-not score one (`error`), or when a target is not compiled into ./test.
+Verdicts are mutate_core's own (`evaluate`, `baseline`, `report`), through
+mutate.py's wrappers: a survivor whose run skipped a test the baseline ran is
+rerun, and `error` if it never runs without a skip that comes and goes. Only
+the scheduling is oans's. The run fails when a block survives, when the tool
+could not score one (`error`), or when a target is not compiled into ./test.
 
 Lanes default to twice the cores: a caught mutant often sleeps rather than
 computes (a walk that never ends waits out its test's alarm, a lock never
@@ -181,7 +183,7 @@ def main(argv=None):
             s.point_at(project, targets[0])
 
         # Once, for the whole run. It also probes targets[0].
-        green = mutate_core.baseline(lanes[0], args, print)
+        green = mutate.baseline(lanes[0], args, print)
         args.test_timeout = max(20, int(6 * green))
         print("replay: baseline green in %.1fs, test timeout %ds, %.0fs so far"
               % (green, args.test_timeout, time.time() - started), flush=True)
@@ -227,8 +229,8 @@ def main(argv=None):
                 k, path, original = where
                 began = time.time()
                 try:
-                    verdict, caught_by = mutate_core.evaluate(lane, mutant,
-                                                              args, original)
+                    verdict, caught_by = mutate.evaluate(lane, mutant,
+                                                         args, original)
                 except Exception as e:  # noqa: BLE001 - as run_mutants does
                     verdict, caught_by = "error", ["%s: %s"
                                                    % (type(e).__name__, e)]
