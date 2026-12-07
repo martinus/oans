@@ -107,3 +107,16 @@
 		return -1;
 ===
 >>>
+
+# ---------------------------------------------------------------- #206
+
+# The summary credits the copied bytes to the wrong count
+# The Same layout line says how much the snapshot-aware scan did not read;
+# printing the file count as the bytes makes a run that skipped gigabytes look
+# like one that saved nothing. Caught by
+# test_report_scan_skips_error_buckets_always_the_rest_with_v.
+<<<
+			col_dim, human_size(copied->bytes), col_reset);
+===
+			col_dim, human_size(copied->files), col_reset);
+>>>
