@@ -1771,7 +1771,13 @@ int main(int argc, char **argv)
 	_cleanup_(run_request_free) struct run_request req = {0};
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
-	char stdbuf[BUFSIZ];
+	/*
+	 * static: stdout keeps this buffer until exit() flushes it, after main()
+	 * has returned. A buffer in main()'s frame would be flushed from a dead
+	 * frame (C11 7.21.5.6), and a partial line - a progress line without
+	 * its '\n' - would be written from freed stack.
+	 */
+	static char stdbuf[BUFSIZ];
 	setvbuf(stdout, stdbuf, _IOLBF, BUFSIZ);
 
 	/* Before any thread starts: every message prints above the live
@@ -1784,7 +1790,7 @@ int main(int argc, char **argv)
 
 	init_filerec();
 
-	/* exit(), not return: stdout's buffer is this frame's stdbuf. */
+	/* Help, the version and a refused command line end the run here. */
 	switch (cli_parse(argc, argv, &req)) {
 	case CLI_RUN:
 		break;

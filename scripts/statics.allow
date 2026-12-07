@@ -73,6 +73,7 @@ oans g_dedupe_write_db 1
 oans load_failed_any 1
 oans load_failed_at 1
 oans rm_status 1
+oans stdbuf 1	# stdout's buffer outlives main(): exit() flushes it after return
 progress _gu 10
 progress _hd 1
 progress _hs 4
