@@ -128,16 +128,6 @@ static void scan_writer_close(struct filescan *fs)
 	fs->writer = NULL;
 }
 
-/*
- * Deliberately NOT called from filescan_free(): the read-only-subvolume cache
- * is kept until the end of the run, so nothing that asks after the walk is
- * over (scan_fd_is_readonly_subvol()) silently re-probes every device.
- */
-void filescan_free_late(void)
-{
-	ro_subvol_cache_free();
-}
-
 static inline uint64_t timestamp_to_nano(struct statx_timestamp t)
 {
 	return t.tv_sec * 1000000000 + t.tv_nsec;
@@ -747,6 +737,8 @@ void filescan_free(struct filescan *fs)
 	scan_hash_drain();		/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
 	subvol_cache_free();
+	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
+	ro_subvol_cache_free();
 	fs_lock_free();
 	scan_seen_free_inodes(&fs->seen);
 	scan_roots_free(&fs->roots);

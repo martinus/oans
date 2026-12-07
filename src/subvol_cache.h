@@ -25,7 +25,7 @@ void subvol_cache_free(void);
  */
 bool ro_subvol_lookup(int fd, dev_t dev, bool count_skip);
 bool dev_is_readonly_subvol(dev_t dev, const char *path);
-/* Outlives the scan: the dedupe phase still asks (filescan_free_late()). */
+/* filescan_free(), once the walkers and csum workers that ask are gone. */
 void ro_subvol_cache_free(void);
 
 #endif	/* __SUBVOL_CACHE_H__ */

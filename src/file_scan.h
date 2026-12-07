@@ -124,10 +124,4 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
  */
 bool filescan_batch_lost(const struct filescan *fs);
 
-/*
- * Release the read-only subvolume cache, which filescan_free() leaves in
- * place. Call once, at the end of the run.
- */
-void filescan_free_late(void);
-
 #endif	/* __FILE_SCAN_H__ */

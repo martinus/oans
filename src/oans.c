@@ -348,8 +348,6 @@ int main(int argc, char **argv)
 
 	scan_config_free(&replay);
 	free_all_filerecs();
-	/* Outlives filescan_free(), until the end of the run. */
-	filescan_free_late();
 
 #ifdef DEBUG_BUILD
 	show_mem_stats();
