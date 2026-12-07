@@ -20,11 +20,13 @@
 #include <sched.h>
 
 /*
- * A healthy walk here takes milliseconds, even under a sanitizer. Below the
- * mutation tool's own timeout (20 s at least), so a hung mutant is scored as a
- * failed test that names itself, not as `hang`.
+ * A healthy walk here takes milliseconds, even under a sanitizer or valgrind.
+ * Below the mutation tool's own timeout (20 s at least), so a hung mutant is
+ * scored as a failed test that names itself, not as `hang`. And short: every
+ * hung mutant waits it out, and at 10 s the bug file's hangs were the longest
+ * jobs of a whole mutation replay.
  */
-#define WT_ALARM_SECONDS	10
+#define WT_ALARM_SECONDS	3
 
 static const char *wt_running;
 

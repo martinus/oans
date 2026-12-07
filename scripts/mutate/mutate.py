@@ -105,7 +105,10 @@ class OansMake(mutate_core.MakeBackend):
         supplied = super().setup_args(args)
         if any(a.startswith("CFLAGS=") for a in supplied):
             return supplied
-        return ["CFLAGS=" + MUTANT_CFLAGS] + supplied
+        # OPT and HARDENING too: the makefile appends `$(OPT) $(HARDENING)`
+        # after CFLAGS through `override +=`, so CFLAGS alone ended up as
+        # `-O0 ... -O2 -D_FORTIFY_SOURCE=2` and the last -O won.
+        return ["CFLAGS=" + MUTANT_CFLAGS, "OPT=-O0", "HARDENING="] + supplied
 
 
 class Oans(mutate_core.Project):
@@ -141,8 +144,14 @@ class Oans(mutate_core.Project):
     # own dependency files, which name absolute paths in whatever tree they were
     # generated in and would have make rebuilding against a directory that is
     # not this lane.
+    #
+    # The flag stamps are build outputs too. Copied in, the checkout's
+    # .build-flags-stamp (its own -O2 flags) differed from the lane's on every
+    # sync, so sync_tree restamped it and every object in every lane was stale:
+    # each bug file cost a full build in every lane, `--reuse` or not.
     ignore = mutate_core.Project.ignore + ("*.d",)
-    root_ignore = ("oans", "test", ".version-stamp", ".vglogs", ".pandoc",
+    root_ignore = ("oans", "test", ".version-stamp", ".build-flags-stamp",
+                   ".test-hooks-stamp", ".vglogs", ".pandoc",
                    ".itest-scratch", "*.tar.gz")
 
     # Measured: ~4 MB of sources, ~13 MB once built (one binary with -ggdb).
@@ -267,5 +276,79 @@ class Oans(mutate_core.Project):
         return rows, notes
 
 
+#: A built tree the lanes are copied from, objects and all: `mutate.py seed DIR`
+#: makes one, and OANS_MUTATE_SEED=DIR uses it. Without one, every run builds
+#: each lane from nothing - the probe, the baseline and each other lane's first
+#: mutant - which on a 4-core runner was most of a bug file's ~25 s. `--reuse`
+#: cannot help a make tree: the core's sync_tree deletes every file that is not
+#: a source, the objects included, since it assumes a separate build directory.
+#: The .d files come along, so make still knows a target .c rebuilds its tu_*.o.
+SEED_ENV = "OANS_MUTATE_SEED"
+SEED_ARGS = ".mutate-seed-args"
+
+
+def make_args_in(argv):
+    """The `--make-arg` values on a command line, as the core will read them."""
+    out, it = [], iter(argv)
+    for a in it:
+        if a == "--make-arg":
+            out.append(next(it, ""))
+        elif a.startswith("--make-arg="):
+            out.append(a.split("=", 1)[1])
+    return out
+
+
+def lane_make_args(argv):
+    class Args:
+        configure_arg = make_args_in(argv)
+    return OansMake("test-build").setup_args(Args)
+
+
+def build_seed(seed, argv):
+    """Copy the working tree as a lane would be, and build it as a lane would."""
+    import json
+    import shutil
+    import subprocess
+
+    shutil.rmtree(seed, ignore_errors=True)
+    shutil.copytree(Oans.repo, seed, ignore=mutate_core.lane_ignore_for(Oans()))
+    margs = lane_make_args(argv)
+    subprocess.run(["make", "-C", seed, "-j", str(len(os.sched_getaffinity(0)))]
+                   + margs + ["test-build"], check=True,
+                   stdout=subprocess.DEVNULL)
+    with open(os.path.join(seed, SEED_ARGS), "w") as f:
+        json.dump(margs, f)
+    print("seed: %s built with %s" % (seed, " ".join(margs)))
+
+
+def use_seed(seed, argv):
+    """Copy lanes from `seed` if it was built with this run's make arguments."""
+    import json
+
+    try:
+        with open(os.path.join(seed, SEED_ARGS)) as f:
+            built = json.load(f)
+    except (OSError, ValueError):
+        built = None
+    if built != lane_make_args(argv):
+        print("seed: %s was not built with this run's make arguments; "
+              "building the lanes from the tree" % seed)
+        return
+    Oans.repo = seed
+    # The build outputs are what the seed is for. `oans` stays out: the suite
+    # never runs it, and a lane links `test` anyway.
+    Oans.ignore = tuple(p for p in Oans.ignore if p not in ("*.o", "*.d"))
+    Oans.root_ignore = tuple(p for p in Oans.root_ignore
+                             if p not in (".version-stamp", ".build-flags-stamp",
+                                          ".test-hooks-stamp", "test"))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["seed"]:
+        if len(sys.argv) < 3:
+            sys.exit("usage: mutate.py seed DIR [--make-arg ARG]...")
+        build_seed(os.path.abspath(sys.argv[2]), sys.argv[3:])
+        sys.exit(0)
+    if os.environ.get(SEED_ENV):
+        use_seed(os.path.abspath(os.environ[SEED_ENV]), sys.argv[1:])
     mutate_core.run(Oans(), __doc__)

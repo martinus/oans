@@ -17,7 +17,7 @@ PKG_CONFIG ?= pkg-config
 
 # Which flag variables the caller set (a packager's CFLAGS, say), taken before
 # the `override +=`s below make every origin "override". See .build-flags-stamp.
-FLAGS_FROM_CALLER := $(foreach v,CFLAGS CPPFLAGS HARDENING,$(if $(filter-out \
+FLAGS_FROM_CALLER := $(foreach v,CFLAGS CPPFLAGS HARDENING OPT,$(if $(filter-out \
 	undefined file default,$(firstword $(origin $(v)))),$(v)))
 
 # Extra warnings the tree is already clean under. Not every compiler knows every
@@ -130,7 +130,13 @@ else
 	# measuring code the release never executes. Verified by DW_AT_producer,
 	# which records what the compiler actually did rather than what the
 	# makefile appears to say.
-	override CFLAGS += -O2 $(HARDENING)
+	#
+	# OPT for the one caller that wants less: scripts/mutate/mutate.py passes
+	# OPT=-O0 HARDENING= to its lanes. Appended after the caller's CFLAGS, a
+	# literal -O2 here beat the adapter's -O0, and every mutant compiled at -O2
+	# with FORTIFY (mutation-testing.md).
+	OPT ?= -O2
+	override CFLAGS += $(OPT) $(HARDENING)
 	LIBRARY_FLAGS += -Wl,-z,relro -Wl,-z,now
 endif
 
@@ -312,24 +318,13 @@ lint: check-headers
 
 # Replay the known bugs in scripts/mutate/bugs/ and fail if any survives - the
 # check that says the tests would still notice #147, #159, #186, #187, #191 and
-# #202. Each bug file names the source it mutates on its own first line, so this
-# loop has nothing to know. Not in `check`: it is minutes rather than seconds,
-# and it is what the CI `mutation` jobs run, each with MUTATE_SHARD=I/N
-# (scripts/mutate/shard.py). A shard that lists nothing fails: an empty loop
-# would pass having replayed nothing.
+# #202. Each bug file names the source it mutates on its own first line, so
+# this has nothing to know. scripts/mutate/replay.py runs every block of every
+# file through one pool of lanes. Not in `check`: it is minutes rather than
+# seconds, and it is what the CI `mutation` jobs run, each MUTATE_SHARD=I/N.
 .PHONY: mutation-replay
 mutation-replay:
-	@if [ -n "$(MUTATE_SHARD)" ]; then \
-		files=$$(python3 scripts/mutate/shard.py "$(MUTATE_SHARD)") || exit 1; \
-	else \
-		files=$$(ls scripts/mutate/bugs/*.txt); \
-	fi; \
-	[ -n "$$files" ] || { echo "mutation-replay: no bug files"; exit 1; }; \
-	status=0; for bugs in $$files; do \
-		echo "=== $$bugs ==="; \
-		python3 scripts/mutate/mutate.py --bugs "$$bugs" \
-			$(MUTATE_ARGS) || status=1; \
-	done; exit $$status
+	python3 scripts/mutate/replay.py $(if $(MUTATE_SHARD),--shard $(MUTATE_SHARD)) $(MUTATE_ARGS)
 
 # The architecture ratchet (.claude/rules/architecture.md): src/ against the
 # layer map in scripts/layers.txt, with today's violations listed in

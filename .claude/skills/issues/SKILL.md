@@ -145,10 +145,10 @@ Same calls every time. Owner `martinus` and repo `oans` are separate fields.
    Workflow, "No Claude attribution anywhere").
 4. Watch: `subscribe_pr_activity`, plus a `send_later` ~6 minutes out; a
    green run may send no event.
-5. Read CI: `pull_request_read` method `get_check_runs`. Done = all 17
+5. Read CI: `pull_request_read` method `get_check_runs`. Done = all 13
    runs completed, none failed: `build-and-test` on btrfs and XFS with gcc and
    clang, `valgrind` 1-4, `sanitizers` (address, undefined, thread),
-   `mutation` 1-6. For a red one: `actions_list` method `list_workflow_jobs` with
+   `mutation` 1-2. For a red one: `actions_list` method `list_workflow_jobs` with
    the run id as `resource_id`, then `get_job_logs` with `job_id`,
    `return_content: true`, `tail_lines`.
 6. Merge: `merge_pull_request`, `merge_method: "squash"`,
