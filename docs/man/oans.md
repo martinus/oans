@@ -683,7 +683,11 @@ exported by **\--json**; use those, or **-v**, to detect them.
     ends: files whose hashes were taken over from a file with the same layout,
     how many directory walkers ran, how many hashing threads ran and how
     often they waited for work, how
-    often a writer waited for the hashfile's write lock and for how long, and
+    often a writer waited for the hashfile's write lock and for how long,
+    where the thread that reads the walk's file list and queues files for
+    hashing spent its time (*consumer*: waiting for the walkers, looking up
+    each file's hashfile row, writing it, handing it to the hashing threads,
+    and its share of the write lock against all other threads'), and
     how the per-file and per-byte hashing costs compare with the weights the
     scan ETA uses. For
     telling a slow disk from lock contention; the lines may change between

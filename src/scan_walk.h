@@ -129,6 +129,9 @@ struct scan_item *scan_walk_next(struct scan_walk *w);
 bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
 			   struct scan_item **it);
 
+/* Like scan_walk_next_within() with no wait: false if the queue is empty. */
+bool scan_walk_try_next(struct scan_walk *w, struct scan_item **it);
+
 /*
  * Stop the walk: the walkers finish the directories they are listing and pass
  * over every one still queued. The consumer still drains scan_walk_next()

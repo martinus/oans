@@ -104,7 +104,7 @@ static double scan_read_left(const struct filescan *fs, double now)
 /*
  * Keep one read transaction open across the per-file change-detection lookups,
  * refreshed on the COMMIT_INTERVAL_SEC cadence. Listing thread only. This runs
- * only when a file arrives: walk_fileq_pop() and the end of the walk end the
+ * only when a file arrives: walk_fileq_wait() and the end of the walk end the
  * snapshot when none does.
  */
 static void scan_read_tick(struct filescan *fs, struct dbhandle *db)
@@ -172,12 +172,44 @@ int scan_file(struct filescan *fs, char *name, struct dbhandle *db)
 }
 
 /*
- * Next item from the walk, for the consumer; NULL once it is over. While the
+ * Now, for the consumer's timers (struct scan_consumer_stats); 0 without
+ * DUPEREMOVE_SCAN_STATS, so a normal run reads no clock.
+ */
+static uint64_t consumer_now(const struct filescan *fs)
+{
+	return fs->params.stats ? mono_ns() : 0;
+}
+
+/* The consumer thread's write-lock counters; zero without the stats. */
+static struct dbfile_lock_stats consumer_lock(const struct filescan *fs)
+{
+	struct dbfile_lock_stats s = {0};
+
+	if (fs->params.stats)
+		dbfile_get_thread_lock_stats(&s);
+	return s;
+}
+
+/* Add what the consumer spent on the write lock since `before` to `acc`. */
+static void consumer_lock_add(const struct filescan *fs,
+			      struct dbfile_lock_stats *acc,
+			      const struct dbfile_lock_stats *before)
+{
+	struct dbfile_lock_stats now;
+
+	if (!fs->params.stats)
+		return;
+	dbfile_get_thread_lock_stats(&now);
+	dbfile_lock_stats_add_since(acc, before, &now);
+}
+
+/*
+ * Wait for the next item from the walk; NULL once it is over. While the
  * listing read transaction is open, wait no longer than its refresh deadline,
  * then end it and wait as long as it takes: a consumer idle on a slow walk must
  * not pin the WAL (#261).
  */
-static struct scan_item *walk_fileq_pop(struct filescan *fs)
+static struct scan_item *walk_fileq_wait(struct filescan *fs)
 {
 	if (fs->read_open) {
 		double left = MAX(scan_read_left(fs, elapsed_seconds()), 0);
@@ -193,6 +225,27 @@ static struct scan_item *walk_fileq_pop(struct filescan *fs)
 }
 
 /*
+ * Next item from the walk, for the consumer; NULL once it is over. With
+ * DUPEREMOVE_SCAN_STATS, a pop that finds the queue empty is counted and its
+ * wait timed: the time the consumer starved for the walkers.
+ */
+static struct scan_item *walk_fileq_pop(struct filescan *fs)
+{
+	struct scan_item *it;
+	uint64_t t0;
+
+	if (fs->params.stats) {
+		if (scan_walk_try_next(&fs->walk, &it))
+			return it;
+		fs->consumer.empty++;
+	}
+	t0 = consumer_now(fs);
+	it = walk_fileq_wait(fs);
+	fs->consumer.walk_wait_ns += consumer_now(fs) - t0;
+	return it;
+}
+
+/*
  * Start the walkers and consume every file they find on the current thread.
  * The roots have already been seeded (scan_file), so the filesystem is
  * locked.
@@ -200,15 +253,20 @@ static struct scan_item *walk_fileq_pop(struct filescan *fs)
 int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 {
 	struct scan_item *it;
+	struct dbfile_lock_stats lock0;
+	uint64_t loop0;
 	int ret = 0;
 
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	scan_roots_seed_checkpointed(&fs->roots, db);
 
+	loop0 = consumer_now(fs);
+	lock0 = consumer_lock(fs);
 	scan_walk_start(&fs->walk);
 
 	/* Consumer: single-threaded __scan_file() for every file found. */
 	while ((it = walk_fileq_pop(fs))) {
+		fs->consumer.files++;
 		if (!ret && !interrupted() && !filescan_batch_lost(fs)) {
 			/*
 			 * On a filesystem oans does not know by name, the first
@@ -235,6 +293,8 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 		}
 		free(it);
 	}
+	fs->consumer.loop_ns += consumer_now(fs) - loop0;
+	consumer_lock_add(fs, &fs->consumer.lock, &lock0);
 
 	/* The csum workers may write for hours yet; don't pin the WAL (#261). */
 	scan_read_flush(fs);
@@ -515,6 +575,8 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	int64_t fileid = 0;
 	bool file_renamed, unchanged, resumed = false;
 	struct scan_resume resume = {0,};
+	struct dbfile_lock_stats lock0;
+	uint64_t t0;
 
 	/*
 	 * Every producer stats without following symlinks and checks the mode,
@@ -581,7 +643,9 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	/*
 	 * Check the database to see if that file need rescan or not.
 	 */
+	t0 = consumer_now(fs);
 	ret = dbfile_describe_file(db, st->stx_ino, dbfile.subvol, &dbfile);
+	fs->consumer.describe_ns += consumer_now(fs) - t0;
 	if (ret) {
 		vprintf("dbfile_describe_file failed\n");
 		return 0;
@@ -634,6 +698,8 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * which a dedupe phase since then may have drawn level with, and a file
 	 * at or below that watermark is one dedupe never looks at.
 	 */
+	t0 = consumer_now(fs);
+	lock0 = consumer_lock(fs);
 	if (resumed) {
 		struct seq_unit u = { .fileid = dbfile.id, .seq = seq };
 
@@ -642,6 +708,8 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	} else {
 		fileid = store_file_row(fs, &dbfile, path, file_renamed);
 	}
+	fs->consumer.row_ns += consumer_now(fs) - t0;
+	consumer_lock_add(fs, &fs->consumer.row_lock, &lock0);
 	if (!fileid) {
 		scan_resume_drop(&resume);
 		return 0;
@@ -652,8 +720,10 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	/* Remember this inode so later hardlinks to it are skipped. */
 	scan_seen_mark_inode(&fs->seen, dbfile.ino, dbfile.subvol);
 
+	t0 = consumer_now(fs);
 	scan_hash_queue(&fs->hash, path, fileid, st->stx_size, dbfile.mtime,
 			&resume);
+	fs->consumer.handoff_ns += consumer_now(fs) - t0;
 	return 0;
 }
 
@@ -768,6 +838,12 @@ int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 const struct scan_stats *filescan_stats(const struct filescan *fs)
 {
 	return &fs->stats;
+}
+
+const struct scan_consumer_stats *
+filescan_consumer_stats(const struct filescan *fs)
+{
+	return &fs->consumer;
 }
 
 const struct fs_lock *filescan_fs_lock(const struct filescan *fs)

@@ -595,6 +595,7 @@ struct filescan_params config_scan_params(const struct options *cfg)
 		.skip_readonly_subvols = cfg->skip_readonly_subvols,
 		.keep_cached = cfg->run_dedupe,
 		.layout_copy = !cfg->no_layout_copy,
+		.stats = cfg->scan_stats,
 		.hash = {
 			.blocksize = blocksize,
 			.block_hashes = cfg->do_block_hash,

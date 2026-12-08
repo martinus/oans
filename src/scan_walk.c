@@ -335,6 +335,16 @@ bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
 	return true;
 }
 
+bool scan_walk_try_next(struct scan_walk *w, struct scan_item **it)
+{
+	struct scan_item *got = g_async_queue_try_pop(w->fileq);
+
+	if (!got)
+		return false;
+	*it = got == WALK_STOP ? NULL : got;
+	return true;
+}
+
 void scan_walk_finish(struct scan_walk *w)
 {
 	void *left;

@@ -522,3 +522,13 @@
 ===
 		.walk_threads = cfg->dedupe_threads,
 >>>
+
+# the scan's slice drops DUPEREMOVE_SCAN_STATS
+# Not a shipped bug: written with the consumer's line. The scan would time
+# nothing and print a consumer line of zeros. Caught by
+# test_config_slice_flags_follow_their_options.
+<<<
+		.stats = cfg->scan_stats,
+===
+		.stats = false,
+>>>
