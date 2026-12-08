@@ -132,7 +132,7 @@
 
 # the thread header over no threads
 # Not shipped (found in review). Before the first worker claims a slot the
-# block drew "0 threads: 0 hash · ..." over nothing. Caught by
+# block drew "0 threads: 0 map · ..." over nothing. Caught by
 # test_progress_tty_no_slots_draw_no_thread_section.
 <<<
 	if (n) {
@@ -521,4 +521,15 @@
 					n == 1 ? "" : "s");
 ===
 					"s");
+>>>
+
+# the header lists hash before map
+# Not shipped. A file is mapped, then hashed, then waits for the lock and is
+# committed; the header listed the work first and map after it, out of the
+# order the user reads a file going through. Caught by
+# test_progress_tty_32_slots_draw_a_header_and_8_rows and every pinned header.
+<<<
+	thread_mapping, thread_scanning, thread_deduping, thread_waiting_lock,
+===
+	thread_scanning, thread_deduping, thread_mapping, thread_waiting_lock,
 >>>

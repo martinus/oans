@@ -430,12 +430,13 @@ static void print_thread_progress(struct progress_state *ps,
 }
 
 /*
- * The thread header's states in the order it lists their counts: the work
- * first, then the waits, idle last. struct summary_ema's averages are
- * indexed the same way.
+ * The thread header's states in the order it lists their counts: the order
+ * a file goes through them (scan_hash.c: map, hash, wait for the lock,
+ * commit; dedupe_queue.c: dedupe, wait, commit), idle last. struct
+ * summary_ema's averages are indexed the same way.
  */
 static const enum pscan_thread_status summary_order[] = {
-	thread_scanning, thread_deduping, thread_mapping, thread_waiting_lock,
+	thread_mapping, thread_scanning, thread_deduping, thread_waiting_lock,
 	thread_committing, thread_idle,
 };
 _Static_assert(ARRAY_SIZE(summary_order) == SUMMARY_STATES,
@@ -540,7 +541,7 @@ void progress_tty_summary_reset(struct progress_state *ps)
 
 /*
  * Does this phase's thread header list state `s` even at zero? The scan's
- * workers hash, map, wait for the lock and commit; the dedupe's dedupe, wait
+ * workers map, hash, wait for the lock and commit; the dedupe's dedupe, wait
  * for the lock and commit (dedupe_queue.c); both go idle. A fixed set keeps every
  * field at its column from frame to frame: leaving out zero counts moved
  * every field after one as it came and went.
@@ -565,7 +566,7 @@ static bool phase_state(const struct progress_state *ps,
 /*
  * The thread header, over every slot (rows or not), above the worker rows:
  *
- *   32 threads: 24 hash ·  3 map ·  4 lock ·  1 commit ·  0 idle
+ *   32 threads:  3 map · 24 hash ·  4 lock ·  1 commit ·  0 idle
  *
  * the slot count, then the count per state in summary_order, each in its
  * state's color. States are told by their words; the colors only repeat

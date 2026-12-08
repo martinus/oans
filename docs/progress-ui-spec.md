@@ -36,7 +36,7 @@ per §7; the mockup below is monochrome (markdown can't show it):
 ✔ scanning   ⠹ hashing   · dedupe   · done
 [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 
-32 threads: 24 hash ·  3 map ·  4 lock ·  1 commit ·  0 idle
+32 threads:  3 map · 24 hash ·  4 lock ·  1 commit ·  0 idle
   hash    /home/u/media/movie.mkv  1.2 GiB/2.0 GiB (60.00%)
   hash    /home/u/…/archive/backup-2021.tar  610.0 MiB/842.0 MiB (72.45%)
   map     /home/u/photos/IMG_8123.CR3  (size: 34.0 MiB)
@@ -131,14 +131,15 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 (whether they got a line or not):
 
 ```
-32 threads: 24 hash ·  3 map ·  4 lock ·  1 commit ·  0 idle
+32 threads:  3 map · 24 hash ·  4 lock ·  1 commit ·  0 idle
 ```
 
 - `N threads:` (`1 thread:` for one slot), N the slots it covers: every
   slot in the scan, the pool's size in the dedupe phase.
 - Then the count per state over all slots, separated by ` · `, each
   padded to the digits of the slot count (two for 32 slots), in a fixed
-  order: `hash`, `dedupe`, `map`, `lock`, `commit`, `idle`. The words are
+  order, the one a file goes through: `map`, `hash` (scan) or `dedupe`
+  (dedupe phase), `lock`, `commit`, then `idle`. The words are
   short, and the rows use the same. At 80 columns all five counts of 32
   slots fit (60 columns).
 - **States are told by their words**; the colours only repeat them (each
