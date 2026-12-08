@@ -1002,6 +1002,11 @@ static bool file_goes_alone(const struct scan_hash *sh,
  * calibration and tick the interrupt test hook. Every file, written or not,
  * counts in the progress now: the file count moves when a file's write is in
  * the batch, not when its hashing ends.
+ *
+ * A batch lost partway (a commit fell due within scanw_units() and a later
+ * unit lost the transaction) credits none of the flush, though the units
+ * before that commit are on disk: the scan stops, and the next run sees
+ * their digests.
  */
 static void done_batch_flush(struct csum_worker *wk, enum hash_flush why)
 {
