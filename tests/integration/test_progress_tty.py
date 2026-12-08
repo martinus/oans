@@ -30,8 +30,17 @@ from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
 
 COLS, ROWS = 100, 30
 
-# A worker-slot row: two spaces, the slot number, two spaces, the status word.
-WORKER_ROW = re.compile(r"^ {2}\d+ {2}(idle|hashing|mapping|commit|wait lock|deduping)\b")
+# A worker-slot row: the slot number right-aligned in three columns, two
+# spaces, the status word.
+WORKER_ROW = re.compile(
+    r"^ {0,2}\d{1,3} {2}(idle|hashing|mapping|commit|wait lock|deduping)\b")
+# The summary line under the worker rows: a dim "all", then the strip.
+SUMMARY_ROW = re.compile(r"^all {2}")
+
+
+def _block_row(line):
+    """A row of the block's worker area: a worker row or the summary line."""
+    return WORKER_ROW.match(line) or SUMMARY_ROW.match(line)
 
 _CSI = re.compile(rb"\x1b\[([0-9;?]*)([A-Za-z])")
 _ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -217,7 +226,7 @@ class ProgressTtyTest(DuperemoveTest):
             [DUPEREMOVE, "-dr", "--hashfile", self.hf, tree]))
         shown = "\n  ".join(screen)
 
-        stranded = [ln for ln in screen if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in screen if _block_row(ln)]
         self.assertEqual([], stranded,
                          f"worker rows left on screen:\n  {chr(10).join(stranded)}"
                          f"\n\nfull screen:\n  {shown}")
@@ -251,7 +260,7 @@ class ProgressTtyTest(DuperemoveTest):
             status=128 + signal.SIGINT))
         shown = "\n  ".join(screen)
 
-        stranded = [ln for ln in screen if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in screen if _block_row(ln)]
         self.assertEqual([], stranded,
                          f"worker rows left on screen after an interrupt:"
                          f"\n  {chr(10).join(stranded)}\n\nfull screen:\n  {shown}")
@@ -303,7 +312,7 @@ class ProgressTtyTest(DuperemoveTest):
 
         # The block still cleans up around the routed message, and stdout keeps
         # the report that is genuinely stdout's (the #179 invariant).
-        stranded = [ln for ln in _render(raw) if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in _render(raw) if _block_row(ln)]
         self.assertEqual([], stranded,
                          f"worker rows left on screen:\n  {screen}")
         self.assertIn("2 permission denied", screen)
@@ -398,7 +407,7 @@ class ProgressTtyTest(DuperemoveTest):
                            status=1)
         self.assertGreater(data.rfind(b"\x1b[?25h"), data.rfind(b"\x1b[?25l"),
                            "the cursor was left hidden")
-        stranded = [ln for ln in _render(data) if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in _render(data) if _block_row(ln)]
         self.assertEqual([], stranded)
 
     def test_a_narrow_short_terminal_strands_nothing(self):
@@ -419,9 +428,43 @@ class ProgressTtyTest(DuperemoveTest):
                                 "--hashfile", self.hf, tree], env=env,
                                cols=cols, rows=rows)
             screen = _render(data, cols=cols, rows=rows)
-            stranded = [ln for ln in screen if WORKER_ROW.match(ln)]
+            stranded = [ln for ln in screen if _block_row(ln)]
             self.assertEqual([], stranded,
                              f"{cols}x{rows}:\n" + "\n".join(screen))
+
+    def test_every_frame_shows_8_rows_at_most_then_the_summary(self):
+        """32 csum workers on an SSD drew 32 rows, most of them idle. Each
+        frame now draws at most 8 worker rows, then the summary line over
+        every slot; 12 slots here, so the rows are a part of the pool."""
+        # Twice the groups of workers, so every dedupe worker claims a slot.
+        for i in range(24):
+            self.mkdup(f"tree/a{i}.bin", f"tree/b{i}.bin", 256 * 1024)
+        tree = os.path.join(self.work, "tree")
+        data = _run_in_pty([DUPEREMOVE, "-dr", "--io-threads=12",
+                            "--hashfile", self.hf, tree],
+                           env=dict(os.environ,
+                                    DUPEREMOVE_DEDUPE_DELAY_MS="50"))
+        text = data.decode("utf-8", "replace")
+        widest = 0
+        # A frame starts where the redraw homes to the top of the last one.
+        for frame in re.split(r"\x1b\[\d+A", text):
+            lines = [ln for ln in re.split(r"[\r\n]",
+                                           _ANSI_TEXT.sub("", frame)) if ln]
+            rows = [i for i, ln in enumerate(lines) if WORKER_ROW.match(ln)]
+            summary = [i for i, ln in enumerate(lines)
+                       if SUMMARY_ROW.match(ln)]
+            if not summary:
+                continue
+            # One glyph per slot, up to the two spaces before the counts.
+            slots = len(lines[summary[0]][5:].split("  ")[0])
+            widest = max(widest, slots)
+            self.assertEqual(1, len(summary), frame)
+            # The rows right above it (a message routed above the block may
+            # come first in the frame).
+            want = min(8, slots)
+            self.assertEqual(list(range(summary[0] - want, summary[0])), rows,
+                             "\n".join(lines))
+        self.assertGreater(widest, 8, "no frame had more slots than rows")
 
 
 class ProgressPipeTest(DuperemoveTest):

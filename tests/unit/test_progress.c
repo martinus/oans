@@ -70,6 +70,15 @@ MU_TEST(test_progress_path_two_stage_render) {
 	mu_check(strstr(drawn, "basename.txt") != NULL);
 }
 
+/* Does the renderer draw this slot as idle right now? */
+static bool slot_is_idle(struct pscan_thread *t)
+{
+	struct slot_view v;
+
+	view_slot(&v, t, 1, g_get_monotonic_time());
+	return v.status == thread_idle;
+}
+
 struct pop_one {
 	struct scan_workq *q;
 	struct file_to_scan *got;
@@ -249,13 +258,14 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 
 	mu_assert_string_eq(
 		"  1  deduping   /tree/a  512 B/1.0 KiB (50.00%)\n"
+		"all  +  1 deduping · 512 B left\n"
 		"\n"
 		"x scanning   x hashing   * dedupe   - done\n"
 		"dedupe    [########################################]  99%\n"
 		"          5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n",
 		out);
 	mu_assert_string_eq("", err);
-	mu_check(ps.term.drawn_lines == 5);
+	mu_check(ps.term.drawn_lines == 6);
 	mu_check(ps.dd.shown_pct == 99);
 	g_free(out);
 	g_free(err);
@@ -337,4 +347,343 @@ MU_TEST(test_progress_json_hash_record_before_the_first_byte) {
 		"\"bytes_total\":4096}\n"));
 	g_free(out);
 	g_free(err);
+}
+
+/*
+ * The worker area: at most WORKER_ROWS_MAX rows, most bytes left first, idle
+ * last, ties by slot; then one summary line over every slot. A fixed hashing
+ * state with the listing done and nothing hashed yet, so no rate and no ETA.
+ */
+struct slot_spec {
+	enum pscan_thread_status	status;
+	uint64_t			done, total;	/* KiB */
+	bool				stalled;	/* reads idle */
+};
+
+#define SPEC(st, d, t) ((struct slot_spec){ .status = (st), .done = (d), .total = (t) })
+
+static void slots_state(struct progress_state *ps, struct pscan_thread **slots,
+			struct pscan_thread *store, const struct slot_spec *spec,
+			unsigned int n)
+{
+	memset(ps, 0, sizeof(*ps));
+	ps->stages[STAGE_SCAN] = ST_DONE;
+	ps->stages[STAGE_HASH] = ST_RUNNING;
+	ps->scan.listing_completed = true;
+	ps->term.w_col = ps->term.w_row = UINT_MAX;
+	for (unsigned int i = 0; i < n; i++) {
+		memset(&store[i], 0, sizeof(store[i]));
+		store[i].status = spec[i].status;
+		store[i].file_scanned_bytes = spec[i].done << 10;
+		store[i].file_total_bytes = spec[i].total << 10;
+		if (spec[i].stalled)
+			store[i].waiting_since =
+				g_get_monotonic_time() - IDLE_AFTER_US - 1;
+		snprintf(store[i].file_path, sizeof(store[i].file_path),
+			 "/tree/f%u", i + 1);
+		slots[i] = &store[i];
+	}
+	ps->scan.threads = slots;
+	ps->scan.thread_count = n;
+}
+
+/*
+ * 32 slots: 24 hashing, one each mapping, wait lock and commit, four idle
+ * slots with stale sizes (which count for nothing) and a stalled commit that
+ * reads idle. Slot 31's commit has nothing left yet is busy, so it sorts
+ * before every idle slot; slots 2, 5 and 18 tie at 704 KiB left.
+ */
+static void thirty_two(struct slot_spec *spec)
+{
+	for (unsigned int s = 1; s <= 32; s++)
+		spec[s - 1] = SPEC(thread_scanning, (s * 29 % 32) * 32, 1024);
+	spec[2 - 1].done = spec[5 - 1].done = 320;
+	spec[3 - 1] = spec[9 - 1] = spec[17 - 1] = spec[26 - 1] =
+		SPEC(thread_idle, 100, 900);
+	spec[30 - 1] = SPEC(thread_committing, 64, 64);
+	spec[30 - 1].stalled = true;
+	spec[31 - 1] = SPEC(thread_committing, 64, 64);
+	spec[12 - 1] = SPEC(thread_mapping, 0, 300);
+	spec[20 - 1] = SPEC(thread_waiting_lock, 50, 200);
+}
+
+/* `s` without its CSI escape sequences; g_free() it. */
+static char *visible(const char *s)
+{
+	GString *v = g_string_new(NULL);
+
+	while (*s) {
+		if (s[0] == '\33' && s[1] == '[') {
+			s += 2;
+			while (*s && !(*s >= 0x40 && *s <= 0x7e))
+				s++;
+			if (*s)
+				s++;
+			continue;
+		}
+		g_string_append_c(v, *s++);
+	}
+	return g_string_free(v, FALSE);
+}
+
+/* Render `ps`; return the visible lines (g_strfreev()) and the raw bytes. */
+static char **render_lines(struct progress_state *ps, char **raw)
+{
+	struct capture cap;
+	char *out, *err, *vis, **lines;
+
+	capture_start(&cap);
+	progress_tty_render(ps);
+	capture_stop(&cap, &out, &err);
+	g_free(err);
+	vis = visible(out);
+	lines = g_strsplit(vis, "\n", -1);
+	g_free(vis);
+	if (raw)
+		*raw = out;
+	else
+		g_free(out);
+	return lines;
+}
+
+/* The slot number a worker row starts with, 0 for any other line. */
+static unsigned int row_slot(const char *line)
+{
+	unsigned int slot = 0;
+
+	return sscanf(line, "%3u  ", &slot) == 1 ? slot : 0;
+}
+
+/* Glyphs (UTF-8 characters) in `s`. */
+static unsigned int glyphs(const char *s)
+{
+	return (unsigned int)g_utf8_strlen(s, -1);
+}
+
+MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
+	static const unsigned int busiest[] = { 32, 21, 10, 19, 8, 29, 2, 5 };
+	struct pscan_thread store[32], *slots[32];
+	struct slot_spec spec[32];
+	struct progress_state ps;
+	char **l;
+
+	thirty_two(spec);
+	slots_state(&ps, slots, store, spec, 32);
+	l = render_lines(&ps, NULL);
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(busiest); i++)
+		mu_check(row_slot(l[i]) == busiest[i]);
+	mu_check(strstr(l[0], "hashing    /tree/f32  0 B/1.0 MiB (00.00%)"));
+	/*
+	 * Off a tty the strip is ASCII: the ramp by share done, '-' for idle.
+	 * Slot 12 (mapping, nothing read) is '.', slot 31 (commit, done) '#',
+	 * then the five idle slots; 13,090 KiB left over the busy ones.
+	 */
+	mu_assert_string_eq("all  ...;;;;;;;===+++**.**%;%###-----  "
+			    "24 hashing · 1 mapping · 1 wait lock · 1 commit · "
+			    "5 idle · 12.8 MiB left", l[8]);
+	mu_assert_string_eq("", l[9]);	/* the spacer */
+	mu_check(ps.term.drawn_lines == 8 + 1 + 1 + 3);
+	g_strfreev(l);
+}
+
+/*
+ * Eight or fewer slots (a spinning disk, the dedupe phase): every slot gets a
+ * row, sorted, and the summary is there all the same.
+ */
+MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
+	static const struct slot_spec spec[] = {
+		SPEC(thread_idle, 0, 0),
+		SPEC(thread_scanning, 100, 400),	/* 300 KiB left */
+		SPEC(thread_committing, 64, 64),	/* busy, 0 left */
+		SPEC(thread_mapping, 0, 512),		/* 512 KiB left */
+	};
+	struct pscan_thread store[4], *slots[4];
+	struct progress_state ps;
+	char **l;
+
+	slots_state(&ps, slots, store, spec, 4);
+	l = render_lines(&ps, NULL);
+
+	mu_assert_string_eq("  4  mapping    /tree/f4  (size: 512.0 KiB)", l[0]);
+	mu_assert_string_eq("  2  hashing    /tree/f2  "
+			    "100.0 KiB/400.0 KiB (25.00%)", l[1]);
+	mu_assert_string_eq("  3  commit     /tree/f3  (size: 64.0 KiB)", l[2]);
+	mu_assert_string_eq("  1  idle", l[3]);
+	mu_assert_string_eq("all  .;#-  1 hashing · 1 mapping · 1 commit · "
+			    "1 idle · 812.0 KiB left", l[4]);
+	mu_assert_string_eq("", l[5]);
+	mu_check(ps.term.drawn_lines == 4 + 1 + 1 + 3);
+	g_strfreev(l);
+}
+
+/*
+ * #286 on a short terminal: the summary always takes a row and the worker rows
+ * get the rest. It still counts every slot, so a row that does not fit is not
+ * lost; nothing says "N more". The block is never taller than the terminal.
+ */
+MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
+	struct pscan_thread store[32], *slots[32];
+	struct slot_spec spec[32];
+	struct progress_state ps;
+	char **l;
+
+	thirty_two(spec);
+	for (unsigned int rows = 4; rows <= 16; rows++) {
+		unsigned int want = rows > 6 ? rows - 6 : 0, i;
+
+		if (want > 8)
+			want = 8;
+		slots_state(&ps, slots, store, spec, 32);
+		ps.term.tty = true;
+		ps.term.w_row = rows;
+		l = render_lines(&ps, NULL);
+
+		for (i = 0; row_slot(l[i]); i++)
+			;
+		mu_check(i == want);
+		mu_check(g_str_has_prefix(l[i], "all  "));
+		mu_check(strstr(l[i], "24 hashing · 1 mapping") != NULL);
+		mu_check(strstr(l[i], "more") == NULL);
+		mu_check(ps.term.drawn_lines == want + 5);
+		if (rows > 6)
+			mu_check(ps.term.drawn_lines < rows);
+		g_strfreev(l);
+	}
+}
+
+/*
+ * On a tty the strip is braille, one glyph per slot in the rows' order, each
+ * in its state's color; with colors off (NO_COLOR) the same glyphs and no
+ * color at all, so the levels and the counts still read.
+ */
+#define R "\33[0m"
+#define D "\33[2m"
+#define B "\33[34m"
+#define C "\33[36m"
+#define Y "\33[33m"
+#define M "\33[35m"
+
+MU_TEST(test_progress_tty_summary_strip_colors_on_and_off) {
+	struct pscan_thread store[32], *slots[32];
+	struct slot_spec spec[32];
+	struct progress_state ps;
+	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
+				col_yellow, col_magenta };
+	char *raw, **l, *strip;
+
+	thirty_two(spec);
+	slots_state(&ps, slots, store, spec, 32);
+	ps.term.tty = true;
+	l = render_lines(&ps, &raw);
+	strip = l[8] + strlen("all  ");
+	mu_check(g_str_has_prefix(strip,
+		"⡀⡀⡀⡆⡆⡆⡆⡆⡆⡆⡇⡇⡇⣇⣇⣇⣧⣧⡀⣧⣧⣷⡆⣷⣿⣿⣿·····  24 hashing"));
+	/* A tty that reports no width gets the worker rows' 80. */
+	mu_assert_string_eq("1 mapping · 1 wait lock", strstr(l[8], "1 mapping"));
+	mu_check(strstr(raw, "\33[3") == NULL && strstr(raw, "\33[1m") == NULL &&
+		 strstr(raw, "\33[2m") == NULL);	/* no SGR */
+	g_strfreev(l);
+	g_free(raw);
+
+	col_reset = R; col_bold = "\33[1m"; col_dim = D; col_blue = B;
+	col_cyan = C; col_yellow = Y; col_magenta = M;
+	slots_state(&ps, slots, store, spec, 32);
+	ps.term.tty = true;
+	ps.term.w_col = 120;
+	l = render_lines(&ps, &raw);
+	col_reset = saved[0]; col_bold = saved[1]; col_dim = saved[2];
+	col_blue = saved[3]; col_cyan = saved[4]; col_yellow = saved[5];
+	col_magenta = saved[6];
+	g_strfreev(l);
+	l = g_strsplit(raw, "\n", -1);
+
+	/* Mapping in blue, wait lock yellow, commit magenta, idle dots dim. */
+	mu_check(g_str_has_prefix(l[8], "\33[K" D "all" R "  "
+				  C "⡀" R C "⡀" R C "⡀" R));
+	mu_check(strstr(l[8], C "⣧" R C "⣧" R B "⡀" R C "⣧" R) != NULL);
+	mu_check(strstr(l[8], C "⣷" R Y "⡆" R C "⣷" R C "⣿" R C "⣿" R M "⣿" R
+			      D "·" R D "·" R D "·" R D "·" R D "·" R "  ")
+		 != NULL);
+	mu_check(g_str_has_suffix(l[8], C "24 hashing" R " " D "·" R " "
+			      B "1 mapping" R " " D "·" R " " Y "1 wait lock" R
+			      " " D "·" R " " M "1 commit" R " " D "·" R " "
+			      D "5 idle" R " " D "·" R " "
+			      "\33[1m12.8" R " " D "MiB left" R));
+	g_strfreev(l);
+	g_free(raw);
+}
+
+#undef R
+#undef D
+#undef B
+#undef C
+#undef Y
+#undef M
+
+/*
+ * #286 on a narrow terminal: every line fits the width. The summary drops whole
+ * fields from its end (bytes left first, the strip last), so no count is cut
+ * in half; only a strip wider than the terminal is cut mid-way.
+ */
+MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
+	static const unsigned int widths[] = { 20, 36, 37, 38, 48, 49, 80, 86,
+					       110, 111, 140 };
+	/* The summary at 140 columns, cut after each field. */
+	static const char *const fields[] = {
+		"  24 hashing", " · 1 mapping", " · 1 wait lock", " · 1 commit",
+		" · 5 idle", " · 12.8 MiB left",
+	};
+	struct pscan_thread store[32], *slots[32];
+	struct slot_spec spec[32];
+	struct progress_state ps;
+	char **l;
+
+	thirty_two(spec);
+	for (unsigned int c = 0; c < ARRAY_SIZE(widths); c++) {
+		unsigned int cols = widths[c];
+		GString *want = g_string_new("all  ");
+
+		slots_state(&ps, slots, store, spec, 32);
+		ps.term.tty = true;
+		ps.term.w_col = cols;
+		l = render_lines(&ps, NULL);
+		for (char **p = l; *p; p++)
+			mu_check(glyphs(*p) <= cols);
+
+		/* 37 columns of "all" and the strip, then whatever fits whole. */
+		g_string_append(want, "⡀⡀⡀⡆⡆⡆⡆⡆⡆⡆⡇⡇⡇⣇⣇⣇⣧⣧⡀⣧⣧⣷⡆⣷⣿⣿⣿·····");
+		for (unsigned int f = 0; f < ARRAY_SIZE(fields) &&
+		     glyphs(want->str) + glyphs(fields[f]) <= cols; f++)
+			g_string_append(want, fields[f]);
+		if (cols < 37)
+			mu_check(g_str_has_prefix(want->str, l[8]) &&
+				 glyphs(l[8]) == cols);
+		else
+			mu_assert_string_eq(want->str, l[8]);
+		g_string_free(want, TRUE);
+		g_strfreev(l);
+	}
+}
+
+/* More slots than the strip holds: the first STRIP_MAX glyphs, then "…". */
+MU_TEST(test_progress_tty_strip_beyond_its_cap_says_so) {
+	enum { N = STRIP_MAX + 6 };
+	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
+	struct slot_spec spec[N];
+	struct progress_state ps;
+	char **l, *strip, *end;
+
+	for (unsigned int i = 0; i < N; i++)
+		spec[i] = SPEC(thread_scanning, 0, 1024);
+	slots_state(&ps, slots, store, spec, N);
+	l = render_lines(&ps, NULL);
+
+	strip = l[8] + strlen("all  ");
+	end = strstr(strip, "…  ");
+	mu_check(end != NULL);
+	mu_check(end - strip == STRIP_MAX);
+	mu_check(strstr(end, "70 hashing · 70.0 MiB left") != NULL);
+	g_strfreev(l);
+	g_free(store);
 }

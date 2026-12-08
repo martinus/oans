@@ -25,3 +25,125 @@
 	}
 ===
 >>>
+
+# ---------------------------------------------------------------- not shipped
+#
+# The worker area (at most 8 rows, busiest first, a summary over every slot)
+# arrived with 32 csum workers on an SSD; these blocks were written with its
+# tests, not taken from a shipped bug.
+
+# the rows sort by fewest bytes left
+# The busiest slots are the ones worth a row. Caught by
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary and
+# test_progress_tty_few_slots_all_rows_sorted_and_a_summary.
+<<<
+		return xl > yl ? -1 : 1;
+===
+		return xl < yl ? -1 : 1;
+>>>
+
+# idle slots sort among busy ones with nothing left
+# A busy commit with its file read has 0 bytes left, as an idle slot does;
+# without the idle key the lower slot number wins and an idle row takes a busy
+# one's place. Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary
+# and test_progress_tty_few_slots_all_rows_sorted_and_a_summary.
+<<<
+	if (xi != yi)
+		return xi ? 1 : -1;
+===
+>>>
+
+# equal rows order by the higher slot first
+# Either order is stable, but the strip and the rows are pinned lowest first.
+# Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary (slots 2, 5
+# and 18 tie at 704 KiB left).
+<<<
+	return x->slot < y->slot ? -1 : x->slot > y->slot;
+===
+	return x->slot > y->slot ? -1 : x->slot < y->slot;
+>>>
+
+# the summary covers only the slots without a row
+# The first design of the summary line; it now counts every slot, so the
+# counts and the strip describe the whole pool. Caught by
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary and
+# test_progress_tty_short_terminal_keeps_the_summary_over_all.
+<<<
+		print_summary(ps, views, n);
+===
+		print_summary(ps, views + shown, n - shown);
+>>>
+
+# one row per slot, however many
+# 32 rows on a known SSD, most of them idle. Caught by
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+<<<
+	unsigned int shown = n < WORKER_ROWS_MAX ? n : WORKER_ROWS_MAX;
+===
+	unsigned int shown = n;
+>>>
+
+# the height fit forgets the summary row
+# The block is one row taller than the terminal and scrolls, and the redraw
+# homes too few rows (#286). Caught by
+# test_progress_tty_short_terminal_keeps_the_summary_over_all.
+<<<
+	if (ps->term.tty && rows && rows != UINT_MAX && shown + 6 > rows)
+		shown = rows > 6 ? rows - 6 : 0;
+===
+	if (ps->term.tty && rows && rows != UINT_MAX && shown + 5 > rows)
+		shown = rows > 5 ? rows - 5 : 0;
+>>>
+
+# an idle slot's stale sizes count as bytes left
+# A slot keeps the last file's sizes when it goes idle. Caught by
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+<<<
+	if (v->status == thread_idle || v->done >= v->total)
+===
+	if (v->done >= v->total)
+>>>
+
+# the snapshot ignores a worker starved for work
+# A persistent csum worker keeps its last file's status while it waits; drawn
+# as that status, a starved pool looks busy. Caught by
+# test_starved_worker_line_reads_idle and
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+<<<
+	v->status = reads_idle(status, t->waiting_since, now) ? thread_idle : status;
+===
+	v->status = status;
+>>>
+
+# the strip has no cap
+# --io-threads=200 would draw 200 glyphs, and put_fitted() would cut the
+# counts off any terminal. Caught by
+# test_progress_tty_strip_beyond_its_cap_says_so.
+<<<
+		if (i < STRIP_MAX)
+			put_strip_glyph(ps, &v[i]);
+===
+		put_strip_glyph(ps, &v[i]);
+>>>
+
+# every strip glyph in the hashing color
+# The strip's colors are what tells a wait lock from a hash at a glance.
+# Caught by test_progress_tty_summary_strip_colors_on_and_off.
+<<<
+		fprintf(render_to(ps), "%s%s%s", status_color(v->status),
+			BAR_SUB[level], col_reset);
+===
+		fprintf(render_to(ps), "%s%s%s", col_cyan,
+			BAR_SUB[level], col_reset);
+>>>
+
+# the summary's counts are cut mid-field on a narrow terminal
+# put_fitted() cuts at the width, so "· 116" or "· 2" ended the line: a
+# number with its word cut off. Caught by
+# test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end and
+# test_progress_tty_summary_strip_colors_on_and_off.
+<<<
+		if (used > width || w > width - used)
+			goto out;
+===
+>>>

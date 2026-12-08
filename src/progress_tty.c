@@ -13,8 +13,9 @@
  */
 
 /*
- * The live progress block: one row per worker slot, a blank spacer, then the
- * stage line, the bar and the detail line of the current stage. Each render
+ * The live progress block: up to WORKER_ROWS_MAX worker rows, busiest first,
+ * a summary line over every worker slot, a blank spacer, then the stage line,
+ * the bar and the detail line of the current stage. Each render
  * moves up the rows the last one drew (progress_home()), redraws every row
  * cleared to its end, and erases whatever a taller previous render left below
  * (progress_wipe()). Messages printed while the block is up go above it
@@ -156,6 +157,17 @@ static const char *const BAR_SUB[] = {
  */
 #define IDLE_AFTER_US	(2 * REDRAW_MS * G_TIME_SPAN_MILLISECOND)
 
+/*
+ * Worker rows at most. A known SSD gets 32 csum workers, and 32 rows, most of
+ * them idle at any moment, buried the stage line; the summary line below the
+ * rows covers every slot anyway.
+ */
+#define WORKER_ROWS_MAX	8
+/* Glyphs in the summary line's strip at most; a dim "…" says it was cut. */
+#define STRIP_MAX	64
+/* Slots a frame snapshots on the stack; more take one allocation. */
+#define VIEWS_ON_STACK	64
+
 /* The dim " · " separator between fields on the bar and detail lines. */
 static void detail_sep(const struct progress_state *ps)
 {
@@ -193,35 +205,82 @@ static const char *status_color(enum pscan_thread_status s)
  * Does this line read as idle? Either the slot is unclaimed, or its worker has
  * been waiting for work long enough that drawing the last file's status would
  * be a lie (a persistent csum worker keeps its line across files, so that
- * status outlives the file - see pscan_slot_waiting).
+ * status outlives the file - see pscan_slot_waiting). view_slot() asks.
  */
-static bool slot_is_idle(struct pscan_thread *t)
+static bool reads_idle(enum pscan_thread_status status, gint64 since, gint64 now)
 {
-	gint64 since = t->waiting_since;
+	return status == thread_idle || (since && now - since > IDLE_AFTER_US);
+}
 
-	return t->status == thread_idle ||
-	       (since && g_get_monotonic_time() - since > IDLE_AFTER_US);
+/*
+ * One worker slot as this frame draws it. Each atomic is read once, so a row's
+ * place in the sort and what the row shows come from the same instant.
+ * file_path is read through `t`: it holds still because the renderer runs
+ * under scan.mutex, which pscan_set_file() takes to write it.
+ */
+struct slot_view {
+	struct pscan_thread		*t;
+	unsigned int			slot;	/* 1-based, as drawn */
+	enum pscan_thread_status	status;	/* thread_idle if it reads idle */
+	uint64_t			done, total;
+};
+
+static void view_slot(struct slot_view *v, struct pscan_thread *t,
+		      unsigned int slot, gint64 now)
+{
+	enum pscan_thread_status status = t->status;
+
+	v->t = t;
+	v->slot = slot;
+	v->status = reads_idle(status, t->waiting_since, now) ? thread_idle : status;
+	v->done = t->file_scanned_bytes;
+	v->total = t->file_total_bytes;
+}
+
+/* Bytes the slot still has to go through in its current file; 0 when idle. */
+static uint64_t view_left(const struct slot_view *v)
+{
+	if (v->status == thread_idle || v->done >= v->total)
+		return 0;
+	return v->total - v->done;
+}
+
+/*
+ * Most bytes left first, idle slots after every busy one, ties by slot number
+ * so equal rows keep their order from frame to frame.
+ */
+static int cmp_view(const void *a, const void *b)
+{
+	const struct slot_view *x = a, *y = b;
+	bool xi = x->status == thread_idle, yi = y->status == thread_idle;
+	uint64_t xl = view_left(x), yl = view_left(y);
+
+	if (xi != yi)
+		return xi ? 1 : -1;
+	if (xl != yl)
+		return xl > yl ? -1 : 1;
+	return x->slot < y->slot ? -1 : x->slot > y->slot;
 }
 
 static void print_thread_progress(struct progress_state *ps,
-				  struct pscan_thread *t, unsigned int slot)
+				  const struct slot_view *v)
 {
 	char buf[BUF_LEN];
 	/* An escaped path can be several times its own length, and the row is
 	 * ellipsized to the terminal width afterwards anyway - so size `clean`
 	 * for the worst case rather than truncate a name into a different one. */
 	char path[PATH_MAX + 4], clean[SANITIZE_CTRL_MAX * PATH_MAX + 1];
+	struct pscan_thread *t = v->t;
 	const char *src = t->file_path;
 	char m_plain[160], m_col[512];
-	const char *word = status_word(t->status);
-	const char *wcol = status_color(t->status);
+	const char *word = status_word(v->status);
+	const char *wcol = status_color(v->status);
 	int avail, termw;
 
 	/* Idle slots are just the dim number and word - nothing on the right. */
-	if (slot_is_idle(t)) {
-		s_printf(ps, "%s%3u%s  %s%s%s\n", col_dim, slot, col_reset,
-			 status_color(thread_idle), status_word(thread_idle),
-			 col_reset);
+	if (v->status == thread_idle) {
+		s_printf(ps, "%s%3u%s  %s%s%s\n", col_dim, v->slot, col_reset,
+			 wcol, word, col_reset);
 		return;
 	}
 
@@ -231,14 +290,14 @@ static void print_thread_progress(struct progress_state *ps,
 	 * done size is bold, the "/" and total are dim, the percent takes the
 	 * status color - so the numbers stand out from the path.
 	 */
-	switch (t->status) {
+	switch (v->status) {
 	case thread_scanning:
 	case thread_deduping: {
 		char ds[32], ts[32];
-		double p = percent(t->file_scanned_bytes, t->file_total_bytes);
+		double p = percent(v->done, v->total);
 
-		human_size_snprintf(t->file_scanned_bytes, ds, sizeof(ds));
-		human_size_snprintf(t->file_total_bytes, ts, sizeof(ts));
+		human_size_snprintf(v->done, ds, sizeof(ds));
+		human_size_snprintf(v->total, ts, sizeof(ts));
 		snprintf(m_plain, sizeof(m_plain), "%s/%s (%05.2f%%)", ds, ts, p);
 		snprintf(m_col, sizeof(m_col),
 			 "%s%s%s%s/%s%s %s(%05.2f%%)%s",
@@ -249,14 +308,13 @@ static void print_thread_progress(struct progress_state *ps,
 	default: {	/* mapping / wait lock / commit: size only, no bytes yet */
 		char ss[32];
 
-		human_size_snprintf(t->file_total_bytes, ss, sizeof(ss));
+		human_size_snprintf(v->total, ss, sizeof(ss));
 		snprintf(m_plain, sizeof(m_plain), "(size: %s)", ss);
 		snprintf(m_col, sizeof(m_col), "%s(size: %s)%s",
 			 col_dim, ss, col_reset);
 		break;
 	}
 	}
-
 	/*
 	 * Give the path whatever width remains after the fixed prefix (number +
 	 * status column), a two-space gap, and the metrics, then shorten its
@@ -281,9 +339,116 @@ static void print_thread_progress(struct progress_state *ps,
 	ellipsize_path(src, path, sizeof(path), avail);
 
 	snprintf(buf, BUF_LEN, "%s%3u%s  %s%-*s%s  %s  %s",
-		 col_dim, slot, col_reset,
+		 col_dim, v->slot, col_reset,
 		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
 	s_printf(ps, "%s\n", buf);
+}
+
+/* The strip's plain-ASCII ramp, one character per BAR_SUB level 1..8. */
+static const char STRIP_ASCII[] = ".:;=+*%#";
+
+/*
+ * One strip glyph: the slot's share done of its current file as a BAR_SUB
+ * level in its state color. A busy slot shows at least the lowest level, so a
+ * file with nothing read yet (mapping) still differs from an idle slot's dot.
+ * Off a tty, the ASCII ramp and '-', as render_bar() draws '#' and '-'.
+ */
+static void put_strip_glyph(const struct progress_state *ps,
+			    const struct slot_view *v)
+{
+	double frac = v->total ? (double)v->done / (double)v->total : 0.0;
+	unsigned int level;
+
+	if (v->status == thread_idle) {
+		fprintf(render_to(ps), "%s%s%s", col_dim,
+			ps->term.tty ? BAR_EMPTY : "-", col_reset);
+		return;
+	}
+	if (frac > 1.0)
+		frac = 1.0;
+	level = 1 + (unsigned int)(frac * 7.0 + 0.5);
+	if (ps->term.tty)
+		fprintf(render_to(ps), "%s%s%s", status_color(v->status),
+			BAR_SUB[level], col_reset);
+	else
+		fputc(STRIP_ASCII[level - 1], render_to(ps));
+}
+
+/* The summary's state counts, the work first, then the waits, idle last. */
+static const enum pscan_thread_status summary_order[] = {
+	thread_scanning, thread_deduping, thread_mapping, thread_waiting_lock,
+	thread_committing, thread_idle,
+};
+
+/*
+ * The line under the worker rows, over every slot (rows or not):
+ *
+ *   all  ⣿⣷⣶⣦⡀⡀····  6 hashing · 2 mapping · 4 idle · 1.2 GiB left
+ *
+ * a dim "all" in the number column (a count there would read as a slot
+ * number), one glyph per slot in the rows' sorted order, the count per state
+ * in its color, and the bytes the busy slots have left in their current files.
+ * Most important first: a field that does not fit the width is left out with
+ * every field after it, so a narrow terminal loses whole fields from the end
+ * rather than put_fitted() cutting one in half ("· 116").
+ */
+static void print_summary(struct progress_state *ps,
+			  const struct slot_view *v, unsigned int n)
+{
+	unsigned int count[thread_deduping + 1] = { 0 };
+	unsigned int strip = n < STRIP_MAX ? n : STRIP_MAX;
+	/* Visible columns: no limit off a tty, 80 if the tty reports none. */
+	unsigned int width = !ps->term.tty ? UINT_MAX :
+			     ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col;
+	unsigned int used = 3 + 2 + strip + (n > strip);
+	uint64_t left = 0;
+	bool first = true;
+
+	s_printf(ps, "%sall%s  ", col_dim, col_reset);
+	for (unsigned int i = 0; i < n; i++) {
+		count[v[i].status]++;
+		left += view_left(&v[i]);
+		if (i < STRIP_MAX)
+			put_strip_glyph(ps, &v[i]);
+	}
+	if (n > strip)
+		fprintf(render_to(ps), "%s…%s", col_dim, col_reset);
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(summary_order); i++) {
+		enum pscan_thread_status s = summary_order[i];
+		char field[32];
+		unsigned int w;
+
+		if (!count[s])
+			continue;
+		w = (unsigned int)snprintf(field, sizeof(field), "%u %s",
+					   count[s], status_word(s));
+		w += first ? 2 : 3;		/* the gap, or " · " */
+		if (used > width || w > width - used)
+			goto out;
+		used += w;
+		if (first)
+			fputs("  ", render_to(ps));
+		else
+			detail_sep(ps);
+		first = false;
+		fprintf(render_to(ps), "%s%s%s", status_color(s), field, col_reset);
+	}
+	if (left) {
+		char hs[32], *unit;
+
+		human_size_snprintf(left, hs, sizeof(hs));
+		if (used > width || 3 + strlen(hs) + strlen(" left") > width - used)
+			goto out;
+		unit = strchr(hs, ' ');		/* "1.2 GiB": bold number, dim unit */
+		if (unit)
+			*unit++ = '\0';
+		detail_sep(ps);
+		fprintf(render_to(ps), "%s%s%s %s%s left%s", col_bold, hs,
+			col_reset, col_dim, unit ? unit : "", col_reset);
+	}
+out:
+	fputc('\n', render_to(ps));
 }
 
 /* The four-word stage line: glyph + word per stage, colored by tri-state. */
@@ -611,8 +776,11 @@ static void put_fitted(const char *line, size_t len, unsigned int cols)
  */
 void progress_tty_render(struct progress_state *ps)
 {
-	unsigned int lines = 0, rows = ps->term.w_row, workers = ps->scan.thread_count;
+	unsigned int lines = 0, rows = ps->term.w_row, n = ps->scan.thread_count;
 	unsigned int cols = ps->term.w_col;
+	unsigned int shown = n < WORKER_ROWS_MAX ? n : WORKER_ROWS_MAX;
+	struct slot_view stack[VIEWS_ON_STACK], *views = stack;
+	gint64 now = g_get_monotonic_time();
 	char *buf = NULL;
 	size_t size = 0;
 	FILE *mem;
@@ -621,24 +789,31 @@ void progress_tty_render(struct progress_state *ps)
 
 	progress_home(ps);	/* back to the top of the block we drew last time */
 
+	/* One snapshot per slot, sorted: the rows and the summary agree. */
+	if (n > ARRAY_SIZE(stack))
+		views = g_new(struct slot_view, n);
+	for (unsigned int i = 0; i < n; i++)
+		view_slot(&views[i], ps->scan.threads[i], i + 1, now);
+	qsort(views, n, sizeof(*views), cmp_view);
+
 	/*
-	 * Four rows below the workers (spacer, stage, bar, detail) and one for
-	 * the cursor: the rest is what the workers get.
+	 * Five rows below the worker rows (summary, spacer, stage, bar, detail)
+	 * and one for the cursor: the rest is what the rows get. The summary
+	 * covers every slot, so a row that does not fit is still counted there.
 	 */
-	if (ps->term.tty && rows && rows != UINT_MAX && workers + 5 > rows)
-		workers = rows > 6 ? rows - 6 : 1;
+	if (ps->term.tty && rows && rows != UINT_MAX && shown + 6 > rows)
+		shown = rows > 6 ? rows - 6 : 0;
 
 	mem = open_memstream(&buf, &size);
 	ps->term.rout = mem;
 
-	/* Worker lines on top, numbered 1..N (the slot index, not the pid). */
-	for (unsigned int i = 0; i < workers; i++) {
-		print_thread_progress(ps, ps->scan.threads[i], i + 1);
+	/* The busiest slots on top, each with its number (the slot, not the pid). */
+	for (unsigned int i = 0; i < shown; i++) {
+		print_thread_progress(ps, &views[i]);
 		lines++;
 	}
-	if (workers < ps->scan.thread_count) {
-		s_printf(ps, "%s  … %u more%s\n", col_dim,
-			 ps->scan.thread_count - workers, col_reset);
+	if (n) {
+		print_summary(ps, views, n);
 		lines++;
 	}
 
@@ -647,6 +822,9 @@ void progress_tty_render(struct progress_state *ps)
 	lines++;
 
 	lines += print_total_progress(ps);
+
+	if (views != stack)
+		g_free(views);
 
 	if (mem) {
 		fclose(mem);

@@ -340,7 +340,7 @@ void pscan_slot_idle(struct pscan_thread *slot)
 	g_mutex_unlock(&pstate.scan.mutex);
 }
 
-/* See progress.h: the worker publishes the wait, slot_is_idle() judges it. */
+/* See progress.h: the worker publishes the wait, reads_idle() judges it. */
 void pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
 {
 	if (!slot)

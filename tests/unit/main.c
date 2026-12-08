@@ -113,6 +113,12 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_json_dedupe_record_from_a_fixed_state);
 	MU_RUN(test_progress_tty_dedupe_block_from_a_fixed_state);
 	MU_RUN(test_progress_tty_worker_row_escapes_a_crafted_name);
+	MU_RUN(test_progress_tty_32_slots_draw_8_rows_and_a_summary);
+	MU_RUN(test_progress_tty_few_slots_all_rows_sorted_and_a_summary);
+	MU_RUN(test_progress_tty_short_terminal_keeps_the_summary_over_all);
+	MU_RUN(test_progress_tty_summary_strip_colors_on_and_off);
+	MU_RUN(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end);
+	MU_RUN(test_progress_tty_strip_beyond_its_cap_says_so);
 	MU_RUN(test_progress_json_scanning_record_from_a_fixed_state);
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
