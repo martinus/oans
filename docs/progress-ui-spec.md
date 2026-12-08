@@ -32,14 +32,15 @@ per §7; the mockup below is monochrome (markdown can't show it):
 
 ```
 … scrollback (completed messages, errors) …
-  1  hashing    /home/u/media/movie.mkv              1.2 GiB/2.0 GiB (60.00%)
-  2  hashing    /home/u/…/archive/backup-2021.tar     842 MiB/842 MiB (100.0%)
+ 14  hashing    /home/u/media/movie.mkv              1.2 GiB/2.0 GiB (60.00%)
+  7  hashing    /home/u/…/archive/backup-2021.tar     610 MiB/842 MiB (72.45%)
   3  mapping    /home/u/photos/IMG_8123.CR3           (size: 34.0 MiB)
-  4  wait lock  /home/u/…/repos/linux/mm/slub.c       (size: 18.0 KiB)
-  5  idle
-  6  idle
-  7  idle
-  8  idle
+ 22  hashing    /home/u/…/src/linux/vmlinux.o         2.1 MiB/9.0 MiB (23.33%)
+  1  wait lock  /home/u/…/repos/linux/mm/slub.c       (size: 18.0 KiB)
+  9  commit     /home/u/notes/todo.txt                (size: 4.0 KiB)
+  2  idle
+  4  idle
+all  ⣇⣧⡀⡄⣿⣿··························  3 hashing · 1 mapping · 1 wait lock · 1 commit · 26 idle · 1.1 GiB left
                                                     ← one blank line
 ✔ scanning   ⠹ hashing   · dedupe   · done
 hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
@@ -48,8 +49,9 @@ Hashing 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210 MiB/s
 
 Structure, top to bottom:
 
-1. **Worker lines** — one per worker slot, numbered `1`…`N`, showing what that
-   worker is doing *right now*. No header line above them.
+1. **Worker lines** — at most 8, the busiest worker slots, each with its slot
+   number, showing what that worker is doing *right now*. No header line
+   above them. Then the **summary line** over every slot (§3).
 2. **One blank line.**
 3. **Stage line** — the four words `scanning hashing dedupe done`, each prefixed
    by a spinner (running), a tick (finished), or a dim dot (not started).
@@ -59,15 +61,22 @@ Structure, top to bottom:
 Messages and errors are printed *above* the block (existing `pscan_printf`
 behaviour) and scroll up into history; the block always stays at the bottom.
 
-The block height is `N + 4` lines (N worker slots + blank + 3). The existing
-relative-redraw already handles a variable line count, terminal scrolling, and
-resize, so this needs no new cursor bookkeeping.
+The block height is `min(N, 8) + 5` lines (worker rows + summary + blank + 3).
+The existing relative-redraw already handles a variable line count, terminal
+scrolling, and resize, so this needs no new cursor bookkeeping.
 
 ## 3. Worker lines (top region)
 
-- **One line per worker slot**, in slot order. `pscan_claim_slot` /
-  `pscan_slot_idle` already give a bounded, stable set of slots (bounded by pool
-  size, not OS-thread churn).
+- **At most 8 lines** (`WORKER_ROWS_MAX`), sorted by the bytes the slot still
+  has to go through in its current file (`total - done`, at least 0), biggest
+  first, for every busy state; idle slots after every busy one; ties by slot
+  number, so equal rows keep their order between frames. With 8 or fewer slots
+  (a spinning disk, the dedupe phase) every slot gets a line. `pscan_claim_slot`
+  / `pscan_slot_idle` give a bounded, stable set of slots (bounded by pool size,
+  not OS-thread churn); a known SSD runs 32 csum workers, and 32 lines, most of
+  them idle, buried the stage line.
+- Each frame reads every slot's status and sizes once and sorts and draws from
+  that snapshot, so a line's place and its contents agree.
 - **Numbered, not the pid.** A **right-aligned 3-character** slot number (`  1`,
   ` 10`, `100`) = the slot's 1-based index in `pscan.threads`. No brackets. The
   pid (`tid`) stays in the struct for debugging but is never shown. *(Today the
@@ -90,6 +99,35 @@ resize, so this needs no new cursor bookkeeping.
   `sanitize_ctrl`). The metrics on the right stay visible; the path's middle is
   shortened to fit. (Colour is added with SGR escapes that occupy zero columns, so
   the width budget is unchanged.)
+
+**Summary line**, always, right under the worker lines, over all N slots
+(whether they got a line or not):
+
+```
+all  ⣇⣧⡀⡄⣿⣿··························  3 hashing · 1 mapping · 1 wait lock · 1 commit · 26 idle · 1.1 GiB left
+```
+
+- `all` in the 3-character number column. A count there would read as a slot
+  number; the strip and the counts give the total.
+- Then, where the status column starts, the **strip**: one glyph per slot in
+  the lines' sorted order, so it starts with the slots drawn above. A busy
+  slot's glyph is the bar's sub-cell ramp (`BAR_SUB[1..8]`) for its share done
+  of its current file; a file with nothing read yet (`mapping`) shows the
+  lowest level `⡀`, not an empty cell. An idle slot is the empty dot `·`. At
+  most 64 glyphs (`STRIP_MAX`); more slots end the strip in a dim `…`.
+- Then the count per state over all slots, zero counts left out, in the order
+  `hashing`, `deduping`, `mapping`, `wait lock`, `commit`, `idle`, separated by
+  ` · `.
+- Then `<size> left`: the bytes the busy slots have left in their current
+  files.
+- Fields go most important first. On a narrow terminal the line drops whole
+  fields from its end (bytes left first), so no count is cut in half; only a
+  strip wider than the terminal is cut mid-way.
+- Not a tty: the strip is ASCII, `.:;=+*%#` for the eight levels and `-` for
+  idle, as the bar falls back to `#` and `-`.
+- **Short terminal** (#286): the summary always takes one row; the worker lines
+  get what is left after it and the 4 rows below (and one for the cursor), at
+  most 8, possibly 0. A slot without a line is still counted in the summary.
 
 Errors continue to pile up at the top (they're `pscan_printf`'d into scrollback,
 above the live block) — unchanged.
@@ -241,6 +279,17 @@ are the proposed defaults, tunable in one table in the implementation.
 - metrics `842 MiB/842 MiB (100.0%)` → the *done* size bold/bright; the `/`,
   the total size and the unit letters dim gray; the `(pct%)` in the status word's
   colour. So the numbers pop out from the path and the separators recede.
+
+**Summary line** (§3):
+- `all` → gray
+- each strip glyph → its slot's state colour (as the status word); an idle
+  slot's `·` → gray
+- each count and its word (`18 hashing`) → that state's colour; the ` · `
+  separators → gray
+- `1.2 GiB left` → the number bold/bright, the unit and `left` gray, like the
+  worker metrics
+- `NO_COLOR`: the same glyphs and words with no colour; the levels and the
+  counts carry the meaning.
 
 **Stage line** (tri-state, per §4 table):
 - not started → dim gray dot + gray word
