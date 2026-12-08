@@ -31,7 +31,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | `dedupe-progress.md` | byte-weighted dedupe progress |
 | `live-block.md` | output while the progress block is up (#179, #286) |
 | `io-threads.md` | `--io-threads` default from storage type |
-| `priority.md` | `--priority`: nice 19 and idle I/O by default, never raised |
+| `priority.md` | `--priority`: nice 19 and idle I/O for a scan, never raised |
 | `find-dupes.md` | partial-mode extent search |
 | `build-flags.md` | `WERROR=1` and `-O2`, clang + FORTIFY |
 | `architecture.md` | layer map, `make lint-arch` ratchet |

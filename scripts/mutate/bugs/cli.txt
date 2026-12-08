@@ -361,11 +361,11 @@
 # Caught by test_cli_priority_takes_low_or_normal.
 <<<
 			} else if (strcmp(optarg, "normal") == 0) {
-				o->normal_priority = true;
+				req->normal_priority = true;
 			} else {
 ===
 			} else {
-				o->normal_priority = true;
+				req->normal_priority = true;
 			} if (0) {
 >>>
 
@@ -373,7 +373,7 @@
 # Not a shipped bug. Caught by test_cli_priority_takes_low_or_normal.
 <<<
 			if (strcmp(optarg, "low") == 0) {
-				o->normal_priority = false;
+				req->normal_priority = false;
 ===
 			if (strcmp(optarg, "low") == 0) {
 >>>

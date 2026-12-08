@@ -155,6 +155,7 @@ MU_TEST(test_cli_defaults) {
 	mu_assert_string_eq("dir", r.req.files[0]);
 	mu_check(!r.req.stdin_list);
 	mu_check(!r.req.no_color);
+	mu_check(!r.req.normal_priority);	/* low: nice 19, idle I/O */
 	mu_assert_int_eq(0, r.req.nexcludes);
 
 	mu_assert_int_eq(0, o->run_dedupe);
@@ -171,7 +172,6 @@ MU_TEST(test_cli_defaults) {
 	mu_check(o->min_filesize == 1);
 	mu_check(o->max_filesize == 0);
 	mu_check(!o->progress_json);
-	mu_check(!o->normal_priority);	/* low: nice 19, idle I/O */
 	mu_assert_int_eq(DEFAULT_BLOCKSIZE, r.blocksize);
 }
 
@@ -195,6 +195,7 @@ MU_TEST(test_cli_each_option_sets_its_field) {
 	mu_assert_string_eq("two", r.req.files[1]);
 	mu_check(!r.req.stdin_list);
 	mu_check(r.req.no_color);
+	mu_check(r.req.normal_priority);
 
 	mu_assert_int_eq(1, o->run_dedupe);
 	mu_check(o->recurse_dirs);
@@ -211,7 +212,6 @@ MU_TEST(test_cli_each_option_sets_its_field) {
 	/* The whole suffix ladder: a lost `* 1024` makes this 10 MiB. */
 	mu_check(o->max_filesize == 10ULL << 30);
 	mu_check(o->progress_json);
-	mu_check(o->normal_priority);
 	mu_assert_int_eq(64 * 1024, r.blocksize);
 	mu_assert_int_eq(1, r.quiet);
 
@@ -435,7 +435,7 @@ MU_TEST(test_cli_priority_takes_low_or_normal) {
 	/* The last one given wins, as for every other option. */
 	cli(&r, "--priority=normal", "--priority=low", "dir", NULL);
 	mu_assert_int_eq(CLI_RUN, r.status);
-	mu_check(!r.req.opts.normal_priority);
+	mu_check(!r.req.normal_priority);
 	cli_done(&r);
 }
 
@@ -798,7 +798,7 @@ static struct cli_snap cli_snap_of(const struct cli_run *r)
 		.whole = o->only_whole_files, .block_hash = o->do_block_hash,
 		.same_file = o->dedupe_same_file,
 		.progress_json = o->progress_json,
-		.normal_priority = o->normal_priority,
+		.normal_priority = r->req.normal_priority,
 		.stdin_list = r->req.stdin_list, .no_color = r->req.no_color,
 		.io_threads = o->io_threads, .cpu_threads = o->cpu_threads,
 		.batch_size = o->batch_size, .blocksize = r->blocksize,

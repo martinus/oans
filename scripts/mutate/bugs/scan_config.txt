@@ -151,20 +151,3 @@
 			root, strerror(errno));
 ===
 >>>
-
-# ---------------------------------------------------------------- not shipped
-
-# a replay resets --priority
-# Not a shipped bug: written with --priority, which shapes one run and is not
-# stored. priority_apply() runs before the replay, so the run's priority is
-# unchanged either way; the stored config would gain a field that is not a
-# scan setting.
-# Caught by test_config_the_stored_scan_config_round_trips.
-<<<
-	o->max_filesize = sc->max_filesize;
-}
-===
-	o->max_filesize = sc->max_filesize;
-	o->normal_priority = false;
-}
->>>

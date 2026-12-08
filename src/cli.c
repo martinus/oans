@@ -327,9 +327,9 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 			break;
 		case PRIORITY_OPTION:
 			if (strcmp(optarg, "low") == 0) {
-				o->normal_priority = false;
+				req->normal_priority = false;
 			} else if (strcmp(optarg, "normal") == 0) {
-				o->normal_priority = true;
+				req->normal_priority = true;
 			} else {
 				eprintf("Error: --priority takes 'low' or "
 					"'normal', '%s' found\n", optarg);

@@ -264,12 +264,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_u128set_an_uninitialised_set_holds_nothing);
 	MU_RUN(test_u128set_keeps_the_first_value);
 	MU_RUN(test_u128set_survives_growing_with_colliding_keys);
-	MU_RUN(test_priority_low_is_nice_19_and_idle_io);
-	MU_RUN(test_priority_low_leaves_what_is_already_low);
-	MU_RUN(test_priority_normal_keeps_the_inherited_one);
-	MU_RUN(test_priority_normal_prints_a_best_effort_level);
-	MU_RUN(test_priority_the_level_leaves_out_hint_bits);
-	MU_RUN(test_priority_low_lowers_the_io_class_alone);
+	MU_RUN(test_priority_lower_is_nice_19_and_idle_io);
+	MU_RUN(test_priority_describe);
 	MU_RUN(test_priority_io_class_names);
 	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
 	MU_RUN(test_exclude_matches_the_added_patterns);

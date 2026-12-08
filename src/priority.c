@@ -12,12 +12,11 @@
  */
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-
-#include "debug.h"
 
 #include "priority.h"
 
@@ -28,62 +27,33 @@
  */
 #define OANS_IOPRIO_WHO_PROCESS		1
 #define OANS_IOPRIO_CLASS_SHIFT		13
-/*
- * The level is the data field's low 3 bits: since Linux 6.5 the bits above
- * it carry hints, which an inherited value may have set.
- */
+/* The level's 3 bits; since Linux 6.5 the bits above carry hints. */
 #define OANS_IOPRIO_LEVEL_MASK		7
 #define OANS_IOPRIO_VALUE(class, data)	\
 	(((class) << OANS_IOPRIO_CLASS_SHIFT) | (data))
 
-int priority_get(struct priority *p)
+#define PRIORITY_LOW_NICE	19
+
+/* The I/O scheduling classes of ioprio_set(2), by their kernel numbers. */
+enum priority_io_class {
+	PRIORITY_IO_NONE = 0,	/* not set: best-effort, level from nice */
+	PRIORITY_IO_RT = 1,
+	PRIORITY_IO_BE = 2,
+	PRIORITY_IO_IDLE = 3,
+};
+
+/* Not SCHED_IDLE: .claude/rules/priority.md says why. */
+int priority_lower(void)
 {
-	int io;
+	int err = 0;
 
-	/* -1 is a valid nice value: only errno tells it from a failure. */
-	errno = 0;
-	p->nice = getpriority(PRIO_PROCESS, 0);
-	if (p->nice == -1 && errno)
-		return -1;
-	io = (int)syscall(SYS_ioprio_get, OANS_IOPRIO_WHO_PROCESS, 0);
-	if (io < 0)
-		return -1;
-	p->io_class = io >> OANS_IOPRIO_CLASS_SHIFT;
-	p->io_level = io & OANS_IOPRIO_LEVEL_MASK;
-	return 0;
-}
-
-/*
- * Lower what is above the target. Both calls act on the calling thread only
- * (who == 0): the threads created after it copy the new values.
- *
- * Not SCHED_IDLE: a worker inside FIDEDUPERANGE holds the btrfs locks of
- * both inodes, and a thread that gets no CPU while it holds them stalls
- * every other process waiting on those inodes.
- */
-static struct priority_change priority_lower(void)
-{
-	struct priority_change c = {0};
-	struct priority p;
-
-	if (priority_get(&p)) {
-		c.nice_errno = c.io_errno = errno;
-		return c;
-	}
-	if (p.nice < PRIORITY_LOW_NICE) {
-		if (setpriority(PRIO_PROCESS, 0, PRIORITY_LOW_NICE))
-			c.nice_errno = errno;
-		else
-			c.nice_lowered = true;
-	}
-	if (p.io_class != PRIORITY_IO_IDLE) {
-		if (syscall(SYS_ioprio_set, OANS_IOPRIO_WHO_PROCESS, 0,
-			    OANS_IOPRIO_VALUE(PRIORITY_IO_IDLE, 0)))
-			c.io_errno = errno;
-		else
-			c.io_lowered = true;
-	}
-	return c;
+	/* who == 0: the calling thread; threads started later copy it. */
+	if (setpriority(PRIO_PROCESS, 0, PRIORITY_LOW_NICE))
+		err = errno;
+	if (syscall(SYS_ioprio_set, OANS_IOPRIO_WHO_PROCESS, 0,
+		    OANS_IOPRIO_VALUE(PRIORITY_IO_IDLE, 0)))
+		err = errno;
+	return err;
 }
 
 static const char *io_class_name(int io_class)
@@ -101,40 +71,26 @@ static const char *io_class_name(int io_class)
 	return "unknown";
 }
 
-struct priority_change priority_apply(bool lower)
+void priority_describe(char *buf, size_t len)
 {
-	struct priority_change c = {0};
-	struct priority p;
-	const char *why;
+	char level[16] = "";
+	int nice, io, io_class;
 
-	if (lower) {
-		c = priority_lower();
-		if (c.nice_errno)
-			vprintf("Could not lower the CPU priority to nice %d: "
-				"%s\n", PRIORITY_LOW_NICE,
-				strerror(c.nice_errno));
-		if (c.io_errno)
-			vprintf("Could not set the idle I/O class: %s\n",
-				strerror(c.io_errno));
-	}
-	if (!verbose)
-		return c;
-
-	if (!lower)
-		why = "--priority=normal: as inherited";
-	else if (c.nice_lowered || c.io_lowered)
-		why = "lowered; --priority=normal keeps the inherited one";
-	else
-		why = "as inherited";
-	if (priority_get(&p)) {
-		vprintf("Priority: unknown (%s)\n", strerror(errno));
-		return c;
-	}
-	if (p.io_class == PRIORITY_IO_RT || p.io_class == PRIORITY_IO_BE)
-		vprintf("Priority: nice %d, I/O class %s %d (%s)\n", p.nice,
-			io_class_name(p.io_class), p.io_level, why);
-	else
-		vprintf("Priority: nice %d, I/O class %s (%s)\n", p.nice,
-			io_class_name(p.io_class), why);
-	return c;
+	/* -1 is a valid nice value: only errno tells it from a failure. */
+	errno = 0;
+	nice = getpriority(PRIO_PROCESS, 0);
+	if (nice == -1 && errno)
+		goto fail;
+	io = (int)syscall(SYS_ioprio_get, OANS_IOPRIO_WHO_PROCESS, 0);
+	if (io < 0)
+		goto fail;
+	io_class = io >> OANS_IOPRIO_CLASS_SHIFT;
+	if (io_class == PRIORITY_IO_RT || io_class == PRIORITY_IO_BE)
+		snprintf(level, sizeof(level), " %d",
+			 io & OANS_IOPRIO_LEVEL_MASK);
+	snprintf(buf, len, "nice %d, I/O class %s%s", nice,
+		 io_class_name(io_class), level);
+	return;
+fail:
+	snprintf(buf, len, "unknown (%s)", strerror(errno));
 }

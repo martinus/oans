@@ -13,8 +13,8 @@
  * a value no other field has, and every destination starts out holding the
  * opposite of what the copy must put there, so a dropped or crossed copy
  * shows in both directions. The ones it does not carry (threads, -B, the
- * hashfile, --progress, --priority) stay as the command line set them, which
- * is why --io-threads and -B still apply on a replay.
+ * hashfile, --progress) stay as the command line set them, which is why
+ * --io-threads and -B still apply on a replay.
  */
 MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	struct options from = {
@@ -33,7 +33,6 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 		.min_filesize = 1, .max_filesize = 0,
 		.io_threads = 3, .cpu_threads = 4, .batch_size = 5,
 		.hashfile = "h.db", .progress_json = true,
-		.normal_priority = true,
 	};
 
 	config_to_stored(&from, &sc);
@@ -62,7 +61,6 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	mu_assert_int_eq(5, to.batch_size);
 	mu_assert_string_eq("h.db", to.hashfile);
 	mu_check(to.progress_json);
-	mu_check(to.normal_priority);
 
 	/* And back the other way, every flag the other way round, so a copy
 	 * stuck at a constant fails one of the two directions. `from` holds
