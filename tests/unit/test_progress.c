@@ -259,11 +259,11 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 	/* Where the run is, then what the threads do; one slot, so "thread". */
 	mu_assert_string_eq(
 		"\n"
-		"x scanning   x hashing   * dedupe   - done\n"
+		"x scanning -> x hashing -> * dedupe -> - done\n"
 		"[########################################]  99% · "
 		"5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n"
 		"\n"
-		"1 thread: 1 dedupe · 0 lock · 0 commit · 0 idle\n"
+		"1 thread: 1 dedupe → 0 lock → 0 commit · 0 idle\n"
 		"  dedupe  /tree/a  512 B/1.0 KiB (50.00%)\n",
 		out);
 	mu_assert_string_eq("", err);
@@ -486,11 +486,11 @@ MU_TEST(test_progress_tty_32_slots_draw_a_header_and_8_rows) {
 	l = render_lines(&ps, NULL);
 
 	mu_assert_string_eq("", l[0]);	/* the spacer, above the stage line */
-	mu_check(g_str_has_prefix(l[1], "x scanning   * hashing"));
+	mu_check(g_str_has_prefix(l[1], "x scanning -> * hashing"));
 	mu_check(g_str_has_prefix(l[BAR], "[#"));
 	mu_assert_string_eq("", l[BAR + 1]);	/* the sections apart */
 	/* Every slot by state: the stalled commit reads idle with the four. */
-	mu_assert_string_eq("32 threads:  1 map · 24 hash ·  1 lock · "
+	mu_assert_string_eq("32 threads:  1 map → 24 hash →  1 lock → "
 			    " 1 commit ·  5 idle", l[HEADER]);
 	for (unsigned int i = 0; i < ARRAY_SIZE(busiest); i++)
 		mu_check(row_slot(l[ROW0 + i]) == busiest[i]);
@@ -528,7 +528,7 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 			    "99.0 MiB/100.0 MiB (99.00%)", l[ROW0]);
 	/* Nothing read yet: "0.00%", not "00.00%". */
 	mu_assert_string_eq("  hash    /tree/f2  0 B/90.0 MiB (0.00%)", l[ROW0 + 1]);
-	mu_assert_string_eq("10 threads:  0 map ·  9 hash ·  0 lock · "
+	mu_assert_string_eq("10 threads:  0 map →  9 hash →  0 lock → "
 			    " 0 commit ·  1 idle", l[HEADER]);
 	g_strfreev(l);
 }
@@ -553,7 +553,7 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_under_the_header) {
 
 	/* The rows' words are the header's, indented under it, in a column as
 	 * wide as the widest; no slot number. */
-	mu_assert_string_eq("4 threads: 1 map · 1 hash · 0 lock · 1 commit · "
+	mu_assert_string_eq("4 threads: 1 map → 1 hash → 0 lock → 1 commit · "
 			    "1 idle", l[HEADER]);
 	mu_assert_string_eq("  map     /tree/f4  (size: 512.0 KiB)", l[ROW0]);
 	mu_assert_string_eq("  hash    /tree/f2  "
@@ -594,7 +594,7 @@ MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 		mu_check(g_str_has_prefix(l[1 - tight], "✔ scanning"));
 		mu_check(g_str_has_prefix(l[BAR - tight], "["));
 		mu_check(g_str_has_prefix(l[HEADER - skip],
-					  "32 threads:  1 map · 24 hash"));
+					  "32 threads:  1 map → 24 hash"));
 		mu_check(strstr(l[HEADER - skip], "more") == NULL);
 		for (i = ROW0 - skip; row_slot(l[i]); i++)
 			;
@@ -638,7 +638,7 @@ MU_TEST(test_progress_tty_no_slots_draw_no_thread_section) {
 #define Y "\33[33m"
 #define M "\33[35m"
 
-#define HEADER32 "32 threads:  1 map · 24 hash ·  1 lock ·  1 commit ·  5 idle"
+#define HEADER32 "32 threads:  1 map → 24 hash →  1 lock →  1 commit ·  5 idle"
 
 MU_TEST(test_progress_tty_header_colors_on_and_off) {
 	struct pscan_thread store[32], *slots[32];
@@ -671,9 +671,9 @@ MU_TEST(test_progress_tty_header_colors_on_and_off) {
 	g_strfreev(l);
 	l = g_strsplit(raw, "\n", -1);
 
-	mu_assert_string_eq("\33[K32 threads: " B " 1 map" R " " D "·" R " "
-			    C "24 hash" R " " D "·" R " " Y " 1 lock" R " "
-			    D "·" R " " M " 1 commit" R " " D "·" R " "
+	mu_assert_string_eq("\33[K32 threads: " B " 1 map" R " " D "→" R " "
+			    C "24 hash" R " " D "→" R " " Y " 1 lock" R " "
+			    D "→" R " " M " 1 commit" R " " D "·" R " "
 			    D " 5 idle" R, l[HEADER]);
 	g_strfreev(l);
 	g_free(raw);
@@ -698,7 +698,7 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_header_fields_from_the_end) {
 					       38, 49, 50, 59, 60, 140 };
 	/* The header at 140 columns, cut after each field. */
 	static const char *const fields[] = {
-		"  1 map", " · 24 hash", " ·  1 lock", " ·  1 commit",
+		"  1 map", " → 24 hash", " →  1 lock", " →  1 commit",
 		" ·  5 idle",
 	};
 	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
@@ -822,8 +822,8 @@ MU_TEST(test_progress_tty_bar_line_drops_whole_fields_from_the_end) {
  */
 MU_TEST(test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots) {
 	static const struct { unsigned int slots, busy; const char *header; } c[] = {
-		{ 32, 3, "8 threads: 3 dedupe · 0 lock · 0 commit · 5 idle" },
-		{ 2, 2, "8 threads: 2 dedupe · 0 lock · 0 commit · 6 idle" },
+		{ 32, 3, "8 threads: 3 dedupe → 0 lock → 0 commit · 5 idle" },
+		{ 2, 2, "8 threads: 2 dedupe → 0 lock → 0 commit · 6 idle" },
 	};
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
@@ -1086,9 +1086,9 @@ MU_TEST(test_progress_tty_header_shows_the_average_over_frames) {
 	l = g_strsplit(out, "\n", -1);
 	/* Two frames of spacer, stage line, bar line, blank, header and 8
 	 * rows. */
-	mu_assert_string_eq("10 threads:  0 map · 10 hash ·  0 lock · "
+	mu_assert_string_eq("10 threads:  0 map → 10 hash →  0 lock → "
 			    " 0 commit ·  0 idle", l[HEADER]);
-	mu_assert_string_eq("10 threads:  0 map ·  4 hash ·  0 lock · "
+	mu_assert_string_eq("10 threads:  0 map →  4 hash →  0 lock → "
 			    " 0 commit ·  6 idle", l[HEADER + 13]);
 	g_strfreev(l);
 	g_free(out);
@@ -1107,8 +1107,14 @@ static unsigned int field_columns(const char *line, unsigned int *out,
 		return 0;
 	p += strlen("threads: ");
 	out[k++] = glyphs(line) - glyphs(p);
-	while (k < max && (sep = strstr(p, " · "))) {
-		p = sep + strlen(" · ");
+	/* Fields are joined by " → " (the pipeline) or " · " (idle). */
+	while (k < max) {
+		const char *dot = strstr(p, " · "), *arrow = strstr(p, " → ");
+
+		sep = !dot ? arrow : !arrow ? dot : dot < arrow ? dot : arrow;
+		if (!sep)
+			break;
+		p = sep + (sep == dot ? strlen(" · ") : strlen(" → "));
 		out[k++] = glyphs(line) - glyphs(p);
 	}
 	return k;

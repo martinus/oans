@@ -201,6 +201,7 @@ struct fields {
 	unsigned int	gap;	/* spaces before the first field */
 	unsigned int	count;	/* fields drawn */
 	bool		full;	/* a field was left out: so is every later one */
+	const char	*sep;	/* before the next field: NULL "·", one column */
 };
 
 /* Visible columns a block line may take: no limit off a tty, 80 if the tty
@@ -255,7 +256,8 @@ static void put_field(const struct progress_state *ps, struct fields *f,
 	}
 	f->used += w;
 	if (f->count++)
-		fprintf(render_to(ps), " %s·%s ", col_dim, col_reset);
+		fprintf(render_to(ps), " %s%s%s ", col_dim, f->sep ? f->sep : "·",
+			col_reset);
 	else
 		fprintf(render_to(ps), "%*s", (int)f->gap, "");
 	fputs(buf, render_to(ps));
@@ -566,10 +568,11 @@ static bool phase_state(const struct progress_state *ps,
 /*
  * The thread header, over every slot (rows or not), above the worker rows:
  *
- *   32 threads:  3 map · 24 hash ·  4 lock ·  1 commit ·  0 idle
+ *   32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
  *
  * the slot count, then the count per state in summary_order, each in its
- * state's color. States are told by their words; the colors only repeat
+ * state's color. An arrow joins the states a file goes through in turn (the
+ * pipeline); idle is not a step of it, so a dot sets it off. States are told by their words; the colors only repeat
  * them. Every field stays at its column from frame to frame: the phase's
  * states are all listed (phase_state(), a zero dim) and the counts are
  * padded to the slot count's digits. A state outside the phase's set is
@@ -614,13 +617,15 @@ static void print_thread_header(struct progress_state *ps,
 
 		if (!cells[i] && !phase_state(ps, s))
 			continue;
+		f.sep = s == thread_idle ? "·" : "→";
 		put_field(ps, &f, "%s%*u %s%s", cells[i] ? status_color(s) : col_dim,
 			  digits, cells[i], summary_word(s), col_reset);
 	}
 	fputc('\n', render_to(ps));
 }
 
-/* The four-word stage line: glyph + word per stage, colored by tri-state. */
+/* The four-word stage line: glyph + word per stage, colored by tri-state,
+ * joined by arrows ("->" off a tty) in the order the stages run. */
 unsigned int progress_tty_stage_line(struct progress_state *ps)
 {
 	if (ps->term.tty)
@@ -629,8 +634,9 @@ unsigned int progress_tty_stage_line(struct progress_state *ps)
 	for (enum stage s = 0; s < STAGE_COUNT; s++) {
 		const char *acc = stage_color(s);
 
-		if (s)
-			fputs("   ", render_to(ps));
+		if (s)		/* the stages run in this order */
+			fprintf(render_to(ps), " %s%s%s ", col_dim,
+				ps->term.tty ? "→" : "->", col_reset);
 
 		switch (ps->stages[s]) {
 		case ST_DONE:

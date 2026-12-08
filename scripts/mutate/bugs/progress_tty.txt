@@ -533,3 +533,23 @@
 ===
 	thread_scanning, thread_deduping, thread_mapping, thread_waiting_lock,
 >>>
+
+# the pipeline's states joined by dots like idle
+# Not shipped. The arrows say the states are steps a file goes through in
+# turn; idle, no step, is set off by a dot. Caught by
+# test_progress_tty_32_slots_draw_a_header_and_8_rows and every pinned header.
+<<<
+		f.sep = s == thread_idle ? "·" : "→";
+===
+		f.sep = "·";
+>>>
+
+# the stages joined by spaces again
+# Not shipped. Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
+# test_progress_tty_32_slots_draw_a_header_and_8_rows.
+<<<
+			fprintf(render_to(ps), " %s%s%s ", col_dim,
+				ps->term.tty ? "→" : "->", col_reset);
+===
+			fputs("   ", render_to(ps));
+>>>

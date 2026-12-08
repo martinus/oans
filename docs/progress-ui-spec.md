@@ -33,10 +33,10 @@ per §7; the mockup below is monochrome (markdown can't show it):
 ```
 … scrollback (completed messages, errors) …
                                                     ← one blank line
-✔ scanning   ⠹ hashing   · dedupe   · done
+✔ scanning → ⠹ hashing → · dedupe → · done
 [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 
-32 threads:  3 map · 24 hash ·  4 lock ·  1 commit ·  0 idle
+32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
   hash    /home/u/media/movie.mkv  1.2 GiB/2.0 GiB (60.00%)
   hash    /home/u/…/archive/backup-2021.tar  610.0 MiB/842.0 MiB (72.45%)
   map     /home/u/photos/IMG_8123.CR3  (size: 34.0 MiB)
@@ -53,7 +53,8 @@ Two sections, top to bottom. **Where the run is**:
    above it (an "Error 2: No such file or directory while opening
    directory …" line sat right on the block's first row).
 2. **Stage line** — the four words `scanning hashing dedupe done`, each prefixed
-   by a spinner (running), a tick (finished), or a dim dot (not started).
+   by a spinner (running), a tick (finished), or a dim dot (not started),
+   joined by dim arrows (` → `; `->` off a tty) since they run in that order.
 3. **Progress bar line** — for the current stage, the one the line above
    shows spinning (the right-most, §5): the bar, its percent and ETA, then
    the stage's numbers (§6), all on one line, with no stage name in front.
@@ -131,15 +132,16 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 (whether they got a line or not):
 
 ```
-32 threads:  3 map · 24 hash ·  4 lock ·  1 commit ·  0 idle
+32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
 ```
 
 - `N threads:` (`1 thread:` for one slot), N the slots it covers: every
   slot in the scan, the pool's size in the dedupe phase.
-- Then the count per state over all slots, separated by ` · `, each
-  padded to the digits of the slot count (two for 32 slots), in a fixed
-  order, the one a file goes through: `map`, `hash` (scan) or `dedupe`
-  (dedupe phase), `lock`, `commit`, then `idle`. The words are
+- Then the count per state over all slots, each padded to the digits of
+  the slot count (two for 32 slots), in a fixed order, the one a file goes
+  through: `map`, `hash` (scan) or `dedupe` (dedupe phase), `lock`,
+  `commit`, then `idle`. A dim ` → ` joins the pipeline's states; idle is
+  no step of it and follows a dim ` · `. The words are
   short, and the rows use the same. At 80 columns all five counts of 32
   slots fit (60 columns).
 - **States are told by their words**; the colours only repeat them (each
@@ -187,7 +189,7 @@ above the live block) — unchanged.
 ## 4. Stage line
 
 ```
-✔ scanning   ⠹ hashing   · dedupe   · done
+✔ scanning → ⠹ hashing → · dedupe → · done
 ```
 
 Four fixed words in run order. Each gets a **state glyph** in front, and both the
@@ -381,7 +383,7 @@ When the run ends, the live block is wiped and replaced in place by the final
 state: the stage line fully ticked (all green), then a compact summary.
 
 ```
-✔ scanning   ✔ hashing   ✔ dedupe   ✔ done
+✔ scanning → ✔ hashing → ✔ dedupe → ✔ done
 Scanned 20,000 files · 9.8 GiB · deduped 1,900 groups · reclaimed 3.4 GiB · 4m02s
 ```
 

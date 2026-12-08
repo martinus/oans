@@ -115,7 +115,7 @@ TIME_RES = [
 # a frame was drawn (every scan draws at least one).
 PROGRESS_FRAME = re.compile(
     r"(?m)^\n"
-    r"^[x*-] scanning   [x*-] hashing   [x*-] dedupe   [x*-] done\n"
+    r"^[x*-] scanning -> [x*-] hashing -> [x*-] dedupe -> [x*-] done\n"
     r"^\[[#-]{40}\](?:  \d+%(?: · ETA ~\S+)? · |  )"
     r"(?:[\d,]+ files · [\d,]+ need hashing|[\d,]+ / [\d,]+ files · \S+ \S+ / \S+ \S+)"
     r"(?: · <RATE>)?\n"
