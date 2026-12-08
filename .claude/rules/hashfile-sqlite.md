@@ -55,7 +55,7 @@ The WAL restarts only after a checkpoint copies all of it, and nothing newer tha
 - End it when the consumer waits > `COMMIT_INTERVAL_SEC` in `walk_fileq_wait()` (under `walk_fileq_pop()`); refreshes happen only when a file arrives.
 - Commit the write batch between old and new snapshot (`scan_read_tick()`).
 - The first rule is pinned by `test_wal_checkpoint.py` with `DUPEREMOVE_CHECKPOINT_PAUSE=N` (SIGSTOP at the Nth hash checkpoint); the hook first waits for the walk to end, or CI flakes.
-- Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).
+- Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66), and so did a missing `g_cond_wait_until()` (the csum workers' wait for work: every pop after a timed wait raced the push). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).
 
 # Query shape (#260, #265, #270)
 

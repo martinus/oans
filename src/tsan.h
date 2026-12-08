@@ -79,6 +79,19 @@ static inline void oans_tsan_cond_wait(GCond *c, GMutex *m)
 	__tsan_acquire(c);
 }
 
+/* The same for a wait with a deadline, which re-takes the mutex either way. */
+static inline gboolean oans_tsan_cond_wait_until(GCond *c, GMutex *m,
+						 gint64 end_time)
+{
+	gboolean woken;
+
+	__tsan_release(m);
+	woken = g_cond_wait_until(c, m, end_time);
+	__tsan_acquire(m);
+	__tsan_acquire(c);
+	return woken;
+}
+
 static inline void oans_tsan_cond_signal(GCond *c)
 {
 	__tsan_release(c);
@@ -207,6 +220,7 @@ static inline void oans_tsan_init(void)
 #define g_mutex_trylock(m)		oans_tsan_mutex_trylock(m)
 #define g_mutex_unlock(m)		oans_tsan_mutex_unlock(m)
 #define g_cond_wait(c, m)		oans_tsan_cond_wait(c, m)
+#define g_cond_wait_until(c, m, t)	oans_tsan_cond_wait_until(c, m, t)
 #define g_cond_signal(c)		oans_tsan_cond_signal(c)
 #define g_cond_broadcast(c)		oans_tsan_cond_broadcast(c)
 #define g_thread_pool_push(p, d, e)	oans_tsan_pool_push(p, d, e)
