@@ -2085,15 +2085,23 @@ MU_TEST(test_dbfile_a_handle_knows_whether_it_is_in_memory) {
  */
 struct lock_holder {
 	_Atomic int			held;	/* 1 once it has the lock */
+	uint64_t			total0;	/* the totals before either */
 	struct dbfile_lock_stats	mine;
 };
 
 static gpointer hold_write_lock(gpointer arg)
 {
 	struct lock_holder *h = arg;
+	uint64_t total, contended, wait;
 
 	dbfile_lock();
 	atomic_store(&h->held, 1);
+	/* The main thread counts its acquisition just before its trylock:
+	 * once the total shows it, that trylock is moments away. */
+	do {
+		g_thread_yield();
+		dbfile_get_lock_stats(&total, &contended, &wait);
+	} while (total < h->total0 + 2);
 	g_usleep(20 * 1000);
 	dbfile_unlock();
 	dbfile_get_thread_lock_stats(&h->mine);
@@ -2110,14 +2118,18 @@ MU_TEST(test_dbfile_thread_lock_stats_count_the_calling_thread) {
 	struct dbfile_lock_stats before, after, sum = {0};
 	struct lock_holder h = {0};
 	uint64_t total0, contended0, wait0, total1, contended1, wait1;
+	gint64 t0, t1;
 	GThread *t;
 
 	dbfile_get_thread_lock_stats(&before);
 	dbfile_get_lock_stats(&total0, &contended0, &wait0);
+	h.total0 = total0;
 	t = g_thread_new("lock-holder", hold_write_lock, &h);
 	while (!atomic_load(&h.held))
 		g_thread_yield();
+	t0 = g_get_monotonic_time();
 	dbfile_lock();			/* blocks until the holder lets go */
+	t1 = g_get_monotonic_time();
 	dbfile_unlock();
 	g_thread_join(t);
 	dbfile_get_thread_lock_stats(&after);
@@ -2131,10 +2143,30 @@ MU_TEST(test_dbfile_thread_lock_stats_count_the_calling_thread) {
 	dbfile_lock_stats_add_since(&sum, &before, &after);
 	mu_assert_int_eq(1, sum.total);
 	mu_assert_int_eq(1, sum.contended);
+	/* The wait it counted lies within the call that sat through it. */
 	mu_check(sum.wait_ns > 0);
+	mu_check(sum.wait_ns <= (uint64_t)(t1 - t0 + 1) * 1000);
 
 	/* Both moved the totals. */
 	mu_assert_int_eq(2, total1 - total0);
 	mu_assert_int_eq(1, contended1 - contended0);
 	mu_check(wait1 - wait0 == sum.wait_ns);
+}
+
+/*
+ * The consumer's share is what its counters moved by across the loop, added
+ * to what it had: from a nonzero start, so only a difference passes.
+ */
+MU_TEST(test_dbfile_lock_stats_add_since_adds_the_difference) {
+	struct dbfile_lock_stats acc = { .total = 1, .contended = 2,
+					 .wait_ns = 3 };
+	const struct dbfile_lock_stats before = { .total = 10, .contended = 20,
+						  .wait_ns = 300 };
+	const struct dbfile_lock_stats now = { .total = 15, .contended = 27,
+					       .wait_ns = 1000 };
+
+	dbfile_lock_stats_add_since(&acc, &before, &now);
+	mu_assert_int_eq(6, acc.total);
+	mu_assert_int_eq(9, acc.contended);
+	mu_assert_int_eq(703, acc.wait_ns);
 }
