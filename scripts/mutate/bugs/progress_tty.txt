@@ -28,7 +28,8 @@
 
 # ---------------------------------------------------------------- not shipped
 #
-# The worker area (at most 8 rows, busiest first, a summary over every slot)
+# The worker area (at most 8 rows: the biggest files in progress, most bytes
+# left first; a summary over every slot)
 # arrived with 32 csum workers on an SSD; these blocks were written with its
 # tests, not taken from a shipped bug.
 
@@ -45,22 +46,66 @@
 # idle slots sort among busy ones with nothing left
 # A busy commit with its file read has 0 bytes left, as an idle slot does;
 # without the idle key the lower slot number wins and an idle row takes a busy
-# one's place. Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary
-# and test_progress_tty_few_slots_all_rows_sorted_and_a_summary.
+# one's place. Caught by test_progress_tty_few_slots_all_rows_sorted_and_a_summary.
 <<<
+	uint64_t xl = view_left(x), yl = view_left(y);
+
 	if (xi != yi)
 		return xi ? 1 : -1;
 ===
+	uint64_t xl = view_left(x), yl = view_left(y);
+
 >>>
 
 # equal rows order by the higher slot first
 # Either order is stable, but the strip and the rows are pinned lowest first.
-# Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary (slots 2, 5
-# and 18 tie at 704 KiB left).
+# Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary (slots 2 and
+# 5 tie at 704 KiB left).
 <<<
+		return xl > yl ? -1 : 1;
 	return x->slot < y->slot ? -1 : x->slot > y->slot;
 ===
+		return xl > yl ? -1 : 1;
 	return x->slot > y->slot ? -1 : x->slot < y->slot;
+>>>
+
+# the rows go to the slots with the most bytes left
+# The first design: a file that just started outranks one being read, so the
+# rows show 0 B of every new file and the files actually moving drop to the
+# strip. Caught by test_progress_tty_rows_are_the_biggest_files_by_bytes_left.
+<<<
+	qsort(views, n, sizeof(*views), cmp_view_size);
+===
+	qsort(views, n, sizeof(*views), cmp_view_left);
+>>>
+
+# the rows stay in size order
+# The 8 biggest files are chosen, but not ordered by bytes left. Caught by
+# test_progress_tty_rows_are_the_biggest_files_by_bytes_left and
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+<<<
+	qsort(views, shown, sizeof(*views), cmp_view_left);
+===
+>>>
+
+# the rows go to the smallest files
+# Caught by test_progress_tty_rows_are_the_biggest_files_by_bytes_left.
+<<<
+		return x->total > y->total ? -1 : 1;
+===
+		return x->total < y->total ? -1 : 1;
+>>>
+
+# an idle slot's stale size wins it a row
+# A slot keeps its last file's sizes when it goes idle; slot 10's 500 MiB
+# would take a row from a busy slot. Caught by
+# test_progress_tty_rows_are_the_biggest_files_by_bytes_left.
+<<<
+	if (xi != yi)
+		return xi ? 1 : -1;
+	if (!xi && x->total != y->total)
+===
+	if (x->total != y->total)
 >>>
 
 # the summary covers only the slots without a row

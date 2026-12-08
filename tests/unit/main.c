@@ -114,6 +114,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_tty_dedupe_block_from_a_fixed_state);
 	MU_RUN(test_progress_tty_worker_row_escapes_a_crafted_name);
 	MU_RUN(test_progress_tty_32_slots_draw_8_rows_and_a_summary);
+	MU_RUN(test_progress_tty_rows_are_the_biggest_files_by_bytes_left);
 	MU_RUN(test_progress_tty_few_slots_all_rows_sorted_and_a_summary);
 	MU_RUN(test_progress_tty_short_terminal_keeps_the_summary_over_all);
 	MU_RUN(test_progress_tty_summary_strip_colors_on_and_off);

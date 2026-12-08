@@ -49,7 +49,7 @@ Hashing 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210 MiB/s
 
 Structure, top to bottom:
 
-1. **Worker lines** — at most 8, the busiest worker slots, each with its slot
+1. **Worker lines** — at most 8, the biggest files in progress, each with its slot
    number, showing what that worker is doing *right now*. No header line
    above them. Then the **summary line** over every slot (§3).
 2. **One blank line.**
@@ -67,10 +67,14 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 
 ## 3. Worker lines (top region)
 
-- **At most 8 lines** (`WORKER_ROWS_MAX`), sorted by the bytes the slot still
-  has to go through in its current file (`total - done`, at least 0), biggest
-  first, for every busy state; idle slots after every busy one; ties by slot
-  number, so equal rows keep their order between frames. With 8 or fewer slots
+- **At most 8 lines** (`WORKER_ROWS_MAX`), for the slots working on the 8
+  biggest files (`total`; idle slots after every busy one, since their sizes
+  are stale; ties by slot number). Those lines are ordered by the bytes the
+  slot still has to go through in its current file (`total - done`, at least
+  0), most first, ties by slot number, so equal rows keep their order between
+  frames. Choosing by size keeps a big file on a line from its first byte to
+  its last; choosing by bytes left put every file that had just started on top
+  and pushed the ones being read off the screen. With 8 or fewer slots
   (a spinning disk, the dedupe phase) every slot gets a line. `pscan_claim_slot`
   / `pscan_slot_idle` give a bounded, stable set of slots (bounded by pool size,
   not OS-thread churn); a known SSD runs 32 csum workers, and 32 lines, most of
@@ -110,7 +114,8 @@ all  ⣇⣧⡀⡄⣿⣿··························  3 h
 - `all` in the 3-character number column. A count there would read as a slot
   number; the strip and the counts give the total.
 - Then, where the status column starts, the **strip**: one glyph per slot in
-  the lines' sorted order, so it starts with the slots drawn above. A busy
+  the lines' order, then the other slots by file size, idle last, so it
+  starts with the slots drawn above. A busy
   slot's glyph is the bar's sub-cell ramp (`BAR_SUB[1..8]`) for its share done
   of its current file; a file with nothing read yet (`mapping`) shows the
   lowest level `⡀`, not an empty cell. An idle slot is the empty dot `·`. At
