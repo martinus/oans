@@ -405,9 +405,9 @@ static const enum pscan_thread_status summary_order[] = {
  *   all  ⣿⣷⣶⣦⡀⡀····  6 hashing · 2 mapping · 4 idle · 1.2 GiB left
  *
  * a dim "all" in the number column (a count there would read as a slot
- * number), one glyph per slot (the rows. order, then the rest by size), the
- * count per state
- * in its color, and the bytes the busy slots have left in their current files.
+ * number), one glyph per slot (the rows' order, then the rest by size), the
+ * count per state in its color, and the bytes the busy slots have left in
+ * their current files.
  * Most important first: a field that does not fit the width is left out with
  * every field after it, so a narrow terminal loses whole fields from the end
  * rather than put_fitted() cutting one in half ("· 116").
