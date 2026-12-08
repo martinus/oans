@@ -602,7 +602,8 @@ static void print_thread_header(struct progress_state *ps,
 
 		if (!cells[i] && !phase_state(ps, s))
 			continue;
-		f.sep = s == thread_idle ? "·" : "→";
+		/* The pipeline's arrow, as the stage line draws it off a tty. */
+		f.sep = s == thread_idle ? "·" : ps->term.tty ? "→" : "->";
 		put_field(ps, &f, "%s%*u %s%s", cells[i] ? status_color(s) : col_dim,
 			  digits, cells[i], summary_word(s), col_reset);
 	}

@@ -442,7 +442,7 @@ def parse_io_threads(spec: str | None) -> list[int | None]:
     if not spec:
         return [DEFAULT_IO]
     out = []
-    for x in spec.split(","):
+    for x in (x.strip() for x in spec.split(",")):
         if x == "auto":
             out.append(AUTO)
         elif x.isdigit() and int(x) > 0:

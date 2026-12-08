@@ -142,7 +142,7 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 - Then the count per state over all slots, each padded to the digits of
   the slot count (two for 32 slots), in a fixed order, the one a file goes
   through: `map`, `hash` (scan) or `dedupe` (dedupe phase), `lock`,
-  `commit`, then `idle`. A dim ` → ` joins the pipeline's states; idle is
+  `commit`, then `idle`. A dim ` → ` (`->` off a tty) joins the pipeline's states; idle is
   no step of it and follows a dim ` · `. The words are
   short, and the rows use the same. At 80 columns all five counts of 32
   slots fit (60 columns).

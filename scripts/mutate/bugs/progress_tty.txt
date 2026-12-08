@@ -591,3 +591,13 @@
 ===
 	render_bar(ps, frac, indet, acc);
 >>>
+
+# the thread header draws "→" off a tty
+# The stage line falls back to "->" in a pipe or a log; the header kept the
+# Unicode arrow (code review of #391, not shipped). Caught by
+# test_progress_tty_dedupe_block_from_a_fixed_state.
+<<<
+		f.sep = s == thread_idle ? "·" : ps->term.tty ? "→" : "->";
+===
+		f.sep = s == thread_idle ? "·" : "→";
+>>>
