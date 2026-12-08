@@ -260,7 +260,7 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 	mu_assert_string_eq(
 		"\n"
 		"x scanning   x hashing   * dedupe   - done\n"
-		"dedupe    [########################################]  99% · "
+		"[########################################]  99% · "
 		"5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n"
 		"\n"
 		"1 thread: 1 dedupe · 0 lock · 0 commit · 0 idle\n"
@@ -487,7 +487,7 @@ MU_TEST(test_progress_tty_32_slots_draw_a_header_and_8_rows) {
 
 	mu_assert_string_eq("", l[0]);	/* the spacer, above the stage line */
 	mu_check(g_str_has_prefix(l[1], "x scanning   * hashing"));
-	mu_check(g_str_has_prefix(l[BAR], "hashing   [#"));
+	mu_check(g_str_has_prefix(l[BAR], "[#"));
 	mu_assert_string_eq("", l[BAR + 1]);	/* the sections apart */
 	/* Every slot by state: the stalled commit reads idle with the four. */
 	mu_assert_string_eq("32 threads: 24 hash ·  1 map ·  1 lock · "
@@ -560,7 +560,7 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_under_the_header) {
 			    "100.0 KiB/400.0 KiB (25.00%)", l[ROW0 + 1]);
 	mu_assert_string_eq("  commit  /tree/f3  (size: 64.0 KiB)", l[ROW0 + 2]);
 	mu_assert_string_eq("  idle", l[ROW0 + 3]);
-	mu_check(g_str_has_prefix(l[BAR], "hashing   [#"));
+	mu_check(g_str_has_prefix(l[BAR], "[#"));
 	mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 4);
 	g_strfreev(l);
 }
@@ -592,7 +592,7 @@ MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 		l = render_lines(&ps, NULL);
 
 		mu_check(g_str_has_prefix(l[1 - tight], "✔ scanning"));
-		mu_check(g_str_has_prefix(l[BAR - tight], "hashing   ["));
+		mu_check(g_str_has_prefix(l[BAR - tight], "["));
 		mu_check(g_str_has_prefix(l[HEADER - skip],
 					  "32 threads: 24 hash ·  1 map"));
 		mu_check(strstr(l[HEADER - skip], "more") == NULL);
@@ -619,7 +619,7 @@ MU_TEST(test_progress_tty_no_slots_draw_no_thread_section) {
 	l = render_lines(&ps, NULL);
 	mu_assert_string_eq("", l[0]);
 	mu_check(g_str_has_prefix(l[1], "x scanning"));	/* off a tty */
-	mu_check(g_str_has_prefix(l[BAR], "hashing   ["));
+	mu_check(g_str_has_prefix(l[BAR], "["));
 	mu_assert_string_eq("", l[BAR + 1]);	/* the final newline */
 	mu_check(l[BAR + 2] == NULL);
 	mu_check(ps.term.drawn_lines == 3);
@@ -773,9 +773,9 @@ MU_TEST(test_progress_tty_a_long_path_row_fits_with_its_indent) {
  * put_fitted() alone cut "· reclaimed 4.0 KiB" to "· recl".
  */
 MU_TEST(test_progress_tty_bar_line_drops_whole_fields_from_the_end) {
-	/* The widest first: it gives the stage name and the bar. */
-	static const unsigned int widths[] = { 140, 40, 52, 56, 57, 72, 73, 84,
-					       85, 104, 105 };
+	/* The widest first: it gives the bar. */
+	static const unsigned int widths[] = { 140, 30, 42, 46, 47, 62, 63, 74,
+					       75, 94, 95 };
 	static const char *const fields[] = {
 		"  99%", " · 5 / ~9 groups", " · batch 2/3",
 		" · reclaimed 4.0 KiB",
@@ -796,14 +796,14 @@ MU_TEST(test_progress_tty_bar_line_drops_whole_fields_from_the_end) {
 		bar = l[BAR];
 		for (char **p = l; *p; p++)
 			mu_check(glyphs(*p) <= cols);
-		if (!head)	/* the stage name and the bar, 52 columns */
+		if (!head)	/* the bar, 42 columns, from the line's start */
 			head = g_strndup(bar, strstr(bar, "]") + 1 - bar);
-		mu_check(glyphs(head) == 52);
+		mu_check(glyphs(head) == 42 && g_str_has_prefix(head, "["));
 		want = g_string_new(head);
 		for (unsigned int f = 0; f < ARRAY_SIZE(fields) &&
 		     glyphs(want->str) + glyphs(fields[f]) <= cols; f++)
 			g_string_append(want, fields[f]);
-		if (cols < 52)
+		if (cols < 42)
 			mu_check(g_str_has_prefix(want->str, bar) &&
 				 glyphs(bar) == cols);
 		else
@@ -848,7 +848,7 @@ MU_TEST(test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots) {
 			else
 				mu_assert_string_eq("  idle", l[ROW0 + r]);
 		mu_assert_string_eq(c[i].header, l[HEADER]);
-		mu_check(g_str_has_prefix(l[BAR], "dedupe    ["));
+		mu_check(g_str_has_prefix(l[BAR], "["));
 		mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 8);
 		g_strfreev(l);
 	}

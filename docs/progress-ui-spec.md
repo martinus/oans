@@ -34,7 +34,7 @@ per §7; the mockup below is monochrome (markdown can't show it):
 … scrollback (completed messages, errors) …
                                                     ← one blank line
 ✔ scanning   ⠹ hashing   · dedupe   · done
-hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
+[⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 
 32 threads: 24 hash ·  3 map ·  4 lock ·  1 commit ·  0 idle
   hash    /home/u/media/movie.mkv  1.2 GiB/2.0 GiB (60.00%)
@@ -54,9 +54,9 @@ Two sections, top to bottom. **Where the run is**:
    directory …" line sat right on the block's first row).
 2. **Stage line** — the four words `scanning hashing dedupe done`, each prefixed
    by a spinner (running), a tick (finished), or a dim dot (not started).
-3. **Progress bar line** — for the current stage, prefixed by that stage's
-   name: the bar, its percent and ETA, then the stage's numbers (§6), all on
-   one line.
+3. **Progress bar line** — for the current stage, the one the line above
+   shows spinning (the right-most, §5): the bar, its percent and ETA, then
+   the stage's numbers (§6), all on one line, with no stage name in front.
 
 **What the threads do**, under a blank line that sets the sections apart:
 
@@ -240,7 +240,7 @@ One bar for the **current stage** = the right-most stage currently spinning
 the scan∥hash overlap that's `hashing`; afterwards `dedupe`.
 
 ```
-hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
+[⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 ```
 
 - **Braille bar** (per your suggestion). Sub-cell ramp for the partial trailing
@@ -257,13 +257,13 @@ hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
 - **Colour** (§7): the filled portion (`⣿` + the partial cell) is the current
   stage's accent colour; the empty `·` dots are dim gray; the `[` `]` brackets are
   default foreground.
-- **Constant-width stage-name prefix** so the bar never shifts horizontally as the
-  stage changes: the stage name is left-padded to the width of the longest name
-  (`scanning`, 8) plus two spaces, then the bar. `dedupe` renders as `dedupe  `
-  (padded), so the `[` always lands in the same column. The prefix is drawn in the
-  stage's accent colour.
-- **Bar length**: fixed inner width of **40** cells. On a very narrow terminal it
-  shrinks to fit, but the prefix stays constant.
+- **No stage name in front of the bar.** The stage line right above names the
+  running stage, and the bar follows its right-most spinning one, so a name
+  there said it twice. (It was padded to `scanning`'s width plus two spaces,
+  10 columns the numbers now use.) The bar starts the line, so its `[` stays
+  in column 0 as the stage changes.
+- **Bar length**: fixed inner width of **40** cells, 42 columns with the
+  brackets. A terminal narrower than that cuts the bar.
 - Percentage always shown, right after the bar. ETA shown only once measurable
   (`> 1s` elapsed and non-zero progress), formatted with `human_duration`.
   Percent/ETA sit to the *right* of the bar, so their varying length never moves
@@ -274,9 +274,13 @@ hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   indeterminate bar has no percent or ETA, so the numbers come first. On a
   narrow terminal the line drops whole fields from its end, as the header
   does, so no number is cut in half (`put_fitted()` alone cut "· reclaimed
-  4.0 KiB" mid-word). At 80 columns the 52 columns of name and bar leave
-  room for the percent, the ETA and one short number at most: listing keeps
-  `N files`, hashing `P% · ETA ~T`, dedupe `P% · N / ~M groups`.
+  4.0 KiB" mid-word). At 80 columns the 42 columns of the bar leave 38:
+  listing keeps both counts (`17,713 files · 17,712 need hashing`, up to
+  six-digit counts) but not the rate; hashing keeps `P% · ETA ~T` and its
+  files count while they fit (`92% · ETA ~0s · 9,274 / 22,006 files` fills
+  the 80); dedupe keeps `P% · ETA ~T` and its group count while they fit
+  (`99% · ETA ~0s · 960 / ~2,003 groups`, 79). The bytes, the rate, the
+  batch and `reclaimed` need a wider terminal.
 - **ASCII fallback** (non-UTF-8 locale): `[####------]` with `#`/`-`.
 
 Per-stage bar semantics and ETA source:
@@ -357,7 +361,7 @@ are the proposed defaults, tunable in one table in the implementation.
 **Progress bar** (§5):
 - filled `⣿` + partial cell → current stage's accent colour
 - empty `·` → dim gray
-- `[` `]` brackets → default; prefix stage name → its accent colour
+- `[` `]` brackets → default
 
 ## 8. Non-tty, quiet, verbose
 
@@ -421,20 +425,19 @@ stay put.
 - Reuse: `scan_eta_seconds`, `human_size`, `human_duration`, `ellipsize_path`,
   `sanitize_ctrl`, `pscan_printf`, the relative-redraw (`progress_home` /
   `progress_wipe` / `drawn_lines`).
-- New rendering: the stage line, the braille block bar (constant-width stage
-  prefix, colours), and the indeterminate (pulsing) bar for the
-  pre-listing-complete window.
+- New rendering: the stage line, the braille block bar (colours), and the
+  indeterminate (pulsing) bar for the pre-listing-complete window.
 
 ## 12. Resolved from review
 
 - **Layout / stages**: blank, 4-stage line (`scanning hashing dedupe done`),
-  stage-prefixed bar with the stage's numbers on the same line; then blank,
+  the current stage's bar with its numbers on the same line; then blank,
   thread header, indented worker lines. Grouping / block-level extent search folded into the dedupe
   stage's numbers.
 - **Worker lines**: no number, the header's short status word, a
   constant-width status column, two spaces of indent.
-- **Progress bar**: constant-width stage-name prefix, 40-cell braille bar with the
-  `BAR_SUB` ramp, `[` `]` brackets, dim-gray empty dots.
+- **Progress bar**: no stage-name prefix (the stage line names it), 40-cell
+  braille bar with the `BAR_SUB` ramp, `[` `]` brackets, dim-gray empty dots.
 - **Spinner**: braille cycle.
 - **Colour**: applied generously with per-role meaning (§7); `NO_COLOR`/non-tty
   suppress it.

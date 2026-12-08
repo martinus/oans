@@ -357,12 +357,27 @@
 	fputc('\n', render_to(ps));
 	return 1;
 ===
-	fprintf(render_to(ps), "\n%*s", STAGE_PREFIX_W + 2, "");
-	f = (struct fields){ .width = f.width, .used = STAGE_PREFIX_W + 2,
-			     .count = 1 };
+	fprintf(render_to(ps), "\n%*s", 10, "");
+	f = (struct fields){ .width = f.width, .used = 10, .count = 1 };
 	put_details(ps, &f);
 	putc('\n', render_to(ps));
 	return 1;
+>>>
+
+# the stage's name in front of the bar
+# The bar line began with the stage's name padded to "scanning" plus two
+# spaces, though the stage line right above shows that stage spinning; the
+# 10 columns cost the bar line its numbers at 80 (found by the user).
+# Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
+# test_progress_tty_bar_line_drops_whole_fields_from_the_end.
+<<< additive
+	render_bar(ps, frac, indet, acc);
+	if (!indet) {
+===
+	s_printf(ps, "%s%-*s%s  ", acc, 8, stage_name[cs], col_reset);
+	f.used += 10;
+	render_bar(ps, frac, indet, acc);
+	if (!indet) {
 >>>
 
 # the bar line is not fitted field by field

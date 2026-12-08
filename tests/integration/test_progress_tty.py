@@ -32,9 +32,9 @@ COLS, ROWS = 100, 30
 
 # A worker-slot row: indented two spaces under the thread header, the state's
 # short word in a six-column status column, then the path ("idle" alone).
-# The stage's bar line, "dedupe    [", is not one.
+# The stage's bar line starts with its bar, "[", so it is not one.
 WORKER_ROW = re.compile(
-    r"^  (idle|hash|map|lock|commit|dedupe)(?: {2,}[^\s\[]|$)")
+    r"^  (idle|hash|map|lock|commit|dedupe)(?: {2,}\S|$)")
 # The thread header above the worker rows: the slot count, then the counts
 # per state (or fewer, cut to a narrow terminal).
 HEADER_ROW = re.compile(r"^(\d+) threads?:(?: |$)")
@@ -423,8 +423,9 @@ class ProgressTtyTest(DuperemoveTest):
         tree = os.path.join(self.work, "tree")
         env = dict(os.environ, DUPEREMOVE_FILES_PER_PASS="2",
                    DUPEREMOVE_DEDUPE_DELAY_MS="50")
-        # Narrow and tall, where only the width can go wrong (the bar line
-        # alone is ~66 columns); then short, where the height can.
+        # Narrow and tall, where only the width can go wrong (the bar and
+        # its percent alone are 47 columns, its numbers run past 60); then
+        # short, where the height can.
         for cols, rows in ((50, 40), (60, 10)):
             self.drop_hashfile()
             data = _run_in_pty([DUPEREMOVE, "-dr", "--io-threads=8",

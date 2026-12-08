@@ -106,8 +106,8 @@ TIME_RES = [
 
 
 # The non-tty scan frame (progress_tty_render()): a spacer, the stage line,
-# the bar line with its numbers, then a blank line, the thread header and the
-# indented worker rows. The printer thread draws one when it first runs and
+# the bar line (the bar, then its numbers), then a blank line, the thread
+# header and the indented worker rows. The printer thread draws one when it first runs and
 # one per REDRAW_LOG_MS after, so the worker rows, counts, bar fill, numbers,
 # number of frames and where they fall among the other stdout lines all
 # depend on when it ticks. Frames are cut out by their exact shape, so a
@@ -116,7 +116,7 @@ TIME_RES = [
 PROGRESS_FRAME = re.compile(
     r"(?m)^\n"
     r"^[x*-] scanning   [x*-] hashing   [x*-] dedupe   [x*-] done\n"
-    r"^hashing   \[[#-]{40}\](?:  \d+%(?: · ETA ~\S+)? · |  )"
+    r"^\[[#-]{40}\](?:  \d+%(?: · ETA ~\S+)? · |  )"
     r"(?:[\d,]+ files · [\d,]+ need hashing|[\d,]+ / [\d,]+ files · \S+ \S+ / \S+ \S+)"
     r"(?: · <RATE>)?\n"
     r"(?:^\n^\d+ threads?:(?: .*)?\n"

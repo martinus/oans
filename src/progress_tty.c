@@ -119,7 +119,7 @@ static const char *const stage_name[STAGE_COUNT] = {
 	[STAGE_DONE]	= "done",
 };
 
-/* Accent color per stage (also colors that stage's bar and prefix). */
+/* Accent color per stage (also colors that stage's bar). */
 static const char *stage_color(enum stage s)
 {
 	switch (s) {
@@ -148,14 +148,13 @@ static const char *const BAR_SUB[] = {
 #define BAR_FULL	"⣿"
 #define BAR_EMPTY	"·"
 #define BAR_WIDTH	40
-#define STAGE_PREFIX_W	8	/* widest stage name ("scanning") */
 #define STATUS_COL_W	6	/* widest summary_word() ("commit", "dedupe") */
 /* A worker row's indent: the rows sit under the thread header. */
 #define ROW_INDENT	2
 /* Worker-line left column: indent + status + gap(2) before the path. */
 #define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2)
-/* The bar line's columns before its first field: prefix, gap, [bar]. */
-#define BAR_LINE_W	(STAGE_PREFIX_W + 2 + 1 + BAR_WIDTH + 1)
+/* The bar line's columns before its first field: the bracketed bar. */
+#define BAR_LINE_W	(1 + BAR_WIDTH + 1)
 
 /*
  * How long a worker may wait for its next unit of work before its line reads
@@ -806,9 +805,10 @@ static void put_details(const struct progress_state *ps, struct fields *f)
 }
 
 /*
- * The current stage's line: its name, the bar, then the percent, the ETA and
- * the stage's numbers (put_details()) as fields, so a narrow terminal drops
- * the last of them whole.
+ * The current stage's line: the bar, then the percent, the ETA and the
+ * stage's numbers (put_details()) as fields, so a narrow terminal drops the
+ * last of them whole. No stage name: the stage line right above names it,
+ * the bar following its right-most spinning stage.
  */
 static unsigned int print_bar_line(struct progress_state *ps)
 {
@@ -860,7 +860,6 @@ static unsigned int print_bar_line(struct progress_state *ps)
 				       ps->eta_file_weight, elapsed);
 	}
 
-	s_printf(ps, "%s%-*s%s  ", acc, STAGE_PREFIX_W, stage_name[cs], col_reset);
 	render_bar(ps, frac, indet, acc);
 	if (!indet) {
 		put_field(ps, &f, "%s%u%%%s", col_bold, pct, col_reset);
