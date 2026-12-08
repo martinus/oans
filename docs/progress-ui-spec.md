@@ -40,7 +40,7 @@ per §7; the mockup below is monochrome (markdown can't show it):
   9  commit     /home/u/notes/todo.txt                (size: 4.0 KiB)
   2  idle
   4  idle
-all  ⣿⣿⣿⣿⣿⣿··························  busy 19% · 3 hashing · 1 mapping · 1 wait lock · 1 commit · 26 idle
+all  ⣿⣿⣿⣿⣿⣿··························  busy  19% ·  3 hashing ·  1 mapping ·  1 wait lock ·  1 commit · 26 idle
                                                     ← one blank line
 ✔ scanning   ⠹ hashing   · dedupe   · done
 hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
@@ -108,7 +108,7 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 (whether they got a line or not):
 
 ```
-all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy 91% · 24 hashing · 4 mapping · 1 wait lock · 3 idle
+all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy  91% · 24 hashing ·  4 mapping ·  1 wait lock ·  0 commit ·  3 idle
 ```
 
 - `all` in the 3-character number column. A count there would read as a slot
@@ -119,10 +119,17 @@ all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   (`⣿`) in its state's colour, an idle one the empty dot `·`; the bar shows
   where the workers' time goes, not how far each file is. At most 64 cells
   (`SUMMARY_BAR_MAX`); more slots end the bar in a dim `…`.
-- Then `busy NN%`: the share of slots that are not idle (a `wait lock` is
-  busy: the worker holds a file), rounded.
-- Then the count per state over all slots, zero counts left out, in the bar's
-  order, separated by ` · `.
+- Then `busy NNN%`: the share of slots that are not idle (a `wait lock` is
+  busy: the worker holds a file), rounded, padded to three digits.
+- Then the count per state over all slots, in the bar's order, separated by
+  ` · `, each padded to the digits of the slot count (two for 32 slots).
+- **Every field stays at its column from frame to frame.** Each phase lists a
+  fixed set of states, a zero count included (dim): the scan `hashing`,
+  `mapping`, `wait lock`, `commit`, `idle`; the dedupe phase `deduping`,
+  `wait lock`, `commit`, `idle` (the states its workers take). With the
+  padding, a count going from 9 to 10 or the share from 99% to 100% moves
+  nothing. A state outside the phase's set (no worker takes one) is listed
+  only while a slot is in it. Only the blocks inside the bar move.
 - **Smoothed.** On small files the workers pick up and finish files many
   times per frame, so one frame's counts jumped every redraw (and a per-file
   strip showed only its lowest level). Bar, busy share and counts are an
@@ -140,7 +147,8 @@ all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   up to the slot count.
 - Fields go most important first: the bar, the busy share, then the counts in
   the bar's order. On a narrow terminal the line drops whole fields from its
-  end, so no count is cut in half; only a bar wider than the terminal is cut
+  end, so no count is cut in half, and the fields that fit keep the columns
+  they have on a wide terminal; only a bar wider than the terminal is cut
   mid-way.
 - Not a tty: one letter per busy cell, `h` hashing, `d` deduping, `m`
   mapping, `w` wait lock, `c` commit, and `-` for idle, as the stage bar
@@ -305,8 +313,8 @@ are the proposed defaults, tunable in one table in the implementation.
 - each bar cell → its state's colour (as the status word); an idle cell's
   `·` → gray
 - `busy` → default foreground, its percentage bold/bright
-- each count and its word (`18 hashing`) → that state's colour; the ` · `
-  separators → gray
+- each count and its word (`18 hashing`) → that state's colour, a zero count
+  gray; the ` · ` separators → gray
 - `NO_COLOR`: no colour, so each state's cells get their own dot density:
   `hashing` and `deduping` full `⣿` (they never share a pool: the scan's
   workers hash, the dedupe's dedupe), `mapping` `⣶`, `commit` `⣤`,

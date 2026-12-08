@@ -147,11 +147,11 @@
 # test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end and
 # test_progress_tty_summary_bar_colors_on_and_off.
 <<<
-					       cells[i], status_word(s));
+					       digits, cells[i], status_word(s));
 		if (used > width || w > width - used)
 			goto out;
 ===
-					       cells[i], status_word(s));
+					       digits, cells[i], status_word(s));
 >>>
 
 # the bar's "…" is not counted in the width
@@ -258,4 +258,42 @@
 		put_bar_cell(ps, v[i].status);
 	if (n > SUMMARY_BAR_MAX)
 		fprintf(render_to(ps), "%s…%s", col_dim, col_reset);
+>>>
+
+# zero counts are left out again
+# Every field after a state that came and went moved by its width, frame to
+# frame. Caught by test_progress_tty_summary_fields_keep_their_columns and
+# every pinned summary line with a zero.
+<<<
+		if (!cells[i] && !phase_state(ps, s))
+===
+		if (!cells[i])
+>>>
+
+# the counts are not padded to the slot count's digits
+# A count going from 9 to 10 pushed every field after it one column right.
+# Caught by test_progress_tty_summary_fields_keep_their_columns.
+<<<
+		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%*u %s",
+					       digits, cells[i], status_word(s));
+===
+		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%u %s",
+					       cells[i], status_word(s));
+>>>
+
+# the busy share is not padded to three digits
+# 99% to 100% pushed every count one column right. Caught by
+# test_progress_tty_summary_fields_keep_their_columns.
+<<<
+	w = 2 + (unsigned int)snprintf(field, sizeof(field), "busy %3u%%", busy);
+	if (used > width || w > width - used)
+		goto out;
+	used += w;
+	fprintf(render_to(ps), "  busy %s%3u%%%s", col_bold, busy, col_reset);
+===
+	w = 2 + (unsigned int)snprintf(field, sizeof(field), "busy %u%%", busy);
+	if (used > width || w > width - used)
+		goto out;
+	used += w;
+	fprintf(render_to(ps), "  busy %s%u%%%s", col_bold, busy, col_reset);
 >>>

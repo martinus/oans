@@ -122,6 +122,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end);
 	MU_RUN(test_progress_tty_bar_beyond_its_cap_says_so);
 	MU_RUN(test_progress_tty_summary_shows_the_average_over_frames);
+	MU_RUN(test_progress_tty_summary_fields_keep_their_columns);
 	MU_RUN(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau);
 	MU_RUN(test_summary_ema_irregular_frames_equal_the_same_time_in_one);
 	MU_RUN(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset);

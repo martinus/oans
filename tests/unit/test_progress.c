@@ -258,7 +258,7 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 
 	mu_assert_string_eq(
 		"  1  deduping   /tree/a  512 B/1.0 KiB (50.00%)\n"
-		"all  d  busy 100% · 1 deduping\n"
+		"all  d  busy 100% · 1 deduping · 0 wait lock · 0 commit · 0 idle\n"
 		"\n"
 		"x scanning   x hashing   * dedupe   - done\n"
 		"dedupe    [########################################]  99%\n"
@@ -479,9 +479,9 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 	 * then mapping, wait lock, commit, and the five idle slots as '-'.
 	 * 27 of 32 slots are busy, the wait lock among them: 84.4%.
 	 */
-	mu_assert_string_eq("all  hhhhhhhhhhhhhhhhhhhhhhhhmwc-----  busy 84% · "
-			    "24 hashing · 1 mapping · 1 wait lock · 1 commit · "
-			    "5 idle", l[8]);
+	mu_assert_string_eq("all  hhhhhhhhhhhhhhhhhhhhhhhhmwc-----  busy  84% · "
+			    "24 hashing ·  1 mapping ·  1 wait lock ·  1 commit · "
+			    " 5 idle", l[8]);
 	mu_assert_string_eq("", l[9]);	/* the spacer */
 	mu_check(ps.term.drawn_lines == 8 + 1 + 1 + 3);
 	g_strfreev(l);
@@ -513,8 +513,8 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 		mu_check(row_slot(l[i]) == rows[i]);
 	mu_assert_string_eq("  1  hashing    /tree/f1  "
 			    "99.0 MiB/100.0 MiB (99.00%)", l[0]);
-	mu_assert_string_eq("all  hhhhhhhhh-  busy 90% · 9 hashing · 1 idle",
-			    l[8]);
+	mu_assert_string_eq("all  hhhhhhhhh-  busy  90% ·  9 hashing ·  0 mapping · "
+			    " 0 wait lock ·  0 commit ·  1 idle", l[8]);
 	g_strfreev(l);
 }
 
@@ -541,8 +541,8 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
 			    "100.0 KiB/400.0 KiB (25.00%)", l[1]);
 	mu_assert_string_eq("  3  commit     /tree/f3  (size: 64.0 KiB)", l[2]);
 	mu_assert_string_eq("  1  idle", l[3]);
-	mu_assert_string_eq("all  hmc-  busy 75% · 1 hashing · 1 mapping · "
-			    "1 commit · 1 idle", l[4]);
+	mu_assert_string_eq("all  hmc-  busy  75% · 1 hashing · 1 mapping · "
+			    "0 wait lock · 1 commit · 1 idle", l[4]);
 	mu_assert_string_eq("", l[5]);
 	mu_check(ps.term.drawn_lines == 4 + 1 + 1 + 3);
 	g_strfreev(l);
@@ -574,7 +574,7 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 			;
 		mu_check(i == want);
 		mu_check(g_str_has_prefix(l[i], "all  "));
-		mu_check(strstr(l[i], "24 hashing · 1 mapping") != NULL);
+		mu_check(strstr(l[i], "24 hashing ·  1 mapping") != NULL);
 		mu_check(strstr(l[i], "more") == NULL);
 		mu_check(ps.term.drawn_lines == want + 5);
 		if (rows > 6)
@@ -612,9 +612,9 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 	slots_state(&ps, slots, store, spec, 32);
 	ps.term.tty = true;
 	l = render_lines(&ps, &raw);
-	mu_check(g_str_has_prefix(l[8], "all  " MONO32 "  busy 84% · 24 hashing"));
+	mu_check(g_str_has_prefix(l[8], "all  " MONO32 "  busy  84% · 24 hashing"));
 	/* A tty that reports no width gets the worker rows' 80: up to column
-	 * 72, " · 1 wait lock" would end at 86. */
+	 * 74, " ·  1 wait lock" would end at 89. */
 	mu_assert_string_eq("1 mapping", strstr(l[8], "1 mapping"));
 	mu_check(strstr(raw, "\33[3") == NULL && strstr(raw, "\33[1m") == NULL &&
 		 strstr(raw, "\33[2m") == NULL);	/* no SGR */
@@ -640,11 +640,11 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 		g_string_append(want, C "⣿" R);
 	g_string_append(want, B "⣿" R Y "⣿" R M "⣿" R
 			D "·" R D "·" R D "·" R D "·" R D "·" R
-			"  busy \33[1m84%" R " " D "·" R " "
+			"  busy \33[1m 84%" R " " D "·" R " "
 			C "24 hashing" R " " D "·" R " "
-			B "1 mapping" R " " D "·" R " " Y "1 wait lock" R
-			" " D "·" R " " M "1 commit" R " " D "·" R " "
-			D "5 idle" R);
+			B " 1 mapping" R " " D "·" R " " Y " 1 wait lock" R
+			" " D "·" R " " M " 1 commit" R " " D "·" R " "
+			D " 5 idle" R);
 	mu_assert_string_eq(want->str, l[8]);
 	g_string_free(want, TRUE);
 	g_strfreev(l);
@@ -665,13 +665,13 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
  * cut mid-way.
  */
 MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
-	static const unsigned int widths[] = { 20, 36, 37, 38, 46, 47, 59, 60,
-					       71, 72, 80, 85, 86, 96, 97,
-					       105, 106, 140 };
+	static const unsigned int widths[] = { 20, 36, 37, 38, 47, 48, 60, 61,
+					       73, 74, 80, 88, 89, 100, 101,
+					       110, 111, 140 };
 	/* The summary at 140 columns, cut after each field. */
 	static const char *const fields[] = {
-		"  busy 84%", " · 24 hashing", " · 1 mapping", " · 1 wait lock",
-		" · 1 commit", " · 5 idle",
+		"  busy  84%", " · 24 hashing", " ·  1 mapping", " ·  1 wait lock",
+		" ·  1 commit", " ·  5 idle",
 	};
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
@@ -753,7 +753,8 @@ MU_TEST(test_progress_tty_bar_beyond_its_cap_says_so) {
 	mu_check(end != NULL);
 	mu_check(end - bar == SUMMARY_BAR_MAX);
 	mu_check(strspn(bar, "h") == SUMMARY_BAR_MAX);
-	mu_assert_string_eq("…  busy 100% · 70 hashing", end);
+	mu_assert_string_eq("…  busy 100% · 70 hashing ·  0 mapping ·  0 wait lock"
+			    " ·  0 commit ·  0 idle", end);
 	g_strfreev(l);
 	g_free(store);
 }
@@ -996,11 +997,93 @@ MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
 	capture_stop(&cap, &out, &err);
 
 	l = g_strsplit(out, "\n", -1);
-	/* Two frames of 10 rows, summary, spacer and three stage lines. */
-	mu_assert_string_eq("all  hhhhhhhhhh  busy 100% · 10 hashing", l[8]);
-	mu_assert_string_eq("all  hhhh------  busy 37% · 4 hashing · 6 idle",
-			    l[8 + 13]);
+	/* Two frames of 8 rows, summary, spacer and three stage lines. */
+	mu_assert_string_eq("all  hhhhhhhhhh  busy 100% · 10 hashing ·  0 mapping · "
+			    " 0 wait lock ·  0 commit ·  0 idle", l[8]);
+	mu_assert_string_eq("all  hhhh------  busy  37% ·  4 hashing ·  0 mapping · "
+			    " 0 wait lock ·  0 commit ·  6 idle", l[8 + 13]);
 	g_strfreev(l);
 	g_free(out);
 	g_free(err);
+}
+
+/* Visible column (glyph offset) where each " · "-separated field of a
+ * summary line starts, after the bar; `out` gets at most `max`. */
+static unsigned int field_columns(const char *line, unsigned int *out,
+				  unsigned int max)
+{
+	const char *p = strstr(line, "  busy"), *sep;
+	unsigned int k = 0;
+
+	if (!p)
+		return 0;
+	out[k++] = glyphs(line) - glyphs(p);
+	while (k < max && (sep = strstr(p, " · "))) {
+		p = sep + strlen(" · ");
+		out[k++] = glyphs(line) - glyphs(p);
+	}
+	return k;
+}
+
+/*
+ * Every field of the summary keeps its column from frame to frame: 100 slots
+ * (counts three digits wide), hashing going 9 -> 10, mapping and commit 0 ->
+ * 1, idle 1 -> 0 and busy 99% -> 100%. On a tty with colors, so a zero is a
+ * dim field and the columns are counted past the escapes; and at a width
+ * that drops the last fields, where the ones that fit stay put.
+ */
+MU_TEST(test_progress_tty_summary_fields_keep_their_columns) {
+	enum { N = 100 };
+	static const struct { unsigned int hash, map, wait, commit, idle; } f[] = {
+		{ 9, 0, 90, 0, 1 },
+		{ 10, 1, 88, 1, 0 },
+		{ 10, 0, 90, 0, 0 },
+	};
+	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
+				col_yellow, col_magenta };
+	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
+	struct slot_spec spec[N];
+	struct progress_state ps;
+	unsigned int want[8], got[8], nwant = 0;
+
+	col_reset = "\33[0m"; col_bold = "\33[1m"; col_dim = "\33[2m";
+	col_blue = "\33[34m"; col_cyan = "\33[36m"; col_yellow = "\33[33m";
+	col_magenta = "\33[35m";
+	for (unsigned int cols = 120; cols <= 200; cols += 80)
+		for (unsigned int i = 0; i < ARRAY_SIZE(f); i++) {
+			unsigned int k = 0, n;
+			char **l, *vis;
+
+			for (unsigned int j = 0; j < f[i].hash; j++)
+				spec[k++] = SPEC(thread_scanning, 0, 1024);
+			for (unsigned int j = 0; j < f[i].map; j++)
+				spec[k++] = SPEC(thread_mapping, 0, 1024);
+			for (unsigned int j = 0; j < f[i].wait; j++)
+				spec[k++] = SPEC(thread_waiting_lock, 0, 1024);
+			for (unsigned int j = 0; j < f[i].commit; j++)
+				spec[k++] = SPEC(thread_committing, 0, 1024);
+			for (unsigned int j = 0; j < f[i].idle; j++)
+				spec[k++] = SPEC(thread_idle, 0, 1024);
+			mu_check(k == N);
+			slots_state(&ps, slots, store, spec, N);
+			ps.term.tty = true;
+			ps.term.w_col = cols;
+			l = render_lines(&ps, NULL);
+			vis = l[8];
+			n = field_columns(vis, got, ARRAY_SIZE(got));
+			/* 200 columns: busy and five counts; 120: three fit. */
+			mu_check(n == (cols == 200 ? 6 : 3));
+			if (i == 0) {
+				nwant = n;
+				memcpy(want, got, sizeof(got));
+			}
+			mu_check(n == nwant);
+			for (unsigned int c = 0; c < n && c < nwant; c++)
+				mu_check(got[c] == want[c]);
+			g_strfreev(l);
+		}
+	col_reset = saved[0]; col_bold = saved[1]; col_dim = saved[2];
+	col_blue = saved[3]; col_cyan = saved[4]; col_yellow = saved[5];
+	col_magenta = saved[6];
+	g_free(store);
 }

@@ -494,6 +494,30 @@ static void put_bar_cell(const struct progress_state *ps,
 }
 
 /*
+ * Does this phase's summary list state `s` even at zero? The scan's workers
+ * hash, map, wait for the lock and commit; the dedupe's dedupe, wait for the
+ * lock and commit (dedupe_queue.c); both go idle. A fixed set keeps every
+ * field at its column from frame to frame: leaving out zero counts moved
+ * every field after one as it came and went.
+ */
+static bool phase_state(const struct progress_state *ps,
+			enum pscan_thread_status s)
+{
+	switch (s) {
+	case thread_scanning:
+	case thread_mapping:
+		return !ps->dd.phase;
+	case thread_deduping:
+		return ps->dd.phase;
+	case thread_waiting_lock:
+	case thread_committing:
+	case thread_idle:
+		return true;
+	}
+	return false;
+}
+
+/*
  * The bar: `cells[i]` cells of state summary_order[i], grouped, in that
  * order, at most SUMMARY_BAR_MAX of the `n`, then a dim "…" if that cut it.
  */
@@ -513,11 +537,15 @@ static void put_bar(const struct progress_state *ps, const unsigned int *cells,
 /*
  * The line under the worker rows, over every slot (rows or not):
  *
- *   all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy 91% · 24 hashing · 4 mapping · 1 wait lock · 3 idle
+ *   all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy  91% · 24 hashing ·  4 mapping ·  1 wait lock ·  0 commit ·  3 idle
  *
  * a dim "all" in the number column (a count there would read as a slot
  * number), a bar of one cell per slot grouped by state in summary_order, the
- * share of slots not idle, and the count per state in its color. Bar, busy
+ * share of slots not idle, and the count per state in its color. Every field
+ * stays at its column from frame to frame: the phase's states are all listed
+ * (phase_state(), a zero dim), the counts are padded to the slot count's
+ * digits and the share to three. A state outside the phase's set is listed
+ * only while a slot is in it, which no worker does. Bar, busy
  * and counts are the moving average of the last second or so (struct
  * summary_ema): on small files the workers change state many times a frame,
  * and the raw counts jumped every redraw. The averages are apportioned to
@@ -536,6 +564,7 @@ static void print_summary(struct progress_state *ps,
 	unsigned int width = !ps->term.tty ? UINT_MAX :
 			     ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col;
 	unsigned int used = 3 + 2 + bar + (n > bar), w, busy;
+	int digits = snprintf(NULL, 0, "%u", n);
 	struct summary_ema *e = &ps->term.summary;
 	char field[32];
 
@@ -550,24 +579,25 @@ static void print_summary(struct progress_state *ps,
 	put_bar(ps, cells, n);
 
 	busy = busy_pct(e->s);
-	w = 2 + (unsigned int)snprintf(field, sizeof(field), "busy %u%%", busy);
+	w = 2 + (unsigned int)snprintf(field, sizeof(field), "busy %3u%%", busy);
 	if (used > width || w > width - used)
 		goto out;
 	used += w;
-	fprintf(render_to(ps), "  busy %s%u%%%s", col_bold, busy, col_reset);
+	fprintf(render_to(ps), "  busy %s%3u%%%s", col_bold, busy, col_reset);
 
 	for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
 		enum pscan_thread_status s = summary_order[i];
 
-		if (!cells[i])
+		if (!cells[i] && !phase_state(ps, s))
 			continue;
-		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%u %s",
-					       cells[i], status_word(s));
+		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%*u %s",
+					       digits, cells[i], status_word(s));
 		if (used > width || w > width - used)
 			goto out;
 		used += w;
 		detail_sep(ps);
-		fprintf(render_to(ps), "%s%s%s", status_color(s), field, col_reset);
+		fprintf(render_to(ps), "%s%s%s",
+			cells[i] ? status_color(s) : col_dim, field, col_reset);
 	}
 out:
 	fputc('\n', render_to(ps));
