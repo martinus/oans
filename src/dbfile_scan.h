@@ -34,6 +34,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 
 struct dbhandle;
 struct scan_writer;
