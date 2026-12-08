@@ -69,8 +69,6 @@ MU_TEST(test_scan_workq_priority) {
  * this one. Units are made up, not hashed: a digest and a size per file.
  * Inodes 930000 and up are this file's.
  */
-#define HB_MAX_FILES	(HASH_BATCH_MAX + 2)
-
 static void hb_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
 		    unsigned int n, uint64_t ino)
 {
@@ -235,19 +233,23 @@ MU_TEST(test_a_full_hash_batch_is_written_under_one_lock) {
 MU_TEST(test_a_hash_batch_of_the_byte_cap_is_written_at_once) {
 	_cleanup_(rb_free) struct filescan fs;
 	struct csum_worker wk;
-	int64_t ids[3];
+	int64_t ids[4];
 
-	hb_init(&fs, &wk, ids, 3, 930100);
+	hb_init(&fs, &wk, ids, 4, 930100);
 	hb_add(&fs, &wk, ids[0], 4096);
 	mu_assert_int_eq(1, wk.batch.n);
 	hb_add(&fs, &wk, ids[1], HASH_BATCH_BYTES - 4096);
 	mu_assert_int_eq(0, wk.batch.n);
-	mu_check(hb_written(&fs, ids, 3) == 3);
+	mu_check(hb_written(&fs, ids, 4) == 3);
 	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_BYTES]);
 
+	/* Past the cap, not just on it: a check for exactly the cap misses this. */
 	hb_add(&fs, &wk, ids[2], 4096);
 	mu_assert_int_eq(1, wk.batch.n);
-	done_batch_flush(&wk, HASH_FLUSH_EXIT);
+	hb_add(&fs, &wk, ids[3], HASH_BATCH_BYTES);
+	mu_assert_int_eq(0, wk.batch.n);
+	mu_check(hb_written(&fs, ids, 4) == 15);
+	mu_assert_int_eq(2, wk.batches.flushes[HASH_FLUSH_BYTES]);
 }
 
 static gpointer hb_worker(gpointer arg)

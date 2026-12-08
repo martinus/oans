@@ -26,11 +26,15 @@ from harness import (DUPEREMOVE, DuperemoveTest, files_share,
 
 KiB = 1 << 10
 
-# The hook counts files that have *finished hashing*, so STOP_AFTER of them are
-# in the open batch when the signal lands - that is the exact figure the flush
-# either saves or loses. The rest leave the run genuinely cut short.
+# The hook counts files whose worker has written them into the open batch, so
+# at least STOP_AFTER of them are in it when the signal lands - the figure the
+# flush either saves or loses. Every other worker may still hold up to
+# HASH_BATCH_MAX - 1 finished files, which the stop flush writes too; two
+# hashing threads keep that under the FILES - STOP_AFTER that leave the run
+# genuinely cut short at any default thread count.
 FILES = 300
 STOP_AFTER = 200
+HASH_THREADS = "--hash-threads=2"
 
 
 class SignalFlushTest(DuperemoveTest):
@@ -48,7 +52,7 @@ class SignalFlushTest(DuperemoveTest):
         env = {"DUPEREMOVE_INTERRUPT_AFTER": str(STOP_AFTER)}
         if sig != "INT":
             env["DUPEREMOVE_INTERRUPT_SIGNAL"] = sig
-        self.dm("-r", tree, *extra, env=env)
+        self.dm("-r", HASH_THREADS, tree, *extra, env=env)
 
     def test_sigint_persists_what_was_hashed(self):
         tree = self.build_tree()
