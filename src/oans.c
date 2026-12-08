@@ -21,6 +21,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include "debug.h"
@@ -29,6 +30,7 @@
 #include "filerec.h"
 #include "fs_lock.h"
 #include "interrupt.h"
+#include "priority.h"
 #include "progress.h"
 #include "scan_stats.h"
 #include "term.h"
@@ -88,6 +90,25 @@ static int run_hashfile_mode(const struct run_request *req)
 		break;
 	}
 	return INT_MIN;
+}
+
+/* Nice 19 and the idle I/O class unless --priority=normal; -v says which. */
+static void set_priority(bool normal)
+{
+	char desc[128];
+	int err;
+
+	if (!normal) {
+		err = priority_lower();
+		if (err)
+			vprintf("Could not lower the priority to nice 19 and the "
+				"idle I/O class: %s\n", strerror(err));
+	}
+	if (verbose) {
+		priority_describe(desc, sizeof(desc));
+		vprintf("Priority: %s (--priority=%s)\n", desc,
+			normal ? "normal" : "low");
+	}
 }
 
 /*
@@ -322,10 +343,14 @@ int main(int argc, char **argv)
 	 */
 	increase_limits();
 
-	/* -L, -R, --stats, --history, --json, --prune-block-hashes end here. */
+	/* -L, -R, --stats, --history, --json, --prune-block-hashes end here,
+	 * at the inherited priority: no threads, and the user waits on them. */
 	ret = run_hashfile_mode(&req);
 	if (ret != INT_MIN)
 		return ret ? 1 : 0;
+
+	/* Before any thread: threads inherit it. */
+	set_priority(req.normal_priority);
 
 	ret = open_scan(&req, &dd, &db, &replay, &sr);
 

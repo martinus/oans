@@ -36,6 +36,7 @@ _duperemove() {
 		'-b[use the specified block size]:block size: '
 		'--io-threads=[use N threads for IO]:number of thread: '
 		'--cpu-threads=[use N threads for CPU bound tasks]:number of thread: '
+		'--priority=[compete with other work at low (default) or normal priority]:priority:(low normal)'
 		'--dedupe-options=[comma separated list of options]:options:_duperemove_options'
 		'--debug[print debug messages]'
 		'--exclude=[Exclude files]:file:_files'

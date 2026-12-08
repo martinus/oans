@@ -571,6 +571,8 @@ void help(void)
 "Threads:\n"
 "      --io-threads=N          threads for the I/O-bound stages (auto by default)\n"
 "      --cpu-threads=N         threads for duplicate-finding (default nproc, cap 8)\n"
+"      --priority=low|normal   low (default): nice 19 and idle I/O, like the\n"
+"                              systemd unit; normal: keep the inherited one\n"
 "\n"
 "Reporting and maintenance (require --hashfile; each exits after running):\n"
 "      --stats                 summarize the hashfile\n"

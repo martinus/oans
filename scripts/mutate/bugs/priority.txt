@@ -1,0 +1,77 @@
+# file: src/priority.c
+#
+# The run's priority: nice 19 and the idle I/O class, and the text -v prints
+# for it. The tests are in tests/unit/test_priority.c; main()'s call (not in
+# report modes, before the first thread, --priority=normal) is
+# tests/integration/test_priority.py.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/priority.txt
+#
+# A wrong priority fails silently: the run is as correct as before and only
+# competes harder with the machine's other work.
+
+# ---------------------------------------------------------------- not shipped
+
+# nice is lowered only part of the way
+# Not a shipped bug: written with the option, to show the nice check can fail.
+# Caught by test_priority_lower_is_nice_19_and_idle_io.
+<<<
+	if (setpriority(PRIO_PROCESS, 0, PRIORITY_LOW_NICE))
+===
+	if (setpriority(PRIO_PROCESS, 0, 10))
+>>>
+
+# best-effort instead of the idle I/O class
+# Not a shipped bug: the lowest best-effort level still competes with
+# interactive I/O, which the unit's IOSchedulingClass=idle does not. Caught by
+# test_priority_lower_is_nice_19_and_idle_io.
+<<<
+		    OANS_IOPRIO_VALUE(PRIORITY_IO_IDLE, 0)))
+===
+		    OANS_IOPRIO_VALUE(PRIORITY_IO_BE, 7)))
+>>>
+
+# the I/O class is not set at all
+# Not a shipped bug: only nice is lowered. Caught by
+# test_priority_lower_is_nice_19_and_idle_io.
+<<<
+	if (syscall(SYS_ioprio_set, OANS_IOPRIO_WHO_PROCESS, 0,
+===
+	if (0 && syscall(SYS_ioprio_set, OANS_IOPRIO_WHO_PROCESS, 0,
+>>>
+
+# the class is read from the whole ioprio value
+# Not a shipped bug: every class reads as "unknown". Caught by
+# test_priority_describe.
+<<<
+	io_class = io >> OANS_IOPRIO_CLASS_SHIFT;
+===
+	io_class = io;
+>>>
+
+# the best-effort level is never read
+# -v prints "best-effort 0" whatever the level. Not shipped. Caught by
+# test_priority_describe.
+<<<
+			 io & OANS_IOPRIO_LEVEL_MASK);
+===
+			 0);
+>>>
+
+# the level keeps the hint bits
+# Since Linux 6.5 the bits above the level carry hints; an inherited hint
+# printed a level above 7. Not shipped. Caught by test_priority_describe.
+<<<
+			 io & OANS_IOPRIO_LEVEL_MASK);
+===
+			 io & ((1 << OANS_IOPRIO_CLASS_SHIFT) - 1));
+>>>
+
+# the idle class is printed with a level
+# Not shipped: "idle 0", a level the idle class does not have. Caught by
+# test_priority_describe.
+<<<
+	if (io_class == PRIORITY_IO_RT || io_class == PRIORITY_IO_BE)
+===
+	if (1)
+>>>

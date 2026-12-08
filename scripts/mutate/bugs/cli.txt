@@ -352,3 +352,28 @@
 ===
 		.layout_copy = true,
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# --priority takes any word as normal
+# Not a shipped bug: written with the option. A typo (`--priority=idle`)
+# would run at the inherited priority, the opposite of what was asked.
+# Caught by test_cli_priority_takes_low_or_normal.
+<<<
+			} else if (strcmp(optarg, "normal") == 0) {
+				req->normal_priority = true;
+			} else {
+===
+			} else {
+				req->normal_priority = true;
+			} if (0) {
+>>>
+
+# --priority=low does not undo an earlier --priority=normal
+# Not a shipped bug. Caught by test_cli_priority_takes_low_or_normal.
+<<<
+			if (strcmp(optarg, "low") == 0) {
+				req->normal_priority = false;
+===
+			if (strcmp(optarg, "low") == 0) {
+>>>

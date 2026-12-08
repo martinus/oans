@@ -44,6 +44,7 @@ struct run_request {
 	int		nfiles;		/* 0 for a bare replay */
 	bool		stdin_list;	/* the one operand is '-': read the list */
 	bool		no_color;	/* --no-color, or NO_COLOR set */
+	bool		normal_priority; /* --priority=normal: keep the inherited one */
 	/* The user's --exclude patterns in order, for the stored scan config
 	 * (the hashfile's own sidecars are re-derived each run). Owned. */
 	char		**excludes;

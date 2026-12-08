@@ -122,8 +122,8 @@ file is recorded once.
     the size limits, **\--skip-zeroes**, **\--skip-readonly-subvols**,
     **\--dedupe-options** and the excludes - win over the command line. Options
     that shape only this run (**\--io-threads**, **\--cpu-threads**, **-B**,
-    **-q**, **-v**) still apply, and an extra **\--exclude** applies to this run
-    without being stored; the block size is always the hashfile's. That includes
+    **\--priority**, **-q**, **-v**) still apply, and an extra **\--exclude**
+    applies to this run without being stored; the block size is always the hashfile's. That includes
     **-d**: a hashfile seeded by a read-only preview
     run replays as read-only forever, so `oans` warns on such a replay and
     prints the command to update it. If none of the stored paths still exist `oans` refuses rather
@@ -263,6 +263,27 @@ file is recorded once.
 **\--cpu-threads**=*N*
   ~ Number of threads for the CPU-bound duplicate-extent-finding stage. Default
     is the host CPU count capped at **8**; an explicit *N* overrides the cap.
+
+**\--priority**=*low*|*normal*
+
+  ~ How hard a run competes with the machine's other work. **low**, the
+    default, runs every thread at nice 19 and in the **idle** I/O scheduling
+    class, as the systemd unit does (`Nice=19`, `IOSchedulingClass=idle`): a
+    run gives way to other work for the CPU and the disk, and may take longer
+    on a busy machine. Both are the lowest there is, so no priority is ever
+    raised. **normal** keeps the nice value and I/O class `oans` was started
+    with, for instance for a run you are waiting on. Run with **-v** to see
+    the priority used. The reporting and maintenance modes below are quick
+    and single-threaded, and always keep the priority `oans` was started with.
+
+    <!-- -->
+
+    Like **\--io-threads**, it shapes only this run and is not stored in the
+    hashfile. The idle I/O class takes effect with an I/O scheduler that
+    honours it (BFQ, mq-deadline); with **none** (the usual one for NVMe) or
+    kyber only the nice value applies. The nice value ranks threads within
+    their control group: where the cgroup v2 CPU controller is on, a run
+    started in a terminal still competes with other groups at their weight.
 
 ## Reporting and maintenance (each exits after running)
 
