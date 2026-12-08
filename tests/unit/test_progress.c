@@ -569,7 +569,8 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_under_the_header) {
  * #286 on a short terminal: the progress lines and the thread header always
  * take their rows, the blank lines too, and the worker rows get the rest. The
  * header still counts every slot, so a row that does not fit is not lost;
- * nothing says "N more". The block is never taller than the terminal.
+ * nothing says "N more". The block is never taller than the terminal: at 6
+ * rows or fewer, where no row fits beside the blank lines, they go first.
  */
 MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 	struct pscan_thread store[32], *slots[32];
@@ -579,7 +580,9 @@ MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 
 	thirty_two(spec);
 	for (unsigned int rows = 4; rows <= 16; rows++) {
-		unsigned int want = rows > 6 ? rows - 6 : 0, i;
+		bool tight = rows <= 6;		/* no blank lines */
+		unsigned int want = tight ? rows - 4 : rows - 6, i;
+		unsigned int skip = tight ? 2 : 0;	/* lines moved up */
 
 		if (want > 8)
 			want = 8;
@@ -588,18 +591,39 @@ MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 		ps.term.w_row = rows;
 		l = render_lines(&ps, NULL);
 
-		mu_check(g_str_has_prefix(l[1], "✔ scanning"));
-		mu_check(g_str_has_prefix(l[BAR], "hashing   ["));
-		mu_check(g_str_has_prefix(l[HEADER], "32 threads: 24 hash ·  1 map"));
-		mu_check(strstr(l[HEADER], "more") == NULL);
-		for (i = ROW0; row_slot(l[i]); i++)
+		mu_check(g_str_has_prefix(l[1 - tight], "✔ scanning"));
+		mu_check(g_str_has_prefix(l[BAR - tight], "hashing   ["));
+		mu_check(g_str_has_prefix(l[HEADER - skip],
+					  "32 threads: 24 hash ·  1 map"));
+		mu_check(strstr(l[HEADER - skip], "more") == NULL);
+		for (i = ROW0 - skip; row_slot(l[i]); i++)
 			;
-		mu_check(i == ROW0 + want);
-		mu_check(ps.term.drawn_lines == want + 5);
-		if (rows > 6)
-			mu_check(ps.term.drawn_lines < rows);
+		mu_check(i == ROW0 - skip + want);
+		mu_check(ps.term.drawn_lines == want + 5 - skip);
+		mu_check(ps.term.drawn_lines < rows);
 		g_strfreev(l);
 	}
+}
+
+/*
+ * Before the first worker claims a slot the scan has no threads to show:
+ * the block is the spacer, the stage line and the bar line, with no
+ * "0 threads:" header over nothing.
+ */
+MU_TEST(test_progress_tty_no_slots_draw_no_thread_section) {
+	struct pscan_thread *slots[1];
+	struct progress_state ps;
+	char **l;
+
+	slots_state(&ps, slots, NULL, NULL, 0);
+	l = render_lines(&ps, NULL);
+	mu_assert_string_eq("", l[0]);
+	mu_check(g_str_has_prefix(l[1], "x scanning"));	/* off a tty */
+	mu_check(g_str_has_prefix(l[BAR], "hashing   ["));
+	mu_assert_string_eq("", l[BAR + 1]);	/* the final newline */
+	mu_check(l[BAR + 2] == NULL);
+	mu_check(ps.term.drawn_lines == 3);
+	g_strfreev(l);
 }
 
 /*

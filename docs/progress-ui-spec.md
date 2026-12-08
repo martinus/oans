@@ -176,7 +176,9 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 - **Short terminal** (#286): the blank line, the stage line, the bar line,
   the second blank line and the header always take their rows; the worker
   lines get what is left (and one row for the cursor), at most 8, possibly
-  0. A slot without a line is still counted in the header.
+  0. A slot without a line is still counted in the header. At 6 rows or
+  fewer, where no worker line fits beside them, the two blank lines go
+  first: a block taller than the terminal scrolls its top off every frame.
 
 Errors continue to pile up at the top (they're `pscan_printf`'d into scrollback,
 above the live block) — unchanged.
@@ -266,8 +268,9 @@ hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   (`> 1s` elapsed and non-zero progress), formatted with `human_duration`.
   Percent/ETA sit to the *right* of the bar, so their varying length never moves
   the bar. The stage's numbers (§6) follow them on the same line.
-- Every field after the bar is separated as the header's counts are: two
-  spaces before the first, a dim ` · ` before each later one. The
+- Every field after the bar is separated like the header's counts: two
+  spaces before the first (the header has one, after its colon), a dim
+  ` · ` before each later one. The
   indeterminate bar has no percent or ETA, so the numbers come first. On a
   narrow terminal the line drops whole fields from its end, as the header
   does, so no number is cut in half (`put_fitted()` alone cut "· reclaimed

@@ -107,19 +107,39 @@
 	shown = n;
 >>>
 
-# the height fit forgets the threads' blank line and header
-# The rows count as they did when the summary was the only line besides
-# them: the block is two rows taller than the terminal and scrolls, and the
-# redraw homes too few rows (#286). Caught by
+# the height fit counts two fixed lines too few
+# The block is two rows taller than the terminal and scrolls, and the redraw
+# homes too few rows (#286). Caught by
 # test_progress_tty_short_terminal_shrinks_the_rows_only.
 <<<
-	if (ps->term.tty && rows && rows != UINT_MAX &&
-	    shown + FIXED_ROWS + 1 > rows)
-		shown = rows > FIXED_ROWS + 1 ? rows - FIXED_ROWS - 1 : 0;
+	if (known && shown + fixed + 1 > rows)
+		shown = rows > fixed + 1 ? rows - fixed - 1 : 0;
 ===
-	if (ps->term.tty && rows && rows != UINT_MAX &&
-	    shown + FIXED_ROWS - 1 > rows)
-		shown = rows > FIXED_ROWS - 1 ? rows - FIXED_ROWS + 1 : 0;
+	if (known && shown + fixed - 1 > rows)
+		shown = rows > fixed - 1 ? rows - fixed + 1 : 0;
+>>>
+
+# a terminal too short for a row keeps the blank lines
+# Not shipped (found in review). At 4 rows the block needed 5 lines plus the
+# cursor, so every frame scrolled the spacer and the stage line off the top
+# and the scrollback filled with copies of the stage line. Caught by
+# test_progress_tty_short_terminal_shrinks_the_rows_only.
+<<<
+	tight = known && rows <= FIXED_ROWS + 1;
+===
+	tight = false;
+>>>
+
+# the thread header over no threads
+# Not shipped (found in review). Before the first worker claims a slot the
+# block drew "0 threads: 0 hash · ..." over nothing. Caught by
+# test_progress_tty_no_slots_draw_no_thread_section.
+<<<
+	if (n) {
+		if (!tight) {
+===
+	if (1) {
+		if (!tight) {
 >>>
 
 # the snapshot ignores a worker starved for work
@@ -410,9 +430,8 @@
 # the rows indented under it). These blocks put the earlier layout back, one
 # part each, and were written with the tests.
 
-# the threads' section above the bar line again
-# The stage line and its bar apart, the threads between them, as before.
-# Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
+# the stage's bar line left out
+# The progress section loses its bar and numbers. Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
 # test_progress_tty_32_slots_draw_a_header_and_8_rows.
 <<<
 	lines += progress_tty_stage_line(ps);

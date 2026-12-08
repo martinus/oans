@@ -947,7 +947,8 @@ static void put_fitted(const char *line, size_t len, unsigned int cols)
 static void render_at(struct progress_state *ps, gint64 now)
 {
 	unsigned int lines = 0, rows = ps->term.w_row, nv = ps->scan.thread_count;
-	unsigned int cols = ps->term.w_col, n, shown;
+	unsigned int cols = ps->term.w_col, n, shown, fixed;
+	bool known, tight;
 	struct slot_view stack[VIEWS_ON_STACK], *views = stack;
 	static const struct slot_view idle_view = { .status = thread_idle };
 	char *buf = NULL;
@@ -974,19 +975,26 @@ static void render_at(struct progress_state *ps, gint64 now)
 	/*
 	 * FIXED_ROWS besides the worker rows and one for the cursor: the rest is
 	 * what the rows get. The header covers every slot, so a row that does
-	 * not fit is still counted there.
+	 * not fit is still counted there. A terminal with no room for a row
+	 * beside them loses the two blank lines first: a block taller than the
+	 * terminal scrolls its top off every frame, and the scrollback filled
+	 * with copies of the stage line at 4 rows.
 	 */
-	if (ps->term.tty && rows && rows != UINT_MAX &&
-	    shown + FIXED_ROWS + 1 > rows)
-		shown = rows > FIXED_ROWS + 1 ? rows - FIXED_ROWS - 1 : 0;
+	known = ps->term.tty && rows && rows != UINT_MAX;
+	tight = known && rows <= FIXED_ROWS + 1;
+	fixed = tight ? FIXED_ROWS - 2 : FIXED_ROWS;
+	if (known && shown + fixed + 1 > rows)
+		shown = rows > fixed + 1 ? rows - fixed - 1 : 0;
 
 	mem = open_memstream(&buf, &size);
 	ps->term.rout = mem;
 
 	/* Where the run is: a blank spacer that sets the block off from the
 	 * messages above, the stage line, the stage's bar. */
-	s_printf(ps, "\n");
-	lines++;
+	if (!tight) {
+		s_printf(ps, "\n");
+		lines++;
+	}
 	lines += progress_tty_stage_line(ps);
 	lines += print_bar_line(ps);
 
@@ -994,8 +1002,10 @@ static void render_at(struct progress_state *ps, gint64 now)
 	 * then the rows; a slot the dedupe pool has not registered yet is
 	 * idle. */
 	if (n) {
-		s_printf(ps, "\n");
-		lines++;
+		if (!tight) {
+			s_printf(ps, "\n");
+			lines++;
+		}
 		print_thread_header(ps, views, nv, n, now);
 		lines++;
 		for (unsigned int i = 0; i < shown; i++) {
