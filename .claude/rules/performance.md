@@ -2,6 +2,7 @@
 paths:
   - "scripts/bench*.py"
   - "scripts/perf-profile.sh"
+  - "scripts/perf-scanw.py"
   - "scripts/ab-compare.py"
   - "docs/benchmarks.md"
 ---
@@ -11,6 +12,8 @@ paths:
 ```sh
 # perf self/caller views, perf stat, syscall summary
 scripts/perf-profile.sh --cold -- -dr --hashfile=/tmp/prof.db ~/git
+# the scan writer's write-lock hold, by function and SQLite internals
+DEBUGINFOD_URLS=https://debuginfod.fedoraproject.org/ scripts/perf-scanw.py scanw.data
 scripts/bench.py -p mixed --bin base=build:origin/main --bin new=./oans  # A/B
 scripts/bench.py -p git --walk-threads 4,8,16,32           # thread sweep
 scripts/bench.py -p many --walk-threads 8 --hash-threads 8,16,32  # csum pool
@@ -42,6 +45,7 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 
 ## Method
 
+- SQLite internals: Fedora's `libsqlite3` is stripped and LTO-inlined; `perf` resolves it with `DEBUGINFOD_URLS` set. Build oans with `OPT="-O2 -fno-omit-frame-pointer"` (a separate tree) so `-g` stacks reach the oans caller; `scripts/perf-scanw.py`'s docstring has the run.
 - Never trust `strace -c` (showed `statx` 66%, really ~7%). Use `perf record -g --call-graph dwarf` for where time goes, `perf stat -e task-clock` for A/B wall clock.
 - A/B distinctly named binaries, confirm they differ (a stale object once hid a ~24% win), interleave runs.
 - A lone result contradicting prior profiling is probably a measurement bug; reconcile before acting.

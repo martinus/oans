@@ -241,7 +241,8 @@ end. Only the consumer touches the per-file database state, which is why
 none of it needs a lock; the writer
 has its own lock and wraps each unit of work (a file row, a batch of block
 hashes, a checkpoint) in a savepoint, so one failed write loses that unit
-only. The consumer writes its file rows up to 16 (or 1 MiB of files) at a time
+only (the units written together share one savepoint until one fails; then
+each runs again in its own). The consumer writes its file rows up to 16 (or 1 MiB of files) at a time
 under one take of that lock (`scanw_units()`), each row still its own unit, so it does not queue
 behind the csum workers once per file; it writes them before it waits on the
 walk, and a file is queued for hashing only once its row is written. Each csum
