@@ -50,10 +50,17 @@ class PriorityTest(DuperemoveTest):
             _, status = os.waitpid(p.pid, os.WUNTRACED)
             self.assertTrue(os.WIFSTOPPED(status),
                             "the run ended before its first hash checkpoint")
+            # A thread that was already exiting (a walker done with its
+            # directories) is listed but gone when read: skip it. CI's
+            # xfs leg lost one between listdir() and getpriority().
             for tid in os.listdir(f"/proc/{p.pid}/task"):
-                threads[int(tid)] = (
-                    os.getpriority(os.PRIO_PROCESS, int(tid)),
-                    _io_class(tid) if io else None)
+                try:
+                    threads[int(tid)] = (
+                        os.getpriority(os.PRIO_PROCESS, int(tid)),
+                        _io_class(tid) if io else None)
+                except (ProcessLookupError, subprocess.CalledProcessError):
+                    if os.path.exists(f"/proc/{p.pid}/task/{tid}"):
+                        raise
         finally:
             if p.poll() is None:
                 os.kill(p.pid, signal.SIGCONT)
