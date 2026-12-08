@@ -473,34 +473,35 @@ void progress_tty_summary_reset(struct progress_state *ps)
 }
 
 /*
- * A busy bar cell is full in its state's color, an idle one the dim dot. With
- * colors off the dots' density tells the states apart: the work full, mapping
- * 6 dots, commit 4, a wait 2 (hashing and deduping never share a pool).
- * Off a tty one letter per state, '-' for idle, as the bar draws '#' and '-'.
+ * A bar cell's dot density tells its state, with or without colors: the work
+ * full, mapping 6 dots, commit 4, a wait 2 (hashing and deduping never share
+ * a pool), idle the dim dot. The color repeats it. With color alone, blue
+ * mapping and magenta commit looked alike to a red-blind reader, blue and
+ * cyan hashing to a blue-blind one, and a terminal theme can remap any of
+ * the eight. Off a tty one letter per state, '-' for idle, as the bar draws
+ * '#' and '-'.
  */
 static void put_bar_cell(const struct progress_state *ps,
 			 enum pscan_thread_status s)
 {
-	const char *mono = BAR_FULL;
+	const char *glyph = BAR_FULL;
 	char ascii = '-';
 
 	switch (s) {
 	case thread_scanning:		ascii = 'h'; break;
 	case thread_deduping:		ascii = 'd'; break;
-	case thread_mapping:		ascii = 'm'; mono = "⣶"; break;
-	case thread_waiting_lock:	ascii = 'w'; mono = "⣀"; break;
-	case thread_committing:		ascii = 'c'; mono = "⣤"; break;
+	case thread_mapping:		ascii = 'm'; glyph = "⣶"; break;
+	case thread_waiting_lock:	ascii = 'w'; glyph = "⣀"; break;
+	case thread_committing:		ascii = 'c'; glyph = "⣤"; break;
 	case thread_idle:		break;	/* drawn below */
 	}
 	if (!ps->term.tty)
 		fputc(ascii, render_to(ps));
 	else if (s == thread_idle)
 		fprintf(render_to(ps), "%s%s%s", col_dim, BAR_EMPTY, col_reset);
-	else if (*col_reset)
-		fprintf(render_to(ps), "%s%s%s", status_color(s), BAR_FULL,
+	else	/* the color strings are empty with colors off */
+		fprintf(render_to(ps), "%s%s%s", status_color(s), glyph,
 			col_reset);
-	else
-		fputs(mono, render_to(ps));
 }
 
 /*

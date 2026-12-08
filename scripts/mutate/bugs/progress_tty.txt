@@ -131,14 +131,26 @@
 >>>
 
 # every bar cell in the hashing color
-# The bar's colors are what tells a wait lock from a hash at a glance.
-# Caught by test_progress_tty_summary_bar_colors_on_and_off.
+# The colors repeat what the dot densities say, at a glance. Caught by
+# test_progress_tty_summary_bar_colors_on_and_off.
 <<<
-		fprintf(render_to(ps), "%s%s%s", status_color(s), BAR_FULL,
+		fprintf(render_to(ps), "%s%s%s", status_color(s), glyph,
 			col_reset);
 ===
-		fprintf(render_to(ps), "%s%s%s", col_cyan, BAR_FULL,
+		fprintf(render_to(ps), "%s%s%s", col_cyan, glyph,
 			col_reset);
+>>>
+
+# with colors on every busy cell is full, told apart by color alone
+# How the bar first drew: blue mapping and magenta commit look alike to a
+# red-blind reader, blue and cyan to a blue-blind one. Caught by
+# test_progress_tty_summary_bar_colors_on_and_off.
+<<<
+		fprintf(render_to(ps), "%s%s%s", status_color(s), glyph,
+			col_reset);
+===
+		fprintf(render_to(ps), "%s%s%s", status_color(s),
+			*col_reset ? BAR_FULL : glyph, col_reset);
 >>>
 
 # the summary's counts are cut mid-field on a narrow terminal

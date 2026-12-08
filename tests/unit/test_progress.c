@@ -584,10 +584,10 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 }
 
 /*
- * On a tty with colors the bar is full cells, grouped by state in its color,
- * idle the dim dot. With colors off (NO_COLOR) each state has its own dot
- * density, so the groups still read: the work full, mapping 6 dots, wait
- * lock 2, commit 4.
+ * On a tty each state has its own dot density, colors or not, so the groups
+ * read without telling colors apart: the work full, mapping 6 dots, wait
+ * lock 2, commit 4, idle the dim dot. With colors (not NO_COLOR) each cell is
+ * also in its state's color.
  */
 #define R "\33[0m"
 #define D "\33[2m"
@@ -633,12 +633,12 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 	g_strfreev(l);
 	l = g_strsplit(raw, "\n", -1);
 
-	/* 24 hashing cyan, mapping blue, wait lock yellow, commit magenta,
+	/* 24 hashing cyan ⣿, mapping blue ⣶, wait lock yellow ⣀, commit magenta ⣤,
 	 * then five dim dots; the busy share bold. */
 	g_string_append(want, "\33[K" D "all" R "  ");
 	for (unsigned int i = 0; i < 24; i++)
 		g_string_append(want, C "⣿" R);
-	g_string_append(want, B "⣿" R Y "⣿" R M "⣿" R
+	g_string_append(want, B "⣶" R Y "⣀" R M "⣤" R
 			D "·" R D "·" R D "·" R D "·" R D "·" R
 			"  busy \33[1m 84%" R " " D "·" R " "
 			C "24 hashing" R " " D "·" R " "

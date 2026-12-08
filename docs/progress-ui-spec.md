@@ -115,8 +115,12 @@ all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   number; the bar and the counts give the total.
 - Then, where the status column starts, the **bar**: one cell per slot,
   grouped by state into contiguous blocks in a fixed order: `hashing`,
-  `deduping`, `mapping`, `wait lock`, `commit`, `idle`. A busy cell is full
-  (`⣿`) in its state's colour, an idle one the empty dot `·`; the bar shows
+  `deduping`, `mapping`, `wait lock`, `commit`, `idle`. Each state has its
+  own dot density, in its colour: `hashing` and `deduping` full `⣿`, `mapping`
+  `⣶`, `commit` `⣤`, `wait lock` `⣀`, idle the empty dot `·`. The shape alone
+  tells the states apart, for readers who cannot tell the colours apart (blue
+  mapping and magenta commit for red-blindness, blue and cyan for
+  blue-blindness) and on themes that remap them. The bar shows
   where the workers' time goes, not how far each file is. At most 64 cells
   (`SUMMARY_BAR_MAX`); more slots end the bar in a dim `…`.
 - Then `busy NNN%`: the share of slots that are not idle (a `wait lock` is
@@ -315,16 +319,14 @@ are the proposed defaults, tunable in one table in the implementation.
 
 **Summary line** (§3):
 - `all` → gray
-- each bar cell → its state's colour (as the status word); an idle cell's
-  `·` → gray
+- each bar cell → its state's colour (as the status word), drawn in its
+  state's dot density (§3); an idle cell's `·` → gray
 - `busy` → default foreground, its percentage bold/bright
 - each count and its word (`18 hashing`) → that state's colour, a zero count
   gray; the ` · ` separators → gray
-- `NO_COLOR`: no colour, so each state's cells get their own dot density:
-  `hashing` and `deduping` full `⣿` (they never share a pool: the scan's
-  workers hash, the dedupe's dedupe), `mapping` `⣶`, `commit` `⣤`,
-  `wait lock` `⣀`, idle `·`. The blocks still read apart, and the counts name
-  them.
+- `NO_COLOR`: no colour; the dot densities alone tell the blocks apart
+  (`hashing` and `deduping` share `⣿`: they never share a pool, the scan's
+  workers hash, the dedupe's dedupe), and the counts name them.
 
 **Stage line** (tri-state, per §4 table):
 - not started → dim gray dot + gray word
