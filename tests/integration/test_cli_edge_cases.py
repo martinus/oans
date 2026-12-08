@@ -185,6 +185,12 @@ class CliEdgeCaseTest(DuperemoveTest):
         + r" other=(?P<other>-?[\d.]+)s; sum=(?P<sum>[\d.]+)s of"
           r" (?P<workers2>\d+)x(?P<wall2>[\d.]+)s=(?P<cap>[\d.]+)s$")
 
+    BATCHES = re.compile(
+        r"^scan-stats: csum-batches files=(?P<files>\d+)"
+        r" batches=(?P<batches>\d+) \(full (?P<full>\d+),"
+        r" bytes (?P<bytes>\d+), alone (?P<alone>\d+), wait (?P<wait>\d+),"
+        r" stop (?P<stop>\d+), exit (?P<exit>\d+)\)$")
+
     @staticmethod
     def _one(regex, lines):
         got = [m for m in map(regex.match, lines) if m]
@@ -218,10 +224,11 @@ class CliEdgeCaseTest(DuperemoveTest):
                          self.path("tree"), env=env)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         err = proc.stderr.splitlines()
-        p, h, w = (self._one(r, err)
-                   for r in (self.PHASES, self.HOLDS, self.WRITER))
+        p, h, w, b = (self._one(r, err)
+                      for r in (self.PHASES, self.HOLDS, self.WRITER,
+                                self.BATCHES))
         totals = [m for m in map(self.TOTALS.match, err) if m]
-        for got in (p, h, w):
+        for got in (p, h, w, b):
             self.assertIsNotNone(got, proc.stderr)
         self.assertEqual(1, len(totals), proc.stderr)
         acquisitions = int(totals[0].group(1))
@@ -256,6 +263,14 @@ class CliEdgeCaseTest(DuperemoveTest):
         slow = [ln for ln in err
                 if ln.startswith("scan-stats: write lock held ")]
         self.assertEqual(w["slow"], len(slow), proc.stderr)
+
+        # Each file of 2 MiB goes alone: written in a batch of its own.
+        b = {k: int(v) for k, v in b.items()}
+        self.assertEqual(len(names), b["files"], b)
+        self.assertEqual(len(names), b["alone"], b)
+        self.assertEqual(b["batches"],
+                         sum(b[k] for k in ("full", "bytes", "alone", "wait",
+                                            "stop", "exit")), b)
 
     def test_new_file_rows_are_written_in_batches(self):
         """File rows go out ROW_BATCH_MAX (16) at a time. Files named on the
