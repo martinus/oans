@@ -13,6 +13,7 @@ paths:
 scripts/perf-profile.sh --cold -- -dr --hashfile=/tmp/prof.db ~/git
 scripts/bench.py -p mixed --bin base=build:origin/main --bin new=./oans  # A/B
 scripts/bench.py -p git --walk-threads 4,8,16,32           # thread sweep
+scripts/bench.py -p many --walk-threads 8 --hash-threads 8,16,32  # csum pool
 scripts/bench.py -p git --variant a: --variant b:DUPEREMOVE_FOO=1  # env
 # canonical dedupe A/B
 scripts/bench-dedupe.py --baseline build:897a222 --source ~/git/linux \
@@ -26,8 +27,8 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 
 - `scripts/bench.py` is the scan harness; never add a `bench-*.sh` (it replaced `bench-scan.sh`, `bench-scan-cold.sh`, `bench-ram.sh`; `scripts/demo/*` is the GIF). `ab-compare.py` compares output, not speed, so it is not a bench script.
 - `ab-compare.py` must show no difference for one binary against itself, also under load (#380): its docstring lists each noise source and its fix (one walker, `--io-threads=1` for worker output, progress-frame and JSON-tick normalisation, and reruns until A twice and B once ran on the same fresh-tree layout). Key a rerun only on inputs, never on anything a binary under test wrote: keying on the tree after an `sh` step let a misbehaving B run be skipped for one where it behaved. New noise gets a cause and a narrow fix there.
-- Matrix of binaries × io-threads × walk-threads × env variants on trees from `scripts/demo/gen.py`, interleaved rounds; `median` is the headline, `--rss` adds peak RSS. Needs btrfs/xfs (checks reflink); scans `-rq`.
-- Each cell passes `--io-threads=N --cpu-threads=N` (N defaults to 8), so it never reaches the storage defaults (`io-threads.md`); `--io-threads auto,8,32` adds a cell passing neither. 8 stays the default so past numbers and the `--walk-threads` sweep keep a fixed hashing pool. `--dry-run` prints each cell's command line.
+- Matrix of binaries × io-threads × walk-threads × hash-threads × env variants on trees from `scripts/demo/gen.py`, interleaved rounds; `median` is the headline, `--rss` adds peak RSS. Needs btrfs/xfs (checks reflink); scans `-rq`.
+- Each cell passes `--io-threads=N --cpu-threads=N` (N defaults to 8), so it never reaches the storage defaults (`io-threads.md`); `--io-threads auto,8,32` adds a cell passing neither. 8 stays the default so past numbers and the `--walk-threads` sweep keep a fixed hashing pool. `--walk-threads`/`--hash-threads` add those flags (a base without `--walk-threads` gets `DUPEREMOVE_WALK_THREADS`; one without `--hash-threads` is refused). `--dry-run` prints each cell's command line.
 - `--bin LABEL=build:REF` builds REF once per commit SHA, cached in `~/.cache/oans-bins` (from `git archive`, no worktree), so a moving ref like `origin/main` never serves a stale build.
 - With exactly two binaries it prints a `delta` line: median wall % plus the largest min-max spread, inside which a delta is noise. It warns when both binaries are byte-identical.
 - Profiles are `PROFILES` keys: `realistic` (default regression check), `mixed` (bandwidth-bound hashing), `bigfile` (idle tail; `--io-threads 2`), `many` (~250k tiny; find_dupes pool + walk), `big` (read buffers; `--rss`), `fragmented` (8 × 512 MiB at ~32k extents; `--warm`, `--io-threads 2`), `git` (`--external`, default `~/git`). ~10 s cold.

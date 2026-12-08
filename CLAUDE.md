@@ -30,7 +30,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | `correctness-invariants.md` | Ctrl+C safety, "reclaimed" (#187, #191) |
 | `dedupe-progress.md` | byte-weighted dedupe progress |
 | `live-block.md` | output while the progress block is up (#179, #286) |
-| `io-threads.md` | `--io-threads` default from storage type |
+| `io-threads.md` | one thread option per pool, defaults from storage type |
 | `priority.md` | `--priority`: nice 19 and idle I/O for a scan, never raised |
 | `find-dupes.md` | partial-mode extent search |
 | `build-flags.md` | `WERROR=1` and `-O2`, clang + FORTIFY |
