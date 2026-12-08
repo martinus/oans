@@ -151,7 +151,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_workq_priority);
 	MU_RUN(test_a_full_hash_batch_is_written_under_one_lock);
 	MU_RUN(test_a_hash_batch_of_the_byte_cap_is_written_at_once);
-	MU_RUN(test_a_worker_writes_its_batch_before_it_waits_for_work);
+	MU_RUN(test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait);
+	MU_RUN(test_work_that_comes_within_the_wait_keeps_the_batch);
+	MU_RUN(test_a_drain_during_the_wait_writes_the_batch_at_once);
+	MU_RUN(test_a_stop_during_the_wait_writes_the_batch_at_once);
+	MU_RUN(test_the_end_of_the_listing_writes_a_waiting_batch_at_once);
 	MU_RUN(test_a_worker_writes_its_batch_when_it_exits);
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);

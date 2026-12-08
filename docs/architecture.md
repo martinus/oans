@@ -246,9 +246,12 @@ under one take of that lock (`scanw_units()`), each row still its own unit, so i
 behind the csum workers once per file; it writes them before it waits on the
 walk, and a file is queued for hashing only once its row is written. Each csum
 worker does the same with the final writes of the small files it finished (up
-to 16, or 1 MiB of files): it writes them when the batch is full, before it
-waits for work, around a file large enough to go alone (one that may take a
-checkpoint, or resumes), when the run is interrupted and when it exits.
+to 16, or 1 MiB of files): it writes them when the batch is full, when it
+finds the queue empty and no work comes within 10 ms (or the listing is done,
+or the run stops), around a file large enough to go alone (one that may take a
+checkpoint, or resumes), when the run is interrupted and when it exits. The
+short wait keeps the batches full when the consumer only just keeps up: a
+worker that wrote on every empty queue wrote about 2 files at a time.
 
 ### Dedupe phase
 

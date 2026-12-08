@@ -52,15 +52,100 @@
 ===
 >>>
 
-# The batch is held across a wait for work
+# The batch is held across a wait for work without a limit
 # Not a shipped bug: on a quiet queue (a slow walk) finished files stay
 # unwritten and uncounted until the scan drains. Caught by
-# test_a_worker_writes_its_batch_before_it_waits_for_work.
+# test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
 <<<
 		phase_add(wk->ph, CSUM_QUEUE, t0);
 		done_batch_flush(wk, HASH_FLUSH_WAIT);
 ===
 		phase_add(wk->ph, CSUM_QUEUE, t0);
+>>>
+
+# A starved pop writes the batch at once
+# Not a shipped bug, but the code before the wait for work: on the NAS half
+# the pops found the queue empty, so batches held about 2 files, not 16.
+# Caught by test_work_that_comes_within_the_wait_keeps_the_batch.
+<<<
+	if (!got && wk->batch.n) {
+		pscan_slot_waiting(wk->slot, true);
+		got = workq_pop(q, g_get_monotonic_time() + sh->batch_wait_us,
+				true, &file);
+		pscan_slot_waiting(wk->slot, false);
+	}
+===
+>>>
+
+# The wait for work has no deadline
+# Not a shipped bug: a worker holding files waits for work as long as the
+# queue stays empty, which is the quiet queue the first block is about.
+# Caught by test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
+<<<
+		else if (!g_cond_wait_until(&q->cond, &q->lock, until))
+			until = WORKQ_NOW;	/* past the deadline: one last look */
+===
+		else
+			g_cond_wait(&q->cond, &q->lock);
+>>>
+
+# A drain ending the wait for work is read as its timeout
+# Not a shipped bug: the worker writes its batch as if no work came, then
+# exits; the files are written, but counted under the wrong reason. Caught by
+# test_a_drain_during_the_wait_writes_the_batch_at_once.
+<<<
+		got = workq_pop(q, g_get_monotonic_time() + sh->batch_wait_us,
+				true, &file);
+===
+		got = workq_pop(q, g_get_monotonic_time() + sh->batch_wait_us,
+				true, &file) && file;
+>>>
+
+# A stop or the end of the listing does not end the wait for work
+# Not a shipped bug: the waiting workers write their files a full wait later,
+# though no more work is coming or the scan stops. Caught by
+# test_a_stop_during_the_wait_writes_the_batch_at_once and
+# test_the_end_of_the_listing_writes_a_waiting_batch_at_once.
+<<<
+		    (until != WORKQ_FOREVER && q->no_batch_wait)) {
+===
+		    false) {
+>>>
+
+# The end of the wait is set but no waiter is woken
+# Not a shipped bug: the flag is right, but a worker already in its wait reads
+# it only at the deadline. Caught by
+# test_a_stop_during_the_wait_writes_the_batch_at_once.
+<<<
+	q->no_batch_wait = true;
+	g_cond_broadcast(&q->cond);
+===
+	q->no_batch_wait = true;
+>>>
+
+# The end of the listing does not end the waits
+# Not a shipped bug: workers holding files at the end of the walk wait out the
+# wait before they write. Caught by
+# test_the_end_of_the_listing_writes_a_waiting_batch_at_once.
+<<<
+	atomic_store(&sh->walk_listed, true);
+	workq_no_batch_wait(&sh->q);
+===
+	atomic_store(&sh->walk_listed, true);
+>>>
+
+# A stop does not end the waits
+# Not a shipped bug: on Ctrl+C a waiting worker writes its files a full wait
+# later. Caught by test_a_stop_during_the_wait_writes_the_batch_at_once.
+<<<
+void scan_hash_stopping(struct scan_hash *sh)
+{
+	workq_no_batch_wait(&sh->q);
+}
+===
+void scan_hash_stopping(struct scan_hash *sh)
+{
+}
 >>>
 
 # The last batch is not written when the worker exits
