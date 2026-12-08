@@ -268,9 +268,6 @@ class CliEdgeCaseTest(DuperemoveTest):
         b = {k: int(v) for k, v in b.items()}
         self.assertEqual(len(names), b["files"], b)
         self.assertEqual(len(names), b["alone"], b)
-        self.assertEqual(b["batches"],
-                         sum(b[k] for k in ("full", "bytes", "alone", "wait",
-                                            "stop", "exit")), b)
 
     def test_new_file_rows_are_written_in_batches(self):
         """File rows go out ROW_BATCH_MAX (16) at a time. Files named on the

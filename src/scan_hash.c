@@ -1354,7 +1354,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 static struct file_to_scan *worker_next(struct csum_worker *wk)
 {
 	struct scan_workq *q = &wk->sh->q;
-	struct file_to_scan *file;
+	struct file_to_scan *file = NULL;
 	uint64_t t0 = phase_now(wk->ph);
 
 	if (!workq_pop(q, false, false, &file)) {
