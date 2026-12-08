@@ -27,7 +27,9 @@ Run-to-run noise of one binary, and what removes it (#380):
   binary does can choose which of its runs gets compared.
 - Walker threads interleave directories, and walk order assigns file ids,
   which order a group's members and break target ties: one walker
-  (DUPEREMOVE_WALK_THREADS=1, a test hook: both binaries must have them).
+  (--walk-threads=1). A base older than that option gets
+  DUPEREMOVE_WALK_THREADS=1 instead, the test hook it had then, so it must be
+  built with test hooks; which one a binary takes is read from its --help.
 - The non-tty progress frames are timer snapshots: PROGRESS_FRAME.
 - `rdv` and `debug` print from parallel dedupe workers (line order, and the
   filerec_token peak): they run with --io-threads=1.
@@ -227,6 +229,19 @@ def sub(s, P):
     return s
 
 
+_walk_flag = {}
+
+
+def one_walker(binary, argv):
+    """argv with --walk-threads=1 where `binary` has the option (an empty
+    argv stays empty: it is the no-arguments case). Older binaries get the
+    environment variable run_case() always sets."""
+    if binary not in _walk_flag:
+        help_text = subprocess.run([binary, "--help"], capture_output=True, text=True).stdout
+        _walk_flag[binary] = "--walk-threads" in help_text
+    return ["--walk-threads=1"] + argv if argv and _walk_flag[binary] else argv
+
+
 def run_case(binary, steps, P):
     fresh(P)
     res, lay = [], layout(P, steps)
@@ -235,7 +250,7 @@ def run_case(binary, steps, P):
             subprocess.run(sub(step[1], P), shell=True, check=True)
             continue
         argv, stdin = step if isinstance(step, tuple) else (step, None)
-        p = subprocess.run(["oans"] + [sub(a, P) for a in argv], executable=binary,
+        p = subprocess.run(["oans"] + one_walker(binary, [sub(a, P) for a in argv]), executable=binary,
                            input=None if stdin is None else sub(stdin, P).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=P["BASE"],
                            env=dict(os.environ, TZ="UTC", LC_ALL="C", DUPEREMOVE_WALK_THREADS="1"))
@@ -338,11 +353,13 @@ if args.list:
 A = build_ref(args.base[len("build:"):]) if args.base.startswith("build:") else os.path.abspath(args.base)
 B = os.path.abspath(args.new)
 for binary in sorted({A, B}):
-    # DUPEREMOVE_WALK_THREADS is a test hook: a TEST_HOOKS=0 build ignores it
-    # and walks with several threads (the check harness._has_test_hooks does).
-    if "without test hooks" in subprocess.run([binary, "--version"], capture_output=True, text=True).stdout:
-        sys.exit(f"ab-compare: {binary} was built without test hooks (make TEST_HOOKS=0); "
-                 "the comparison needs DUPEREMOVE_WALK_THREADS")
+    # A binary without --walk-threads gets DUPEREMOVE_WALK_THREADS, a test
+    # hook: a TEST_HOOKS=0 build ignores it and walks with several threads
+    # (the check harness._has_test_hooks does).
+    if one_walker(binary, ["x"]) == ["x"] and "without test hooks" in subprocess.run(
+            [binary, "--version"], capture_output=True, text=True).stdout:
+        sys.exit(f"ab-compare: {binary} predates --walk-threads and was built without test "
+                 "hooks (make TEST_HOOKS=0); the comparison needs DUPEREMOVE_WALK_THREADS")
 os.makedirs(scratch, exist_ok=True)
 if subprocess.run(["stat", "-f", "-c", "%T", scratch], capture_output=True, text=True).stdout.strip() == "tmpfs":
     sys.exit(f"ab-compare: {scratch} is tmpfs; set DUPEREMOVE_TEST_DIR to a btrfs/xfs dir")

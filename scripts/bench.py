@@ -13,7 +13,7 @@ Design (so future needs extend it without a rewrite):
   * PROFILES  — declarative workload definitions (tree shape + what it stresses).
                 Add a key; nothing else changes. Sizes target ~10 s cold on NVMe.
   * a "cell"  — one point in the run matrix = (binary, io-threads, walk-threads,
-                env-variant). The matrix is the cartesian product of whatever you
+                hash-threads, env-variant). The matrix is the cartesian product of whatever you
                 pass; the label shows only the dimensions that actually vary.
   * metrics   — parsed from `/usr/bin/time -f`, so adding a metric is one token.
   * cold      — `sudo tee /proc/sys/vm/drop_caches` before every timed run (the
@@ -32,11 +32,14 @@ Examples
   # Sweep walker threads (decoupled from the hashing pool) on a real tree.
   scripts/bench.py -p git --walk-threads 4,8,16,32
 
+  # Sweep the hashing pool with the walkers held at 8.
+  scripts/bench.py -p many --walk-threads 8 --hash-threads 8,16,32,48
+
   # Sweep io-threads and also capture peak RSS.
   scripts/bench.py -p many --io-threads 2,4,8,16 --rss
 
   # The binary's own storage-derived defaults (no --io-threads/--cpu-threads)
-  # against fixed counts; --walk-threads still pins the walkers (an env var).
+  # against fixed counts; --walk-threads still pins the walkers.
   scripts/bench.py -p many --io-threads auto,8,32 --walk-threads 8
 
   # Print each cell's command line and environment; time nothing.
@@ -358,11 +361,28 @@ class Cell:
     io_threads: int | None   # AUTO: the binary picks every thread count
     env: dict[str, str] = field(default_factory=dict)
     samples: list[Sample] = field(default_factory=list)
+    walk_threads: int | None = None   # --walk-threads, over io_threads
+    hash_threads: int | None = None   # --hash-threads, over io_threads
 
     def cmd(self, tree: Path, db: str) -> list[str]:
         threads = ([] if self.io_threads is AUTO else
                    [f"--io-threads={self.io_threads}", f"--cpu-threads={self.io_threads}"])
+        if self.walk_threads is not None:
+            threads.append(f"--walk-threads={self.walk_threads}")
+        if self.hash_threads is not None:
+            threads.append(f"--hash-threads={self.hash_threads}")
         return [self.binary, "-rq", *threads, f"--hashfile={db}", str(tree)]
+
+
+_HELP: dict[str, str] = {}
+
+
+def has_option(binary: str, opt: str) -> bool:
+    """Whether `binary`'s --help names `opt`: a build:REF base may predate it."""
+    if binary not in _HELP:
+        _HELP[binary] = subprocess.run([binary, "--help"], capture_output=True,
+                                       text=True).stdout
+    return opt in _HELP[binary]
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -452,30 +472,53 @@ def parse_io_threads(spec: str | None) -> list[int | None]:
     return out
 
 
+def parse_counts(name: str, spec: str | None) -> list[int | None]:
+    """Comma-separated positive counts; [None] (do not pass it) when absent."""
+    if not spec:
+        return [None]
+    out = []
+    for x in (x.strip() for x in spec.split(",")):
+        if not (x.isdigit() and int(x) > 0):
+            sys.exit(f"{name}: '{x}' is not a positive count")
+        out.append(int(x))
+    return out
+
+
 def build_cells(args) -> list[Cell]:
     bins = parse_bins(args.bin or ["./oans"])
     ios = parse_io_threads(args.io_threads)
-    walks = [int(x) for x in args.walk_threads.split(",")] if args.walk_threads else [None]
+    walks = parse_counts("--walk-threads", args.walk_threads)
+    hashes = parse_counts("--hash-threads", args.hash_threads)
     variants = parse_variants(args.variant) if args.variant else [("", {})]
 
-    multi = {"bin": len(bins) > 1, "io": len(ios) > 1,
-             "walk": len(walks) > 1, "var": len(variants) > 1}
+    multi = {"bin": len(bins) > 1, "io": len(ios) > 1, "walk": len(walks) > 1,
+             "hash": len(hashes) > 1, "var": len(variants) > 1}
     cells = []
     for blabel, bpath in bins:
+        # A binary from before the per-pool options: the walkers through the
+        # test hook it had then; the csum pool had no way to be set alone.
+        walk_flag = has_option(bpath, "--walk-threads")
+        if hashes != [None] and not has_option(bpath, "--hash-threads"):
+            sys.exit(f"--hash-threads: {blabel} ({bpath}) has no --hash-threads")
         for io in ios:
             for wk in walks:
-                for vlabel, venv in variants:
-                    env = dict(venv)
-                    if wk is not None:
-                        env["DUPEREMOVE_WALK_THREADS"] = str(wk)
-                    parts = ([blabel] if multi["bin"] else [])
-                    if multi["var"] and vlabel:
-                        parts.append(vlabel)
-                    if multi["io"]:
-                        parts.append(f"io={'auto' if io is AUTO else io}")
-                    if multi["walk"]:
-                        parts.append(f"walk={wk}")
-                    cells.append(Cell(" ".join(parts) or blabel, bpath, io, env))
+                for hs in hashes:
+                    for vlabel, venv in variants:
+                        env = dict(venv)
+                        if wk is not None and not walk_flag:
+                            env["DUPEREMOVE_WALK_THREADS"] = str(wk)
+                        parts = ([blabel] if multi["bin"] else [])
+                        if multi["var"] and vlabel:
+                            parts.append(vlabel)
+                        if multi["io"]:
+                            parts.append(f"io={'auto' if io is AUTO else io}")
+                        if multi["walk"]:
+                            parts.append(f"walk={wk}")
+                        if multi["hash"]:
+                            parts.append(f"hash={hs}")
+                        cells.append(Cell(" ".join(parts) or blabel, bpath, io, env,
+                                          walk_threads=wk if walk_flag else None,
+                                          hash_threads=hs))
     return cells
 
 
@@ -553,7 +596,11 @@ def main() -> None:
                     help=f"comma-separated io-threads to sweep, each N or 'auto' (pass no "
                          f"--io-threads/--cpu-threads: the binary's storage defaults); "
                          f"N also sets --cpu-threads (default {DEFAULT_IO})")
-    ap.add_argument("--walk-threads", help="comma-separated DUPEREMOVE_WALK_THREADS to sweep (decoupled walkers)")
+    ap.add_argument("--walk-threads",
+                    help="comma-separated --walk-threads to sweep (walkers alone; a binary "
+                         "older than the option gets DUPEREMOVE_WALK_THREADS)")
+    ap.add_argument("--hash-threads",
+                    help="comma-separated --hash-threads to sweep (the csum pool alone)")
     ap.add_argument("-r", "--rounds", type=int, default=5, help="rounds (default 5)")
     ap.add_argument("--warm", dest="cold", action="store_false", help="run warm (default: cold if available)")
     ap.add_argument("--rss", action="store_true", help="also report peak RSS (MiB)")
