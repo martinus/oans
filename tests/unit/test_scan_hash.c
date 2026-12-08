@@ -258,36 +258,180 @@ static gpointer hb_worker(gpointer arg)
 	return NULL;
 }
 
+/* What the scan's drain does to the queue, without the joins. */
+static void hb_drain(struct filescan *fs)
+{
+	g_mutex_lock(&fs->hash.q.lock);
+	fs->hash.q.draining = true;
+	g_cond_broadcast(&fs->hash.q.cond);
+	g_mutex_unlock(&fs->hash.q.lock);
+}
+
 /*
- * A worker that finds the queue empty writes what it holds before it waits:
- * a quiet queue (a slow walk, the end of the listing) must not park finished
- * files, unwritten and uncounted, until the scan drains. The worker waits on
- * its own thread here, for as long as this one looks for the digest (2 s).
+ * Poll for up to 5 s until the worker's file has its digest; the time it took
+ * from @t0 when it does, or -1.
  */
-MU_TEST(test_a_worker_writes_its_batch_before_it_waits_for_work) {
+static gint64 hb_written_after(struct filescan *fs, const int64_t *ids,
+			       gint64 t0)
+{
+	for (unsigned int i = 0; i < 5000; i++) {
+		if (hb_written(fs, ids, 1) == 1)
+			return g_get_monotonic_time() - t0;
+		g_usleep(1000);
+	}
+	return -1;
+}
+
+/*
+ * Start the worker on its own thread, holding one finished file, with a wait
+ * for work of HB_LONG_WAIT_US, and return once it waits on the empty queue
+ * (its slot's waiting_since; up to 5 s). A test whose worker writes in far
+ * less than that was not held by the wait.
+ */
+#define HB_LONG_WAIT_US	(10 * G_USEC_PER_SEC)
+
+static GThread *hb_start_waiting(struct filescan *fs, struct csum_worker *wk,
+				 int64_t *ids, uint64_t ino,
+				 struct pscan_thread *slot)
+{
+	GThread *t;
+
+	hb_init(fs, wk, ids, 1, ino);
+	fs->hash.batch_wait_us = HB_LONG_WAIT_US;
+	fs->hash.cfg.hash.blocksize = 128 * 1024;
+	wk->slot = slot;	/* none of the progress block's */
+	hb_add(fs, wk, ids[0], 4096);
+	t = g_thread_new("hb-worker", hb_worker, wk);
+	for (unsigned int i = 0; i < 5000 && !atomic_load(&slot->waiting_since);
+	     i++)
+		g_usleep(1000);
+	return t;
+}
+
+/*
+ * A worker that finds the queue empty waits for work before it writes what it
+ * holds; none coming within the wait, it writes then, not later: a quiet
+ * queue (a slow walk) must not park finished files, unwritten and uncounted,
+ * until the scan drains. Nor sooner: on a starved queue a write at once left
+ * batches of about 2 files.
+ */
+MU_TEST(test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait) {
 	_cleanup_(rb_free) struct filescan fs;
 	struct csum_worker wk;
 	int64_t ids[1];
 	GThread *t;
-	bool seen = false;
+	gint64 t0, took;
 
 	hb_init(&fs, &wk, ids, 1, 930200);
+	fs.hash.batch_wait_us = 50 * 1000;
 	hb_add(&fs, &wk, ids[0], 4096);
+	t0 = g_get_monotonic_time();
 	t = g_thread_new("hb-worker", hb_worker, &wk);
-	for (unsigned int i = 0; i < 2000 && !seen; i++) {
-		seen = hb_written(&fs, ids, 1) == 1;
-		if (!seen)
-			g_usleep(1000);
-	}
-	g_mutex_lock(&fs.hash.q.lock);
-	fs.hash.q.draining = true;
-	g_cond_broadcast(&fs.hash.q.cond);
-	g_mutex_unlock(&fs.hash.q.lock);
+	took = hb_written_after(&fs, ids, t0);
+	hb_drain(&fs);
 	g_thread_join(t);
 
-	mu_check(seen);
+	mu_check(took >= 50 * 1000);
 	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_WAIT]);
 	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_EXIT]);
+}
+
+/*
+ * Work that comes within the wait goes on top of the batch: the worker still
+ * holds its finished file when it opens the new one (refused here), and
+ * writes both only when the drain ends it, at once, not at the end of its
+ * wait.
+ */
+MU_TEST(test_work_that_comes_within_the_wait_keeps_the_batch) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	_cleanup_(hb_unwatch) struct csum_worker *watch = &wk;
+	struct pscan_thread slot = {0};
+	int64_t ids[1];
+	GThread *t;
+	gint64 t0;
+
+	hb_watch(watch, false);
+	t = hb_start_waiting(&fs, &wk, ids, 930250, &slot);
+	t0 = g_get_monotonic_time();
+	hb_queue(&fs, "/hb/late", 4096);
+	hb_drain(&fs);
+	g_thread_join(t);
+	hb_unwatch(&watch);
+	free(wk.buffer.buf);
+
+	mu_check(g_get_monotonic_time() - t0 < HB_LONG_WAIT_US / 2);
+	mu_assert_int_eq(2, hb_calls);	/* interrupted(), then the open */
+	mu_assert_int_eq(1, hb_held[1]);
+	mu_check(hb_written(&fs, ids, 1) == 1);
+	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_WAIT]);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_EXIT]);
+	mu_assert_int_eq(2, slot.total_scanned_files);
+}
+
+/*
+ * The drain wakes a worker in its wait for work: it exits and writes what it
+ * holds at once, so the end of the scan never sits out the wait.
+ */
+MU_TEST(test_a_drain_during_the_wait_writes_the_batch_at_once) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot = {0};
+	int64_t ids[1];
+	GThread *t;
+	gint64 t0;
+
+	t = hb_start_waiting(&fs, &wk, ids, 930260, &slot);
+	t0 = g_get_monotonic_time();
+	hb_drain(&fs);
+	g_thread_join(t);
+
+	mu_check(g_get_monotonic_time() - t0 < HB_LONG_WAIT_US / 2);
+	mu_check(hb_written(&fs, ids, 1) == 1);
+	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_WAIT]);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_EXIT]);
+}
+
+/*
+ * A stop (interrupt, lost batch, refused walk) wakes a worker in its wait for
+ * work, and so does the end of the listing: no more work is coming, so it
+ * writes what it holds at once and waits on for the drain.
+ */
+static gint64 hb_woken_writes(void (*wake)(struct scan_hash *),
+			      unsigned int *wait_flushes, uint64_t ino)
+{
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot = {0};
+	int64_t ids[1];
+	GThread *t;
+	gint64 took;
+
+	t = hb_start_waiting(&fs, &wk, ids, ino, &slot);
+	wake(&fs.hash);
+	took = hb_written_after(&fs, ids, g_get_monotonic_time());
+	hb_drain(&fs);
+	g_thread_join(t);
+	*wait_flushes = wk.batches.flushes[HASH_FLUSH_WAIT];
+	return took;
+}
+
+MU_TEST(test_a_stop_during_the_wait_writes_the_batch_at_once) {
+	unsigned int wait_flushes;
+	gint64 took = hb_woken_writes(scan_hash_stopping, &wait_flushes,
+				      930270);
+
+	mu_check(took >= 0 && took < HB_LONG_WAIT_US / 2);
+	mu_assert_int_eq(1, wait_flushes);
+}
+
+MU_TEST(test_the_end_of_the_listing_writes_a_waiting_batch_at_once) {
+	unsigned int wait_flushes;
+	gint64 took = hb_woken_writes(scan_hash_listing_done, &wait_flushes,
+				      930280);
+
+	mu_check(took >= 0 && took < HB_LONG_WAIT_US / 2);
+	mu_assert_int_eq(1, wait_flushes);
 }
 
 /*

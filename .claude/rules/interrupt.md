@@ -17,7 +17,7 @@ SIGINT/SIGTERM flush the batch (#201):
 - Four checkpoints:
   - walkers (`scan_walk.c`) still call `dirq_finished()` per skipped directory, else `dir_pending` never reaches zero, `WALK_STOP` is never pushed and the consumer hangs (`test_walk_interrupt_stops_the_walkers`);
   - the consumer stops calling `__scan_file`;
-  - csum workers write the finished files they hold (`HASH_FLUSH_STOP`, `scan-walk.md`), then drop queued files;
+  - csum workers write the finished files they hold (`HASH_FLUSH_STOP`, `scan-walk.md`), then drop queued files; one waiting for work writes at once, woken by the consumer's `scan_hash_stopping()` on its first skipped file, not at the end of its wait;
   - `csum_whole_file` abandons its file after an off-interval checkpoint. Check `interrupted()` on every pass, not below the checkpoint-interval test (#281; that was once per GiB, never without a hashfile, and the off-interval checkpoint dead since #212). A lost batch (#274) stops the file the same way.
 - Probe-only opens use `O_NONBLOCK`: a FIFO root hung `storage_detect()`'s `open()`, restarted by `SA_RESTART`.
 - Dedupe phase: admit no new batches, workers skip queued groups; running groups finish (`FIDEDUPERANGE` is atomic), in-flight batches reap. No new drain points (draining overran `oans@.service`'s stop timeout). A batch with a skipped group sets `cut_short`; from its reap on no batch moves the watermark, or `dedupe_seq` skips a generation. Pinned by `test_signal_flush.py::test_an_interrupted_dedupe_phase_skips_the_queued_groups`.

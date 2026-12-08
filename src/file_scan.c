@@ -262,6 +262,7 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	struct scan_item *it;
 	struct dbfile_lock_stats lock0;
 	uint64_t loop0;
+	bool stopping = false;
 	int ret = 0;
 
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
@@ -297,6 +298,11 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 				ret = __scan_file(fs, it->path, db, &it->st);
 		} else {
 			interrupt_report();
+			/* Workers holding finished files write them now. */
+			if (!stopping) {
+				scan_hash_stopping(&fs->hash);
+				stopping = true;
+			}
 		}
 		free(it);
 	}

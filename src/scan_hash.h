@@ -124,6 +124,12 @@ struct scan_workq {
 	unsigned int nworkers;
 	bool draining;			/* no more pushes; drain, then workers exit */
 	/*
+	 * Set once a worker holding finished files should not wait for work
+	 * before it writes them: the listing is done, or the scan stops
+	 * (scan_hash_listing_done(), scan_hash_stopping()). Never cleared.
+	 */
+	bool no_batch_wait;
+	/*
 	 * Diagnostic counters (DUPEREMOVE_SCAN_STATS). pops counts every file
 	 * a worker dequeued; empty_waits counts the pops that found the queue
 	 * empty and had to wait for the single __scan_file() consumer to feed
@@ -168,7 +174,7 @@ enum hash_flush {
 	HASH_FLUSH_FULL,	/* HASH_BATCH_MAX files */
 	HASH_FLUSH_BYTES,	/* files of HASH_BATCH_BYTES */
 	HASH_FLUSH_ALONE,	/* around a file written on its own */
-	HASH_FLUSH_WAIT,	/* before waiting for work */
+	HASH_FLUSH_WAIT,	/* no work within the wait, or no more */
 	HASH_FLUSH_STOP,	/* interrupted, or the batch lost */
 	HASH_FLUSH_EXIT,	/* the worker's last */
 	HASH_FLUSHES
@@ -193,6 +199,12 @@ struct scan_hash {
 	/* Test hooks: DUPEREMOVE_CHECKPOINT_STOP and _PAUSE (scan_hash.c). */
 	unsigned int		checkpoint_stop_after;
 	unsigned int		checkpoint_pause_at;
+	/*
+	 * How long a worker that holds finished files waits on an empty queue
+	 * for more work before it writes them (HASH_BATCH_WAIT_US; 0 writes at
+	 * once). A unit test's seam, not a knob.
+	 */
+	gint64			batch_wait_us;
 	/* Set once the consumer is done listing. */
 	atomic_bool		walk_listed;
 	/* The last file's place in the queue; consumer thread only. */
@@ -240,8 +252,19 @@ void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
 		     uint64_t filesize, uint64_t mtime,
 		     struct scan_resume *resume);
 
-/* The listing is over: DUPEREMOVE_CHECKPOINT_PAUSE may stop the run now. */
+/*
+ * The listing is over: no more files come, so a worker that finds the queue
+ * empty writes its batch at once; DUPEREMOVE_CHECKPOINT_PAUSE may stop the
+ * run now.
+ */
 void scan_hash_listing_done(struct scan_hash *sh);
+
+/*
+ * The scan stops (interrupted, the batch lost, or the walk refused): a worker
+ * waiting for work with finished files held writes them now, not at the end
+ * of its wait. Listing thread; once is enough.
+ */
+void scan_hash_stopping(struct scan_hash *sh);
 
 /*
  * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): the workers started,

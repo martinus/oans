@@ -327,13 +327,21 @@ static void scan_workq_push(struct scan_workq *q, struct file_to_scan *file)
 	g_mutex_unlock(&q->lock);
 }
 
+/* workq_pop()'s @until: do not wait, or wait without a limit. */
+#define WORKQ_NOW	((gint64)0)
+#define WORKQ_FOREVER	G_MAXINT64
+
 /*
  * Pop from the largest non-empty bucket into *out, NULL once drained. O(1).
- * With @wait it blocks on an empty queue; without, it returns false instead.
- * @starved: the caller already found the queue empty (a pop without @wait),
+ * @until: on an empty queue, return false at once (WORKQ_NOW), block until
+ * work or the drain comes (WORKQ_FOREVER), or block until then but no later
+ * than this g_get_monotonic_time(), returning false at it or as soon as
+ * q->no_batch_wait is set: that waiter holds finished files. A signal or a
+ * spurious wakeup keeps the deadline.
+ * @starved: the caller already found the queue empty (a pop without a wait),
  * so this pop counts as one that waited, whether it does or not.
  */
-static bool workq_pop(struct scan_workq *q, bool wait, bool starved,
+static bool workq_pop(struct scan_workq *q, gint64 until, bool starved,
 		      struct file_to_scan **out)
 {
 	struct file_to_scan *file;
@@ -341,12 +349,16 @@ static bool workq_pop(struct scan_workq *q, bool wait, bool starved,
 
 	g_mutex_lock(&q->lock);
 	while (q->occupied == 0 && !q->draining) {
-		if (!wait) {
+		if (until == WORKQ_NOW ||
+		    (until != WORKQ_FOREVER && q->no_batch_wait)) {
 			g_mutex_unlock(&q->lock);
 			return false;
 		}
 		starved = true;		/* no work, blocking on the producer */
-		g_cond_wait(&q->cond, &q->lock);
+		if (until == WORKQ_FOREVER)
+			g_cond_wait(&q->cond, &q->lock);
+		else if (!g_cond_wait_until(&q->cond, &q->lock, until))
+			until = WORKQ_NOW;	/* past the deadline: one last look */
 	}
 	if (q->occupied == 0) {
 		g_mutex_unlock(&q->lock);
@@ -368,6 +380,15 @@ static bool workq_pop(struct scan_workq *q, bool wait, bool starved,
 					  memory_order_relaxed);
 	*out = file;
 	return true;
+}
+
+/* Stop the workers' timed waits for good (struct scan_workq's no_batch_wait). */
+static void workq_no_batch_wait(struct scan_workq *q)
+{
+	g_mutex_lock(&q->lock);
+	q->no_batch_wait = true;
+	g_cond_broadcast(&q->cond);
+	g_mutex_unlock(&q->lock);
 }
 
 void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
@@ -914,13 +935,16 @@ static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
  * consumer's seen sets go by the file row, which was written before the file
  * was queued, and the dedupe phase starts after the workers have exited.
  *
- * The worker writes its batch when it is full, before it waits for work (a
- * quiet queue must not park finished files), around a file that goes alone
- * (file_goes_alone()), when it stops (interrupted, or the batch lost) and when
- * it exits. Worker thread only.
+ * The worker writes its batch when it is full, when no work comes within a
+ * short wait on an empty queue (worker_next(); a quiet queue must not park
+ * finished files), around a file that goes alone (file_goes_alone()), when it
+ * stops (interrupted, or the batch lost) and when it exits. Worker thread
+ * only.
  */
 #define HASH_BATCH_MAX		16
 #define HASH_BATCH_BYTES	(1024 * 1024)
+/* How long a worker holding finished files waits for work (worker_next()). */
+#define HASH_BATCH_WAIT_US	(10 * 1000)
 
 struct done_batch {
 	struct file_done_unit	units[HASH_BATCH_MAX];
@@ -1349,20 +1373,35 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 
 /*
  * The next file for the worker to hash, or NULL once the queue is drained.
- * The pending batch is written before the worker blocks on an empty queue.
+ * On an empty queue a worker that holds finished files waits up to
+ * sh->batch_wait_us for work and keeps them if it comes: a starved pop that
+ * wrote at once left batches of about 2 files where 16 fit, and their extra
+ * takes of the lock slowed the consumer that would have fed it. No work by
+ * then, the listing done or the scan stopping, it writes them and then waits
+ * without a limit. A drain wakes either wait, and the worker exits and writes
+ * what it holds then (HASH_FLUSH_EXIT).
  */
 static struct file_to_scan *worker_next(struct csum_worker *wk)
 {
-	struct scan_workq *q = &wk->sh->q;
+	struct scan_hash *sh = wk->sh;
+	struct scan_workq *q = &sh->q;
 	struct file_to_scan *file = NULL;
 	uint64_t t0 = phase_now(wk->ph);
 
-	if (!workq_pop(q, false, false, &file)) {
+	bool got = workq_pop(q, WORKQ_NOW, false, &file);
+
+	if (!got && wk->batch.n) {
+		pscan_slot_waiting(wk->slot, true);
+		got = workq_pop(q, g_get_monotonic_time() + sh->batch_wait_us,
+				true, &file);
+		pscan_slot_waiting(wk->slot, false);
+	}
+	if (!got) {
 		phase_add(wk->ph, CSUM_QUEUE, t0);
 		done_batch_flush(wk, HASH_FLUSH_WAIT);
 		pscan_slot_waiting(wk->slot, true);
 		t0 = phase_now(wk->ph);
-		workq_pop(q, true, true, &file);
+		workq_pop(q, WORKQ_FOREVER, true, &file);
 		pscan_slot_waiting(wk->slot, false);
 	}
 	phase_add(wk->ph, CSUM_QUEUE, t0);
@@ -1472,6 +1511,12 @@ void scan_hash_drain(struct scan_hash *sh)
 void scan_hash_listing_done(struct scan_hash *sh)
 {
 	atomic_store(&sh->walk_listed, true);
+	workq_no_batch_wait(&sh->q);
+}
+
+void scan_hash_stopping(struct scan_hash *sh)
+{
+	workq_no_batch_wait(&sh->q);
 }
 
 void scan_hash_get_workq_stats(const struct scan_hash *sh,
@@ -1505,6 +1550,7 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 	*sh = (struct scan_hash){
 		.cfg = *c,
 		.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES,
+		.batch_wait_us = HASH_BATCH_WAIT_US,
 	};
 	g_mutex_init(&sh->q.lock);
 	g_cond_init(&sh->q.cond);
