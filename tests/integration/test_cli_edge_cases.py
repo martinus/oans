@@ -163,6 +163,100 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertEqual(0, second["rows"], second)
         self.assertEqual(0, second["row_acq"], second)
 
+    HOLDS = re.compile(
+        r"^scan-stats: write-lock holds=(?P<holds>\d+)"
+        r" total=(?P<total>[\d.]+)s avg=(?P<avg>[\d.]+)us max=(?P<max>[\d.]+)s"
+        r" \(<1ms (?P<h0>\d+), <10ms (?P<h1>\d+), <100ms (?P<h2>\d+),"
+        r" >=100ms (?P<h3>\d+)\)$")
+    WRITER = re.compile(
+        r"^scan-stats: scan-writer commits=(?P<commits>\d+)"
+        r" total=(?P<c_total>[\d.]+)s max=(?P<c_max>[\d.]+)s;"
+        r" checkpoints=(?P<ckpts>\d+) total=[\d.]+s max=[\d.]+s;"
+        r" autocheckpoints=(?P<auto>\d+) total=[\d.]+s max=[\d.]+s;"
+        r" wal-frames max=\d+; cache-pages written=(?P<written>\d+)"
+        r" spilled=\d+; slow-holds=(?P<slow>\d+)$")
+    PHASE_NAMES = ("queue", "open", "fiemap", "read", "hash", "lock-wait",
+                   "holding")
+    PHASES = re.compile(
+        r"^scan-stats: csum-phases workers=(?P<workers>\d+)"
+        r" wall=(?P<wall>[\d.]+)s"
+        + "".join(rf" {n}=(?P<{n.replace('-', '_')}>[\d.]+)s"
+                  for n in PHASE_NAMES)
+        + r" other=(?P<other>-?[\d.]+)s; sum=(?P<sum>[\d.]+)s of"
+          r" (?P<workers2>\d+)x(?P<wall2>[\d.]+)s=(?P<cap>[\d.]+)s$")
+
+    @staticmethod
+    def _one(regex, lines):
+        got = [m for m in map(regex.match, lines) if m]
+        return got[0].groupdict() if len(got) == 1 else None
+
+    def _check_max(self, count, total, longest, msg):
+        """The longest of @count events lies between their mean and their
+        total, and is the total for one. Both printed to the microsecond."""
+        slack = 1e-6
+        if count == 0:
+            self.assertEqual(0, longest, msg)
+            return
+        self.assertGreater(longest, 0, msg)
+        self.assertGreaterEqual(longest, total / count - slack, msg)
+        self.assertLessEqual(longest, total + slack, msg)
+        if count == 1:
+            self.assertAlmostEqual(longest, total, delta=slack, msg=msg)
+
+    def test_scan_stats_say_where_the_csum_workers_spent_their_time(self):
+        """The csum workers' phases are disjoint parts of their lives, so
+        none is negative, nor is the rest, and together they fit in the
+        pool's size times its wall time. Every phase a file goes through was
+        timed. Every take of the write lock after the timing started was
+        timed once, and the writer committed at least the final batch."""
+        names = [f"f{i}" for i in range(6)]
+        for name in names:
+            self.mkrand("tree/" + name, 2 * 1024 * 1024)
+        self.sync()
+        env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1")
+        proc = self._run("-rq", "--hash-threads=2", "--hashfile", self.hf,
+                         self.path("tree"), env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        err = proc.stderr.splitlines()
+        p, h, w = (self._one(r, err)
+                   for r in (self.PHASES, self.HOLDS, self.WRITER))
+        totals = [m for m in map(self.TOTALS.match, err) if m]
+        for got in (p, h, w):
+            self.assertIsNotNone(got, proc.stderr)
+        self.assertEqual(1, len(totals), proc.stderr)
+        acquisitions = int(totals[0].group(1))
+
+        p = {k: float(v) if "." in v else int(v) for k, v in p.items()}
+        self.assertEqual(2, p["workers"], p)
+        self.assertEqual(p["workers"], p["workers2"], p)
+        phases = [p[n.replace("-", "_")] for n in self.PHASE_NAMES]
+        # The ones each file goes through, each counted.
+        for n in ("open", "fiemap", "read", "hash", "holding"):
+            self.assertGreater(p[n.replace("-", "_")], 0, (n, p))
+        # Nine figures printed to the microsecond: half of one each.
+        slack = 5e-6
+        self.assertGreaterEqual(p["other"], -slack, p)
+        self.assertAlmostEqual(p["sum"], sum(phases) + p["other"],
+                               delta=slack, msg=p)
+        self.assertLessEqual(p["sum"], p["cap"] + slack, p)
+        self.assertAlmostEqual(p["cap"], p["workers"] * p["wall"],
+                               delta=slack, msg=p)
+
+        h = {k: float(v) if "." in v else int(v) for k, v in h.items()}
+        self.assertEqual(h["holds"],
+                         sum(h[f"h{i}"] for i in range(4)), h)
+        self.assertGreaterEqual(h["holds"], len(names), h)
+        self.assertLessEqual(h["holds"], acquisitions, h)
+        self._check_max(h["holds"], h["total"], h["max"], h)
+
+        w = {k: float(v) if "." in v else int(v) for k, v in w.items()}
+        self.assertGreaterEqual(w["commits"], 1, w)
+        self.assertGreater(w["written"], 0, w)
+        self._check_max(w["commits"], w["c_total"], w["c_max"], w)
+        slow = [ln for ln in err
+                if ln.startswith("scan-stats: write lock held ")]
+        self.assertEqual(w["slow"], len(slow), proc.stderr)
+
     def test_new_file_rows_are_written_in_batches(self):
         """File rows go out ROW_BATCH_MAX (16) at a time. Files named on the
         command line are all queued, and the end of the walk behind them,

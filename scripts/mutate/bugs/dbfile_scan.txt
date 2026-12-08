@@ -149,3 +149,130 @@
 ===
 	if (!w->trans_open) {
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# Not shipped: written with DUPEREMOVE_SCAN_STATS' timing of the writer's
+# commits and checkpoints. Each would misreport them, or change what the
+# stats run measures.
+
+# the WAL hook checkpoints after every commit
+# The hook replaces SQLite's own autocheckpoint; without its threshold a stats
+# run checkpoints far more often than a normal one, and measures that. Caught
+# by test_scanw_stats_autocheckpoint_is_timed_inside_the_commit.
+<<<
+	if (frames < w->autockpt_pages)
+		return SQLITE_OK;
+===
+>>>
+
+# the longest event is the last one, not the longest
+# Caught by test_scanw_timing_add_counts_sums_and_keeps_the_max.
+<<<
+	if (ns > acc->max_ns)
+		acc->max_ns = ns;
+===
+	acc->max_ns = ns;
+>>>
+
+# a slow hold is counted but says nothing
+# The line that names what held the lock is the point. Caught by
+# test_scanw_stats_a_slow_hold_says_what_held_the_lock.
+<<<
+	if (held < w->slow_hold_ns)
+		return;
+===
+	return;
+>>>
+
+# a commit's time is the clock plus its start
+# A sign slip in the commit timing. Caught by
+# test_scanw_stats_time_commits_and_checkpoints (the commit takes no longer
+# than the call around it).
+<<<
+			uint64_t ns = mono_ns() - t0;
+
+			scanw_timing_add(&w->stats->commits, ns);
+===
+			uint64_t ns = mono_ns() + t0;
+
+			scanw_timing_add(&w->stats->commits, ns);
+>>>
+
+# the listing's checkpoint is timed the wrong way round
+# Caught by test_scanw_stats_time_commits_and_checkpoints.
+<<<
+		uint64_t ns = mono_ns() - t0;
+
+		scanw_timing_add(&w->stats->checkpoints, ns);
+===
+		uint64_t ns = mono_ns() + t0;
+
+		scanw_timing_add(&w->stats->checkpoints, ns);
+>>>
+
+# the WAL's frames are summed over checkpoints
+# pnCkpt-style frame counts include frames an earlier checkpoint already
+# copied, so a sum counts them again: the first version of this line did.
+# Caught by test_scanw_stats_time_commits_and_checkpoints (a second
+# checkpoint with no write in between).
+<<<
+	if (frames > w->stats->wal_frames_max)
+		w->stats->wal_frames_max = frames;
+===
+	w->stats->wal_frames_max += frames;
+>>>
+
+# the hook waits one frame past wal_autocheckpoint
+# SQLite's own checkpoints from the threshold on. Caught by
+# test_scanw_stats_autocheckpoint_from_the_threshold_on.
+<<<
+	if (frames < w->autockpt_pages)
+===
+	if (frames <= w->autockpt_pages)
+>>>
+
+# the hook goes in with SQLite's checkpoints off
+# wal_autocheckpoint 0 would checkpoint after every commit in a stats run.
+# Caught by test_scanw_stats_autocheckpoint_from_the_threshold_on.
+<<<
+	if (w->autockpt_pages > 0)
+		sqlite3_wal_hook(w->db->db, wal_hook, w);
+===
+	if (w->autockpt_pages >= 0)
+		sqlite3_wal_hook(w->db->db, wal_hook, w);
+>>>
+
+# the units' share includes the commit
+# Caught by test_scanw_stats_each_hold_line_says_what_its_time_went_on (the
+# shares add up to the hold).
+<<<
+		(held - h.commit_ns - h.ckpt_ns) / 1e6, writes, spills);
+===
+		(held - h.ckpt_ns) / 1e6, writes, spills);
+>>>
+
+# the pages written are the connection's total, not the hold's
+# Caught by test_scanw_stats_each_hold_line_says_what_its_time_went_on.
+<<<
+	writes = cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE) - h.writes0;
+===
+	writes = cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE);
+>>>
+
+# the pages spilled are the connection's total, not the hold's
+# Caught by test_scanw_stats_each_hold_line_says_what_its_time_went_on (the
+# second of two spilling holds).
+<<<
+	spills = cache_status(w, SQLITE_DBSTATUS_CACHE_SPILL) - h.spills0;
+===
+	spills = cache_status(w, SQLITE_DBSTATUS_CACHE_SPILL);
+>>>
+
+# a hold of several units says it ran one
+# Caught by test_scanw_stats_each_hold_line_says_what_its_time_went_on.
+<<<
+	writer_unlock(w, ops->name, n);
+===
+	writer_unlock(w, ops->name, 1);
+>>>

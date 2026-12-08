@@ -2159,14 +2159,101 @@ MU_TEST(test_dbfile_thread_lock_stats_count_the_calling_thread) {
  */
 MU_TEST(test_dbfile_lock_stats_add_since_adds_the_difference) {
 	struct dbfile_lock_stats acc = { .total = 1, .contended = 2,
-					 .wait_ns = 3 };
+					 .wait_ns = 3, .held_ns = 4 };
 	const struct dbfile_lock_stats before = { .total = 10, .contended = 20,
-						  .wait_ns = 300 };
+						  .wait_ns = 300,
+						  .held_ns = 4000 };
 	const struct dbfile_lock_stats now = { .total = 15, .contended = 27,
-					       .wait_ns = 1000 };
+					       .wait_ns = 1000,
+					       .held_ns = 9000 };
 
 	dbfile_lock_stats_add_since(&acc, &before, &now);
 	mu_assert_int_eq(6, acc.total);
 	mu_assert_int_eq(9, acc.contended);
 	mu_assert_int_eq(703, acc.wait_ns);
+	mu_assert_int_eq(5004, acc.held_ns);
+}
+
+/* DUPEREMOVE_SCAN_STATS' hold histogram: each bucket ends at a decade. */
+MU_TEST(test_dbfile_lock_hold_bucket_splits_at_each_decade) {
+	mu_assert_int_eq(0, lock_hold_bucket(0));
+	mu_assert_int_eq(0, lock_hold_bucket(999999));
+	mu_assert_int_eq(1, lock_hold_bucket(1000000));
+	mu_assert_int_eq(1, lock_hold_bucket(9999999));
+	mu_assert_int_eq(2, lock_hold_bucket(10000000));
+	mu_assert_int_eq(2, lock_hold_bucket(99999999));
+	mu_assert_int_eq(3, lock_hold_bucket(100000000));
+	mu_assert_int_eq(3, lock_hold_bucket(UINT64_MAX));
+}
+
+/*
+ * With timing on, a hold counts once, in the totals and in its thread's
+ * held_ns, for as long as it lasted; off, a hold counts nowhere.
+ */
+MU_TEST(test_dbfile_lock_timing_times_each_hold_while_on) {
+	struct dbfile_lock_holds h0, h1, h2;
+	struct dbfile_lock_stats m0, m1, m2;
+	uint64_t buckets = 0;
+	gint64 t0, t1;
+
+	dbfile_get_lock_holds(&h0);
+	dbfile_get_thread_lock_stats(&m0);
+	dbfile_lock_timing(true);
+	t0 = g_get_monotonic_time();
+	dbfile_lock();
+	g_usleep(2000);
+	dbfile_unlock();
+	t1 = g_get_monotonic_time();
+	dbfile_lock_timing(false);
+	dbfile_get_lock_holds(&h1);
+	dbfile_get_thread_lock_stats(&m1);
+
+	mu_assert_int_eq(1, h1.count - h0.count);
+	mu_check(h1.total_ns - h0.total_ns >= 2000 * 1000);
+	/* t0 and t1 are whole microseconds, each rounded down. */
+	mu_check(h1.total_ns - h0.total_ns <= (uint64_t)(t1 - t0 + 1) * 1000);
+	mu_assert_int_eq(h1.total_ns - h0.total_ns, m1.held_ns - m0.held_ns);
+	mu_check(h1.max_ns >= 2000 * 1000);
+	for (unsigned int i = 0; i < DBFILE_HOLD_BUCKETS; i++)
+		buckets += h1.hist[i] - h0.hist[i];
+	mu_assert_int_eq(1, buckets);
+	mu_assert_int_eq(0, h1.hist[0] - h0.hist[0]);	/* 2 ms is not < 1 ms */
+
+	dbfile_lock();
+	dbfile_unlock();
+	dbfile_get_lock_holds(&h2);
+	dbfile_get_thread_lock_stats(&m2);
+	mu_assert_int_eq(h1.count, h2.count);
+	mu_assert_int_eq(m1.held_ns, m2.held_ns);
+}
+
+static int ckpt_exec(sqlite3 *db, const char *sql)
+{
+	return sqlite3_exec(db, sql, NULL, NULL, NULL);
+}
+
+/*
+ * A checkpoint says how many frames the WAL holds, which the next writer
+ * restarts from the beginning once all of them were copied: one page
+ * changed is one frame. A database with no WAL says none.
+ */
+MU_TEST(test_dbfile_checkpoint_says_how_many_frames_the_wal_holds) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *mem = memdb();
+	char dir[PATH_MAX], *path;
+	sqlite3 *db;
+
+	mu_assert_int_eq(0, dbfile_checkpoint(mem->db));
+
+	scratch_make(dir, "ckpt");
+	path = g_strdup_printf("%s/c.db", dir);
+	mu_assert_int_eq(SQLITE_OK, sqlite3_open(path, &db));
+	mu_assert_int_eq(SQLITE_OK, ckpt_exec(db, "pragma journal_mode = wal;"
+					      " create table t(x);"));
+	mu_check(dbfile_checkpoint(db) >= 2);
+	mu_assert_int_eq(SQLITE_OK, ckpt_exec(db, "insert into t values (1)"));
+	mu_assert_int_eq(1, dbfile_checkpoint(db));
+	mu_assert_int_eq(1, dbfile_checkpoint(db));	/* nothing new */
+	sqlite3_close(db);
+	g_free(path);
+	scratch_remove(dir);
 }

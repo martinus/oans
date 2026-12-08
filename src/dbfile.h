@@ -144,12 +144,31 @@ struct dbfile_lock_stats {
 	uint64_t	total;
 	uint64_t	contended;
 	uint64_t	wait_ns;
+	uint64_t	held_ns;	/* with dbfile_lock_timing() only */
 };
 void dbfile_get_thread_lock_stats(struct dbfile_lock_stats *out);
 /* acc += now - before, field by field. */
 void dbfile_lock_stats_add_since(struct dbfile_lock_stats *acc,
 				 const struct dbfile_lock_stats *before,
 				 const struct dbfile_lock_stats *now);
+
+/*
+ * Time every hold of the write lock, acquisition to release
+ * (DUPEREMOVE_SCAN_STATS): the sums below and each thread's held_ns. Turn it
+ * on before the threads that take the lock start.
+ */
+void dbfile_lock_timing(bool on);
+
+/* The holds timed so far: <1 ms, <10 ms, <100 ms, and longer. */
+#define DBFILE_HOLD_BUCKETS	4
+struct dbfile_lock_holds {
+	uint64_t	count;
+	uint64_t	total_ns;
+	uint64_t	max_ns;
+	uint64_t	hist[DBFILE_HOLD_BUCKETS];
+};
+/* Takes the lock: not from a thread that holds it. */
+void dbfile_get_lock_holds(struct dbfile_lock_holds *out);
 
 struct dbfile_config {
 	unsigned int	blocksize;

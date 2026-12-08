@@ -52,7 +52,30 @@
 
 static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 			    struct hash_buffer *buffer,
-			    struct pscan_thread *tprogress);
+			    struct pscan_thread *tprogress,
+			    struct csum_phases *ph);
+
+/* Now, for a worker's phase timers; 0 without DUPEREMOVE_SCAN_STATS. */
+static uint64_t phase_now(const struct csum_phases *ph)
+{
+	return ph ? mono_ns() : 0;
+}
+
+/* Add the time since @t0 (from phase_now()) to phase @p. */
+static void phase_add(struct csum_phases *ph, enum csum_phase p, uint64_t t0)
+{
+	if (ph)
+		ph->ns[p] += mono_ns() - t0;
+}
+
+/* The calling thread's write-lock wait and hold so far, in ns. */
+static uint64_t lock_time_mine(void)
+{
+	struct dbfile_lock_stats l;
+
+	dbfile_get_thread_lock_stats(&l);
+	return l.wait_ns + l.held_ns;
+}
 
 /*
  * Scan work queue — approximate longest-processing-time-first (LPT) dispatch.
@@ -223,7 +246,8 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 	_cleanup_(freep) void *ext_state = malloc(cap);
 	struct scan_checkpoint cp = { .file_state = file_state,
 				      .ext_state = ext_state };
-	static const struct scanw_ops ops = { .work = resume_work };
+	static const struct scanw_ops ops = { .work = resume_work,
+					      .name = "resume" };
 	bool usable = false;
 
 	if (!file_state || !ext_state)
@@ -434,6 +458,7 @@ struct hash_job {
 	struct scan_hash *sh;
 	struct file_to_scan *file;
 	struct pscan_thread *tprogress;
+	struct csum_phases *ph;		/* NULL without DUPEREMOVE_SCAN_STATS */
 	int fd;
 	/*
 	 * Non-zero exactly while a checkpoint row exists for this file, so it
@@ -451,8 +476,11 @@ struct hash_job {
 static ssize_t job_read(void *arg, void *buf, size_t len, uint64_t off)
 {
 	struct hash_job *job = arg;
+	uint64_t t0 = phase_now(job->ph);
+	ssize_t ret = pread(job->fd, buf, len, off);
 
-	return pread(job->fd, buf, len, off);
+	phase_add(job->ph, CSUM_READ, t0);
+	return ret;
 }
 
 struct block_batch_unit {
@@ -479,7 +507,8 @@ static int block_batch_work(struct dbhandle *wdb, void *arg)
 static int job_blocks(void *arg, const struct block_csum *blocks,
 		      unsigned int n)
 {
-	static const struct scanw_ops ops = { .work = block_batch_work };
+	static const struct scanw_ops ops = { .work = block_batch_work,
+					      .name = "block-batch" };
 	struct hash_job *job = arg;
 
 	return scanw_unit(job->sh->cfg.writer, &ops,
@@ -531,7 +560,8 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 			    int64_t fileid, uint64_t mtime)
 {
 	static const struct scanw_ops ops = { .work = checkpoint_work,
-					      .commit = true };
+					      .commit = true,
+					      .name = "hash-checkpoint" };
 	int ret;
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) void *file_state = malloc(len);
@@ -691,7 +721,8 @@ static bool decline_resume(struct scan_writer *w, struct hash_core *hc,
 			   struct file_to_scan *file,
 			   struct pscan_thread *tprogress, const char *why)
 {
-	static const struct scanw_ops ops = { .work = decline_resume_work };
+	static const struct scanw_ops ops = { .work = decline_resume_work,
+					      .name = "decline-resume" };
 	struct scan_resume *r = file->resume;
 
 	if (verbose) {
@@ -847,7 +878,8 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 }
 
 static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
-						.work = file_done_work };
+						.work = file_done_work,
+						.name = "file-done" };
 
 static void close_job_fd(struct hash_job *job)
 {
@@ -863,9 +895,11 @@ static void free_job_fiemap(struct hash_core *hc)
 
 static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 			    struct hash_buffer *buffer,
-			    struct pscan_thread *tprogress)
+			    struct pscan_thread *tprogress,
+			    struct csum_phases *ph)
 {
 	const struct scan_hash_cfg *cfg = &sh->cfg;
+	uint64_t t0, read0, lock0;
 	int ret = 0;
 	bool not_regular;
 	enum hash_result res;
@@ -875,6 +909,7 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 		.sh = sh,
 		.file = file,
 		.tprogress = tprogress,
+		.ph = ph,
 		.fd = -1,
 		.checkpoints_enabled = cfg->checkpoints,
 	};
@@ -950,7 +985,9 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 		return;
 
 	/* Whatever is at the name now, a FIFO above all (see the helper). */
+	t0 = phase_now(ph);
 	job.fd = open_listed_file(file->path, &not_regular);
+	phase_add(ph, CSUM_OPEN, t0);
 	if (job.fd == -1 && not_regular) {
 		filescan_count_skip(cfg->stats, SCAN_SKIP_NOT_REGULAR);
 		return;
@@ -966,9 +1003,13 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 	}
 
 	/* We read each file once, front to back: ask for aggressive readahead. */
+	t0 = phase_now(ph);
 	posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+	phase_add(ph, CSUM_READ, t0);
 
+	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
+	phase_add(ph, CSUM_FIEMAP, t0);
 	if (!hc.fiemap) {
 		if (errno == EAGAIN) {
 			declare_display_path(disp, file->path);
@@ -1016,7 +1057,18 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 	hashed_from = hc.off;	/* past a resumed file's head */
 	tprogress->status = thread_scanning;	/* first byte imminent: show % */
 
+	/*
+	 * The core's own time: its reads, and the block flushes and checkpoints
+	 * its sink writes, are phases of their own.
+	 */
+	t0 = phase_now(ph);
+	read0 = ph ? ph->ns[CSUM_READ] : 0;
+	lock0 = ph ? lock_time_mine() : 0;
 	res = hash_core_run(&hc);
+	if (ph)
+		ph->ns[CSUM_HASH] += mono_ns() - t0 -
+				     (ph->ns[CSUM_READ] - read0) -
+				     (lock_time_mine() - lock0);
 	switch (res) {
 	case HASH_DONE:
 		break;
@@ -1061,7 +1113,9 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 
 	t_done = mono_ns();	/* calibration: read+hash done, finalize/DB follow */
 
+	t0 = phase_now(ph);
 	hash_core_finish(&hc, file_digest);
+	phase_add(ph, CSUM_HASH, t0);
 
 	/*
 	 * We've read the whole file once. In scan/report-only runs we won't
@@ -1072,8 +1126,11 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 	 * cold re-read from disk in the dedupe phase (btrfs' in-kernel dedupe
 	 * read path is slow cold: ~30x slower on large files). So keep it warm.
 	 */
-	if (!cfg->keep_cached)
+	if (!cfg->keep_cached) {
+		t0 = phase_now(ph);
 		posix_fadvise(job.fd, 0, 0, POSIX_FADV_DONTNEED);
+		phase_add(ph, CSUM_READ, t0);
+	}
 
 	/*
 	 * Whether the last extent is inlined is a pure fiemap scan; compute it
@@ -1150,10 +1207,18 @@ static gpointer scan_worker(gpointer arg)
 	 * freezing on the last file's "commit" for the rest of a walk-bound run.
 	 */
 	struct pscan_thread *slot = NULL;
+	/* DUPEREMOVE_SCAN_STATS: this worker's phases, added in at exit. */
+	struct csum_phases mine = {0}, *ph = sh->cfg.time_phases ? &mine : NULL;
+	struct dbfile_lock_stats lock0 = {0}, lock1;
+	uint64_t life0 = phase_now(ph), t0;
 
+	if (ph)
+		dbfile_get_thread_lock_stats(&lock0);
 	for (;;) {
 		pscan_slot_waiting(slot, true);
+		t0 = phase_now(ph);
 		file = scan_workq_pop(&sh->q);
+		phase_add(ph, CSUM_QUEUE, t0);
 		pscan_slot_waiting(slot, false);
 		if (!file)
 			break;
@@ -1163,12 +1228,24 @@ static gpointer scan_worker(gpointer arg)
 		}
 		if (!slot)
 			slot = pscan_claim_slot(gettid(), thread_scanning);
-		csum_whole_file(sh, file, &buffer, slot);
+		csum_whole_file(sh, file, &buffer, slot, ph);
 	}
 
 	if (slot)
 		pscan_slot_idle(slot);	/* out of work: park it idle */
 	free(buffer.buf);
+
+	if (ph) {
+		dbfile_get_thread_lock_stats(&lock1);
+		mine.ns[CSUM_LOCK_WAIT] = lock1.wait_ns - lock0.wait_ns;
+		mine.ns[CSUM_HOLD] = lock1.held_ns - lock0.held_ns;
+		mine.life_ns = mono_ns() - life0;
+		g_mutex_lock(&sh->q.lock);
+		for (unsigned int i = 0; i < CSUM_PHASES; i++)
+			sh->phases.ns[i] += mine.ns[i];
+		sh->phases.life_ns += mine.life_ns;
+		g_mutex_unlock(&sh->q.lock);
+	}
 	return NULL;
 }
 
@@ -1204,6 +1281,8 @@ void scan_hash_drain(struct scan_hash *sh)
 	free(q->workers);
 	q->workers = NULL;
 	q->nworkers = 0;
+	if (sh->cfg.time_phases)
+		sh->wall_ns = mono_ns() - sh->start_ns;
 	/* All buckets are empty now (workers drained them); nothing to free. */
 	g_cond_clear(&q->cond);
 	g_mutex_clear(&q->lock);
@@ -1222,6 +1301,13 @@ void scan_hash_get_workq_stats(const struct scan_hash *sh,
 	*pops = atomic_load_explicit(&sh->q.pops, memory_order_relaxed);
 	*empty_waits = atomic_load_explicit(&sh->q.empty_waits,
 					    memory_order_relaxed);
+}
+
+void scan_hash_get_phases(const struct scan_hash *sh, struct csum_phases *out,
+			  uint64_t *wall_ns)
+{
+	*out = sh->phases;
+	*wall_ns = sh->wall_ns;
 }
 
 void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
@@ -1254,5 +1340,6 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 			sh->checkpoint_interval = v;
 	}
 
+	sh->start_ns = c->time_phases ? mono_ns() : 0;
 	scan_workq_start(sh, sh->cfg.nworkers);
 }
