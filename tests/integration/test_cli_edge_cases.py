@@ -125,6 +125,34 @@ class CliEdgeCaseTest(DuperemoveTest):
             self.assertEqual((3, 5), (p["walk"], p["hash"]), args)
             self.assertEqual(3, p["named"]["dedupe"], args)
 
+    def test_dedupe_threads_sizes_the_dedupe_pool(self):
+        """The dedupe pool is read straight from the config, not through a
+        slice the unit suite checks, and DUPEREMOVE_SCAN_STATS does not cover
+        it: the pool's own -v line is the one witness. Its count differs from
+        every other pool's here, so a pool sized from the wrong option shows."""
+        self.mkdup("dup/a.bin", "dup/b.bin", 256 * 1024)
+        self.sync()
+        cases = ((("--io-threads=5", "--dedupe-threads=3"), 3),
+                 (("--dedupe-threads=3", "--io-threads=5"), 3),
+                 (("--io-threads=5",), 5),
+                 (("--walk-threads=2", "--hash-threads=6"), None))
+        for args, want in cases:
+            hf = self.path(f"pool-{len(args)}-{want}.db")
+            proc = self._run("-rdv", "--hashfile", hf, *args,
+                             self.path("dup"))
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            used = re.findall(r"^Using (\d+) threads for dedupe phase$",
+                              proc.stdout, re.M)
+            named = re.search(r"; threads: walk \d+, hash \d+, "
+                              r"dedupe (\d+), search \d+$", proc.stdout, re.M)
+            self.assertEqual(1, len(used), proc.stdout)
+            self.assertIsNotNone(named, proc.stdout)
+            if want is None:	# auto: the pool the Storage line names
+                want = int(named.group(1))
+                self.assertNotIn(int(used[0]), (2, 6), (args, proc.stdout))
+            self.assertEqual((want, want), (int(used[0]), int(named.group(1))),
+                             (args, proc.stdout))
+
     def test_a_replay_takes_the_thread_options(self):
         """None is stored in the scan config, so a bare --hashfile replay
         takes them from its own command line, like --io-threads."""
