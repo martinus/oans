@@ -244,7 +244,11 @@ hashes, a checkpoint) in a savepoint, so one failed write loses that unit
 only. The consumer writes its file rows up to 16 (or 1 MiB of files) at a time
 under one take of that lock (`scanw_units()`), each row still its own unit, so it does not queue
 behind the csum workers once per file; it writes them before it waits on the
-walk, and a file is queued for hashing only once its row is written.
+walk, and a file is queued for hashing only once its row is written. Each csum
+worker does the same with the final writes of the small files it finished (up
+to 16, or 1 MiB of files): it writes them when the batch is full, before it
+waits for work, around a file large enough to go alone (one that may take a
+checkpoint, or resumes), when the run is interrupted and when it exits.
 
 ### Dedupe phase
 

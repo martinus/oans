@@ -60,7 +60,8 @@ void interrupt_report(void);
  * queued files instead left the pool free to have finished none of them, which
  * is what a loaded CI runner did.
  *
- * The file counter is ticked by the csum workers, so it is atomic; the batch
+ * The file counter is ticked by the csum workers as each batch of finished
+ * files is written (scan_hash.c), once per file written, so it is atomic; the batch
  * counter belongs to the single dedupe producer. Unset - the normal case - both
  * cost one predictable branch.
  */

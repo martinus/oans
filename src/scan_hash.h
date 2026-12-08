@@ -126,11 +126,11 @@ struct scan_workq {
 	/*
 	 * Diagnostic counters (DUPEREMOVE_SCAN_STATS). pops counts every file
 	 * a worker dequeued; empty_waits counts the pops that found the queue
-	 * empty and had to block for the single __scan_file() consumer to feed
-	 * them. A high empty_waits:pops ratio means the workers are starved by
-	 * the serial producer (batching their commits would not help); a low
-	 * one means they are kept busy and any stalls are elsewhere (e.g. the
-	 * write lock).
+	 * empty and had to wait for the single __scan_file() consumer to feed
+	 * them (or for the worker's own batch write, which comes first). A high
+	 * empty_waits:pops ratio means the workers are starved by the serial
+	 * producer; a low one means they are kept busy and any stalls are
+	 * elsewhere (e.g. the write lock).
 	 */
 	_Atomic uint64_t pops;
 	_Atomic uint64_t empty_waits;
