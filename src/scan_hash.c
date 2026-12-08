@@ -370,15 +370,6 @@ static bool workq_pop(struct scan_workq *q, bool wait, bool starved,
 	return true;
 }
 
-/* Pop from the largest non-empty bucket, or NULL once drained. Blocks. */
-static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
-{
-	struct file_to_scan *file;
-
-	workq_pop(q, true, false, &file);
-	return file;
-}
-
 void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
 		     uint64_t filesize, uint64_t mtime,
 		     struct scan_resume *resume)
