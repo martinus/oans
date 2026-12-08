@@ -414,7 +414,11 @@ static void apportion(const double *share, unsigned int k, unsigned int total,
  * message redraws between the printer's ticks), and two steps of dt1 and dt2
  * then move the average as far as one of dt1 + dt2. The first frame of a
  * phase, or one over a different slot count, starts at its raw counts rather
- * than ramping up from 0.
+ * than ramping up from 0. An all-idle frame shows its counts but does not
+ * start the average: a phase draws frames before its workers start (the
+ * dedupe phase's "checking for deleted files" takes over the scan's idle
+ * slots), and primed there the summary read 1 of 6 busy workers a second
+ * later. The first frame with a worker busy starts it.
  */
 static void summary_ema_step(struct summary_ema *e, const unsigned int *count,
 			     unsigned int n, gint64 now)
@@ -422,9 +426,12 @@ static void summary_ema_step(struct summary_ema *e, const unsigned int *count,
 	double a;
 
 	if (!e->primed || e->n != n) {
-		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+		e->primed = false;
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
 			e->s[i] = count[i];
-		e->primed = true;
+			if (count[i] && summary_order[i] != thread_idle)
+				e->primed = true;
+		}
 		e->n = n;
 		e->last_us = now;
 		return;
@@ -436,17 +443,20 @@ static void summary_ema_step(struct summary_ema *e, const unsigned int *count,
 	e->last_us = now;
 }
 
-/* The share of slots not idle, in percent, rounded; wait lock is busy. */
-static unsigned int busy_pct(const double *s)
+/*
+ * The share of the `n` slots not idle, in percent, rounded; wait lock is
+ * busy. From the apportioned cells, not the averages, so it is what a reader
+ * gets dividing the counts shown beside it (5 mapping, 27 idle: 16%, where
+ * the unrounded averages said 17%).
+ */
+static unsigned int busy_pct(const unsigned int *cells, unsigned int n)
 {
-	double busy = 0.0, all = 0.0;
+	unsigned int busy = 0;
 
-	for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
-		all += s[i];
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
 		if (summary_order[i] != thread_idle)
-			busy += s[i];
-	}
-	return all > 0.0 ? (unsigned int)floor(100.0 * busy / all + 0.5) : 0;
+			busy += cells[i];
+	return n ? (200 * busy + n) / (2 * n) : 0;
 }
 
 /*
@@ -480,7 +490,7 @@ static void put_bar_cell(const struct progress_state *ps,
 	case thread_mapping:		ascii = 'm'; mono = "⣶"; break;
 	case thread_waiting_lock:	ascii = 'w'; mono = "⣀"; break;
 	case thread_committing:		ascii = 'c'; mono = "⣤"; break;
-	case thread_idle:		mono = BAR_EMPTY; break;
+	case thread_idle:		break;	/* drawn below */
 	}
 	if (!ps->term.tty)
 		fputc(ascii, render_to(ps));
@@ -578,7 +588,7 @@ static void print_summary(struct progress_state *ps,
 	s_printf(ps, "%sall%s  ", col_dim, col_reset);
 	put_bar(ps, cells, n);
 
-	busy = busy_pct(e->s);
+	busy = busy_pct(cells, n);
 	w = 2 + (unsigned int)snprintf(field, sizeof(field), "busy %3u%%", busy);
 	if (used > width || w > width - used)
 		goto out;

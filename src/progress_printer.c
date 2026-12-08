@@ -141,7 +141,12 @@ void pscan_join(bool continues)
 		 * and the worker list never blinks away. Threads, drawn_lines and
 		 * the hidden cursor are kept for the dedupe phase (it reuses the
 		 * now-idle slots and redraws over this block).
+		 *
+		 * The summary shows this frame's drained slots, not the average
+		 * of the hashing just finished: one step would move it a tenth
+		 * of the way, and the frame stays up under "✔ hashing".
 		 */
+		progress_tty_summary_reset(ps);
 		g_mutex_lock(&ps->scan.mutex);
 		progress_tty_render(ps);
 		g_mutex_unlock(&ps->scan.mutex);

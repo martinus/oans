@@ -184,11 +184,41 @@
 # test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau and every
 # pinned summary line.
 <<<
-		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
 			e->s[i] = count[i];
+			if (count[i] && summary_order[i] != thread_idle)
 ===
-		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
 			e->s[i] = 0;
+			if (count[i] && summary_order[i] != thread_idle)
+>>>
+
+# an all-idle frame starts the average
+# The dedupe phase draws frames before its workers start; started there,
+# the summary read 1 of 6 busy workers and 2% busy a second later (found in
+# review of a pty capture). Caught by
+# test_summary_ema_restarts_on_a_new_slot_count_and_a_reset.
+<<<
+			if (count[i] && summary_order[i] != thread_idle)
+				e->primed = true;
+===
+			e->primed = true;
+>>>
+
+# the busy share from the averages, not the cells shown
+# 5 mapping and 27 idle beside "busy  17%": a reader dividing the counts
+# gets 16%. Caught by test_summary_busy_pct.
+<<<
+	return n ? (200 * busy + n) / (2 * n) : 0;
+===
+	return n ? (100 * busy + n - 1) / n : 0;
+>>>
+
+# all-zero shares go to the first state
+# The averages always sum to the slot count, but the documented outcome of
+# nothing is all idle, not all hashing. Caught by
+# test_summary_apportion_by_largest_remainder.
+<<<
+		out[k - 1] = total;
+===
 >>>
 
 # the average moves a fixed share per frame, not per time

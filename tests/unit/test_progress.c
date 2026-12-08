@@ -772,12 +772,12 @@ static void ema_prime(struct summary_ema *e, const unsigned int *count,
 
 /*
  * The first frame shows its own counts, not a ramp up from zero; after one
- * time constant a step from all idle to all hashing has moved 1 - 1/e, about
- * 63%, of the way.
+ * time constant a step from all mapping to all hashing has moved 1 - 1/e,
+ * about 63%, of the way.
  */
 MU_TEST(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau) {
 	static const unsigned int first[SUMMARY_STATES] = { 3, 0, 2, 1, 0, 4 };
-	static const unsigned int idle[SUMMARY_STATES] = { [SI] = 10 };
+	static const unsigned int map[SUMMARY_STATES] = { [SM] = 10 };
 	static const unsigned int busy[SUMMARY_STATES] = { [SH] = 10 };
 	struct summary_ema e;
 	gint64 t = 1000 * G_TIME_SPAN_SECOND;
@@ -786,12 +786,12 @@ MU_TEST(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau) {
 	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
 		mu_check(e.s[i] == first[i]);
 
-	ema_prime(&e, idle, 10, t);
+	ema_prime(&e, map, 10, t);
 	summary_ema_step(&e, busy, 10, t + SUMMARY_TAU_US);
 	mu_check(e.s[SH] > 6.2 && e.s[SH] < 6.4);
-	mu_check(e.s[SI] > 3.6 && e.s[SI] < 3.8);
+	mu_check(e.s[SM] > 3.6 && e.s[SM] < 3.8);
 	/* A frame at the same instant moves nothing. */
-	summary_ema_step(&e, idle, 10, t + SUMMARY_TAU_US);
+	summary_ema_step(&e, map, 10, t + SUMMARY_TAU_US);
 	mu_check(e.s[SH] > 6.2 && e.s[SH] < 6.4);
 }
 
@@ -802,16 +802,16 @@ MU_TEST(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau) {
  * frames 100 ms apart.
  */
 MU_TEST(test_summary_ema_irregular_frames_equal_the_same_time_in_one) {
-	static const unsigned int idle[SUMMARY_STATES] = { [SI] = 8 };
+	static const unsigned int start[SUMMARY_STATES] = { [SC] = 1, [SI] = 7 };
 	static const unsigned int mixed[SUMMARY_STATES] = {
 		[SH] = 5, [SM] = 1, [SW] = 1, [SI] = 1 };
 	static const gint64 uneven[] = { 30000, 170000, 50000, 750000 };
 	struct summary_ema one, cut, even;
 	gint64 t = 1000 * G_TIME_SPAN_SECOND, at = t;
 
-	ema_prime(&one, idle, 8, t);
-	ema_prime(&cut, idle, 8, t);
-	ema_prime(&even, idle, 8, t);
+	ema_prime(&one, start, 8, t);
+	ema_prime(&cut, start, 8, t);
+	ema_prime(&even, start, 8, t);
 	summary_ema_step(&one, mixed, 8, t + G_TIME_SPAN_SECOND);
 	for (unsigned int i = 0; i < ARRAY_SIZE(uneven); i++)
 		summary_ema_step(&cut, mixed, 8, at += uneven[i]);
@@ -828,12 +828,16 @@ MU_TEST(test_summary_ema_irregular_frames_equal_the_same_time_in_one) {
 /*
  * The average starts over at the raw counts when the slot count changes, and
  * after progress_tty_summary_reset() (the dedupe phase taking over the scan's
- * block), with no ramp from what came before.
+ * block), with no ramp from what came before. Frames with every slot idle
+ * show their counts but do not start it: the dedupe phase draws them before
+ * its workers start, and the first busy frame is the one to start from.
  */
 MU_TEST(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset) {
 	static const unsigned int hash8[SUMMARY_STATES] = { [SH] = 8 };
 	static const unsigned int idle8[SUMMARY_STATES] = { [SI] = 8 };
 	static const unsigned int idle9[SUMMARY_STATES] = { [SI] = 9 };
+	static const unsigned int dedupe8[SUMMARY_STATES] = {
+		[SD] = 6, [SC] = 1, [SI] = 1 };
 	struct progress_state ps;
 	gint64 t = 1000 * G_TIME_SPAN_SECOND;
 
@@ -850,6 +854,13 @@ MU_TEST(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset) {
 	progress_tty_summary_reset(&ps);
 	summary_ema_step(&ps.term.summary, idle8, 8, t + 400000);
 	mu_check(ps.term.summary.s[SH] == 0 && ps.term.summary.s[SI] == 8);
+	summary_ema_step(&ps.term.summary, idle8, 8, t + 500000);
+	summary_ema_step(&ps.term.summary, dedupe8, 8, t + 600000);
+	mu_check(ps.term.summary.s[SD] == 6 && ps.term.summary.s[SC] == 1 &&
+		 ps.term.summary.s[SI] == 1);
+	/* Now started: the next frame moves only part of the way. */
+	summary_ema_step(&ps.term.summary, idle8, 8, t + 700000);
+	mu_check(ps.term.summary.s[SD] > 5.0);
 	g_mutex_clear(&ps.scan.mutex);
 }
 
@@ -858,19 +869,25 @@ MU_TEST(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset) {
  * included (the worker holds a file); rounded half up.
  */
 MU_TEST(test_summary_busy_pct) {
-	static const struct { double s[SUMMARY_STATES]; unsigned int pct; } c[] = {
+	static const struct { unsigned int s[SUMMARY_STATES], pct; } c[] = {
 		{ { [SH] = 1, [SW] = 1, [SI] = 2 }, 50 },
 		{ { [SW] = 3, [SI] = 1 }, 75 },
 		{ { [SC] = 1, [SM] = 1, [SD] = 1, [SI] = 1 }, 75 },
 		{ { [SH] = 2, [SI] = 1 }, 67 },
 		{ { [SH] = 1, [SI] = 7 }, 13 },		/* 12.5 */
+		{ { [SM] = 5, [SI] = 27 }, 16 },	/* 15.6 */
 		{ { [SI] = 4 }, 0 },
 		{ { [SH] = 4 }, 100 },
 		{ { 0 }, 0 },
 	};
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++)
-		mu_check(busy_pct(c[i].s) == c[i].pct);
+	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
+		unsigned int n = 0;
+
+		for (unsigned int k = 0; k < SUMMARY_STATES; k++)
+			n += c[i].s[k];
+		mu_check(busy_pct(c[i].s, n) == c[i].pct);
+	}
 }
 
 /*
@@ -895,6 +912,7 @@ MU_TEST(test_summary_apportion_by_largest_remainder) {
 		  { [SH] = 1 } },
 		{ { [SH] = 24, [SM] = 1, [SW] = 1, [SC] = 1, [SI] = 5 }, 32,
 		  { [SH] = 24, [SM] = 1, [SW] = 1, [SC] = 1, [SI] = 5 } },
+		{ { 0 }, 3, { [SI] = 3 } },		/* nothing: all idle */
 	};
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
@@ -974,7 +992,8 @@ MU_TEST(test_prop_summary_apportion_sums_to_n_by_largest_remainder) {
  * Over frames the summary shows the average, not the last frame: 10 slots
  * hashing, then one second (one time constant) later all idle. The average
  * is 10/e = 3.68 hashing and 6.32 idle, which rounds to 4 and 6 (they must
- * add up to 10), and 36.8% busy. The raw frame would say 10 idle, 0%.
+ * add up to 10), and 40% busy, the share of the cells shown. The raw frame
+ * would say 10 idle, 0%.
  */
 MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
 	static const struct slot_spec hash = SPEC(thread_scanning, 0, 1024);
@@ -1000,7 +1019,7 @@ MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
 	/* Two frames of 8 rows, summary, spacer and three stage lines. */
 	mu_assert_string_eq("all  hhhhhhhhhh  busy 100% · 10 hashing ·  0 mapping · "
 			    " 0 wait lock ·  0 commit ·  0 idle", l[8]);
-	mu_assert_string_eq("all  hhhh------  busy  37% ·  4 hashing ·  0 mapping · "
+	mu_assert_string_eq("all  hhhh------  busy  40% ·  4 hashing ·  0 mapping · "
 			    " 0 wait lock ·  0 commit ·  6 idle", l[8 + 13]);
 	g_strfreev(l);
 	g_free(out);

@@ -120,7 +120,8 @@ all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   where the workers' time goes, not how far each file is. At most 64 cells
   (`SUMMARY_BAR_MAX`); more slots end the bar in a dim `…`.
 - Then `busy NNN%`: the share of slots that are not idle (a `wait lock` is
-  busy: the worker holds a file), rounded, padded to three digits.
+  busy: the worker holds a file), rounded, padded to three digits. It is
+  taken from the counts shown, so it is what a reader gets dividing them.
 - Then the count per state over all slots, in the bar's order, separated by
   ` · `, each padded to the digits of the slot count (two for 32 slots).
 - **Every field stays at its column from frame to frame.** Each phase lists a
@@ -138,8 +139,12 @@ all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   not evenly spaced (a message routed above the block redraws it too), and
   the time base makes two frames of `dt1` and `dt2` move the average as far
   as one of `dt1 + dt2`. The first frame of a phase starts at its raw counts;
-  the average starts over when the slot count changes and when the dedupe
-  phase takes over the scan's block (`pdedupe_begin()`).
+  the average starts over when the slot count changes, on the scan's closing
+  frame (every slot drained, under `✔ hashing`) and when the dedupe phase
+  takes over the scan's block (`pdedupe_begin()`). A frame with every slot
+  idle shows its counts but does not start the average: the dedupe phase
+  draws frames before its workers start, and started there the summary read
+  1 of 6 busy workers a second later.
 - The averages become whole cells by largest remainder: each state's floor,
   then one more for the states with the largest remainders, ties in the
   fixed order (so equal remainders do not trade a cell between frames). The
