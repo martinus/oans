@@ -59,11 +59,53 @@ struct scan_consumer_stats {
 	 */
 	uint64_t	walk_wait_ns;
 	uint64_t	describe_ns;	/* dbfile_describe_file() */
-	uint64_t	row_ns;		/* the file row's unit, lock wait included */
+	/*
+	 * Writing file rows (a batch of them, or a resumed file's seq), lock
+	 * wait included; the rows written, and the takes of the lock they cost.
+	 */
+	uint64_t	row_ns;
+	uint64_t	rows;
+	uint64_t	row_batches;
 	uint64_t	handoff_ns;	/* scan_hash_queue() */
-	/* The row units' write-lock share, and every acquisition in the loop. */
+	/* The row writes' write-lock share, and every acquisition in the loop. */
 	struct dbfile_lock_stats row_lock;
 	struct dbfile_lock_stats lock;
+};
+
+/*
+ * File rows the consumer has decided to write and not written yet (file_scan.c):
+ * written up to ROW_BATCH_MAX at a time under one take of the write lock, so
+ * the consumer does not queue behind the csum workers once per file, then
+ * queued for hashing in the order they came. Consumer thread only.
+ *
+ * 16 by measurement (cold 250k tiny files, 32 csum workers, 7950X): the
+ * consumer's loop 3.4 -> 2.4 s at an unchanged wall; 64 cut it to 1.9 s but
+ * cost 4% wall, the workers waiting longer behind the bigger batches. A build
+ * may pick another (CPPFLAGS=-DROW_BATCH_MAX=N) to measure.
+ */
+#ifndef ROW_BATCH_MAX
+#define ROW_BATCH_MAX	16
+#endif
+
+/*
+ * A batch whose files hold this many bytes is written at once, however few
+ * rows it has: a walk that runs ahead of the consumer never leaves the file
+ * queue empty, and on a mostly unchanged tree the batch would otherwise hold
+ * the one big changed file until the end of the walk. A file this size takes
+ * far longer to hash (0.5 ms at 2 GB/s) than the take of the lock it costs.
+ */
+#define ROW_BATCH_BYTES	(1024 * 1024)
+
+struct scan_row {
+	struct file	f;		/* the row; f.filename is the path, owned */
+	bool		renamed;	/* the stored row has another path */
+	int64_t		fileid;		/* out: 0 when it was not written */
+};
+
+struct scan_row_batch {
+	struct scan_row	rows[ROW_BATCH_MAX];
+	unsigned int	n;
+	uint64_t	bytes;		/* the rows' file sizes, summed */
 };
 
 /*
@@ -111,6 +153,9 @@ struct filescan {
 	unsigned int		watermark;
 	unsigned int		seq;
 	unsigned int		counter;
+
+	/* File rows not written yet; consumer thread only. */
+	struct scan_row_batch	rows;
 
 	/* The skip counters and ETA calibration; outlive the scan. */
 	struct scan_stats	stats;		/* scan_stats.h */

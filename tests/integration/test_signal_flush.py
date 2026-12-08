@@ -17,6 +17,7 @@ keep the end-to-end path honest.
 
 import os
 import signal
+import sqlite3
 import subprocess
 import time
 
@@ -153,6 +154,40 @@ class SignalFlushTest(DuperemoveTest):
         self.scan(tree, *opts)
         self.assertDmOk("resumed scan")
         self.assertEqual(expected, self.fingerprints())
+
+    def test_an_interrupt_mid_row_batch_leaves_only_rows_the_next_run_redoes(self):
+        """The consumer writes file rows in batches of 16 and runs far ahead
+        of the hashing, so the interrupt lands with rows written that no
+        worker hashed, and rows still waiting in the batch. Every digest that
+        is stored must be its own file's, every digest-less row must hold no
+        hashes, and the next run must finish the tree as one straight run
+        would (it prunes the digest-less rows at startup)."""
+        tree = self.build_tree()
+        clean = self.path("clean.db")
+        self.dm("-r", tree, "--hashfile", clean, hashfile=False)
+        self.assertEqual(0, self.rc, self.out)
+        con = sqlite3.connect(clean)
+        try:
+            want = dict(con.execute(
+                "select filename, quote(digest) from files"))
+        finally:
+            con.close()
+
+        self.interrupt_scan(tree)
+        self.assertEqual(130, self.rc, self.out)
+        got = self.hf_query("select filename, quote(digest) from files"
+                            " where digest is not null")
+        self.assertGreaterEqual(len(got), STOP_AFTER)
+        for name, digest in got:
+            self.assertEqual(want[name], digest, name)
+        self.assertEqual(0, self.hf_scalar(
+            "select count(*) from blocks b join files f on f.id = b.fileid"
+            " where f.digest is null"), "hashes on a row never hashed")
+
+        self.scan(tree)
+        self.assertDmOk("run after the interrupt")
+        self.assertEqual(sorted(want.items()), sorted(self.hf_query(
+            "select filename, quote(digest) from files")))
 
     @requires_reflink
     def test_interrupting_the_dedupe_phase_leaves_a_usable_hashfile(self):

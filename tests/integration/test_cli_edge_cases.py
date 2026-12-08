@@ -102,7 +102,8 @@ class CliEdgeCaseTest(DuperemoveTest):
         r"^scan-stats: consumer files=(?P<files>\d+) loop=(?P<loop>[\d.]+)s"
         r" walk-wait=(?P<walk>[\d.]+)s \((?P<empty>\d+) empty\)"
         r" describe=(?P<describe>[\d.]+)s row-write=(?P<row>[\d.]+)s"
-        r" \(lock-wait=(?P<row_wait>[\d.]+)s, contended (?P<row_cont>\d+)"
+        r" \((?P<rows>\d+) rows in (?P<batches>\d+) batches,"
+        r" lock-wait=(?P<row_wait>[\d.]+)s, contended (?P<row_cont>\d+)"
         r" of (?P<row_acq>\d+)\) handoff=(?P<handoff>[\d.]+)s;"
         r" write-lock acquisitions=(?P<acq>\d+) contended=(?P<cont>\d+)"
         r" lock-wait=(?P<wait>[\d.]+)s, others acquisitions=(?P<o_acq>\d+)"
@@ -130,9 +131,10 @@ class CliEdgeCaseTest(DuperemoveTest):
 
     def test_scan_stats_say_where_the_consumer_spent_its_time(self):
         """The consumer's line counts every file the walk handed it, its
-        phases are disjoint parts of its loop, and the file rows it writes are
-        the write-lock acquisitions it names: one per new file, none for a
-        rescan that finds every row up to date."""
+        phases are disjoint parts of its loop, and it writes one row per new
+        file, none for a rescan that finds every row up to date. Rows are
+        written in batches, one take of the write lock each, so there are
+        never more takes than rows."""
         for name in ("a", "b", "c", "sub/d", "sub/e"):
             self.mkrand("tree/" + name, 20000)
         self.sync()
@@ -154,8 +156,33 @@ class CliEdgeCaseTest(DuperemoveTest):
             self.assertLessEqual(c["row_acq"], c["acq"], c)
             self.assertLessEqual(c["cont"], c["acq"], c)
             self.assertLessEqual(c["empty"], c["files"] + 1, c)
-        self.assertEqual(5, first["row_acq"], first)
+            self.assertEqual(c["batches"], c["row_acq"], c)
+            self.assertLessEqual(c["batches"], c["rows"], c)
+        self.assertEqual(5, first["rows"], first)
+        self.assertGreaterEqual(first["batches"], 1, first)
+        self.assertEqual(0, second["rows"], second)
         self.assertEqual(0, second["row_acq"], second)
+
+    def test_new_file_rows_are_written_in_batches(self):
+        """File rows go out ROW_BATCH_MAX (16) at a time. Files named on the
+        command line are all queued, and the end of the walk behind them,
+        before the consumer starts, so it never waits and only a full batch
+        or the end of the walk writes one: 40 rows in exactly 3 batches. A
+        batch check that writes every row alone passes every other test."""
+        names = [f"f{i:02d}" for i in range(40)]
+        for name in names:
+            self.mkrand("tree/" + name, 4096)
+        self.sync()
+        env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1")
+        proc = self._run("-q", "--hashfile", self.hf,
+                         *(self.path("tree", n) for n in names), env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        lines = [m for m in map(self.CONSUMER.match,
+                                proc.stderr.splitlines()) if m]
+        self.assertEqual(1, len(lines), proc.stderr)
+        c = lines[0].groupdict()
+        self.assertEqual(("40", "3", "3"),
+                         (c["rows"], c["batches"], c["row_acq"]), c)
 
     def test_an_explicit_io_threads_sizes_the_walkers_and_the_csum_pool(self):
         p = self._pools("--io-threads=3")

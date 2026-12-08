@@ -23,8 +23,9 @@
  * file written in the last ~10 s, and the ids of those rows are already queued
  * for hashing, so rolling the whole batch back used to leave workers writing
  * hashes against ids that were gone, or that the next insert reused for
- * another file. scanw_unit() holds the write lock for the whole unit, so units
- * never interleave and the savepoint stack is at most one deep.
+ * another file. scanw_unit() holds the write lock for the whole unit (and
+ * scanw_units() across several, one after the other), so units never
+ * interleave and the savepoint stack is at most one deep.
  *
  * Sometimes the batch is lost anyway: a failed COMMIT, or an error such as
  * SQLITE_FULL or SQLITE_IOERR, after which SQLite may roll back the whole
@@ -33,6 +34,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 
 struct dbhandle;
 struct scan_writer;
@@ -80,6 +82,20 @@ struct scanw_ops {
  * lock is not recursive, so it would otherwise hang.
  */
 int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg);
+
+/*
+ * scanw_unit() for each of the @n args at @args, @size bytes apart, in order,
+ * under one take of the write lock: the scan's listing writes its file rows
+ * this way, so it does not queue behind the csum workers once per file. Each
+ * is its own unit, kept or rolled back alone, and the batch may commit between
+ * two of them when it is due. Once the batch is lost, no later unit's work
+ * runs: each returns -1, as scanw_unit() would.
+ *
+ * Returns 0 when every unit was kept, else the first nonzero scanw_unit()
+ * would have returned; the args say which (each unit's work sets its own).
+ */
+int scanw_units(struct scan_writer *w, const struct scanw_ops *ops, void *args,
+		size_t size, unsigned int n);
 
 /*
  * Commit the batch, then checkpoint the WAL. The listing calls it between two

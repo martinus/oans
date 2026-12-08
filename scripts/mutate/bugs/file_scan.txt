@@ -21,3 +21,147 @@
 ===
 	abort_on(!S_ISREG(st->stx_mode));
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with the consumer's row batch (file rows
+# written several under one take of the write lock), to show each of its tests
+# can fail; none shipped.
+
+# no flush before waiting on the walker queue
+# Rows wait in the batch while the consumer blocks on a slow walk: their files
+# sit unhashed and the csum workers idle. Caught by
+# test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk.
+<<<
+	if (fs->params.stats || fs->rows.n) {
+		if (scan_walk_try_next(&fs->walk, &it))
+			return it;
+		if (fs->params.stats)
+			fs->consumer.empty++;
+		row_batch_flush(fs);
+	}
+===
+	if (fs->params.stats) {
+		if (scan_walk_try_next(&fs->walk, &it))
+			return it;
+		fs->consumer.empty++;
+	}
+>>>
+
+# no flush at the end of the walk
+# The last rows of a walk whose end marker came right behind its last file are
+# never written, and their files never hashed, with exit 0. Caught by
+# test_the_last_rows_are_written_when_the_walk_ends.
+<<<
+	row_batch_flush(fs);
+	fs->consumer.loop_ns += consumer_now(fs) - loop0;
+===
+	fs->consumer.loop_ns += consumer_now(fs) - loop0;
+>>>
+
+# a lost batch hands out its rows' ids
+# The transaction that gave them is gone; the next insert reuses them, and a
+# worker writes one file's hashes on another's row. Caught by
+# test_a_lost_batch_queues_none_of_its_rows.
+<<<
+		if (r->fileid && !lost) {
+===
+		if (r->fileid) {
+>>>
+
+# a failed row is queued anyway
+# Its file is hashed under id 0, and its inode marked seen, so no later link
+# gets a row either. Caught by test_a_failed_row_drops_only_its_own_file.
+<<<
+		if (r->fileid && !lost) {
+===
+		if (!lost) {
+>>>
+
+# the batch takes the write lock once per row again
+# What the batch is for: one take of the lock per row queued the consumer
+# behind 32 csum workers once per file. Caught by
+# test_batched_rows_are_written_under_one_lock_and_queued_in_order.
+<<<
+	scanw_units(fs->writer, &ops, b->rows, sizeof(b->rows[0]), b->n);
+===
+	for (unsigned int i = 0; i < b->n; i++)
+		scanw_unit(fs->writer, &ops, &b->rows[i]);
+>>>
+
+# a full batch waits for one row more
+# The row that fills the batch lands past the end of its array. Caught by
+# test_a_full_row_batch_is_written_at_once.
+<<<
+	if (b->n == ROW_BATCH_MAX ||
+===
+	if (b->n > ROW_BATCH_MAX ||
+>>>
+
+# a hardlink to a waiting row gets a row of its own
+# The seen-inode set learns an inode only once its row is written. The second
+# link's row replaces the first's (INSERT OR REPLACE on UNIQUE(ino, subvol))
+# while the first's id is queued for hashing. Caught by
+# test_a_hardlink_to_a_waiting_row_is_skipped.
+<<<
+	if (row_batch_has_inode(&fs->rows, st->stx_ino, dbfile.subvol))
+		row_batch_flush(fs);
+===
+>>>
+
+# a batch holds a big file until it is full
+# On a warm tree the walk stays ahead of the consumer, so the file queue never
+# runs empty: the one big changed file among thousands of unchanged ones is
+# hashed only after the whole walk. Caught by
+# test_a_batch_holding_a_big_file_is_written_at_once.
+<<<
+	if (b->n == ROW_BATCH_MAX || b->bytes >= ROW_BATCH_BYTES)
+===
+	if (b->n == ROW_BATCH_MAX)
+>>>
+
+# the byte count is never reset
+# After the first big file every row is written alone: batching is off. Caught
+# by test_a_batch_holding_a_big_file_is_written_at_once.
+<<<
+	b->n = 0;
+	b->bytes = 0;
+===
+	b->n = 0;
+>>>
+
+# the batch's inode check matches any row
+# Every new file then writes the batch first: one take of the lock per row,
+# batching silently off with every test of the output still green. Caught by
+# test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link.
+<<<
+		if (b->rows[i].f.ino == ino && b->rows[i].f.subvol == subvol)
+===
+		if (b->rows[i].f.ino == ino || b->rows[i].f.subvol == subvol)
+>>>
+
+# the batch's inode check says yes to anything
+# The same, spelled as a constant. Caught by
+# test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link.
+<<<
+			return true;
+	return false;
+}
+===
+			return true;
+	return true;
+}
+>>>
+
+# the batch's inode check looks only at its first row
+# A second link to a row at index 1 or later gets its own INSERT OR REPLACE on
+# UNIQUE(ino, subvol), deleting the first link's row while its id is queued.
+# Caught by test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link.
+<<<
+	for (unsigned int i = 0; i < b->n; i++)
+		if (b->rows[i].f.ino == ino
+===
+	for (unsigned int i = 0; i < b->n; i--)
+		if (b->rows[i].f.ino == ino
+>>>
+

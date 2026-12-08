@@ -66,6 +66,7 @@
 
 static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 		       struct statx *st);
+static void row_batch_flush(struct filescan *fs);
 static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 				    struct scan_walk *walk, const char *path,
 				    const struct statx *st);
@@ -228,16 +229,22 @@ static struct scan_item *walk_fileq_wait(struct filescan *fs)
  * Next item from the walk, for the consumer; NULL once it is over. With
  * DUPEREMOVE_SCAN_STATS, a pop that finds the queue empty is counted and its
  * wait timed: the time the consumer starved for the walkers.
+ *
+ * File rows waiting in the batch are written before the consumer waits, never
+ * held across the wait: their files would sit unhashed while the walk is slow,
+ * and the csum workers idle.
  */
 static struct scan_item *walk_fileq_pop(struct filescan *fs)
 {
 	struct scan_item *it;
 	uint64_t t0;
 
-	if (fs->params.stats) {
+	if (fs->params.stats || fs->rows.n) {
 		if (scan_walk_try_next(&fs->walk, &it))
 			return it;
-		fs->consumer.empty++;
+		if (fs->params.stats)
+			fs->consumer.empty++;
+		row_batch_flush(fs);
 	}
 	t0 = consumer_now(fs);
 	it = walk_fileq_wait(fs);
@@ -293,6 +300,14 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 		}
 		free(it);
 	}
+	/*
+	 * The walk can end without an empty pop: the last rows go now. So do
+	 * the rows of an interrupted, refused or lost scan, which only drains
+	 * the walk from here on: written and queued as they would have been
+	 * (an interrupt leaves them digest-less, for the next startup to
+	 * prune; a lost batch writes none).
+	 */
+	row_batch_flush(fs);
 	fs->consumer.loop_ns += consumer_now(fs) - loop0;
 	consumer_lock_add(fs, &fs->consumer.lock, &lock0);
 
@@ -319,19 +334,13 @@ static inline bool is_file_renamed(char *path_in_db, char *path)
 	return longpath_lstat(path_in_db, &st);
 }
 
-struct file_row_unit {
-	struct file *dbfile;
-	char *path;
-	bool file_renamed;
-	int64_t fileid;		/* out */
-};
-
+/* Write one batched file row (struct scan_row). */
 static int file_row_work(struct dbhandle *wdb, void *arg)
 {
-	struct file_row_unit *u = arg;
-	struct file *dbfile = u->dbfile;
+	struct scan_row *r = arg;
+	struct file *dbfile = &r->f;
 
-	if (u->file_renamed && dbfile_rename_file(wdb, dbfile->id, u->path)) {
+	if (r->renamed && dbfile_rename_file(wdb, dbfile->id, dbfile->filename)) {
 		vprintf("dbfile_rename_file failed\n");
 		return -1;
 	}
@@ -345,28 +354,89 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
 	}
 
 	/* Upsert the file record */
-	u->fileid = dbfile_store_file_info(wdb, dbfile);
-	return u->fileid ? 0 : -1;
+	r->fileid = dbfile_store_file_info(wdb, dbfile);
+	return r->fileid ? 0 : -1;
 }
 
 /*
- * Write the file's row for a scan that starts at the beginning: drop whatever a
- * previous run recorded about it and upsert the record the hashing will fill
- * in. Returns its id, or 0 if the row could not be written.
+ * Write the file rows waiting in the batch (struct scan_row_batch), all under
+ * one take of the write lock but each its own unit: a row that fails drops
+ * only its own file, as one scanw_unit() per file did (#274). Then, in the
+ * order they came, mark each written file seen and queue it for hashing. A row
+ * is written before its file is hashed, and its id known before anything uses
+ * it (.claude/rules/hash-resume.md).
+ *
+ * No id from a batch lost meanwhile is handed out, and the scan stops
+ * (filescan_batch_lost()). The rows before a commit that fell due within this
+ * call stay on disk all the same, digest-less: the next startup prunes them.
  */
-static int64_t store_file_row(struct filescan *fs, struct file *dbfile,
-			      char *path, bool file_renamed)
+static void row_batch_flush(struct filescan *fs)
 {
 	static const struct scanw_ops ops = { .work = file_row_work };
-	struct file_row_unit u = { .dbfile = dbfile, .path = path,
-				   .file_renamed = file_renamed };
+	struct scan_row_batch *b = &fs->rows;
+	struct scan_resume none = {0,};
+	struct dbfile_lock_stats lock0;
+	uint64_t t0;
+	bool lost;
 
-	/*
-	 * The id even if keeping the unit failed: that loses the batch, which
-	 * stops the scan before the id is used.
-	 */
-	scanw_unit(fs->writer, &ops, &u);
-	return u.fileid;
+	if (!b->n)
+		return;
+
+	t0 = consumer_now(fs);
+	lock0 = consumer_lock(fs);
+	scanw_units(fs->writer, &ops, b->rows, sizeof(b->rows[0]), b->n);
+	fs->consumer.row_ns += consumer_now(fs) - t0;
+	consumer_lock_add(fs, &fs->consumer.row_lock, &lock0);
+	fs->consumer.rows += b->n;
+	fs->consumer.row_batches++;
+
+	lost = filescan_batch_lost(fs);
+	for (unsigned int i = 0; i < b->n; i++) {
+		struct scan_row *r = &b->rows[i];
+
+		if (r->fileid && !lost) {
+			/* on disk: the prune can skip it */
+			scan_seen_mark_file(&fs->seen, r->fileid);
+			/* Remember this inode so later hardlinks are skipped. */
+			scan_seen_mark_inode(&fs->seen, r->f.ino, r->f.subvol);
+
+			t0 = consumer_now(fs);
+			scan_hash_queue(&fs->hash, r->f.filename, r->fileid,
+					r->f.size, r->f.mtime, &none);
+			fs->consumer.handoff_ns += consumer_now(fs) - t0;
+		}
+		file_cleanup(&r->f);
+	}
+	b->n = 0;
+	b->bytes = 0;
+}
+
+/*
+ * Put a file's row in the batch, for a scan that starts at the beginning: the
+ * write drops whatever a previous run recorded about it and upserts the record
+ * the hashing will fill in. Takes over dbfile->filename. Writes the batch once
+ * it is full, or holds ROW_BATCH_BYTES of files.
+ */
+static void row_batch_add(struct filescan *fs, struct file *dbfile,
+			  bool renamed)
+{
+	struct scan_row_batch *b = &fs->rows;
+
+	b->rows[b->n++] = (struct scan_row){ .f = *dbfile, .renamed = renamed };
+	dbfile->filename = NULL;
+	b->bytes += dbfile->size;
+	if (b->n == ROW_BATCH_MAX || b->bytes >= ROW_BATCH_BYTES)
+		row_batch_flush(fs);
+}
+
+/* Whether a row for this inode waits in the batch. */
+static bool row_batch_has_inode(const struct scan_row_batch *b, uint64_t ino,
+				uint64_t subvol)
+{
+	for (unsigned int i = 0; i < b->n; i++)
+		if (b->rows[i].f.ino == ino && b->rows[i].f.subvol == subvol)
+			return true;
+	return false;
 }
 
 /*
@@ -572,7 +642,6 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 {
 	int ret;
 	_cleanup_(file_cleanup) struct file dbfile = {0,};
-	int64_t fileid = 0;
 	bool file_renamed, unchanged, resumed = false;
 	struct scan_resume resume = {0,};
 	struct dbfile_lock_stats lock0;
@@ -630,6 +699,14 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 
 		subvol_cache_put(&fs->subvols, stx_to_dev(st), dbfile.subvol);
 	}
+
+	/*
+	 * The inode's row still waits in the row batch: write it, which marks
+	 * the inode seen, so the check below skips this link as it would one
+	 * whose row is already written.
+	 */
+	if (row_batch_has_inode(&fs->rows, st->stx_ino, dbfile.subvol))
+		row_batch_flush(fs);
 
 	/*
 	 * Another hardlink to an inode we already wrote this scan. Its filerec
@@ -691,37 +768,40 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 					   dbfile.size, dbfile.mtime,
 					   dbfile.filename, &resume);
 
+	if (!resumed) {
+		row_batch_add(fs, &dbfile, file_renamed);
+		return 0;
+	}
+
 	/*
 	 * Resuming keeps the existing row - replacing it would cascade away the
 	 * checkpoint and the hashes the resume is built on - but moves it into
 	 * this run's generation. The one it carries is the interrupted run's,
 	 * which a dedupe phase since then may have drawn level with, and a file
 	 * at or below that watermark is one dedupe never looks at.
+	 *
+	 * The batch's rows first, so the hashing queue keeps the listing's
+	 * order. Nothing else needs them written: no waiting row is this
+	 * file's (the check on the batch's inodes above), and the up-to-date
+	 * path's flags unit touches only its own row.
 	 */
+	row_batch_flush(fs);
 	t0 = consumer_now(fs);
 	lock0 = consumer_lock(fs);
-	if (resumed) {
-		struct seq_unit u = { .fileid = dbfile.id, .seq = seq };
-
-		fileid = dbfile.id;
-		scanw_unit(fs->writer, &seq_ops, &u);
-	} else {
-		fileid = store_file_row(fs, &dbfile, path, file_renamed);
-	}
+	scanw_unit(fs->writer, &seq_ops,
+		   &(struct seq_unit){ .fileid = dbfile.id, .seq = seq });
 	fs->consumer.row_ns += consumer_now(fs) - t0;
 	consumer_lock_add(fs, &fs->consumer.row_lock, &lock0);
-	if (!fileid) {
-		scan_resume_drop(&resume);
-		return 0;
-	}
-	/* on disk: the prune can skip it */
-	scan_seen_mark_file(&fs->seen, fileid);
+	fs->consumer.rows++;
+	fs->consumer.row_batches++;
 
+	/* on disk: the prune can skip it */
+	scan_seen_mark_file(&fs->seen, dbfile.id);
 	/* Remember this inode so later hardlinks to it are skipped. */
 	scan_seen_mark_inode(&fs->seen, dbfile.ino, dbfile.subvol);
 
 	t0 = consumer_now(fs);
-	scan_hash_queue(&fs->hash, path, fileid, st->stx_size, dbfile.mtime,
+	scan_hash_queue(&fs->hash, path, dbfile.id, st->stx_size, dbfile.mtime,
 			&resume);
 	fs->consumer.handoff_ns += consumer_now(fs) - t0;
 	return 0;

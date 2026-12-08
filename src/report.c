@@ -619,8 +619,8 @@ void print_header(const struct options *cfg)
 
 /*
  * The consumer's line of DUPEREMOVE_SCAN_STATS: where the single consumer's
- * time went (waiting on the walkers, the row lookup, the row write with its
- * write-lock wait, the handoff to the csum queue), and the write lock split
+ * time went (waiting on the walkers, the row lookup, the batched row writes
+ * with their write-lock wait, the handoff to the csum queue), and the write lock split
  * between the consumer's loop and everything else (the csum workers, and the
  * main thread outside the loop). Tells a starved csum pool's cause: walkers
  * too slow, the consumer's own work, or the lock it shares with the workers.
@@ -633,13 +633,14 @@ static void report_consumer_stats(const struct scan_consumer_stats *c,
 
 	eprintf("scan-stats: consumer files=%" PRIu64 " loop=%.3fs"
 		" walk-wait=%.3fs (%" PRIu64 " empty) describe=%.3fs"
-		" row-write=%.3fs (lock-wait=%.3fs, contended %" PRIu64
-		" of %" PRIu64 ") handoff=%.3fs; write-lock acquisitions=%"
+		" row-write=%.3fs (%" PRIu64 " rows in %" PRIu64 " batches,"
+		" lock-wait=%.3fs, contended %" PRIu64 " of %" PRIu64 ")"
+		" handoff=%.3fs; write-lock acquisitions=%"
 		PRIu64 " contended=%" PRIu64 " lock-wait=%.3fs, others"
 		" acquisitions=%" PRIu64 " contended=%" PRIu64
 		" lock-wait=%.3fs\n",
 		c->files, c->loop_ns / 1e9, c->walk_wait_ns / 1e9, c->empty,
-		c->describe_ns / 1e9, c->row_ns / 1e9,
+		c->describe_ns / 1e9, c->row_ns / 1e9, c->rows, c->row_batches,
 		c->row_lock.wait_ns / 1e9, c->row_lock.contended,
 		c->row_lock.total, c->handoff_ns / 1e9, l->total,
 		l->contended, l->wait_ns / 1e9, lock_total - l->total,
