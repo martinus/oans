@@ -28,6 +28,7 @@
  * Everything here reads the state it is handed; nothing names the instance.
  */
 #include <sys/ioctl.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
@@ -164,8 +165,16 @@ static const char *const BAR_SUB[] = {
  * rows covers every slot anyway.
  */
 #define WORKER_ROWS_MAX	8
-/* Glyphs in the summary line's strip at most; a dim "…" says it was cut. */
-#define STRIP_MAX	64
+/* Cells in the summary line's bar at most; a dim "…" says it was cut. */
+#define SUMMARY_BAR_MAX	64
+/*
+ * Time constant of the summary's moving average. On small files the workers
+ * pick up and finish files many times per frame, so one frame's counts are a
+ * coin toss; a second averages about ten redraws, and a real shift (the pool
+ * starving as the walk ends, or every worker blocking on the lock) still
+ * shows within a second or two.
+ */
+#define SUMMARY_TAU_US	G_TIME_SPAN_SECOND
 /* Slots a frame snapshots on the stack; more take one allocation. */
 #define VIEWS_ON_STACK	64
 
@@ -236,14 +245,6 @@ static void view_slot(struct slot_view *v, struct pscan_thread *t,
 	v->status = reads_idle(status, t->waiting_since, now) ? thread_idle : status;
 	v->done = t->file_scanned_bytes;
 	v->total = t->file_total_bytes;
-}
-
-/* Bytes the slot still has to go through in its current file; 0 when idle. */
-static uint64_t view_left(const struct slot_view *v)
-{
-	if (v->status == thread_idle || v->done >= v->total)
-		return 0;
-	return v->total - v->done;
 }
 
 /*
@@ -346,109 +347,227 @@ static void print_thread_progress(struct progress_state *ps,
 	s_printf(ps, "%s\n", buf);
 }
 
-/* The strip's plain-ASCII ramp, one character per BAR_SUB level 1..8. */
-static const char STRIP_ASCII[] = ".:;=+*%#";
-
 /*
- * One strip glyph: the slot's share done of its current file as a BAR_SUB
- * level in its state color. A busy slot shows at least the lowest level, so a
- * file with nothing read yet (mapping) still differs from an idle slot's dot.
- * Off a tty, the ASCII ramp and '-', as render_bar() draws '#' and '-'.
+ * The summary's states in the order the bar groups them and the counts list
+ * them: the work first, then the waits, idle last. struct summary_ema's
+ * averages are indexed the same way.
  */
-static void put_strip_glyph(const struct progress_state *ps,
-			    const struct slot_view *v)
-{
-	double frac = v->total ? (double)v->done / (double)v->total : 0.0;
-	unsigned int level;
-
-	if (v->status == thread_idle) {
-		fprintf(render_to(ps), "%s%s%s", col_dim,
-			ps->term.tty ? BAR_EMPTY : "-", col_reset);
-		return;
-	}
-	if (frac > 1.0)
-		frac = 1.0;
-	level = 1 + (unsigned int)(frac * 7.0 + 0.5);
-	if (ps->term.tty)
-		fprintf(render_to(ps), "%s%s%s", status_color(v->status),
-			BAR_SUB[level], col_reset);
-	else
-		fputc(STRIP_ASCII[level - 1], render_to(ps));
-}
-
-/* The summary's state counts, the work first, then the waits, idle last. */
 static const enum pscan_thread_status summary_order[] = {
 	thread_scanning, thread_deduping, thread_mapping, thread_waiting_lock,
 	thread_committing, thread_idle,
 };
+_Static_assert(ARRAY_SIZE(summary_order) == SUMMARY_STATES,
+	       "struct summary_ema holds one average per summary state");
+
+/* Remainders closer than this are a tie, which goes to summary_order. */
+#define APPORTION_TIE	1e-9
+
+/*
+ * Whole numbers for `k` shares (k <= SUMMARY_STATES) that sum to exactly
+ * `total`, by largest remainder: each share's floor, then one more for the
+ * shares with the largest remainders until the total is reached. The shares
+ * are scaled to `total` first, so a sum a rounding error off still adds up.
+ * Equal remainders go in index order, so two states tied at .5 do not trade a
+ * cell from frame to frame. All-zero shares give everything to the last one
+ * (idle).
+ */
+static void apportion(const double *share, unsigned int k, unsigned int total,
+		      unsigned int *out)
+{
+	double sum = 0.0, rem[SUMMARY_STATES];
+	bool bumped[SUMMARY_STATES] = { false };
+	unsigned int given = 0;
+
+	for (unsigned int i = 0; i < k; i++)
+		sum += share[i] > 0.0 ? share[i] : 0.0;
+	for (unsigned int i = 0; i < k; i++) {
+		double q = sum > 0.0 && share[i] > 0.0 ?
+			   share[i] * total / sum : 0.0;
+
+		out[i] = (unsigned int)floor(q);
+		rem[i] = q - out[i];
+		given += out[i];
+	}
+	if (sum <= 0.0) {
+		out[k - 1] = total;
+		return;
+	}
+	while (given < total) {
+		unsigned int best = k;
+
+		for (unsigned int i = 0; i < k; i++)
+			if (!bumped[i] &&
+			    (best == k || rem[i] > rem[best] + APPORTION_TIE))
+				best = i;
+		if (best == k)		/* every share bumped: float residue */
+			best = k - 1;
+		bumped[best] = true;
+		out[best]++;
+		given++;
+	}
+}
+
+/*
+ * One step of the moving average towards this frame's `count` (per state, in
+ * summary_order), over `n` slots at monotonic time `now`. The weight is
+ * time-based, a = 1 - e^(-dt/tau): renders are not evenly spaced (a routed
+ * message redraws between the printer's ticks), and two steps of dt1 and dt2
+ * then move the average as far as one of dt1 + dt2. The first frame of a
+ * phase, or one over a different slot count, starts at its raw counts rather
+ * than ramping up from 0.
+ */
+static void summary_ema_step(struct summary_ema *e, const unsigned int *count,
+			     unsigned int n, gint64 now)
+{
+	double a;
+
+	if (!e->primed || e->n != n) {
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+			e->s[i] = count[i];
+		e->primed = true;
+		e->n = n;
+		e->last_us = now;
+		return;
+	}
+	a = now > e->last_us ?
+	    -expm1(-(double)(now - e->last_us) / SUMMARY_TAU_US) : 0.0;
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+		e->s[i] += a * (count[i] - e->s[i]);
+	e->last_us = now;
+}
+
+/* The share of slots not idle, in percent, rounded; wait lock is busy. */
+static unsigned int busy_pct(const double *s)
+{
+	double busy = 0.0, all = 0.0;
+
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
+		all += s[i];
+		if (summary_order[i] != thread_idle)
+			busy += s[i];
+	}
+	return all > 0.0 ? (unsigned int)floor(100.0 * busy / all + 0.5) : 0;
+}
+
+/*
+ * The next frame's summary starts at its raw counts again: the dedupe phase
+ * takes over the scan's block and slots, and an average of hashing states
+ * would take seconds to drain from its counts. Takes scan.mutex, as the
+ * renderer that steps the average runs under it.
+ */
+void progress_tty_summary_reset(struct progress_state *ps)
+{
+	g_mutex_lock(&ps->scan.mutex);
+	ps->term.summary.primed = false;
+	g_mutex_unlock(&ps->scan.mutex);
+}
+
+/*
+ * A busy bar cell is full in its state's color, an idle one the dim dot. With
+ * colors off the dots' density tells the states apart: the work full, mapping
+ * 6 dots, commit 4, a wait 2 (hashing and deduping never share a pool).
+ * Off a tty one letter per state, '-' for idle, as the bar draws '#' and '-'.
+ */
+static void put_bar_cell(const struct progress_state *ps,
+			 enum pscan_thread_status s)
+{
+	const char *mono = BAR_FULL;
+	char ascii = '-';
+
+	switch (s) {
+	case thread_scanning:		ascii = 'h'; break;
+	case thread_deduping:		ascii = 'd'; break;
+	case thread_mapping:		ascii = 'm'; mono = "⣶"; break;
+	case thread_waiting_lock:	ascii = 'w'; mono = "⣀"; break;
+	case thread_committing:		ascii = 'c'; mono = "⣤"; break;
+	case thread_idle:		mono = BAR_EMPTY; break;
+	}
+	if (!ps->term.tty)
+		fputc(ascii, render_to(ps));
+	else if (s == thread_idle)
+		fprintf(render_to(ps), "%s%s%s", col_dim, BAR_EMPTY, col_reset);
+	else if (*col_reset)
+		fprintf(render_to(ps), "%s%s%s", status_color(s), BAR_FULL,
+			col_reset);
+	else
+		fputs(mono, render_to(ps));
+}
+
+/*
+ * The bar: `cells[i]` cells of state summary_order[i], grouped, in that
+ * order, at most SUMMARY_BAR_MAX of the `n`, then a dim "…" if that cut it.
+ */
+static void put_bar(const struct progress_state *ps, const unsigned int *cells,
+		    unsigned int n)
+{
+	unsigned int drawn = 0;
+
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+		for (unsigned int c = 0; c < cells[i] && drawn < SUMMARY_BAR_MAX;
+		     c++, drawn++)
+			put_bar_cell(ps, summary_order[i]);
+	if (n > drawn)
+		fprintf(render_to(ps), "%s…%s", col_dim, col_reset);
+}
 
 /*
  * The line under the worker rows, over every slot (rows or not):
  *
- *   all  ⣿⣷⣶⣦⡀⡀····  6 hashing · 2 mapping · 4 idle · 1.2 GiB left
+ *   all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy 91% · 24 hashing · 4 mapping · 1 wait lock · 3 idle
  *
  * a dim "all" in the number column (a count there would read as a slot
- * number), one glyph per slot in the rows' order (by file size), the
- * count per state in its color, and the bytes the busy slots have left in
- * their current files.
+ * number), a bar of one cell per slot grouped by state in summary_order, the
+ * share of slots not idle, and the count per state in its color. Bar, busy
+ * and counts are the moving average of the last second or so (struct
+ * summary_ema): on small files the workers change state many times a frame,
+ * and the raw counts jumped every redraw. The averages are apportioned to
+ * whole slots once, so the bar and the counts agree and add up to the slots.
  * Most important first: a field that does not fit the width is left out with
  * every field after it, so a narrow terminal loses whole fields from the end
  * rather than put_fitted() cutting one in half ("· 116").
  */
 static void print_summary(struct progress_state *ps,
-			  const struct slot_view *v, unsigned int n)
+			  const struct slot_view *v, unsigned int n, gint64 now)
 {
 	unsigned int count[thread_deduping + 1] = { 0 };
-	unsigned int strip = n < STRIP_MAX ? n : STRIP_MAX;
+	unsigned int raw[SUMMARY_STATES], cells[SUMMARY_STATES];
+	unsigned int bar = n < SUMMARY_BAR_MAX ? n : SUMMARY_BAR_MAX;
 	/* Visible columns: no limit off a tty, 80 if the tty reports none. */
 	unsigned int width = !ps->term.tty ? UINT_MAX :
 			     ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col;
-	unsigned int used = 3 + 2 + strip + (n > strip);
-	uint64_t left = 0;
-	bool first = true;
+	unsigned int used = 3 + 2 + bar + (n > bar), w, busy;
+	struct summary_ema *e = &ps->term.summary;
+	char field[32];
+
+	for (unsigned int i = 0; i < n; i++)
+		count[v[i].status]++;
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+		raw[i] = count[summary_order[i]];
+	summary_ema_step(e, raw, n, now);
+	apportion(e->s, SUMMARY_STATES, n, cells);
 
 	s_printf(ps, "%sall%s  ", col_dim, col_reset);
-	for (unsigned int i = 0; i < n; i++) {
-		count[v[i].status]++;
-		left += view_left(&v[i]);
-		if (i < STRIP_MAX)
-			put_strip_glyph(ps, &v[i]);
-	}
-	if (n > strip)
-		fprintf(render_to(ps), "%s…%s", col_dim, col_reset);
+	put_bar(ps, cells, n);
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(summary_order); i++) {
+	busy = busy_pct(e->s);
+	w = 2 + (unsigned int)snprintf(field, sizeof(field), "busy %u%%", busy);
+	if (used > width || w > width - used)
+		goto out;
+	used += w;
+	fprintf(render_to(ps), "  busy %s%u%%%s", col_bold, busy, col_reset);
+
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
 		enum pscan_thread_status s = summary_order[i];
-		char field[32];
-		unsigned int w;
 
-		if (!count[s])
+		if (!cells[i])
 			continue;
-		w = (unsigned int)snprintf(field, sizeof(field), "%u %s",
-					   count[s], status_word(s));
-		w += first ? 2 : 3;		/* the gap, or " · " */
+		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%u %s",
+					       cells[i], status_word(s));
 		if (used > width || w > width - used)
 			goto out;
 		used += w;
-		if (first)
-			fputs("  ", render_to(ps));
-		else
-			detail_sep(ps);
-		first = false;
-		fprintf(render_to(ps), "%s%s%s", status_color(s), field, col_reset);
-	}
-	if (left) {
-		char hs[32], *unit;
-
-		human_size_snprintf(left, hs, sizeof(hs));
-		if (used > width || 3 + strlen(hs) + strlen(" left") > width - used)
-			goto out;
-		unit = strchr(hs, ' ');		/* "1.2 GiB": bold number, dim unit */
-		if (unit)
-			*unit++ = '\0';
 		detail_sep(ps);
-		fprintf(render_to(ps), "%s%s%s %s%s left%s", col_bold, hs,
-			col_reset, col_dim, unit ? unit : "", col_reset);
+		fprintf(render_to(ps), "%s%s%s", status_color(s), field, col_reset);
 	}
 out:
 	fputc('\n', render_to(ps));
@@ -775,15 +894,15 @@ static void put_fitted(const char *line, size_t len, unsigned int cols)
  * (#286). Only the worker rows were fitted, so at 80 columns the dedupe detail
  * line wrapped, drawn_lines counted one row too few, and each redraw left a
  * stale row behind; a block taller than the terminal did the same. Rendered
- * into a buffer so every line can be cut the same way.
+ * into a buffer so every line can be cut the same way. `now` is the monotonic
+ * time the frame is drawn at (the tests pass their own).
  */
-void progress_tty_render(struct progress_state *ps)
+static void render_at(struct progress_state *ps, gint64 now)
 {
 	unsigned int lines = 0, rows = ps->term.w_row, n = ps->scan.thread_count;
 	unsigned int cols = ps->term.w_col;
 	unsigned int shown = n < WORKER_ROWS_MAX ? n : WORKER_ROWS_MAX;
 	struct slot_view stack[VIEWS_ON_STACK], *views = stack;
-	gint64 now = g_get_monotonic_time();
 	char *buf = NULL;
 	size_t size = 0;
 	FILE *mem;
@@ -801,8 +920,9 @@ void progress_tty_render(struct progress_state *ps)
 		shown = rows > 6 ? rows - 6 : 0;
 
 	/*
-	 * One snapshot per slot, sorted by file size, so the rows (the `shown`
-	 * biggest files) and the strip (every slot, in the same order) agree.
+	 * One snapshot per slot, so a row's place and its contents, and the
+	 * summary's counts, come from the same instant; sorted by file size for
+	 * the rows (the `shown` biggest files).
 	 */
 	if (n > ARRAY_SIZE(stack))
 		views = g_new(struct slot_view, n);
@@ -819,7 +939,7 @@ void progress_tty_render(struct progress_state *ps)
 		lines++;
 	}
 	if (n) {
-		print_summary(ps, views, n);
+		print_summary(ps, views, n, now);
 		lines++;
 	}
 
@@ -852,4 +972,9 @@ void progress_tty_render(struct progress_state *ps)
 
 	progress_wipe(ps);	/* drop any rows a taller previous render left */
 	ps->term.drawn_lines = lines;
+}
+
+void progress_tty_render(struct progress_state *ps)
+{
+	render_at(ps, g_get_monotonic_time());
 }

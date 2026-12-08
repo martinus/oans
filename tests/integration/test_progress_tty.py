@@ -34,7 +34,7 @@ COLS, ROWS = 100, 30
 # spaces, the status word.
 WORKER_ROW = re.compile(
     r"^ {0,2}\d{1,3} {2}(idle|hashing|mapping|commit|wait lock|deduping)\b")
-# The summary line under the worker rows: a dim "all", then the strip.
+# The summary line under the worker rows: a dim "all", then the bar.
 SUMMARY_ROW = re.compile(r"^all {2}")
 
 
@@ -455,7 +455,7 @@ class ProgressTtyTest(DuperemoveTest):
                        if SUMMARY_ROW.match(ln)]
             if not summary:
                 continue
-            # One glyph per slot, up to the two spaces before the counts.
+            # One cell per slot, up to the two spaces before "busy".
             slots = len(lines[summary[0]][5:].split("  ")[0])
             widest = max(widest, slots)
             self.assertEqual(1, len(summary), frame)

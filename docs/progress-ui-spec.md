@@ -40,7 +40,7 @@ per §7; the mockup below is monochrome (markdown can't show it):
   9  commit     /home/u/notes/todo.txt                (size: 4.0 KiB)
   2  idle
   4  idle
-all  ⣇⣧⡀⡄⣿⣿··························  3 hashing · 1 mapping · 1 wait lock · 1 commit · 26 idle · 1.1 GiB left
+all  ⣿⣿⣿⣿⣿⣿··························  busy 19% · 3 hashing · 1 mapping · 1 wait lock · 1 commit · 26 idle
                                                     ← one blank line
 ✔ scanning   ⠹ hashing   · dedupe   · done
 hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
@@ -108,28 +108,43 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 (whether they got a line or not):
 
 ```
-all  ⣇⣧⡀⡄⣿⣿··························  3 hashing · 1 mapping · 1 wait lock · 1 commit · 26 idle · 1.1 GiB left
+all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy 91% · 24 hashing · 4 mapping · 1 wait lock · 3 idle
 ```
 
 - `all` in the 3-character number column. A count there would read as a slot
-  number; the strip and the counts give the total.
-- Then, where the status column starts, the **strip**: one glyph per slot in
-  the lines' order (by file size, idle last), so it starts with the slots
-  drawn above. A busy
-  slot's glyph is the bar's sub-cell ramp (`BAR_SUB[1..8]`) for its share done
-  of its current file; a file with nothing read yet (`mapping`) shows the
-  lowest level `⡀`, not an empty cell. An idle slot is the empty dot `·`. At
-  most 64 glyphs (`STRIP_MAX`); more slots end the strip in a dim `…`.
-- Then the count per state over all slots, zero counts left out, in the order
-  `hashing`, `deduping`, `mapping`, `wait lock`, `commit`, `idle`, separated by
-  ` · `.
-- Then `<size> left`: the bytes the busy slots have left in their current
-  files.
-- Fields go most important first. On a narrow terminal the line drops whole
-  fields from its end (bytes left first), so no count is cut in half; only a
-  strip wider than the terminal is cut mid-way.
-- Not a tty: the strip is ASCII, `.:;=+*%#` for the eight levels and `-` for
-  idle, as the bar falls back to `#` and `-`.
+  number; the bar and the counts give the total.
+- Then, where the status column starts, the **bar**: one cell per slot,
+  grouped by state into contiguous blocks in a fixed order: `hashing`,
+  `deduping`, `mapping`, `wait lock`, `commit`, `idle`. A busy cell is full
+  (`⣿`) in its state's colour, an idle one the empty dot `·`; the bar shows
+  where the workers' time goes, not how far each file is. At most 64 cells
+  (`SUMMARY_BAR_MAX`); more slots end the bar in a dim `…`.
+- Then `busy NN%`: the share of slots that are not idle (a `wait lock` is
+  busy: the worker holds a file), rounded.
+- Then the count per state over all slots, zero counts left out, in the bar's
+  order, separated by ` · `.
+- **Smoothed.** On small files the workers pick up and finish files many
+  times per frame, so one frame's counts jumped every redraw (and a per-file
+  strip showed only its lowest level). Bar, busy share and counts are an
+  exponential moving average per state, `s += a·(c − s)` with
+  `a = 1 − e^(−dt/τ)`, τ = 1 s, `dt` the time since the last frame: frames are
+  not evenly spaced (a message routed above the block redraws it too), and
+  the time base makes two frames of `dt1` and `dt2` move the average as far
+  as one of `dt1 + dt2`. The first frame of a phase starts at its raw counts;
+  the average starts over when the slot count changes and when the dedupe
+  phase takes over the scan's block (`pdedupe_begin()`).
+- The averages become whole cells by largest remainder: each state's floor,
+  then one more for the states with the largest remainders, ties in the
+  fixed order (so equal remainders do not trade a cell between frames). The
+  same cells are the printed counts, so the bar and the counts agree and add
+  up to the slot count.
+- Fields go most important first: the bar, the busy share, then the counts in
+  the bar's order. On a narrow terminal the line drops whole fields from its
+  end, so no count is cut in half; only a bar wider than the terminal is cut
+  mid-way.
+- Not a tty: one letter per busy cell, `h` hashing, `d` deduping, `m`
+  mapping, `w` wait lock, `c` commit, and `-` for idle, as the stage bar
+  falls back to `#` and `-`.
 - **Short terminal** (#286): the summary always takes one row; the worker lines
   get what is left after it and the 4 rows below (and one for the cursor), at
   most 8, possibly 0. A slot without a line is still counted in the summary.
@@ -287,14 +302,16 @@ are the proposed defaults, tunable in one table in the implementation.
 
 **Summary line** (§3):
 - `all` → gray
-- each strip glyph → its slot's state colour (as the status word); an idle
-  slot's `·` → gray
+- each bar cell → its state's colour (as the status word); an idle cell's
+  `·` → gray
+- `busy` → default foreground, its percentage bold/bright
 - each count and its word (`18 hashing`) → that state's colour; the ` · `
   separators → gray
-- `1.2 GiB left` → the number bold/bright, the unit and `left` gray, like the
-  worker metrics
-- `NO_COLOR`: the same glyphs and words with no colour; the levels and the
-  counts carry the meaning.
+- `NO_COLOR`: no colour, so each state's cells get their own dot density:
+  `hashing` and `deduping` full `⣿` (they never share a pool: the scan's
+  workers hash, the dedupe's dedupe), `mapping` `⣶`, `commit` `⣤`,
+  `wait lock` `⣀`, idle `·`. The blocks still read apart, and the counts name
+  them.
 
 **Stage line** (tri-state, per §4 table):
 - not started → dim gray dot + gray word

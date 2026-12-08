@@ -100,6 +100,7 @@ void pscan_run(void)
 	progress_stage_set(ps, STAGE_DONE, ST_PENDING);
 	ps->term.spin_frame = 0;
 	ps->scan.files_examined = 0;	/* cumulative walk count, climbs to the total */
+	progress_tty_summary_reset(ps);	/* no average from an earlier phase */
 
 	if (ps->term.tty && !ps->json) {
 		progress_cursor_hide(ps);
@@ -290,6 +291,12 @@ void pdedupe_begin(unsigned int batches)
 	progress_stage_set(ps, STAGE_DEDUPE, ST_RUNNING);
 	progress_stage_set(ps, STAGE_DONE, ST_PENDING);
 	ps->term.spin_frame = 0;
+	/*
+	 * The dedupe phase keeps the scan's block and slots, so the slot count
+	 * alone would not restart the summary's average: its first frame would
+	 * still count the hashing just finished.
+	 */
+	progress_tty_summary_reset(ps);
 
 	/*
 	 * JSON progress runs regardless of tty/-q/-v (it draws no block). The

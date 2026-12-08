@@ -115,13 +115,18 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_tty_worker_row_escapes_a_crafted_name);
 	MU_RUN(test_progress_tty_32_slots_draw_8_rows_and_a_summary);
 	MU_RUN(test_progress_tty_rows_are_the_biggest_files);
-	MU_RUN(test_progress_tty_a_grown_file_has_nothing_left);
-	MU_RUN(test_progress_tty_capped_strip_counts_in_the_width);
+	MU_RUN(test_progress_tty_capped_bar_counts_in_the_width);
 	MU_RUN(test_progress_tty_few_slots_all_rows_sorted_and_a_summary);
 	MU_RUN(test_progress_tty_short_terminal_keeps_the_summary_over_all);
-	MU_RUN(test_progress_tty_summary_strip_colors_on_and_off);
+	MU_RUN(test_progress_tty_summary_bar_colors_on_and_off);
 	MU_RUN(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end);
-	MU_RUN(test_progress_tty_strip_beyond_its_cap_says_so);
+	MU_RUN(test_progress_tty_bar_beyond_its_cap_says_so);
+	MU_RUN(test_progress_tty_summary_shows_the_average_over_frames);
+	MU_RUN(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau);
+	MU_RUN(test_summary_ema_irregular_frames_equal_the_same_time_in_one);
+	MU_RUN(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset);
+	MU_RUN(test_summary_busy_pct);
+	MU_RUN(test_summary_apportion_by_largest_remainder);
 	MU_RUN(test_progress_json_scanning_record_from_a_fixed_state);
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
@@ -333,6 +338,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_human_duration_reads_back);
 	MU_RUN(test_prop_num_digits_matches_printf);
 	MU_RUN(test_prop_group_u64_truncates_to_a_prefix);
+	MU_RUN(test_prop_summary_apportion_sums_to_n_by_largest_remainder);
 
 	/* The dedupe workers against an in-memory filesystem (dedupe_io.h). */
 	MU_RUN(test_dedupe_io_splits_a_large_group_by_destinations);

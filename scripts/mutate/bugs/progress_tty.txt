@@ -44,14 +44,14 @@
 
 # the rows go to the slots with the most bytes left
 # The first design: a file that just started outranks one being read, so the
-# rows show 0 B of every new file and the files actually moving drop to the
-# strip. Caught by test_progress_tty_rows_are_the_biggest_files.
+# rows show 0 B of every new file and the files actually moving drop off the
+# rows. Caught by test_progress_tty_rows_are_the_biggest_files.
 <<<
 	if (!xi && x->total != y->total)
 		return x->total > y->total ? -1 : 1;
 ===
-	if (!xi && view_left(x) != view_left(y))
-		return view_left(x) > view_left(y) ? -1 : 1;
+	if (!xi && x->total - x->done != y->total - y->done)
+		return x->total - x->done > y->total - y->done ? -1 : 1;
 >>>
 
 # an idle slot's stale size wins it a row
@@ -67,7 +67,7 @@
 >>>
 
 # equal files order by the higher slot first
-# Either order is stable, but the rows and the strip are pinned lowest first.
+# Either order is stable, but the rows are pinned lowest first.
 # Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary (24 files of
 # 1 MiB).
 <<<
@@ -78,13 +78,13 @@
 
 # the summary covers only the slots without a row
 # The first design of the summary line; it now counts every slot, so the
-# counts and the strip describe the whole pool. Caught by
+# counts and the bar describe the whole pool. Caught by
 # test_progress_tty_32_slots_draw_8_rows_and_a_summary and
 # test_progress_tty_short_terminal_keeps_the_summary_over_all.
 <<<
-		print_summary(ps, views, n);
+		print_summary(ps, views, n, now);
 ===
-		print_summary(ps, views + shown, n - shown);
+		print_summary(ps, views + shown, n - shown, now);
 >>>
 
 # one row per slot, however many
@@ -108,15 +108,6 @@
 		shown = rows > 5 ? rows - 5 : 0;
 >>>
 
-# an idle slot's stale sizes count as bytes left
-# A slot keeps the last file's sizes when it goes idle. Caught by
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
-<<<
-	if (v->status == thread_idle || v->done >= v->total)
-===
-	if (v->done >= v->total)
->>>
-
 # the snapshot ignores a worker starved for work
 # A persistent csum worker keeps its last file's status while it waits; drawn
 # as that status, a starved pool looks busy. Caught by
@@ -128,55 +119,143 @@
 	v->status = status;
 >>>
 
-# the strip has no cap
-# --io-threads=200 would draw 200 glyphs, and put_fitted() would cut the
+# the bar has no cap
+# --io-threads=200 would draw 200 cells, and put_fitted() would cut the
 # counts off any terminal. Caught by
-# test_progress_tty_strip_beyond_its_cap_says_so.
+# test_progress_tty_bar_beyond_its_cap_says_so.
 <<<
-		if (i < STRIP_MAX)
-			put_strip_glyph(ps, &v[i]);
+		for (unsigned int c = 0; c < cells[i] && drawn < SUMMARY_BAR_MAX;
+		     c++, drawn++)
 ===
-		put_strip_glyph(ps, &v[i]);
+		for (unsigned int c = 0; c < cells[i]; c++, drawn++)
 >>>
 
-# every strip glyph in the hashing color
-# The strip's colors are what tells a wait lock from a hash at a glance.
-# Caught by test_progress_tty_summary_strip_colors_on_and_off.
+# every bar cell in the hashing color
+# The bar's colors are what tells a wait lock from a hash at a glance.
+# Caught by test_progress_tty_summary_bar_colors_on_and_off.
 <<<
-		fprintf(render_to(ps), "%s%s%s", status_color(v->status),
-			BAR_SUB[level], col_reset);
+		fprintf(render_to(ps), "%s%s%s", status_color(s), BAR_FULL,
+			col_reset);
 ===
-		fprintf(render_to(ps), "%s%s%s", col_cyan,
-			BAR_SUB[level], col_reset);
+		fprintf(render_to(ps), "%s%s%s", col_cyan, BAR_FULL,
+			col_reset);
 >>>
 
 # the summary's counts are cut mid-field on a narrow terminal
 # put_fitted() cuts at the width, so "· 116" or "· 2" ended the line: a
 # number with its word cut off. Caught by
 # test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end and
-# test_progress_tty_summary_strip_colors_on_and_off.
+# test_progress_tty_summary_bar_colors_on_and_off.
 <<<
+					       cells[i], status_word(s));
 		if (used > width || w > width - used)
 			goto out;
 ===
+					       cells[i], status_word(s));
 >>>
 
-# a file that grew while hashed wraps its bytes left
-# done passes total when the file grows under the hasher; total - done wraps
-# to about 2^64, which wins the top row and prints an exabyte figure. Caught
-# by test_progress_tty_a_grown_file_has_nothing_left.
+# the bar's "…" is not counted in the width
+# One column short: at exactly the width the next field no longer fits, and
+# put_fitted() cuts "busy 100%" to "busy 100". Caught by
+# test_progress_tty_capped_bar_counts_in_the_width.
 <<<
-	if (v->status == thread_idle || v->done >= v->total)
+	unsigned int used = 3 + 2 + bar + (n > bar), w, busy;
 ===
-	if (v->status == thread_idle || v->done == v->total)
+	unsigned int used = 3 + 2 + bar, w, busy;
 >>>
 
-# the strip's "…" is not counted in the width
-# One column short: at exactly the width the counts no longer fit, and
-# put_fitted() cuts "70 hashing" to "70 hashin". Caught by
-# test_progress_tty_capped_strip_counts_in_the_width.
+# The summary's moving average, its bar grouped by state and its busy share
+# replaced a strip of per-file progress and "<size> left" that jumped every
+# frame on small files; the blocks below were written with their tests.
+
+# no smoothing: every frame shows its own counts
+# What the summary did before: on small files the workers change state many
+# times a frame and the counts jumped every redraw. Caught by
+# test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau and
+# test_progress_tty_summary_shows_the_average_over_frames.
 <<<
-	unsigned int used = 3 + 2 + strip + (n > strip);
+	if (!e->primed || e->n != n) {
 ===
-	unsigned int used = 3 + 2 + strip;
+	if (1) {
+>>>
+
+# the first frame ramps up from zero
+# A new phase would read all idle for a second. Caught by
+# test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau and every
+# pinned summary line.
+<<<
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+			e->s[i] = count[i];
+===
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+			e->s[i] = 0;
+>>>
+
+# the average moves a fixed share per frame, not per time
+# Renders are not evenly spaced: every routed message redraws between the
+# printer's ticks, and a burst of messages would drag the average to the
+# last frame. Caught by
+# test_summary_ema_irregular_frames_equal_the_same_time_in_one and
+# test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau.
+<<<
+	a = now > e->last_us ?
+	    -expm1(-(double)(now - e->last_us) / SUMMARY_TAU_US) : 0.0;
+===
+	a = -expm1(-(double)(REDRAW_MS * G_TIME_SPAN_MILLISECOND) /
+		   SUMMARY_TAU_US);
+>>>
+
+# the reset does not restart the average
+# The dedupe phase keeps the scan's slots, so its first seconds would count
+# the hashing just finished. Caught by
+# test_summary_ema_restarts_on_a_new_slot_count_and_a_reset.
+<<<
+	ps->term.summary.primed = false;
+===
+>>>
+
+# each count rounded on its own
+# 1.5 + 1.5 + 1 slots round to 2 + 2 + 1: the counts and the bar add up to
+# more (or fewer) slots than there are. Caught by
+# test_summary_apportion_by_largest_remainder and
+# test_prop_summary_apportion_sums_to_n_by_largest_remainder.
+<<<
+		out[i] = (unsigned int)floor(q);
+===
+		out[i] = (unsigned int)floor(q + 0.5);
+>>>
+
+# equal remainders go to the later state
+# Either is a fixed order, but the documented one is the summary's; the
+# property pins it. Caught by test_summary_apportion_by_largest_remainder and
+# test_prop_summary_apportion_sums_to_n_by_largest_remainder.
+<<<
+			    (best == k || rem[i] > rem[best] + APPORTION_TIE))
+===
+			    (best == k || rem[i] >= rem[best] - APPORTION_TIE))
+>>>
+
+# a wait for the lock counts as idle in the busy share
+# The worker holds a file and is part of the run's work. Caught by
+# test_summary_busy_pct and
+# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+<<<
+		if (summary_order[i] != thread_idle)
+===
+		if (summary_order[i] != thread_idle &&
+		    summary_order[i] != thread_waiting_lock)
+>>>
+
+# the bar draws one cell per slot in the rows' order, not grouped
+# States interleave and the eye cannot sum them; the bar would also disagree
+# with the averaged counts. Caught by
+# test_progress_tty_few_slots_all_rows_sorted_and_a_summary and
+# test_progress_tty_summary_shows_the_average_over_frames.
+<<<
+	put_bar(ps, cells, n);
+===
+	for (unsigned int i = 0; i < n && i < SUMMARY_BAR_MAX; i++)
+		put_bar_cell(ps, v[i].status);
+	if (n > SUMMARY_BAR_MAX)
+		fprintf(render_to(ps), "%s…%s", col_dim, col_reset);
 >>>

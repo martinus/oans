@@ -258,7 +258,7 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 
 	mu_assert_string_eq(
 		"  1  deduping   /tree/a  512 B/1.0 KiB (50.00%)\n"
-		"all  +  1 deduping · 512 B left\n"
+		"all  d  busy 100% · 1 deduping\n"
 		"\n"
 		"x scanning   x hashing   * dedupe   - done\n"
 		"dedupe    [########################################]  99%\n"
@@ -350,7 +350,7 @@ MU_TEST(test_progress_json_hash_record_before_the_first_byte) {
 }
 
 /*
- * The worker area: at most WORKER_ROWS_MAX rows, most bytes left first, idle
+ * The worker area: at most WORKER_ROWS_MAX rows, biggest file first, idle
  * last, ties by slot; then one summary line over every slot. A fixed hashing
  * state with the listing done and nothing hashed yet, so no rate and no ETA.
  */
@@ -391,9 +391,7 @@ static void slots_state(struct progress_state *ps, struct pscan_thread **slots,
  * 32 slots: 24 hashing, one each mapping, wait lock and commit, four idle
  * slots with stale sizes (which count for nothing) and a stalled commit that
  * reads idle. The 24 hashing files are the same size, so the rows go to the
- * lowest 8 of them by slot (1, 2, 4..8, 10), in slot order. Slot 31's commit
- * has nothing left yet is busy, so it sorts before every idle slot in the
- * strip.
+ * lowest 8 of them by slot (1, 2, 4..8, 10), in slot order.
  */
 static void thirty_two(struct slot_spec *spec)
 {
@@ -477,15 +475,13 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 		mu_check(row_slot(l[i]) == busiest[i]);
 	mu_check(strstr(l[0], "hashing    /tree/f1  928.0 KiB/1.0 MiB ("));
 	/*
-	 * Off a tty the strip is ASCII: the ramp by share done, '-' for idle.
-	 * By size, as the rows: the 24 hashing files by slot, slot 12 (mapping
-	 * 300 KiB, nothing read) '.', slot 20 (wait lock 200 KiB) ';', slot 31
-	 * (commit 64 KiB, done) '#', then the five idle slots; 13,090 KiB left
-	 * over the busy ones.
+	 * Off a tty the bar is one letter per slot, grouped by state: 24 'h',
+	 * then mapping, wait lock, commit, and the five idle slots as '-'.
+	 * 27 of 32 slots are busy, the wait lock among them: 84.4%.
 	 */
-	mu_assert_string_eq("all  %;+;=;;.#**++;;.#%**==;..;#-----  "
+	mu_assert_string_eq("all  hhhhhhhhhhhhhhhhhhhhhhhhmwc-----  busy 84% · "
 			    "24 hashing · 1 mapping · 1 wait lock · 1 commit · "
-			    "5 idle · 12.8 MiB left", l[8]);
+			    "5 idle", l[8]);
 	mu_assert_string_eq("", l[9]);	/* the spacer */
 	mu_check(ps.term.drawn_lines == 8 + 1 + 1 + 3);
 	g_strfreev(l);
@@ -494,9 +490,9 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 /*
  * The rows are the 8 biggest files in progress, biggest first. Slot 1's
  * 100 MiB file is nearly read (1 MiB left) and keeps the top row; slot 9's
- * 20 MiB file has more left than that but is only the ninth biggest, so it is
- * in the strip only, as is slot 10, idle with a stale 500 MiB. Ranking by
- * bytes left would put slot 9 in and slot 1 at the bottom or out.
+ * 20 MiB file has more left than that but is only the ninth biggest, so it
+ * has no row, nor has slot 10, idle with a stale 500 MiB. Ranking by bytes
+ * left would put slot 9 in and slot 1 at the bottom or out.
  */
 MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 	static const unsigned int rows[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -517,9 +513,8 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 		mu_check(row_slot(l[i]) == rows[i]);
 	mu_assert_string_eq("  1  hashing    /tree/f1  "
 			    "99.0 MiB/100.0 MiB (99.00%)", l[0]);
-	/* The strip: the rows' order, then slot 9, then idle slot 10. */
-	mu_assert_string_eq("all  #........-  9 hashing · 1 idle · "
-			    "441.0 MiB left", l[8]);
+	mu_assert_string_eq("all  hhhhhhhhh-  busy 90% · 9 hashing · 1 idle",
+			    l[8]);
 	g_strfreev(l);
 }
 
@@ -530,9 +525,9 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
 	static const struct slot_spec spec[] = {
 		SPEC(thread_idle, 0, 0),
-		SPEC(thread_scanning, 100, 400),	/* 300 KiB left */
-		SPEC(thread_committing, 64, 64),	/* busy, 0 left */
-		SPEC(thread_mapping, 0, 512),		/* 512 KiB left */
+		SPEC(thread_scanning, 100, 400),
+		SPEC(thread_committing, 64, 64),
+		SPEC(thread_mapping, 0, 512),
 	};
 	struct pscan_thread store[4], *slots[4];
 	struct progress_state ps;
@@ -546,8 +541,8 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
 			    "100.0 KiB/400.0 KiB (25.00%)", l[1]);
 	mu_assert_string_eq("  3  commit     /tree/f3  (size: 64.0 KiB)", l[2]);
 	mu_assert_string_eq("  1  idle", l[3]);
-	mu_assert_string_eq("all  .;#-  1 hashing · 1 mapping · 1 commit · "
-			    "1 idle · 812.0 KiB left", l[4]);
+	mu_assert_string_eq("all  hmc-  busy 75% · 1 hashing · 1 mapping · "
+			    "1 commit · 1 idle", l[4]);
 	mu_assert_string_eq("", l[5]);
 	mu_check(ps.term.drawn_lines == 4 + 1 + 1 + 3);
 	g_strfreev(l);
@@ -589,9 +584,10 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 }
 
 /*
- * On a tty the strip is braille, one glyph per slot in the rows' order, each
- * in its state's color; with colors off (NO_COLOR) the same glyphs and no
- * color at all, so the levels and the counts still read.
+ * On a tty with colors the bar is full cells, grouped by state in its color,
+ * idle the dim dot. With colors off (NO_COLOR) each state has its own dot
+ * density, so the groups still read: the work full, mapping 6 dots, wait
+ * lock 2, commit 4.
  */
 #define R "\33[0m"
 #define D "\33[2m"
@@ -600,23 +596,26 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 #define Y "\33[33m"
 #define M "\33[35m"
 
-MU_TEST(test_progress_tty_summary_strip_colors_on_and_off) {
+#define FULL24 "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿"
+#define MONO32 FULL24 "⣶⣀⣤·····"
+
+MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
 	struct progress_state ps;
 	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
 				col_yellow, col_magenta };
-	char *raw, **l, *strip;
+	GString *want = g_string_new(NULL);
+	char *raw, **l;
 
 	thirty_two(spec);
 	slots_state(&ps, slots, store, spec, 32);
 	ps.term.tty = true;
 	l = render_lines(&ps, &raw);
-	strip = l[8] + strlen("all  ");
-	mu_check(g_str_has_prefix(strip,
-		"⣷⡆⣇⡆⡇⡆⡆⡀⣿⣧⣧⣇⣇⡆⡆⡀⣿⣷⣧⣧⡇⡇⡆⡀⡀⡆⣿·····  24 hashing"));
-	/* A tty that reports no width gets the worker rows' 80. */
-	mu_assert_string_eq("1 mapping · 1 wait lock", strstr(l[8], "1 mapping"));
+	mu_check(g_str_has_prefix(l[8], "all  " MONO32 "  busy 84% · 24 hashing"));
+	/* A tty that reports no width gets the worker rows' 80: up to column
+	 * 72, " · 1 wait lock" would end at 86. */
+	mu_assert_string_eq("1 mapping", strstr(l[8], "1 mapping"));
 	mu_check(strstr(raw, "\33[3") == NULL && strstr(raw, "\33[1m") == NULL &&
 		 strstr(raw, "\33[2m") == NULL);	/* no SGR */
 	g_strfreev(l);
@@ -634,17 +633,20 @@ MU_TEST(test_progress_tty_summary_strip_colors_on_and_off) {
 	g_strfreev(l);
 	l = g_strsplit(raw, "\n", -1);
 
-	/* Mapping in blue, wait lock yellow, commit magenta, idle dots dim. */
-	mu_check(g_str_has_prefix(l[8], "\33[K" D "all" R "  "
-				  C "⣷" R C "⡆" R C "⣇" R));
-	mu_check(strstr(l[8], C "⡀" R B "⡀" R Y "⡆" R M "⣿" R
-			      D "·" R D "·" R D "·" R D "·" R D "·" R "  ")
-		 != NULL);
-	mu_check(g_str_has_suffix(l[8], C "24 hashing" R " " D "·" R " "
-			      B "1 mapping" R " " D "·" R " " Y "1 wait lock" R
-			      " " D "·" R " " M "1 commit" R " " D "·" R " "
-			      D "5 idle" R " " D "·" R " "
-			      "\33[1m12.8" R " " D "MiB left" R));
+	/* 24 hashing cyan, mapping blue, wait lock yellow, commit magenta,
+	 * then five dim dots; the busy share bold. */
+	g_string_append(want, "\33[K" D "all" R "  ");
+	for (unsigned int i = 0; i < 24; i++)
+		g_string_append(want, C "⣿" R);
+	g_string_append(want, B "⣿" R Y "⣿" R M "⣿" R
+			D "·" R D "·" R D "·" R D "·" R D "·" R
+			"  busy \33[1m84%" R " " D "·" R " "
+			C "24 hashing" R " " D "·" R " "
+			B "1 mapping" R " " D "·" R " " Y "1 wait lock" R
+			" " D "·" R " " M "1 commit" R " " D "·" R " "
+			D "5 idle" R);
+	mu_assert_string_eq(want->str, l[8]);
+	g_string_free(want, TRUE);
 	g_strfreev(l);
 	g_free(raw);
 }
@@ -658,16 +660,18 @@ MU_TEST(test_progress_tty_summary_strip_colors_on_and_off) {
 
 /*
  * #286 on a narrow terminal: every line fits the width. The summary drops whole
- * fields from its end (bytes left first, the strip last), so no count is cut
- * in half; only a strip wider than the terminal is cut mid-way.
+ * fields from its end (the last count first, the busy share after every
+ * count), so no count is cut in half; only a bar wider than the terminal is
+ * cut mid-way.
  */
 MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
-	static const unsigned int widths[] = { 20, 36, 37, 38, 48, 49, 80, 86,
-					       110, 111, 140 };
+	static const unsigned int widths[] = { 20, 36, 37, 38, 46, 47, 59, 60,
+					       71, 72, 80, 85, 86, 96, 97,
+					       105, 106, 140 };
 	/* The summary at 140 columns, cut after each field. */
 	static const char *const fields[] = {
-		"  24 hashing", " · 1 mapping", " · 1 wait lock", " · 1 commit",
-		" · 5 idle", " · 12.8 MiB left",
+		"  busy 84%", " · 24 hashing", " · 1 mapping", " · 1 wait lock",
+		" · 1 commit", " · 5 idle",
 	};
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
@@ -686,8 +690,8 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 		for (char **p = l; *p; p++)
 			mu_check(glyphs(*p) <= cols);
 
-		/* 37 columns of "all" and the strip, then whatever fits whole. */
-		g_string_append(want, "⣷⡆⣇⡆⡇⡆⡆⡀⣿⣧⣧⣇⣇⡆⡆⡀⣿⣷⣧⣧⡇⡇⡆⡀⡀⡆⣿·····");
+		/* 37 columns of "all" and the bar, then whatever fits whole. */
+		g_string_append(want, MONO32);
 		for (unsigned int f = 0; f < ARRAY_SIZE(fields) &&
 		     glyphs(want->str) + glyphs(fields[f]) <= cols; f++)
 			g_string_append(want, fields[f]);
@@ -702,32 +706,16 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 }
 
 /*
- * A file that grew while it was hashed has read more than its listed size: it
- * has nothing left, not 2^64 bytes less a few, which would have won it the
- * top row and printed an exabyte figure.
+ * The bar's cap counts in the width: 64 cells and the "…" are 65 columns, so
+ * after "all  " the busy share needs 81 and "  70 hashing" 94. One column
+ * short, each is left out whole, not cut to "busy 10" or "70 hashin".
  */
-MU_TEST(test_progress_tty_a_grown_file_has_nothing_left) {
-	static const struct slot_spec spec[] = {
-		SPEC(thread_scanning, 2048, 1024),
-		SPEC(thread_scanning, 0, 512),
+MU_TEST(test_progress_tty_capped_bar_counts_in_the_width) {
+	static const struct { unsigned int cols; const char *end; } want[] = {
+		{ 80, "…" }, { 81, "…  busy 100%" },
+		{ 93, "…  busy 100%" }, { 94, "…  busy 100% · 70 hashing" },
 	};
-	struct pscan_thread store[2], *slots[2];
-	struct progress_state ps;
-	char **l;
-
-	slots_state(&ps, slots, store, spec, 2);
-	l = render_lines(&ps, NULL);
-	mu_assert_string_eq("all  #.  2 hashing · 512.0 KiB left", l[2]);
-	g_strfreev(l);
-}
-
-/*
- * The strip's cap counts in the width: 64 glyphs and the "…" are 65 columns,
- * so after "all  " and "  70 hashing" the counts need exactly 82. At 81 they
- * are left out whole, not cut to "70 hashin".
- */
-MU_TEST(test_progress_tty_capped_strip_counts_in_the_width) {
-	enum { N = STRIP_MAX + 6 };
+	enum { N = SUMMARY_BAR_MAX + 6 };
 	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
 	struct slot_spec spec[N];
 	struct progress_state ps;
@@ -735,39 +723,284 @@ MU_TEST(test_progress_tty_capped_strip_counts_in_the_width) {
 
 	for (unsigned int i = 0; i < N; i++)
 		spec[i] = SPEC(thread_scanning, 0, 1024);
-	for (unsigned int cols = 81; cols <= 82; cols++) {
+	for (unsigned int i = 0; i < ARRAY_SIZE(want); i++) {
 		slots_state(&ps, slots, store, spec, N);
 		ps.term.tty = true;
-		ps.term.w_col = cols;
+		ps.term.w_col = want[i].cols;
 		l = render_lines(&ps, NULL);
-		if (cols == 81)
-			mu_check(g_str_has_suffix(l[8], "…"));
-		else
-			mu_check(g_str_has_suffix(l[8], "…  70 hashing"));
-		mu_check(glyphs(l[8]) <= cols);
+		mu_check(g_str_has_suffix(l[8], want[i].end));
+		mu_check(glyphs(l[8]) <= want[i].cols);
 		g_strfreev(l);
 	}
 	g_free(store);
 }
 
-/* More slots than the strip holds: the first STRIP_MAX glyphs, then "…". */
-MU_TEST(test_progress_tty_strip_beyond_its_cap_says_so) {
-	enum { N = STRIP_MAX + 6 };
+/* More slots than the bar holds: the first SUMMARY_BAR_MAX cells, then "…". */
+MU_TEST(test_progress_tty_bar_beyond_its_cap_says_so) {
+	enum { N = SUMMARY_BAR_MAX + 6 };
 	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
 	struct slot_spec spec[N];
 	struct progress_state ps;
-	char **l, *strip, *end;
+	char **l, *bar, *end;
 
 	for (unsigned int i = 0; i < N; i++)
 		spec[i] = SPEC(thread_scanning, 0, 1024);
 	slots_state(&ps, slots, store, spec, N);
 	l = render_lines(&ps, NULL);
 
-	strip = l[8] + strlen("all  ");
-	end = strstr(strip, "…  ");
+	bar = l[8] + strlen("all  ");
+	end = strstr(bar, "…  ");
 	mu_check(end != NULL);
-	mu_check(end - strip == STRIP_MAX);
-	mu_check(strstr(end, "70 hashing · 70.0 MiB left") != NULL);
+	mu_check(end - bar == SUMMARY_BAR_MAX);
+	mu_check(strspn(bar, "h") == SUMMARY_BAR_MAX);
+	mu_assert_string_eq("…  busy 100% · 70 hashing", end);
 	g_strfreev(l);
 	g_free(store);
+}
+
+/* The summary states, as struct summary_ema indexes them. */
+enum { SH, SD, SM, SW, SC, SI };
+
+/* Prime a fresh average with `count` over `n` slots at `t`. */
+static void ema_prime(struct summary_ema *e, const unsigned int *count,
+		      unsigned int n, gint64 t)
+{
+	memset(e, 0, sizeof(*e));
+	summary_ema_step(e, count, n, t);
+}
+
+/*
+ * The first frame shows its own counts, not a ramp up from zero; after one
+ * time constant a step from all idle to all hashing has moved 1 - 1/e, about
+ * 63%, of the way.
+ */
+MU_TEST(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau) {
+	static const unsigned int first[SUMMARY_STATES] = { 3, 0, 2, 1, 0, 4 };
+	static const unsigned int idle[SUMMARY_STATES] = { [SI] = 10 };
+	static const unsigned int busy[SUMMARY_STATES] = { [SH] = 10 };
+	struct summary_ema e;
+	gint64 t = 1000 * G_TIME_SPAN_SECOND;
+
+	ema_prime(&e, first, 10, t);
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+		mu_check(e.s[i] == first[i]);
+
+	ema_prime(&e, idle, 10, t);
+	summary_ema_step(&e, busy, 10, t + SUMMARY_TAU_US);
+	mu_check(e.s[SH] > 6.2 && e.s[SH] < 6.4);
+	mu_check(e.s[SI] > 3.6 && e.s[SI] < 3.8);
+	/* A frame at the same instant moves nothing. */
+	summary_ema_step(&e, idle, 10, t + SUMMARY_TAU_US);
+	mu_check(e.s[SH] > 6.2 && e.s[SH] < 6.4);
+}
+
+/*
+ * Renders come at uneven times (a routed message redraws between the
+ * printer's ticks), and the average is the same however the time was cut:
+ * four uneven frames over one second equal one frame a second later, and ten
+ * frames 100 ms apart.
+ */
+MU_TEST(test_summary_ema_irregular_frames_equal_the_same_time_in_one) {
+	static const unsigned int idle[SUMMARY_STATES] = { [SI] = 8 };
+	static const unsigned int mixed[SUMMARY_STATES] = {
+		[SH] = 5, [SM] = 1, [SW] = 1, [SI] = 1 };
+	static const gint64 uneven[] = { 30000, 170000, 50000, 750000 };
+	struct summary_ema one, cut, even;
+	gint64 t = 1000 * G_TIME_SPAN_SECOND, at = t;
+
+	ema_prime(&one, idle, 8, t);
+	ema_prime(&cut, idle, 8, t);
+	ema_prime(&even, idle, 8, t);
+	summary_ema_step(&one, mixed, 8, t + G_TIME_SPAN_SECOND);
+	for (unsigned int i = 0; i < ARRAY_SIZE(uneven); i++)
+		summary_ema_step(&cut, mixed, 8, at += uneven[i]);
+	for (unsigned int i = 1; i <= 10; i++)
+		summary_ema_step(&even, mixed, 8, t + i * 100000);
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
+		mu_check(fabs(one.s[i] - cut.s[i]) < 1e-9);
+		mu_check(fabs(one.s[i] - even.s[i]) < 1e-9);
+	}
+	/* And it moved: neither the counts of the first frame nor the last. */
+	mu_check(one.s[SH] > 3.0 && one.s[SH] < 3.3);
+}
+
+/*
+ * The average starts over at the raw counts when the slot count changes, and
+ * after progress_tty_summary_reset() (the dedupe phase taking over the scan's
+ * block), with no ramp from what came before.
+ */
+MU_TEST(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset) {
+	static const unsigned int hash8[SUMMARY_STATES] = { [SH] = 8 };
+	static const unsigned int idle8[SUMMARY_STATES] = { [SI] = 8 };
+	static const unsigned int idle9[SUMMARY_STATES] = { [SI] = 9 };
+	struct progress_state ps;
+	gint64 t = 1000 * G_TIME_SPAN_SECOND;
+
+	memset(&ps, 0, sizeof(ps));
+	g_mutex_init(&ps.scan.mutex);
+	summary_ema_step(&ps.term.summary, hash8, 8, t);
+	summary_ema_step(&ps.term.summary, idle8, 8, t + 100000);
+	mu_check(ps.term.summary.s[SH] > 7.0);		/* still mostly hashing */
+
+	summary_ema_step(&ps.term.summary, idle9, 9, t + 200000);
+	mu_check(ps.term.summary.s[SH] == 0 && ps.term.summary.s[SI] == 9);
+
+	summary_ema_step(&ps.term.summary, hash8, 8, t + 300000);
+	progress_tty_summary_reset(&ps);
+	summary_ema_step(&ps.term.summary, idle8, 8, t + 400000);
+	mu_check(ps.term.summary.s[SH] == 0 && ps.term.summary.s[SI] == 8);
+	g_mutex_clear(&ps.scan.mutex);
+}
+
+/*
+ * The busy share is every slot but the idle ones, a wait for the lock
+ * included (the worker holds a file); rounded half up.
+ */
+MU_TEST(test_summary_busy_pct) {
+	static const struct { double s[SUMMARY_STATES]; unsigned int pct; } c[] = {
+		{ { [SH] = 1, [SW] = 1, [SI] = 2 }, 50 },
+		{ { [SW] = 3, [SI] = 1 }, 75 },
+		{ { [SC] = 1, [SM] = 1, [SD] = 1, [SI] = 1 }, 75 },
+		{ { [SH] = 2, [SI] = 1 }, 67 },
+		{ { [SH] = 1, [SI] = 7 }, 13 },		/* 12.5 */
+		{ { [SI] = 4 }, 0 },
+		{ { [SH] = 4 }, 100 },
+		{ { 0 }, 0 },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++)
+		mu_check(busy_pct(c[i].s) == c[i].pct);
+}
+
+/*
+ * Apportionment by hand: the floors, then the largest remainders; equal
+ * remainders go to the earlier state, and a sum a rounding error off still
+ * gives exactly the total.
+ */
+MU_TEST(test_summary_apportion_by_largest_remainder) {
+	static const struct {
+		double s[SUMMARY_STATES];
+		unsigned int total, want[SUMMARY_STATES];
+	} c[] = {
+		{ { [SH] = 3.679, [SI] = 6.321 }, 10, { [SH] = 4, [SI] = 6 } },
+		{ { [SH] = 1.5, [SM] = 1.5, [SI] = 1 }, 4,
+		  { [SH] = 2, [SM] = 1, [SI] = 1 } },
+		{ { [SM] = 0.5, [SI] = 0.5 }, 1, { [SM] = 1 } },
+		{ { [SH] = 2.4, [SW] = 2.3, [SC] = 0.3 }, 5,
+		  { [SH] = 3, [SW] = 2 } },
+		{ { [SH] = 2.3, [SC] = 2.3, [SI] = 0.4 }, 5,
+		  { [SH] = 2, [SC] = 2, [SI] = 1 } },
+		{ { [SH] = 1.0 / 3, [SD] = 1.0 / 3, [SM] = 1.0 / 3 }, 1,
+		  { [SH] = 1 } },
+		{ { [SH] = 24, [SM] = 1, [SW] = 1, [SC] = 1, [SI] = 5 }, 32,
+		  { [SH] = 24, [SM] = 1, [SW] = 1, [SC] = 1, [SI] = 5 } },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
+		unsigned int out[SUMMARY_STATES];
+
+		apportion(c[i].s, SUMMARY_STATES, c[i].total, out);
+		for (unsigned int k = 0; k < SUMMARY_STATES; k++)
+			mu_check(out[k] == c[i].want[k]);
+	}
+}
+
+/*
+ * Any shares summing to n: the cells sum to n, each is the share rounded
+ * down or up (within 1 of it), every share rounded up has a remainder at
+ * least as large as every one rounded down, and of two equal remainders the
+ * earlier state is the one rounded up. Half the cases are quarters, which are
+ * exact in binary, so remainders tie often.
+ */
+MU_TEST(test_prop_summary_apportion_sums_to_n_by_largest_remainder) {
+	declare_prop(p, 20000);
+
+	while (prop_next(&p)) {
+		unsigned int n = (unsigned int)prop_range(&p, 1, 200);
+		double s[SUMMARY_STATES], sum = 0.0, frac[SUMMARY_STATES];
+		unsigned int out[SUMMARY_STATES], total = 0;
+		bool up[SUMMARY_STATES], exact = prop_bool(&p);
+
+		if (exact) {		/* quarters: cut 4n at five points */
+			unsigned int cut[SUMMARY_STATES + 1] = { 0 };
+
+			for (unsigned int i = 1; i < SUMMARY_STATES; i++)
+				cut[i] = (unsigned int)prop_range(&p, 0, 4 * n);
+			cut[SUMMARY_STATES] = 4 * n;
+			for (unsigned int i = 1; i < SUMMARY_STATES; i++)
+				for (unsigned int j = i + 1; j < SUMMARY_STATES; j++)
+					if (cut[j] < cut[i]) {
+						unsigned int x = cut[i];
+
+						cut[i] = cut[j];
+						cut[j] = x;
+					}
+			for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+				s[i] = (cut[i + 1] - cut[i]) / 4.0;
+		} else {		/* any weights, scaled to n */
+			for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
+				s[i] = prop_chance(&p, 4) ? 0.0 :
+				       (double)(prop_u64(&p) >> 11) / 9007199254740992.0;
+				sum += s[i];
+			}
+			if (sum == 0.0)
+				s[SI] = sum = 1.0;
+			for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+				s[i] = s[i] * n / sum;
+		}
+
+		apportion(s, SUMMARY_STATES, n, out);
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
+			total += out[i];
+			prop_check(&p, fabs(out[i] - s[i]) < 1.0 + 1e-9);
+			up[i] = out[i] > s[i] + 1e-9;
+			frac[i] = s[i] - floor(s[i] + 1e-9);
+		}
+		prop_check(&p, total == n);
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+			for (unsigned int j = 0; j < SUMMARY_STATES; j++) {
+				if (!up[i] || up[j] || frac[j] < 1e-9)
+					continue;
+				/* i rounded up, j had a remainder and did not */
+				prop_check(&p, frac[i] >= frac[j] - 1e-9);
+				if (exact && frac[i] == frac[j])
+					prop_check(&p, i < j);
+			}
+	}
+}
+
+/*
+ * Over frames the summary shows the average, not the last frame: 10 slots
+ * hashing, then one second (one time constant) later all idle. The average
+ * is 10/e = 3.68 hashing and 6.32 idle, which rounds to 4 and 6 (they must
+ * add up to 10), and 36.8% busy. The raw frame would say 10 idle, 0%.
+ */
+MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
+	static const struct slot_spec hash = SPEC(thread_scanning, 0, 1024);
+	static const struct slot_spec idle = SPEC(thread_idle, 0, 1024);
+	struct pscan_thread store[10], *slots[10];
+	struct slot_spec spec[10];
+	struct progress_state ps;
+	struct capture cap;
+	gint64 t = g_get_monotonic_time();
+	char *out, *err, **l;
+
+	for (unsigned int i = 0; i < 10; i++)
+		spec[i] = hash;
+	slots_state(&ps, slots, store, spec, 10);
+	capture_start(&cap);
+	render_at(&ps, t);
+	for (unsigned int i = 0; i < 10; i++)
+		store[i].status = idle.status;
+	render_at(&ps, t + SUMMARY_TAU_US);
+	capture_stop(&cap, &out, &err);
+
+	l = g_strsplit(out, "\n", -1);
+	/* Two frames of 10 rows, summary, spacer and three stage lines. */
+	mu_assert_string_eq("all  hhhhhhhhhh  busy 100% · 10 hashing", l[8]);
+	mu_assert_string_eq("all  hhhh------  busy 37% · 4 hashing · 6 idle",
+			    l[8 + 13]);
+	g_strfreev(l);
+	g_free(out);
+	g_free(err);
 }
