@@ -463,12 +463,12 @@
 # thing. Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
 # test_progress_tty_32_slots_draw_a_header_and_8_rows.
 <<<
-	if (n) {
-		s_printf(ps, "\n");
-		lines++;
+		if (!tight) {
+			s_printf(ps, "\n");
+			lines++;
+		}
 		print_thread_header(ps, views, nv, n, now);
 ===
-	if (n) {
 		print_thread_header(ps, views, nv, n, now);
 >>>
 
