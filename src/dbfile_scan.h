@@ -157,7 +157,12 @@ struct scanw_stats {
 	struct scanw_timing	commits;
 	struct scanw_timing	checkpoints;	/* scanw_checkpoint() */
 	struct scanw_timing	autocheckpoints;
-	uint64_t		ckpt_frames;	/* WAL frames both copied */
+	/*
+	 * The largest WAL either kind of checkpoint found, in frames. Not a
+	 * sum: SQLite counts a frame as checkpointed again in every later
+	 * checkpoint of the same WAL.
+	 */
+	uint64_t		wal_frames_max;
 	/* Holds over SCANW_SLOW_HOLD_NS; each printed a line. */
 	uint64_t		slow_holds;
 	/*

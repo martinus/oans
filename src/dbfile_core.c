@@ -244,18 +244,19 @@ int dbfile_commit_trans(sqlite3 *db)
 /*
  * Copy what the WAL holds into the database, as far as open readers allow.
  * Once all of it is copied, the next write transaction restarts the WAL from
- * its start instead of growing it (#261). A no-op without WAL. Returns the
- * frames it copied.
+ * its start instead of growing it (#261). A no-op without WAL. Returns how
+ * many frames the WAL held, 0 without one.
  */
 int dbfile_checkpoint(sqlite3 *db)
 {
 	int log = 0, copied = 0;
-	int ret = sqlite3_wal_checkpoint_v2(db, NULL, SQLITE_CHECKPOINT_PASSIVE,
-					    &log, &copied);
+	int ret = sqlite3_wal_checkpoint_v2(db, "main",
+					    SQLITE_CHECKPOINT_PASSIVE, &log,
+					    &copied);
 
 	if (ret && ret != SQLITE_BUSY)	/* busy: another checkpoint runs */
 		perror_sqlite(ret, "checkpointing the WAL");
-	return copied > 0 ? copied : 0;
+	return log > 0 ? log : 0;
 }
 
 int dbfile_abort_trans(sqlite3 *db)

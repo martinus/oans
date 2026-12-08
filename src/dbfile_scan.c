@@ -54,6 +54,7 @@ struct scan_writer {
 	/* DUPEREMOVE_SCAN_STATS: NULL when off. Written under the write lock. */
 	struct scanw_stats *stats;
 	int autockpt_pages;		/* the connection's wal_autocheckpoint */
+	uint64_t slow_hold_ns;		/* SCANW_SLOW_HOLD_NS; tests lower it */
 	struct writer_hold hold;	/* the current take of the lock */
 };
 
@@ -88,6 +89,13 @@ static int cache_status(struct scan_writer *w, int op)
 	return cur;
 }
 
+/* A checkpoint found @frames in the WAL. Write lock held. */
+static void wal_frames_seen(struct scan_writer *w, uint64_t frames)
+{
+	if (frames > w->stats->wal_frames_max)
+		w->stats->wal_frames_max = frames;
+}
+
 /*
  * SQLite's own checkpoint after a COMMIT, which a WAL hook replaces: this one
  * does what the default does (a passive checkpoint once the WAL holds
@@ -96,25 +104,24 @@ static int cache_status(struct scan_writer *w, int op)
 static int wal_hook(void *arg, sqlite3 *db, const char *name, int frames)
 {
 	struct scan_writer *w = arg;
-	int log = 0, copied = 0;
 	uint64_t t0, ns;
 
 	if (frames < w->autockpt_pages)
 		return SQLITE_OK;
 	t0 = mono_ns();
-	sqlite3_wal_checkpoint_v2(db, name, SQLITE_CHECKPOINT_PASSIVE, &log,
-				  &copied);
+	sqlite3_wal_checkpoint_v2(db, name, SQLITE_CHECKPOINT_PASSIVE, NULL,
+				  NULL);
 	ns = mono_ns() - t0;
 	scanw_timing_add(&w->stats->autocheckpoints, ns);
 	w->hold.autockpt_ns += ns;
-	if (copied > 0)
-		w->stats->ckpt_frames += copied;
+	wal_frames_seen(w, frames);
 	return SQLITE_OK;
 }
 
 void scanw_set_stats(struct scan_writer *w, struct scanw_stats *stats)
 {
 	w->stats = stats;
+	w->slow_hold_ns = SCANW_SLOW_HOLD_NS;
 	/* 0 or less: SQLite runs none, and installs no hook to replace. */
 	w->autockpt_pages = (int)dbfile_query_u64(w->db->db,
 						  "PRAGMA wal_autocheckpoint");
@@ -137,7 +144,9 @@ static void writer_lock(struct scan_writer *w)
 
 /*
  * Drop the write lock, taken for @n units named @what. A hold over
- * SCANW_SLOW_HOLD_NS prints what it spent its time on, once the lock is gone.
+ * SCANW_SLOW_HOLD_NS prints what it spent its time on, once the lock is gone:
+ * the commits (with SQLite's checkpoints inside them), the listing's
+ * checkpoint, and the rest, the units' own work.
  */
 static void writer_unlock(struct scan_writer *w, const char *what,
 			  unsigned int n)
@@ -154,14 +163,14 @@ static void writer_unlock(struct scan_writer *w, const char *what,
 	held = mono_ns() - h.t0;
 	writes = cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE) - h.writes0;
 	spills = cache_status(w, SQLITE_DBSTATUS_CACHE_SPILL) - h.spills0;
-	if (held >= SCANW_SLOW_HOLD_NS)
+	if (held >= w->slow_hold_ns)
 		w->stats->slow_holds++;
 	dbfile_unlock();
 
-	if (held < SCANW_SLOW_HOLD_NS)
+	if (held < w->slow_hold_ns)
 		return;
-	eprintf("scan-stats: write lock held %.1fms by %u %s: commit %.1fms"
-		" (autocheckpoint %.1fms), checkpoint %.1fms, units %.1fms;"
+	eprintf("scan-stats: write lock held %.3fms by %u %s: commit %.3fms"
+		" (autocheckpoint %.3fms), checkpoint %.3fms, units %.3fms;"
 		" cache pages written %d (spilled %d)\n",
 		held / 1e6, n, what ? what : "unit", h.commit_ns / 1e6,
 		h.autockpt_ns / 1e6, h.ckpt_ns / 1e6,
@@ -364,18 +373,18 @@ int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg)
 void scanw_checkpoint(struct scan_writer *w)
 {
 	uint64_t t0;
-	int copied;
+	int frames;
 
 	writer_lock(w);
 	batch_commit(w);
 	t0 = w->stats ? mono_ns() : 0;
-	copied = dbfile_checkpoint(w->db->db);
+	frames = dbfile_checkpoint(w->db->db);
 	if (w->stats) {
 		uint64_t ns = mono_ns() - t0;
 
 		scanw_timing_add(&w->stats->checkpoints, ns);
 		w->hold.ckpt_ns += ns;
-		w->stats->ckpt_frames += copied;
+		wal_frames_seen(w, frames);
 	}
 	writer_unlock(w, "wal-checkpoint", 1);
 }

@@ -658,22 +658,22 @@ static void report_lock_holds(const struct scanw_stats *w)
 	struct dbfile_lock_holds h;
 
 	dbfile_get_lock_holds(&h);
-	eprintf("scan-stats: write-lock holds=%" PRIu64 " total=%.3fs"
-		" avg=%.1fus max=%.3fs (<1ms %" PRIu64 ", <10ms %" PRIu64
+	eprintf("scan-stats: write-lock holds=%" PRIu64 " total=%.6fs"
+		" avg=%.1fus max=%.6fs (<1ms %" PRIu64 ", <10ms %" PRIu64
 		", <100ms %" PRIu64 ", >=100ms %" PRIu64 ")\n",
 		h.count, h.total_ns / 1e9,
 		h.count ? h.total_ns / 1e3 / h.count : 0.0, h.max_ns / 1e9,
 		h.hist[0], h.hist[1], h.hist[2], h.hist[3]);
-	eprintf("scan-stats: scan-writer commits=%" PRIu64 " total=%.3fs"
-		" max=%.3fs; checkpoints=%" PRIu64 " total=%.3fs max=%.3fs;"
-		" autocheckpoints=%" PRIu64 " total=%.3fs max=%.3fs;"
-		" frames-copied=%" PRIu64 "; cache-pages written=%d"
+	eprintf("scan-stats: scan-writer commits=%" PRIu64 " total=%.6fs"
+		" max=%.6fs; checkpoints=%" PRIu64 " total=%.6fs max=%.6fs;"
+		" autocheckpoints=%" PRIu64 " total=%.6fs max=%.6fs;"
+		" wal-frames max=%" PRIu64 "; cache-pages written=%d"
 		" spilled=%d; slow-holds=%" PRIu64 "\n",
 		w->commits.count, w->commits.total_ns / 1e9,
 		w->commits.max_ns / 1e9, w->checkpoints.count,
 		w->checkpoints.total_ns / 1e9, w->checkpoints.max_ns / 1e9,
 		w->autocheckpoints.count, w->autocheckpoints.total_ns / 1e9,
-		w->autocheckpoints.max_ns / 1e9, w->ckpt_frames,
+		w->autocheckpoints.max_ns / 1e9, w->wal_frames_max,
 		w->cache_writes, w->cache_spills, w->slow_holds);
 }
 

@@ -353,7 +353,6 @@ MU_TEST(test_scanw_units_write_nothing_once_the_batch_is_lost)
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/c"));
 }
-
 MU_TEST(test_scanw_timing_add_counts_sums_and_keeps_the_max)
 {
 	struct scanw_timing t = {0};
@@ -379,9 +378,19 @@ static struct scan_writer *scanw_filedb(char *dir, char **path)
 	return w;
 }
 
+static off_t scanw_file_size(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) ? -1 : st.st_size;
+}
+
 /*
  * DUPEREMOVE_SCAN_STATS times every COMMIT of the batch (a commit unit's, and
- * the close's) and every checkpoint the listing asks for.
+ * the close's) and every checkpoint the listing asks for, each within the
+ * call that ran it. A checkpoint reports the WAL it found, and a second one
+ * with no write in between finds the same WAL: the frames SQLite says are
+ * checkpointed include those an earlier call copied, so they are no sum.
  */
 MU_TEST(test_scanw_stats_time_commits_and_checkpoints)
 {
@@ -390,24 +399,228 @@ MU_TEST(test_scanw_stats_time_commits_and_checkpoints)
 	struct scanw_stats st = {0};
 	struct scanw_row a = { .name = "/scanw/a", .ino = 900100 };
 	struct scanw_row b = { .name = "/scanw/b", .ino = 900101 };
+	int log = -1, ckpt = -1;
+	uint64_t t0, t1;
+	off_t size0;
 
 	scanw_set_stats(w, &st);
+	t0 = mono_ns();
 	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &a));
+	t1 = mono_ns();
 	mu_assert_int_eq(1, st.commits.count);
 	mu_check(st.commits.total_ns > 0);
+	mu_check(st.commits.total_ns <= t1 - t0);
 	mu_assert_int_eq(st.commits.total_ns, st.commits.max_ns);
+	mu_assert_int_eq(0, st.checkpoints.count);
+	mu_assert_int_eq(0, st.wal_frames_max);
 
+	size0 = scanw_file_size(path);
+	t0 = mono_ns();
 	scanw_checkpoint(w);		/* nothing open: no commit */
+	t1 = mono_ns();
 	mu_assert_int_eq(1, st.commits.count);
 	mu_assert_int_eq(1, st.checkpoints.count);
-	mu_check(st.ckpt_frames > 0);	/* the commit's frames */
+	mu_check(st.checkpoints.total_ns > 0);
+	mu_check(st.checkpoints.total_ns <= t1 - t0);
+	/* It ran: the database file took the WAL's pages. */
+	mu_check(scanw_file_size(path) > size0);
+
+	mu_assert_int_eq(SQLITE_OK, sqlite3_wal_checkpoint_v2(w->db->db, "main",
+		SQLITE_CHECKPOINT_PASSIVE, &log, &ckpt));
+	mu_check(log > 0);
+	mu_assert_int_eq(log, ckpt);
+	mu_assert_int_eq(log, st.wal_frames_max);
+
+	scanw_checkpoint(w);		/* no write in between */
+	mu_assert_int_eq(2, st.checkpoints.count);
+	mu_assert_int_eq(log, st.wal_frames_max);
+	mu_check(st.checkpoints.max_ns <= st.checkpoints.total_ns);
 
 	mu_assert_int_eq(0, scanw_unit(w, &scanw_put, &b));
 	mu_assert_int_eq(1, st.commits.count);
+	t0 = st.commits.total_ns;
 	mu_check(!scanw_close(w));
 	mu_assert_int_eq(2, st.commits.count);
+	mu_check(st.commits.total_ns > t0);
 	mu_check(st.cache_writes > 0);
 	mu_assert_int_eq(0, st.slow_holds);
+	g_free(path);
+	scratch_remove(dir);
+}
+
+/* One `write lock held` line, parsed. */
+struct scanw_held {
+	double held, commit, autockpt, ckpt, units;	/* ms */
+	unsigned int n;
+	char what[64];
+	int writes, spills;
+};
+
+static GString *scanw_err;
+
+static void scanw_sink(FILE *stream, const char *fmt, va_list args)
+{
+	if (stream == stderr)
+		g_string_append_vprintf(scanw_err, fmt, args);
+}
+
+static void scanw_capture(void)
+{
+	scanw_err = g_string_new(NULL);
+	log_set_sink(scanw_sink);
+}
+
+/*
+ * End the capture: the one line it holds, parsed into @l. False if there was
+ * not exactly one well-formed line.
+ */
+static bool scanw_captured(struct scanw_held *l)
+{
+	char *err, *nl;
+	bool ok;
+
+	log_set_sink(NULL);
+	err = g_string_free(scanw_err, FALSE);
+	nl = strchr(err, '\n');
+	ok = nl && !nl[1] &&
+	     sscanf(err, "scan-stats: write lock held %lfms by %u %63[^:]:"
+		    " commit %lfms (autocheckpoint %lfms), checkpoint %lfms,"
+		    " units %lfms; cache pages written %d (spilled %d)",
+		    &l->held, &l->n, l->what, &l->commit, &l->autockpt,
+		    &l->ckpt, &l->units, &l->writes, &l->spills) == 9;
+	if (!ok)
+		printf("\nnot one hold line: \"%s\"\n", err);
+	g_free(err);
+	return ok;
+}
+
+/* The line's shares add up to the hold, each printed to a microsecond. */
+static bool scanw_held_adds_up(const struct scanw_held *l, uint64_t wall_ns)
+{
+	return fabs(l->commit + l->ckpt + l->units - l->held) <= 0.0015 &&
+	       l->held <= wall_ns / 1e6 + 0.0005 && l->autockpt <= l->commit;
+}
+
+static const struct scanw_ops scanw_put_row = { .work = scanw_put_work,
+						.name = "row" };
+static const struct scanw_ops scanw_put_row_commit = {
+	.work = scanw_put_work, .commit = true, .name = "row" };
+
+/*
+ * With the threshold at 0 every hold prints its line: the units it ran, by
+ * name and count, the commit's and the checkpoint's shares with the units'
+ * work as the rest, and the cache pages the connection wrote and spilled
+ * during the hold, as SQLite counts them.
+ */
+MU_TEST(test_scanw_stats_each_hold_line_says_what_its_time_went_on)
+{
+	char dir[PATH_MAX], *path;
+	struct scan_writer *w = scanw_filedb(dir, &path);
+	struct scanw_stats st = {0};
+	struct scanw_row rows[3] = {
+		{ .name = "/scanw/a", .ino = 900130 },
+		{ .name = "/scanw/b", .ino = 900131 },
+		{ .name = "/scanw/c", .ino = 900132 },
+	};
+	static struct scanw_row many[200];
+	static char names[200][1024];
+	struct scanw_held l;
+	int writes0, spills0;
+	uint64_t t0, t1;
+
+	scanw_set_stats(w, &st);
+	w->slow_hold_ns = 0;
+
+	/* Three units, no commit: all of it the units'. */
+	scanw_capture();
+	t0 = mono_ns();
+	mu_assert_int_eq(0, scanw_units(w, &scanw_put_row, rows,
+					sizeof(rows[0]), 3));
+	t1 = mono_ns();
+	mu_check(scanw_captured(&l));
+	mu_assert_int_eq(3, l.n);
+	mu_check(!strcmp(l.what, "row"));
+	mu_check(l.held > 0);
+	mu_check(l.commit == 0 && l.ckpt == 0 && l.autockpt == 0);
+	mu_check(scanw_held_adds_up(&l, t1 - t0));
+	mu_assert_int_eq(1, st.slow_holds);
+
+	/*
+	 * A cache of a few pages spills mid-transaction: rows written past
+	 * it go out to the WAL before any commit. Long names, so 100 rows
+	 * fill far more pages than SQLite keeps at least (10). Twice, so
+	 * the second hold starts from spills already counted.
+	 */
+	mu_assert_int_eq(0, dbfile_exec(w->db->db, "PRAGMA cache_size = 2"));
+	for (unsigned int i = 0; i < ARRAY_SIZE(many); i++) {
+		snprintf(names[i], sizeof(names[i]), "/scanw/many/%u/%0900u",
+			 i, i);
+		many[i] = (struct scanw_row){ .name = names[i],
+					      .ino = 900200 + i };
+	}
+	for (unsigned int half = 0; half < 2; half++) {
+		writes0 = cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE);
+		spills0 = cache_status(w, SQLITE_DBSTATUS_CACHE_SPILL);
+		scanw_capture();
+		t0 = mono_ns();
+		mu_assert_int_eq(0, scanw_units(w, &scanw_put_row,
+						many + half * 100,
+						sizeof(many[0]), 100));
+		t1 = mono_ns();
+		mu_check(scanw_captured(&l));
+		mu_assert_int_eq(100, l.n);
+		mu_check(l.spills > 0);
+		mu_assert_int_eq(cache_status(w, SQLITE_DBSTATUS_CACHE_SPILL) -
+				 spills0, l.spills);
+		mu_assert_int_eq(cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE) -
+				 writes0, l.writes);
+		mu_check(scanw_held_adds_up(&l, t1 - t0));
+	}
+
+	/* A commit: its share, and the pages it wrote. */
+	writes0 = cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE);
+	scanw_capture();
+	t0 = mono_ns();
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_row_commit,
+				       &(struct scanw_row){ .name = "/scanw/d",
+							    .ino = 900133 }));
+	t1 = mono_ns();
+	mu_check(scanw_captured(&l));
+	mu_assert_int_eq(1, l.n);
+	mu_check(l.commit > 0 && l.ckpt == 0 && l.autockpt == 0);
+	mu_check(l.writes > 0);
+	mu_assert_int_eq(cache_status(w, SQLITE_DBSTATUS_CACHE_WRITE) - writes0,
+			 l.writes);
+	mu_check(scanw_held_adds_up(&l, t1 - t0));
+
+	/* The listing's checkpoint: its share, with the WAL to copy. */
+	scanw_capture();
+	t0 = mono_ns();
+	scanw_checkpoint(w);
+	t1 = mono_ns();
+	mu_check(scanw_captured(&l));
+	mu_assert_int_eq(1, l.n);
+	mu_check(!strcmp(l.what, "wal-checkpoint"));
+	mu_check(l.ckpt > 0 && l.commit == 0);
+	mu_check(scanw_held_adds_up(&l, t1 - t0));
+
+	/* The close's commit, of a batch with a row in it. */
+	scanw_capture();
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_row,
+				       &(struct scanw_row){ .name = "/scanw/e",
+							    .ino = 900134 }));
+	mu_check(scanw_captured(&l));
+	mu_check(l.commit == 0);
+	scanw_capture();
+	t0 = mono_ns();
+	mu_check(!scanw_close(w));
+	t1 = mono_ns();
+	mu_check(scanw_captured(&l));
+	mu_check(!strcmp(l.what, "final commit"));
+	mu_assert_int_eq(1, l.n);
+	mu_check(l.commit > 0);
+	mu_check(scanw_held_adds_up(&l, t1 - t0));
+	mu_assert_int_eq(7, st.slow_holds);
 	g_free(path);
 	scratch_remove(dir);
 }
@@ -416,15 +629,17 @@ MU_TEST(test_scanw_stats_time_commits_and_checkpoints)
  * Counting SQLite's own checkpoints replaces its WAL hook: the replacement
  * still checkpoints only once a commit leaves wal_autocheckpoint frames, as
  * the default does. One that checkpointed after every commit would change
- * what DUPEREMOVE_SCAN_STATS measures.
+ * what DUPEREMOVE_SCAN_STATS measures. Its time is inside the commit's.
  */
-MU_TEST(test_scanw_stats_autocheckpoint_only_past_the_threshold)
+MU_TEST(test_scanw_stats_autocheckpoint_is_timed_inside_the_commit)
 {
 	char dir[PATH_MAX], *path;
 	struct scan_writer *w = scanw_filedb(dir, &path);
 	struct scanw_stats st = {0};
 	struct scanw_row a = { .name = "/scanw/a", .ino = 900110 };
 	struct scanw_row b = { .name = "/scanw/b", .ino = 900111 };
+	struct scanw_held l;
+	int log = -1, ckpt = -1;
 
 	scanw_set_stats(w, &st);	/* the default: 1000 frames */
 	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &a));
@@ -438,22 +653,70 @@ MU_TEST(test_scanw_stats_autocheckpoint_only_past_the_threshold)
 					"PRAGMA wal_autocheckpoint = 2"));
 	st = (struct scanw_stats){0};
 	scanw_set_stats(w, &st);
-	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &b));
+	w->slow_hold_ns = 0;
+	scanw_capture();
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_row_commit, &b));
+	mu_check(scanw_captured(&l));
 	mu_assert_int_eq(1, st.commits.count);
 	mu_assert_int_eq(1, st.autocheckpoints.count);
-	mu_check(st.ckpt_frames >= 2);
+	mu_check(st.autocheckpoints.total_ns > 0);
 	mu_check(st.autocheckpoints.total_ns <= st.commits.total_ns);
+	mu_check(l.autockpt > 0 && l.autockpt <= l.commit);
+
+	/* The WAL the hook was handed, which it copied whole. */
+	mu_assert_int_eq(SQLITE_OK, sqlite3_wal_checkpoint_v2(w->db->db, "main",
+		SQLITE_CHECKPOINT_PASSIVE, &log, &ckpt));
+	mu_check(log >= 2);
+	mu_assert_int_eq(log, st.wal_frames_max);
+	scanw_capture();
 	mu_check(!scanw_close(w));
+	mu_check(scanw_captured(&l));
 	g_free(path);
 	scratch_remove(dir);
 }
 
-static GString *scanw_err;
-
-static void scanw_sink(FILE *stream, const char *fmt, va_list args)
+/*
+ * The replacement hook checkpoints from wal_autocheckpoint frames on, as the
+ * default does, not past them. It goes in only where SQLite would run its
+ * own: wal_autocheckpoint 0 turns those off, and 1 checkpoints after every
+ * commit.
+ */
+MU_TEST(test_scanw_stats_autocheckpoint_from_the_threshold_on)
 {
-	if (stream == stderr)
-		g_string_append_vprintf(scanw_err, fmt, args);
+	char dir[PATH_MAX], *path;
+	struct scan_writer *w = scanw_filedb(dir, &path);
+	struct scanw_stats st = {0};
+	struct scanw_row a = { .name = "/scanw/a", .ino = 900140 };
+	struct scanw_row b = { .name = "/scanw/b", .ino = 900141 };
+
+	scanw_set_stats(w, &st);
+	mu_assert_int_eq(1000, w->autockpt_pages);
+	mu_assert_int_eq(SQLITE_OK, wal_hook(w, w->db->db, "main", 999));
+	mu_assert_int_eq(0, st.autocheckpoints.count);
+	mu_assert_int_eq(SQLITE_OK, wal_hook(w, w->db->db, "main", 1000));
+	mu_assert_int_eq(1, st.autocheckpoints.count);
+	mu_assert_int_eq(1000, st.wal_frames_max);
+	mu_check(!scanw_close(w));
+
+	for (int pages = 0; pages <= 1; pages++) {
+		char sql[64];
+
+		w = scanw_open(path);
+		if (!w)
+			abort();
+		snprintf(sql, sizeof(sql), "PRAGMA wal_autocheckpoint = %d",
+			 pages);
+		mu_assert_int_eq(0, dbfile_exec(w->db->db, sql));
+		st = (struct scanw_stats){0};
+		scanw_set_stats(w, &st);
+		mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit,
+					       pages ? &b : &a));
+		mu_assert_int_eq(1, st.commits.count);
+		mu_assert_int_eq(pages, st.autocheckpoints.count);
+		mu_check(!scanw_close(w));
+	}
+	g_free(path);
+	scratch_remove(dir);
 }
 
 static int scanw_slow_work(struct dbhandle *wdb, void *arg)
@@ -463,32 +726,40 @@ static int scanw_slow_work(struct dbhandle *wdb, void *arg)
 }
 
 /*
- * A hold of the write lock over SCANW_SLOW_HOLD_NS prints a line naming the
- * units that held it and what the time went on; a quick one prints nothing.
+ * At the real threshold a quick hold prints nothing, and one over
+ * SCANW_SLOW_HOLD_NS prints its line, with the commit's share.
  */
 MU_TEST(test_scanw_stats_a_slow_hold_says_what_held_the_lock)
 {
 	static const struct scanw_ops slow = { .work = scanw_slow_work,
+					       .commit = true,
 					       .name = "slowpoke" };
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
 	struct scanw_stats st = {0};
 	struct scanw_row a = { .name = "/scanw/a", .ino = 900120 };
 	struct scanw_row b = { .name = "/scanw/b", .ino = 900121 };
+	struct scanw_held l;
 	char *err;
 
 	scanw_set_stats(w, &st);
 	scanw_err = g_string_new(NULL);
 	log_set_sink(scanw_sink);
 	mu_assert_int_eq(0, scanw_unit(w, &scanw_put, &a));
-	mu_assert_int_eq(0, st.slow_holds);
-	mu_assert_int_eq(0, scanw_unit(w, &slow, &b));
 	log_set_sink(NULL);
 	err = g_string_free(scanw_err, FALSE);
-	mu_assert_int_eq(1, st.slow_holds);
-	mu_check(strstr(err, "scan-stats: write lock held ") == err);
-	mu_check(strstr(err, "ms by 1 slowpoke: commit 0.0ms"));
-	mu_check(!strchr(err, '\n')[1]);	/* one line */
+	mu_assert_int_eq(0, st.slow_holds);
+	mu_check(!*err);
 	g_free(err);
+
+	scanw_capture();
+	mu_assert_int_eq(0, scanw_unit(w, &slow, &b));
+	mu_check(scanw_captured(&l));
+	mu_assert_int_eq(1, st.slow_holds);
+	mu_assert_int_eq(1, l.n);
+	mu_check(!strcmp(l.what, "slowpoke"));
+	mu_check(l.held >= SCANW_SLOW_HOLD_NS / 1e6);
+	mu_check(l.commit > 0);
+	mu_check(l.units >= SCANW_SLOW_HOLD_NS / 1e6);
 	mu_check(!scanw_close_now(&w));
 }

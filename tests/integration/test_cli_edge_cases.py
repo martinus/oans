@@ -173,7 +173,7 @@ class CliEdgeCaseTest(DuperemoveTest):
         r" total=(?P<c_total>[\d.]+)s max=(?P<c_max>[\d.]+)s;"
         r" checkpoints=(?P<ckpts>\d+) total=[\d.]+s max=[\d.]+s;"
         r" autocheckpoints=(?P<auto>\d+) total=[\d.]+s max=[\d.]+s;"
-        r" frames-copied=\d+; cache-pages written=(?P<written>\d+)"
+        r" wal-frames max=\d+; cache-pages written=(?P<written>\d+)"
         r" spilled=\d+; slow-holds=(?P<slow>\d+)$")
     PHASE_NAMES = ("queue", "open", "fiemap", "read", "hash", "lock-wait",
                    "holding")
@@ -189,6 +189,19 @@ class CliEdgeCaseTest(DuperemoveTest):
     def _one(regex, lines):
         got = [m for m in map(regex.match, lines) if m]
         return got[0].groupdict() if len(got) == 1 else None
+
+    def _check_max(self, count, total, longest, msg):
+        """The longest of @count events lies between their mean and their
+        total, and is the total for one. Both printed to the microsecond."""
+        slack = 1e-6
+        if count == 0:
+            self.assertEqual(0, longest, msg)
+            return
+        self.assertGreater(longest, 0, msg)
+        self.assertGreaterEqual(longest, total / count - slack, msg)
+        self.assertLessEqual(longest, total + slack, msg)
+        if count == 1:
+            self.assertAlmostEqual(longest, total, delta=slack, msg=msg)
 
     def test_scan_stats_say_where_the_csum_workers_spent_their_time(self):
         """The csum workers' phases are disjoint parts of their lives, so
@@ -234,12 +247,12 @@ class CliEdgeCaseTest(DuperemoveTest):
                          sum(h[f"h{i}"] for i in range(4)), h)
         self.assertGreaterEqual(h["holds"], len(names), h)
         self.assertLessEqual(h["holds"], acquisitions, h)
-        self.assertLessEqual(h["max"], h["total"] + 0.001, h)
+        self._check_max(h["holds"], h["total"], h["max"], h)
 
         w = {k: float(v) if "." in v else int(v) for k, v in w.items()}
         self.assertGreaterEqual(w["commits"], 1, w)
         self.assertGreater(w["written"], 0, w)
-        self.assertLessEqual(w["c_max"], w["c_total"] + 0.001, w)
+        self._check_max(w["commits"], w["c_total"], w["c_max"], w)
         slow = [ln for ln in err
                 if ln.startswith("scan-stats: write lock held ")]
         self.assertEqual(w["slow"], len(slow), proc.stderr)

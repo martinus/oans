@@ -906,6 +906,9 @@ void filescan_free(struct filescan *fs)
 {
 	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
+	/* The scan's stats end here: the dedupe phase reads no clock for them. */
+	if (fs->params.stats)
+		dbfile_lock_timing(false);
 	subvol_cache_free(&fs->subvols);
 	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
 	ro_subvol_cache_free(&fs->subvols);

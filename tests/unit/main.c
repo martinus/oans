@@ -290,7 +290,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_units_write_nothing_once_the_batch_is_lost);
 	MU_RUN(test_scanw_timing_add_counts_sums_and_keeps_the_max);
 	MU_RUN(test_scanw_stats_time_commits_and_checkpoints);
-	MU_RUN(test_scanw_stats_autocheckpoint_only_past_the_threshold);
+	MU_RUN(test_scanw_stats_each_hold_line_says_what_its_time_went_on);
+	MU_RUN(test_scanw_stats_autocheckpoint_is_timed_inside_the_commit);
+	MU_RUN(test_scanw_stats_autocheckpoint_from_the_threshold_on);
 	MU_RUN(test_scanw_stats_a_slow_hold_says_what_held_the_lock);
 	/* The scan's helpers: the 128-bit key set behind the seen-inode set
 	 * and the donor table, the --exclude set, the skip counters. */
@@ -444,6 +446,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_lock_stats_add_since_adds_the_difference);
 	MU_RUN(test_dbfile_lock_hold_bucket_splits_at_each_decade);
 	MU_RUN(test_dbfile_lock_timing_times_each_hold_while_on);
+	MU_RUN(test_dbfile_checkpoint_says_how_many_frames_the_wal_holds);
 	MU_RUN(test_cli_one_option_sets_only_its_field);
 	MU_RUN(test_cli_one_is_the_smallest_size_and_count);
 	MU_RUN(test_cli_a_second_hashfile_replaces_the_first);

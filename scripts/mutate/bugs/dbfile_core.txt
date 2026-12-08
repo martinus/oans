@@ -60,3 +60,19 @@ static struct dbfile_lock_stats iolock_mine;
 ===
 	iolock_timing.since = mono_ns();
 >>>
+
+# a thread's held time is left out of the difference
+# The csum workers' `holding` phase reads the difference. Caught by
+# test_dbfile_lock_stats_add_since_adds_the_difference.
+<<<
+	acc->held_ns += now->held_ns - before->held_ns;
+===
+>>>
+
+# a database with no WAL says it holds -1 frames
+# Caught by test_dbfile_checkpoint_says_how_many_frames_the_wal_holds.
+<<<
+	return log > 0 ? log : 0;
+===
+	return log;
+>>>
