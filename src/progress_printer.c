@@ -270,7 +270,7 @@ void pscan_json_done(uint64_t files_scanned, uint64_t groups, uint64_t reclaimed
 	progress_json_done(&pstate, files_scanned, groups, reclaimed);
 }
 
-void pdedupe_begin(unsigned int batches)
+void pdedupe_begin(unsigned int batches, unsigned int workers)
 {
 	struct progress_state *ps = &pstate;
 	struct pdedupe_state *dd = &ps->dd;
@@ -286,6 +286,7 @@ void pdedupe_begin(unsigned int batches)
 	dd->shown_pct = 0;
 	dd->batches = batches;
 	dd->batch = batches ? 1 : 0;
+	dd->workers = workers;		/* the block covers the pool, not the scan's slots */
 	dd->activity = "analyzing duplicates";
 	dd->start_us = g_get_monotonic_time();
 	dd->phase = true;

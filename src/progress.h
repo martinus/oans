@@ -149,8 +149,12 @@ void progress_log_sink(FILE *stream, const char *fmt, va_list args);
  * capped at 99% - the estimate is deliberately fuzzy (see
  * dbfile_count_dupe_groups()), and a bar pinned at 100% while work continues
  * is worse than one that finishes from 99%.
+ *
+ * `workers` is the dedupe pool's thread count: the block's rows and summary
+ * cover that many slots in this phase, not the scan's (an SSD scan leaves 32
+ * beside an 8-thread pool).
  */
-void pdedupe_begin(unsigned int batches);
+void pdedupe_begin(unsigned int batches, unsigned int workers);
 void pdedupe_end(void);
 /* End a block that no phase will end, and show the cursor again. Idempotent. */
 void progress_abandon(void);

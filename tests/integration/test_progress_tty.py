@@ -30,12 +30,14 @@ from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
 
 COLS, ROWS = 100, 30
 
-# A worker-slot row: the slot number right-aligned in three columns, two
-# spaces, the status word.
+# A worker-slot row: the state's short word in a six-column status column,
+# then the path ("idle" alone). The stage's bar line, "dedupe    [", is not one.
 WORKER_ROW = re.compile(
-    r"^ {0,2}\d{1,3} {2}(idle|hashing|mapping|commit|wait lock|deduping)\b")
-# The summary line under the worker rows: a dim "all", then the bar.
-SUMMARY_ROW = re.compile(r"^all {2}")
+    r"^(idle|hash|map|lock|commit|dedupe)(?: {2,}[^\s\[]|$)")
+# The summary line under the worker rows: the bar of one cell per slot from
+# column 0, then the busy share (or nothing, cut to a narrow terminal). A
+# pending stage on the stage line ("· dedupe") is not one.
+SUMMARY_ROW = re.compile(r"^[⣿⣶⣤⣀·]+…?(?: {2}busy|$)")
 
 
 def _block_row(line):
@@ -109,7 +111,7 @@ def _tail(data, n=15):
     return "\n".join(text.splitlines()[-n:])
 
 
-def _worker_rows(data, name, status="hashing"):
+def _worker_rows(data, name, status="hash"):
     """Every worker row naming `name` drawn in `status`, in order.
 
     _render() rebuilds the *final* screen, and the block is wiped before exit -
@@ -208,7 +210,7 @@ class ProgressTtyTest(DuperemoveTest):
 
         Two halves of one screen, so one run answers both. ``pdedupe_end()``
         wipes the block and leaves only the ticked stage line, so any surviving
-        "  1  idle" is by definition a row a redraw homed past -- an invariant
+        "idle" row is by definition a row a redraw homed past -- an invariant
         that holds for an unrouted print in *any* phase, not just the scan/dedupe
         gap that regressed. The skip report is the message that gap's desync
         erased.
@@ -412,7 +414,8 @@ class ProgressTtyTest(DuperemoveTest):
 
     def test_a_narrow_short_terminal_strands_nothing(self):
         """#286: only the worker rows were fitted to the width. The dedupe
-        detail line runs past 80 columns between batches, and a block taller
+        bar line, with its numbers, runs past 80 columns between batches
+        (then the detail line under the bar did), and a block taller
         than the terminal scrolls; either way the redraw homes too few rows
         and leaves a stale one behind each time."""
         for i in range(8):
@@ -456,7 +459,7 @@ class ProgressTtyTest(DuperemoveTest):
             if not summary:
                 continue
             # One cell per slot, up to the two spaces before "busy".
-            slots = len(lines[summary[0]][5:].split("  ")[0])
+            slots = len(lines[summary[0]].split("  ")[0])
             widest = max(widest, slots)
             self.assertEqual(1, len(summary), frame)
             # The rows right above it (a message routed above the block may

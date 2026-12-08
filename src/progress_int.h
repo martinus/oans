@@ -32,8 +32,8 @@ struct pscan_thread;
 /*
  * The unified live display walks a run through four monotonic stages. The stage
  * line shows all four at once, each with a spinner (running), a tick (finished)
- * or a dim dot (pending); the progress bar and detail line below it describe
- * whichever stage is the current live edge. See docs/progress-ui-spec.md.
+ * or a dim dot (pending); the progress bar line at the bottom of the block
+ * describes whichever stage is the current live edge. See docs/progress-ui-spec.md.
  */
 enum stage { STAGE_SCAN, STAGE_HASH, STAGE_DEDUPE, STAGE_DONE, STAGE_COUNT };
 enum stage_state { ST_PENDING, ST_RUNNING, ST_DONE };
@@ -81,6 +81,11 @@ struct pdedupe_state {
 	uint64_t		shown_pct;	/* printer thread only */
 	/* The producer writes these while the printer reads them (#286). */
 	_Atomic unsigned int	batch, batches;
+	/*
+	 * The dedupe pool's thread count: the slots the block covers in this
+	 * phase, though the scan left more (frame_slots() in progress_tty.c).
+	 */
+	_Atomic unsigned int	workers;
 	const char *_Atomic	activity;	/* static string */
 	/* reclaimed: honest disk freed (kernel-deduped bytes). net_shared: fiemap
 	 * "net change in shared extents", a diagnostic for the machine-readable

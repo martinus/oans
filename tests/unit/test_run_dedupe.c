@@ -129,7 +129,7 @@ static void rd_begin_io(int *saved_quiet,
 	quiet = 1;
 	rd_nseqs = 0;
 	rs_reset();
-	pdedupe_begin(0);
+	pdedupe_begin(0, 1);
 	dedupe_phase_begin(&rd_phase, rd_on_complete, NULL, io, &rs_sink, 1);
 }
 
@@ -2328,7 +2328,7 @@ static void own_work(void *arg)
 	rd_phase.env.sink = &rs_sink;
 	rd_phase.env.report_net_shared = false;
 	rd_phase.queue.env = &rd_phase.env;
-	pdedupe_begin(0);
+	pdedupe_begin(0, 1);
 	b = dedupe_begin_batch(&rd_phase, 1);
 	fk_group(b, true, 1, idx, 2, 4 * FK_BS);
 	if (!item)
