@@ -624,11 +624,12 @@ void report_scan_stats(const struct filescan *fs, bool on)
 {
 	uint64_t pops, empty_waits, lock_total, lock_contended, lock_wait_ns;
 	uint64_t over_ns, hash_ns, cal_files, cal_bytes;
+	unsigned int workers;
 
 	if (!on)
 		return;
 
-	filescan_get_workq_stats(fs, &pops, &empty_waits);
+	filescan_get_workq_stats(fs, &workers, &pops, &empty_waits);
 	dbfile_get_lock_stats(&lock_total, &lock_contended, &lock_wait_ns);
 	{
 		struct layout_copy_stats copied = filescan_layout_copied(fs);
@@ -640,11 +641,12 @@ void report_scan_stats(const struct filescan *fs, bool on)
 	/* eprintf, not fprintf: this lands while the scan block is still on
 	 * screen, and an unrouted line strands a row of it (#179). */
 	eprintf(
-		"scan-stats: csum-queue pops=%" PRIu64 " empty-waits=%" PRIu64
+		"scan-stats: csum-queue workers=%u pops=%" PRIu64
+		" empty-waits=%" PRIu64
 		" (%.1f%% starved); write-lock acquisitions=%" PRIu64
 		" contended=%" PRIu64 " (%.1f%%); lock-wait total=%.2fs"
 		" avg=%.1fus\n",
-		pops, empty_waits,
+		workers, pops, empty_waits,
 		pops ? 100.0 * empty_waits / pops : 0.0,
 		lock_total, lock_contended,
 		lock_total ? 100.0 * lock_contended / lock_total : 0.0,

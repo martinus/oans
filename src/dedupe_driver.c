@@ -540,7 +540,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		return 0;
 
 	if (cfg->run_dedupe)
-		pdedupe_begin(passes);
+		pdedupe_begin(passes, cfg->io_threads);
 
 	pdedupe_set_activity("checking for deleted files");
 	{

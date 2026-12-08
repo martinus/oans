@@ -113,16 +113,35 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_json_dedupe_record_from_a_fixed_state);
 	MU_RUN(test_progress_tty_dedupe_block_from_a_fixed_state);
 	MU_RUN(test_progress_tty_worker_row_escapes_a_crafted_name);
+	MU_RUN(test_progress_tty_32_slots_draw_a_header_and_8_rows);
+	MU_RUN(test_progress_tty_rows_are_the_biggest_files);
+	MU_RUN(test_progress_tty_few_slots_all_rows_sorted_under_the_header);
+	MU_RUN(test_progress_tty_short_terminal_shrinks_the_rows_only);
+	MU_RUN(test_progress_tty_no_slots_draw_no_thread_section);
+	MU_RUN(test_progress_tty_every_line_erases_its_tail);
+	MU_RUN(test_progress_tty_header_colors_on_and_off);
+	MU_RUN(test_progress_tty_narrow_terminal_drops_header_fields_from_the_end);
+	MU_RUN(test_progress_tty_a_long_path_row_fits_with_its_indent);
+	MU_RUN(test_progress_tty_bar_line_drops_whole_fields_from_the_end);
+	MU_RUN(test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots);
+	MU_RUN(test_progress_tty_header_shows_the_average_over_frames);
+	MU_RUN(test_progress_tty_header_fields_keep_their_columns);
+	MU_RUN(test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau);
+	MU_RUN(test_summary_ema_irregular_frames_equal_the_same_time_in_one);
+	MU_RUN(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset);
+	MU_RUN(test_summary_apportion_by_largest_remainder);
 	MU_RUN(test_progress_json_scanning_record_from_a_fixed_state);
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
+	MU_RUN(test_storage_recommend_hash_threads);
 	MU_RUN(test_storage_describe);
 	MU_RUN(test_read_rotational_reads_what_sysfs_says);
 	MU_RUN(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap);
 	MU_RUN(test_scan_bucket);
 	MU_RUN(test_scan_workq_priority);
 	MU_RUN(test_starved_worker_line_reads_idle);
+	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_scan_eta);
 	MU_RUN(test_group_u64);
 	MU_RUN(test_parse_size);
@@ -323,6 +342,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_human_duration_reads_back);
 	MU_RUN(test_prop_num_digits_matches_printf);
 	MU_RUN(test_prop_group_u64_truncates_to_a_prefix);
+	MU_RUN(test_prop_summary_apportion_sums_to_n_by_largest_remainder);
 
 	/* The dedupe workers against an in-memory filesystem (dedupe_io.h). */
 	MU_RUN(test_dedupe_io_splits_a_large_group_by_destinations);
@@ -398,6 +418,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_help_version_and_usage);
 	MU_RUN(test_config_the_stored_scan_config_round_trips);
 	MU_RUN(test_config_storage_defaults_keep_an_explicit_io_threads);
+	MU_RUN(test_config_auto_threads_split_only_without_io_threads);
 	MU_RUN(test_config_each_slice_comes_from_the_frozen_config);
 	MU_RUN(test_config_slice_flags_follow_their_options);
 	MU_RUN(test_cli_environment);

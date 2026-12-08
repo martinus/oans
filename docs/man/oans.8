@@ -308,9 +308,13 @@ and chooses automatically: the host CPU count capped at \f[B]8\f[R] for
 non\-rotational disks (SSD/NVMe) or unknown media; fewer for a single
 spinning disk (seek\-bound); and roughly two per device for a
 multi\-device btrfs pool, still capped at 8.
-Run with \f[B]\-v\f[R] to see the detected storage and the value chosen.
+On non\-rotational disks file hashing gets its own count, \f[B]32\f[R]
+threads on any number of CPUs, since a hashing thread mostly waits on
+its read and more reads in flight keep the device busy.
+Run with \f[B]\-v\f[R] to see the detected storage and the values
+chosen.
 Passing \f[I]N\f[R] explicitly disables all of this and uses \f[I]N\f[R]
-verbatim.
+verbatim for all three stages.
 .TP
 \f[B]\-\-cpu\-threads\f[R]=\f[I]N\f[R]
 Number of threads for the CPU\-bound duplicate\-extent\-finding stage.
@@ -773,10 +777,10 @@ If set (to any value), disables colored output, as
 \f[B]DUPEREMOVE_SCAN_STATS\f[R]
 If set (to any value), prints scan diagnostics to stderr when the scan
 ends: files whose hashes were taken over from a file with the same
-layout, how often the hashing threads waited for work, how often a
-writer waited for the hashfile\(cqs write lock and for how long, and how
-the per\-file and per\-byte hashing costs compare with the weights the
-scan ETA uses.
+layout, how many hashing threads ran and how often they waited for work,
+how often a writer waited for the hashfile\(cqs write lock and for how
+long, and how the per\-file and per\-byte hashing costs compare with the
+weights the scan ETA uses.
 For telling a slow disk from lock contention; the lines may change
 between releases.
 .TP

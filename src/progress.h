@@ -149,8 +149,12 @@ void progress_log_sink(FILE *stream, const char *fmt, va_list args);
  * capped at 99% - the estimate is deliberately fuzzy (see
  * dbfile_count_dupe_groups()), and a bar pinned at 100% while work continues
  * is worse than one that finishes from 99%.
+ *
+ * `workers` is the dedupe pool's thread count: the block's thread header and
+ * rows cover that many slots in this phase, not the scan's (an SSD scan leaves 32
+ * beside an 8-thread pool).
  */
-void pdedupe_begin(unsigned int batches);
+void pdedupe_begin(unsigned int batches, unsigned int workers);
 void pdedupe_end(void);
 /* End a block that no phase will end, and show the cursor again. Idempotent. */
 void progress_abandon(void);
@@ -192,12 +196,17 @@ void pdedupe_add_pushed_work(uint64_t bytes);
 
 /*
  * Claim a per-thread display line for one unit of work (file scan / dedupe
- * group) and mark it with `status`; point it at the work with pscan_set_file(). Release it with pscan_reset_thread(). Claim
- * per work item, not per OS thread: pool threads get reaped and respawned,
- * which would strand dead threads' lines and grow the display unboundedly.
+ * group) and mark it with `status`; point it at the work with
+ * pscan_set_file(). Release it with pscan_reset_thread(). Claim per work item,
+ * not per OS thread: pool threads get reaped and respawned, which would strand
+ * dead threads' lines and grow the display unboundedly.
  */
 struct pscan_thread *pscan_claim_slot(pid_t tid,
 				      enum pscan_thread_status status);
+/* Claim a slot already pointed at `path` and `total` bytes, in one step. */
+struct pscan_thread *pscan_claim_slot_for(pid_t tid,
+					  enum pscan_thread_status status,
+					  const char *path, uint64_t total);
 
 /*
  * Point a claimed slot at the work it is now doing: copy the display path and

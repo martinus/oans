@@ -220,10 +220,15 @@
 >>>
 
 # the storage default overrides an explicit --io-threads
-# Caught by test_config_storage_defaults_keep_an_explicit_io_threads.
+# Re-derived when the csum pool got its own count: the explicit branch now
+# also copies io_threads into hash_threads before returning. Caught by
+# test_config_storage_defaults_keep_an_explicit_io_threads and
+# test_config_auto_threads_split_only_without_io_threads.
 <<<
-	if (o->io_threads)		/* explicit --io-threads (0 == auto) */
+	if (o->io_threads) {		/* explicit --io-threads (0 == auto) */
+		o->hash_threads = o->io_threads;
 		return;
+	}
 ===
 >>>
 
@@ -376,4 +381,46 @@
 				req->normal_priority = false;
 ===
 			if (strcmp(optarg, "low") == 0) {
+>>>
+
+# The csum pool's own thread count. These blocks never shipped: they guard the
+# tests written with the split of hash_threads from io_threads.
+
+# an explicit --io-threads no longer sizes the csum pool
+# hash_threads keeps whatever it held (0: one hasher), so --io-threads=16 would
+# hash with one thread. Caught by
+# test_config_storage_defaults_keep_an_explicit_io_threads and
+# test_config_auto_threads_split_only_without_io_threads.
+<<<
+		o->hash_threads = o->io_threads;
+		return;
+===
+		return;
+>>>
+
+# the auto path gives the csum pool the walker count
+# The split is the whole change: hashers are read-latency bound and want more
+# threads than the walkers' btrfs cap of 8. Caught by
+# test_config_auto_threads_split_only_without_io_threads.
+<<<
+	o->hash_threads = storage_recommend_hash_threads(p, ncpus);
+===
+	o->hash_threads = o->io_threads;
+>>>
+
+# the scan's slice sizes the csum pool by io_threads
+# Caught by test_config_slice_flags_follow_their_options.
+<<<
+		.hash_threads = cfg->hash_threads,
+===
+		.hash_threads = cfg->io_threads,
+>>>
+
+# the -v Storage line is printed for an explicit --io-threads too
+# It would then claim a storage pick the run did not make. Caught by
+# test_config_storage_defaults_keep_an_explicit_io_threads.
+<<<
+	if (automatic && verbose) {
+===
+	if (verbose) {
 >>>

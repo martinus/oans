@@ -195,6 +195,17 @@ unsigned int storage_recommend_io_threads(const struct storage_profile *p,
 	return want < base ? want : base;
 }
 
+unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
+					    unsigned int ncpus)
+{
+	/* Rotational or unknown: the --io-threads default, unmeasured beyond. */
+	if (!p->rotational_known || p->rotational)
+		return storage_recommend_io_threads(p, ncpus);
+
+	/* Not the cores: a hasher mostly waits on its read, using no CPU. */
+	return HASH_THREADS_CAP;
+}
+
 void storage_describe(const struct storage_profile *p, char *buf, size_t len)
 {
 	const char *disk = !p->rotational_known ? "unknown media" :

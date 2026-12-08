@@ -266,7 +266,7 @@ def normalise_static(name):
 
     gcc names a function-local static `buf.0` and numbers repeats (`_hs.4`,
     `_hs.5`, one per expansion of util.h's human_size()); clang names it
-    `prefetch_range.buf` and `print_detail_line._hs.62`. C identifiers have no
+    `prefetch_range.buf` and `put_details._hs.62`. C identifiers have no
     dot, so everything up to the last dot after dropping numeric suffixes is
     the compiler's. Repeats stay distinct symbols, so counting the symbols per
     normalised name gives the same count under both.

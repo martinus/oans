@@ -1136,7 +1136,7 @@ static gpointer scan_worker(gpointer arg)
 	 * files; owned here so it is freed when the worker exits. */
 	struct hash_buffer buffer = {0,};
 	/*
-	 * These csum workers are persistent (one per --io-threads, alive for the
+	 * These csum workers are persistent (nworkers of them, alive for the
 	 * whole scan - not a churning glib pool), so each holds a single progress
 	 * slot for its lifetime and rolls it from file to file. That avoids the
 	 * per-file claim/release that made the display flash "idle" in the
@@ -1186,6 +1186,7 @@ static void scan_workq_start(struct scan_hash *sh, unsigned int nworkers)
 	for (unsigned int i = 0; i < nworkers; i++)
 		q->workers[i] = g_thread_new("csum", scan_worker, sh);
 	q->nworkers = nworkers;
+	q->started = nworkers;
 }
 
 void scan_hash_drain(struct scan_hash *sh)
@@ -1213,9 +1214,11 @@ void scan_hash_listing_done(struct scan_hash *sh)
 	atomic_store(&sh->walk_listed, true);
 }
 
-void scan_hash_get_workq_stats(const struct scan_hash *sh, uint64_t *pops,
+void scan_hash_get_workq_stats(const struct scan_hash *sh,
+			       unsigned int *workers, uint64_t *pops,
 			       uint64_t *empty_waits)
 {
+	*workers = sh->q.started;
 	*pops = atomic_load_explicit(&sh->q.pops, memory_order_relaxed);
 	*empty_waits = atomic_load_explicit(&sh->q.empty_waits,
 					    memory_order_relaxed);

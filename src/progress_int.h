@@ -32,8 +32,8 @@ struct pscan_thread;
 /*
  * The unified live display walks a run through four monotonic stages. The stage
  * line shows all four at once, each with a spinner (running), a tick (finished)
- * or a dim dot (pending); the progress bar and detail line below it describe
- * whichever stage is the current live edge. See docs/progress-ui-spec.md.
+ * or a dim dot (pending); the progress bar line at the bottom of the block
+ * describes whichever stage is the current live edge. See docs/progress-ui-spec.md.
  */
 enum stage { STAGE_SCAN, STAGE_HASH, STAGE_DEDUPE, STAGE_DONE, STAGE_COUNT };
 enum stage_state { ST_PENDING, ST_RUNNING, ST_DONE };
@@ -81,11 +81,32 @@ struct pdedupe_state {
 	uint64_t		shown_pct;	/* printer thread only */
 	/* The producer writes these while the printer reads them (#286). */
 	_Atomic unsigned int	batch, batches;
+	/*
+	 * The dedupe pool's thread count: the slots the block covers in this
+	 * phase, though the scan left more (frame_slots() in progress_tty.c).
+	 */
+	_Atomic unsigned int	workers;
 	const char *_Atomic	activity;	/* static string */
 	/* reclaimed: honest disk freed (kernel-deduped bytes). net_shared: fiemap
 	 * "net change in shared extents", a diagnostic for the machine-readable
 	 * line only (it counts the surviving copy as shared too, so ~2x for pairs). */
 	_Atomic uint64_t	reclaimed, net_shared;
+};
+
+/* States the thread header counts (summary_order in progress_tty.c). */
+#define SUMMARY_STATES	6
+
+/*
+ * The thread header's moving average of how many slots are in each state
+ * (progress_tty.c). The renderer steps it once per frame and
+ * progress_tty_summary_reset() clears it; both run under scan.mutex (every
+ * caller of progress_tty_render() holds it), which is all that serializes it.
+ */
+struct summary_ema {
+	bool		primed;		/* false: the next frame starts at its counts */
+	unsigned int	n;		/* slots the averages are over */
+	gint64		last_us;	/* monotonic time of the last step */
+	double		s[SUMMARY_STATES];	/* per state, in summary_order */
 };
 
 /* The terminal the block is drawn on, and what the last render left there. */
@@ -132,6 +153,8 @@ struct progress_term {
 	 * wrong spinner frame.
 	 */
 	_Atomic unsigned int	spin_frame;
+	/* The thread header's smoothed state counts. */
+	struct summary_ema	summary;
 };
 
 /*
@@ -209,6 +232,7 @@ void progress_cursor_hide(struct progress_state *ps);
 void progress_cursor_show(struct progress_state *ps);
 void progress_tty_measure(struct progress_state *ps);
 void progress_tty_render(struct progress_state *ps);
+void progress_tty_summary_reset(struct progress_state *ps);
 unsigned int progress_tty_stage_line(struct progress_state *ps);
 
 /* progress_json.c: --progress=json. */

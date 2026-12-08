@@ -743,7 +743,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 		.writer = fs->writer,
 		.layout = &fs->layout,
 		.stats = &fs->stats,
-		.nworkers = fs->params.io_threads,
+		.nworkers = fs->params.hash_threads,
 		.hash = fs->params.hash,
 		.checkpoints = fs->params.hashfile != NULL,
 		.keep_cached = fs->params.keep_cached,
@@ -796,10 +796,10 @@ struct layout_copy_stats filescan_layout_copied(const struct filescan *fs)
 	return layout_copy_get_stats(&fs->layout);
 }
 
-void filescan_get_workq_stats(const struct filescan *fs, uint64_t *pops,
-			      uint64_t *empty_waits)
+void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
+			      uint64_t *pops, uint64_t *empty_waits)
 {
-	scan_hash_get_workq_stats(&fs->hash, pops, empty_waits);
+	scan_hash_get_workq_stats(&fs->hash, workers, pops, empty_waits);
 }
 
 void filescan_release(struct filescan *fs)

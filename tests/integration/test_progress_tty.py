@@ -30,8 +30,20 @@ from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
 
 COLS, ROWS = 100, 30
 
-# A worker-slot row: two spaces, the slot number, two spaces, the status word.
-WORKER_ROW = re.compile(r"^ {2}\d+ {2}(idle|hashing|mapping|commit|wait lock|deduping)\b")
+# A worker-slot row: indented two spaces under the thread header, the state's
+# short word in a six-column status column, then the percent (blank for map,
+# lock and commit), the file's size and the path ("idle" alone).
+# The stage's bar line starts with its bar, "[", so it is not one.
+WORKER_ROW = re.compile(
+    r"^  (idle|hash|map|lock|commit|dedupe)(?: {2,}\S|$)")
+# The thread header above the worker rows: the slot count, then the counts
+# per state (or fewer, cut to a narrow terminal).
+HEADER_ROW = re.compile(r"^(\d+) threads?:(?: |$)")
+
+
+def _block_row(line):
+    """A row of the block's threads section: a worker row or the header."""
+    return WORKER_ROW.match(line) or HEADER_ROW.match(line)
 
 _CSI = re.compile(rb"\x1b\[([0-9;?]*)([A-Za-z])")
 _ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -100,15 +112,15 @@ def _tail(data, n=15):
     return "\n".join(text.splitlines()[-n:])
 
 
-def _worker_rows(data, name, status="hashing"):
+def _worker_rows(data, name, status="hash"):
     """Every worker row naming `name` drawn in `status`, in order.
 
     _render() rebuilds the *final* screen, and the block is wiped before exit -
     so a row that only existed mid-run has to be read out of the raw stream.
 
     Filtering on the status matters: the same slot also renders the file while
-    mapping and committing, and those rows carry "(size: N)" instead of the
-    done/total the callers here are asking about.
+    mapping and committing, and those rows carry no percent, which the callers
+    here are asking about.
     """
     text = _ANSI_TEXT.sub("", data.decode("utf-8", "replace"))
     rows = []
@@ -199,7 +211,7 @@ class ProgressTtyTest(DuperemoveTest):
 
         Two halves of one screen, so one run answers both. ``pdedupe_end()``
         wipes the block and leaves only the ticked stage line, so any surviving
-        "  1  idle" is by definition a row a redraw homed past -- an invariant
+        "idle" row is by definition a row a redraw homed past -- an invariant
         that holds for an unrouted print in *any* phase, not just the scan/dedupe
         gap that regressed. The skip report is the message that gap's desync
         erased.
@@ -217,7 +229,7 @@ class ProgressTtyTest(DuperemoveTest):
             [DUPEREMOVE, "-dr", "--hashfile", self.hf, tree]))
         shown = "\n  ".join(screen)
 
-        stranded = [ln for ln in screen if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in screen if _block_row(ln)]
         self.assertEqual([], stranded,
                          f"worker rows left on screen:\n  {chr(10).join(stranded)}"
                          f"\n\nfull screen:\n  {shown}")
@@ -251,7 +263,7 @@ class ProgressTtyTest(DuperemoveTest):
             status=128 + signal.SIGINT))
         shown = "\n  ".join(screen)
 
-        stranded = [ln for ln in screen if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in screen if _block_row(ln)]
         self.assertEqual([], stranded,
                          f"worker rows left on screen after an interrupt:"
                          f"\n  {chr(10).join(stranded)}\n\nfull screen:\n  {shown}")
@@ -303,7 +315,7 @@ class ProgressTtyTest(DuperemoveTest):
 
         # The block still cleans up around the routed message, and stdout keeps
         # the report that is genuinely stdout's (the #179 invariant).
-        stranded = [ln for ln in _render(raw) if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in _render(raw) if _block_row(ln)]
         self.assertEqual([], stranded,
                          f"worker rows left on screen:\n  {screen}")
         self.assertIn("2 permission denied", screen)
@@ -321,7 +333,7 @@ class ProgressTtyTest(DuperemoveTest):
         Its row reports the whole file, with the bytes an earlier run already
         hashed credited up front. Reporting only the remainder is what this
         pins: the row then restarts near 0% *and* understates the file - an
-        18.4 GiB movie resumed at 3 GiB drew as "0.2 GiB/15.4 GiB (1%)", which
+        18.4 GiB movie resumed at 3 GiB drew as "0.2 GiB/15.4 GiB (1%)" (a row then said done/total), which
         is indistinguishable from the resume having silently failed, and was
         reported as exactly that.
 
@@ -366,12 +378,12 @@ class ProgressTtyTest(DuperemoveTest):
 
         # 256.0 MiB is the file. 192.0 MiB - what is left after the
         # checkpoint - is the bug: the remainder drawn as if it were the whole.
-        bad = [r for r in rows if "/256.0 MiB" not in r]
+        bad = [r for r in rows if " 256.0 MiB  " not in r]
         self.assertEqual([], bad, "a resumed row reported something other than "
                                   "the file's real size:\n  " + "\n  ".join(bad))
 
         # ... and it picks up from the checkpoint rather than starting over.
-        pct = re.search(r"\((\d+\.\d+)%\)", rows[0])
+        pct = re.search(r"(\d+\.\d+)%", rows[0])
         self.assertTrue(pct, f"no percentage in {rows[0]!r}")
         self.assertGreaterEqual(
             float(pct.group(1)), 100.0 * stopped_at / self.RESUME_SIZE,
@@ -398,12 +410,13 @@ class ProgressTtyTest(DuperemoveTest):
                            status=1)
         self.assertGreater(data.rfind(b"\x1b[?25h"), data.rfind(b"\x1b[?25l"),
                            "the cursor was left hidden")
-        stranded = [ln for ln in _render(data) if WORKER_ROW.match(ln)]
+        stranded = [ln for ln in _render(data) if _block_row(ln)]
         self.assertEqual([], stranded)
 
     def test_a_narrow_short_terminal_strands_nothing(self):
         """#286: only the worker rows were fitted to the width. The dedupe
-        detail line runs past 80 columns between batches, and a block taller
+        bar line, with its numbers, runs past 80 columns between batches
+        (then the detail line under the bar did), and a block taller
         than the terminal scrolls; either way the redraw homes too few rows
         and leaves a stale one behind each time."""
         for i in range(8):
@@ -411,17 +424,51 @@ class ProgressTtyTest(DuperemoveTest):
         tree = os.path.join(self.work, "tree")
         env = dict(os.environ, DUPEREMOVE_FILES_PER_PASS="2",
                    DUPEREMOVE_DEDUPE_DELAY_MS="50")
-        # Narrow and tall, where only the width can go wrong (the bar line
-        # alone is ~66 columns); then short, where the height can.
+        # Narrow and tall, where only the width can go wrong (the bar and
+        # its percent alone are 47 columns, its numbers run past 60); then
+        # short, where the height can.
         for cols, rows in ((50, 40), (60, 10)):
             self.drop_hashfile()
             data = _run_in_pty([DUPEREMOVE, "-dr", "--io-threads=8",
                                 "--hashfile", self.hf, tree], env=env,
                                cols=cols, rows=rows)
             screen = _render(data, cols=cols, rows=rows)
-            stranded = [ln for ln in screen if WORKER_ROW.match(ln)]
+            stranded = [ln for ln in screen if _block_row(ln)]
             self.assertEqual([], stranded,
                              f"{cols}x{rows}:\n" + "\n".join(screen))
+
+    def test_every_frame_shows_the_header_then_8_rows_at_most(self):
+        """32 csum workers on an SSD drew 32 rows, most of them idle. Each
+        frame now draws the thread header over every slot, then at most 8
+        worker rows; 12 slots here, so the rows are a part of the pool."""
+        # Twice the groups of workers, so every dedupe worker claims a slot.
+        for i in range(24):
+            self.mkdup(f"tree/a{i}.bin", f"tree/b{i}.bin", 256 * 1024)
+        tree = os.path.join(self.work, "tree")
+        data = _run_in_pty([DUPEREMOVE, "-dr", "--io-threads=12",
+                            "--hashfile", self.hf, tree],
+                           env=dict(os.environ,
+                                    DUPEREMOVE_DEDUPE_DELAY_MS="50"))
+        text = data.decode("utf-8", "replace")
+        widest = 0
+        # A frame starts where the redraw homes to the top of the last one.
+        for frame in re.split(r"\x1b\[\d+A", text):
+            lines = [ln for ln in re.split(r"[\r\n]",
+                                           _ANSI_TEXT.sub("", frame)) if ln]
+            rows = [i for i, ln in enumerate(lines) if WORKER_ROW.match(ln)]
+            header = [i for i, ln in enumerate(lines) if HEADER_ROW.match(ln)]
+            if not header:
+                continue
+            slots = int(HEADER_ROW.match(lines[header[0]]).group(1))
+            widest = max(widest, slots)
+            self.assertEqual(1, len(header), frame)
+            # The rows right under it, the last lines of the frame.
+            want = min(8, slots)
+            self.assertEqual(list(range(header[0] + 1, header[0] + 1 + want)),
+                             rows, "\n".join(lines))
+            self.assertEqual(len(lines), header[0] + 1 + want,
+                             "\n".join(lines))
+        self.assertGreater(widest, 8, "no frame had more slots than rows")
 
 
 class ProgressPipeTest(DuperemoveTest):

@@ -100,6 +100,7 @@ void pscan_run(void)
 	progress_stage_set(ps, STAGE_DONE, ST_PENDING);
 	ps->term.spin_frame = 0;
 	ps->scan.files_examined = 0;	/* cumulative walk count, climbs to the total */
+	progress_tty_summary_reset(ps);	/* no average from an earlier phase */
 
 	if (ps->term.tty && !ps->json) {
 		progress_cursor_hide(ps);
@@ -140,7 +141,12 @@ void pscan_join(bool continues)
 		 * and the worker list never blinks away. Threads, drawn_lines and
 		 * the hidden cursor are kept for the dedupe phase (it reuses the
 		 * now-idle slots and redraws over this block).
+		 *
+		 * The thread header shows this frame's drained slots, not the average
+		 * of the hashing just finished: one step would move it a tenth
+		 * of the way, and the frame stays up under "✔ hashing".
 		 */
+		progress_tty_summary_reset(ps);
 		g_mutex_lock(&ps->scan.mutex);
 		progress_tty_render(ps);
 		g_mutex_unlock(&ps->scan.mutex);
@@ -150,7 +156,7 @@ void pscan_join(bool continues)
 	/*
 	 * No live dedupe follows (print-only / non-tty / -v): wipe the live area
 	 * clean so the report or the next output starts on a fresh line. No
-	 * summary is left behind.
+	 * thread header or worker row is left behind.
 	 */
 	progress_cursor_show(ps);
 	progress_home(ps);
@@ -264,7 +270,7 @@ void pscan_json_done(uint64_t files_scanned, uint64_t groups, uint64_t reclaimed
 	progress_json_done(&pstate, files_scanned, groups, reclaimed);
 }
 
-void pdedupe_begin(unsigned int batches)
+void pdedupe_begin(unsigned int batches, unsigned int workers)
 {
 	struct progress_state *ps = &pstate;
 	struct pdedupe_state *dd = &ps->dd;
@@ -280,6 +286,7 @@ void pdedupe_begin(unsigned int batches)
 	dd->shown_pct = 0;
 	dd->batches = batches;
 	dd->batch = batches ? 1 : 0;
+	dd->workers = workers;		/* the block covers the pool, not the scan's slots */
 	dd->activity = "analyzing duplicates";
 	dd->start_us = g_get_monotonic_time();
 	dd->phase = true;
@@ -290,6 +297,12 @@ void pdedupe_begin(unsigned int batches)
 	progress_stage_set(ps, STAGE_DEDUPE, ST_RUNNING);
 	progress_stage_set(ps, STAGE_DONE, ST_PENDING);
 	ps->term.spin_frame = 0;
+	/*
+	 * The dedupe phase keeps the scan's block and slots, so the slot count
+	 * alone would not restart the header's average: its first frame would
+	 * still count the hashing just finished.
+	 */
+	progress_tty_summary_reset(ps);
 
 	/*
 	 * JSON progress runs regardless of tty/-q/-v (it draws no block). The

@@ -78,7 +78,7 @@ paths:
 
 ## Compiler independence (checked: gcc 13, 14, 16; clang 18, 23)
 
-- Function-local statics: gcc names them `buf.0`, `_hs.4`; clang `prefetch_range.buf`, `print_detail_line._hs.62`. Numeric suffixes and everything before the last dot are dropped, so both give `buf`, `_hs`. Each stays its own symbol, so the counts agree (`report _hs 16`).
+- Function-local statics: gcc names them `buf.0`, `_hs.4`; clang `prefetch_range.buf`, `put_details._hs.62`. Numeric suffixes and everything before the last dot are dropped, so both give `buf`, `_hs`. Each stays its own symbol, so the counts agree (`report _hs 16`).
 - stdio names differ (gcc turns `printf` into `puts`/`putchar`/`fwrite`, clang's FORTIFY calls `__vprintf_chk`), so a `symbol <obj> stdio` line has no count. `sqlite3_*` and `getenv` counts are distinct names and agree.
 - `.L*` assembler labels are skipped (gcc's `.LANCHOR` on s390x). nm type `C` is not counted: common symbols need `-fcommon`.
 - PIE vs not (the gcc versions above were all Fedora's, non-PIE): Ubuntu's gcc defaults to `-fPIE`, which puts a `static const char *const t[]` in `.data.rel.ro`, nm type `d`, where Fedora's puts it in `.rodata` (`r`); CI flagged nine such tables as new globals. `relro_symbols()` asks `objdump -t` for the section and skips `.data.rel.ro*`; the self-test builds with `-fPIE`. Check a ratchet change with `CC="gcc -fPIE"` too: `CC` does not make the build non-default.

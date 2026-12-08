@@ -85,7 +85,7 @@ struct scan_hash_cfg {
 	struct scan_writer	*writer;	/* the scan's batched writer */
 	struct layout_copy	*layout;	/* the scan's donor table (#206) */
 	struct scan_stats	*stats;		/* the scan's skip counters */
-	unsigned int		nworkers;	/* --io-threads; at least 1 runs */
+	unsigned int		nworkers;	/* hash_threads; at least 1 runs */
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
 	 * hooks' block_batch_max and old_hole_digests are scan_hash_start()'s.
@@ -130,6 +130,7 @@ struct scan_workq {
 	 */
 	_Atomic uint64_t pops;
 	_Atomic uint64_t empty_waits;
+	unsigned int started;		/* workers started; kept after the drain */
 };
 
 /*
@@ -187,11 +188,12 @@ void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
 void scan_hash_listing_done(struct scan_hash *sh);
 
 /*
- * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): files dequeued by
- * workers and how many of those dequeues had to block on an empty queue
- * (workers starved by the single-threaded producer).
+ * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): the workers started,
+ * files dequeued by them and how many of those dequeues had to block on an
+ * empty queue (workers starved by the single-threaded producer).
  */
-void scan_hash_get_workq_stats(const struct scan_hash *sh, uint64_t *pops,
+void scan_hash_get_workq_stats(const struct scan_hash *sh,
+			       unsigned int *workers, uint64_t *pops,
 			       uint64_t *empty_waits);
 
 #endif	/* __SCAN_HASH_H__ */

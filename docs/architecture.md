@@ -222,7 +222,7 @@ flowchart TD
     walkers --> fileq[/"file queue"/]
     fileq --> consumer["consumer: main thread<br/>owns struct filescan"]
     consumer --> workq[/"work queue, largest size class first"/]
-    workq --> csum["csum workers<br/>--io-threads of them"]
+    workq --> csum["csum workers<br/>hash_threads of them"]
     consumer -- "scanw_unit()" --> writer[("scan writer<br/>one write lock")]
     csum -- "scanw_unit()" --> writer
 ```
@@ -231,7 +231,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | walker ([`scan_walk.c`](../src/scan_walk.c)) | `--io-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit` | nothing of its own. It reads the filter fields of `struct filescan`, fixed before it started, and writes to three members that are safe to share: the skip counters (atomics, [`scan_stats.c`](../src/scan_stats.c)), the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)) and the filesystem lock's verified-device set ([`fs_lock.c`](../src/fs_lock.c)), each under its own mutex |
 | consumer, the main thread ([`file_scan.c`](../src/file_scan.c)) | 1 | compares each file with its hashfile row, stores the row, queues hashing | `struct filescan` ([`file_scan.h`](../src/file_scan.h)): the read transaction, the generation counter, the seen-inode and seen-file sets ([`scan_seen.c`](../src/scan_seen.c)), the subvolume-id cache ([`subvol_cache.c`](../src/subvol_cache.c)), and the walk, the hashing pool, the layout-copy table, the filesystem lock and the skip counters as members the other threads reach through pointers |
-| csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `--io-threads` | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c), whose donor table has its own lock) | the file it is hashing; it reaches the scan's `struct scan_hash` (the work queue and its settings) as its thread argument |
+| csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `hash_threads`: `--io-threads` when given, else 32 on an SSD (`storage_recommend_hash_threads()`) | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c), whose donor table has its own lock) | the file it is hashing; it reaches the scan's `struct scan_hash` (the work queue and its settings) as its thread argument |
 | progress printer | 1 | draws the display | its own state |
 
 The queues between walkers and consumer are unbounded, so a walker never waits

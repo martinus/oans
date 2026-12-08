@@ -8,16 +8,29 @@ accepted, and --json output that a JSON parser rejects.
 
 import json
 import os
+import re
 import subprocess
 
 from harness import DUPEREMOVE, DuperemoveTest
 
 
 class CliEdgeCaseTest(DuperemoveTest):
-    def _run(self, *args, cwd=None, stdin=None):
+    def _run(self, *args, cwd=None, stdin=None, env=None):
         return subprocess.run([DUPEREMOVE, *args], cwd=cwd, input=stdin,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True)
+                              text=True, env=env)
+
+    def _csum_workers(self, *args):
+        """The csum pool size a scan reports with DUPEREMOVE_SCAN_STATS."""
+        env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1")
+        proc = self._run("-rv", "--hashfile", self.hf, *args, self._tree(),
+                         env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        stats = [ln for ln in proc.stderr.splitlines()
+                 if ln.startswith("scan-stats: csum-queue workers=")]
+        self.assertEqual(1, len(stats), proc.stderr)
+        workers = int(stats[0].split("workers=")[1].split()[0])
+        return workers, proc.stdout
 
     def _tree(self):
         self.mkrand("tree/a.bin", 50000)
@@ -61,6 +74,22 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertEqual(1, proc.returncode)
         self.assertIn("--help", proc.stderr)
         self.assertEqual("", proc.stdout)
+
+    def test_the_csum_pool_gets_the_hashing_thread_count(self):
+        """Without --io-threads the csum pool has its own default, which the
+        -v Storage line names; the harness's fixed --io-threads=4 hides a pool
+        sized from io_threads instead."""
+        workers, out = self._csum_workers()
+        storage = [ln for ln in out.splitlines() if ln.startswith("Storage:")]
+        self.assertEqual(1, len(storage), out)
+        hashing = re.search(r"(\d+) hashing threads", storage[0])
+        self.assertIsNotNone(hashing, storage[0])
+        hashing = int(hashing.group(1))
+        self.assertEqual(hashing, workers, storage[0])
+
+    def test_an_explicit_io_threads_sizes_the_csum_pool(self):
+        workers, _ = self._csum_workers("--io-threads=3")
+        self.assertEqual(3, workers)
 
     def test_a_file_list_on_stdin_does_not_probe_a_path_named_dash(self):
         """With '-', the first root is the string "-": storage detection

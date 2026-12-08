@@ -230,6 +230,17 @@ void pscan_free_threads(struct progress_state *ps)
 	ps->scan.thread_count = 0;
 }
 
+/* Point `slot` at `path` and `total` bytes, none done; nothing for NULL. */
+static void slot_point_at(struct pscan_thread *slot, const char *path,
+			  uint64_t total)
+{
+	if (!path)
+		return;
+	progress_copy_path(slot->file_path, sizeof(slot->file_path), path);
+	slot->file_total_bytes = total;
+	slot->file_scanned_bytes = 0;
+}
+
 /*
  * Allocate a fresh slot, already claimed by `tid`, and publish it. The status
  * is set before publication: the moment the slot is in scan.threads a
@@ -238,7 +249,9 @@ void pscan_free_threads(struct progress_state *ps)
  */
 static struct pscan_thread *pscan_register_thread(struct pscan_global *scan,
 						  pid_t tid,
-						  enum pscan_thread_status status)
+						  enum pscan_thread_status status,
+						  const char *path,
+						  uint64_t total)
 {
 	struct pscan_thread *tprogress = calloc(1, sizeof(struct pscan_thread));
 	struct pscan_thread **threads;
@@ -246,6 +259,7 @@ static struct pscan_thread *pscan_register_thread(struct pscan_global *scan,
 	abort_on(!tprogress);
 	tprogress->tid = tid;
 	tprogress->status = status;
+	slot_point_at(tprogress, path, total);
 
 	g_mutex_lock(&scan->mutex);
 	threads = realloc(scan->threads, (scan->thread_count + 1) *
@@ -303,8 +317,8 @@ void pscan_finish_file(struct pscan_thread **progress)
 
 /*
  * Point a claimed slot at its current unit of work. The path is a plain string
- * the renderer reads under scan.mutex, so the write takes that mutex too; the
- * byte fields are atomic and need no lock.
+ * the renderer reads under scan.mutex, so the write takes that mutex too, and
+ * the sizes with it, so a frame never pairs the new path with the old size.
  */
 void pscan_set_file(struct pscan_thread *slot, const char *path,
 		    uint64_t total_bytes)
@@ -313,11 +327,8 @@ void pscan_set_file(struct pscan_thread *slot, const char *path,
 		return;
 
 	g_mutex_lock(&pstate.scan.mutex);
-	progress_copy_path(slot->file_path, sizeof(slot->file_path), path);
+	slot_point_at(slot, path, total_bytes);
 	g_mutex_unlock(&pstate.scan.mutex);
-
-	slot->file_total_bytes = total_bytes;
-	slot->file_scanned_bytes = 0;
 }
 
 /*
@@ -340,7 +351,7 @@ void pscan_slot_idle(struct pscan_thread *slot)
 	g_mutex_unlock(&pstate.scan.mutex);
 }
 
-/* See progress.h: the worker publishes the wait, slot_is_idle() judges it. */
+/* See progress.h: the worker publishes the wait, reads_idle() judges it. */
 void pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
 {
 	if (!slot)
@@ -359,6 +370,20 @@ void pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
 struct pscan_thread *pscan_claim_slot(pid_t tid,
 				      enum pscan_thread_status status)
 {
+	return pscan_claim_slot_for(tid, status, NULL, 0);
+}
+
+/*
+ * The slot takes its path and total with its status, under the mutex the
+ * renderer reads under. Claimed first and pointed at the work after, a
+ * dedupe row showed "dedupe" with no path and the last group's bytes
+ * ("41.7 KiB/41.7 KiB (100.00%)") whenever a frame fell in between: with
+ * thousands of small groups a second, a real run caught it.
+ */
+struct pscan_thread *pscan_claim_slot_for(pid_t tid,
+					  enum pscan_thread_status status,
+					  const char *path, uint64_t total)
+{
 	struct pscan_global *scan = &pstate.scan;
 	struct pscan_thread *slot = NULL;
 
@@ -373,6 +398,7 @@ struct pscan_thread *pscan_claim_slot(pid_t tid,
 		if (scan->threads[i]->status == thread_idle) {
 			slot = scan->threads[i];
 			slot->tid = tid;
+			slot_point_at(slot, path, total);
 			slot->status = status;
 			break;
 		}
@@ -380,7 +406,7 @@ struct pscan_thread *pscan_claim_slot(pid_t tid,
 	g_mutex_unlock(&scan->mutex);
 
 	if (!slot)
-		slot = pscan_register_thread(scan, tid, status);
+		slot = pscan_register_thread(scan, tid, status, path, total);
 	return slot;
 }
 

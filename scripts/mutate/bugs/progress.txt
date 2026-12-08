@@ -14,3 +14,24 @@
 ===
 	return total;
 >>>
+
+# a reused dedupe slot is claimed before it points at its group
+# Not shipped as such: the dedupe worker claimed its slot and pointed it at
+# the group in a second step, and a frame in between drew "dedupe" with no
+# path and the last group's bytes (seen in a real run). Caught by
+# test_claim_for_points_the_slot_at_its_work.
+<<<
+			slot->tid = tid;
+			slot_point_at(slot, path, total);
+===
+			slot->tid = tid;
+>>>
+
+# a new slot is published before it points at its work
+# Caught by test_claim_for_points_the_slot_at_its_work.
+<<<
+	tprogress->status = status;
+	slot_point_at(tprogress, path, total);
+===
+	tprogress->status = status;
+>>>

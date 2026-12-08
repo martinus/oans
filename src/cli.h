@@ -75,7 +75,8 @@ void run_request_free(struct run_request *req);
 
 /*
  * Resolve the storage-derived defaults once the roots are known: the scan-ETA
- * rotational weight always, io_threads only when --io-threads was not given.
+ * rotational weight always; io_threads and hash_threads from the storage when
+ * --io-threads was not given, else hash_threads = io_threads.
  * `root` is NULL for a file list on stdin (unknown media). The last write to
  * the config before main() freezes it.
  */

@@ -13,12 +13,15 @@
  */
 
 /*
- * The live progress block: one row per worker slot, a blank spacer, then the
- * stage line, the bar and the detail line of the current stage. Each render
- * moves up the rows the last one drew (progress_home()), redraws every row
- * cleared to its end, and erases whatever a taller previous render left below
- * (progress_wipe()). Messages printed while the block is up go above it
- * (progress_printer.c).
+ * The live progress block, in two sections. Where the run is: a blank spacer
+ * (it sets the block off from the messages printed above it), the stage line,
+ * and the current stage's bar with its numbers on the same line. What the
+ * threads do: a blank line, the thread header counting every worker slot by
+ * state, and up to WORKER_ROWS_MAX worker rows under it (the biggest files in
+ * progress, biggest first), indented. Each render moves up the rows the last
+ * one drew (progress_home()), redraws every row cleared to its end, and erases
+ * whatever a taller previous render left below (progress_wipe()). Messages
+ * printed while the block is up go above it (progress_printer.c).
  *
  * If stdout is not a tty, no escape codes are printed, so this acts as an
  * append-only progress log.
@@ -26,6 +29,8 @@
  * Everything here reads the state it is handed; nothing names the instance.
  */
 #include <sys/ioctl.h>
+#include <math.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
@@ -67,11 +72,9 @@ static FILE *render_to(const struct progress_state *ps)
 	return ps->term.rout ? ps->term.rout : stdout;
 }
 
-#define s_printf(ps, args...) do {					\
-	if ((ps)->term.tty)						\
-		fprintf(render_to(ps), "\33[K");				\
-	fprintf(render_to(ps), args);						\
-} while (0)
+/* Print into the block. render_at() erases each line's tail as it copies
+ * the frame out, so no line has to remember to. */
+#define s_printf(ps, args...) fprintf(render_to(ps), args)
 
 /* Move the cursor to the top-left of the block drawn in the previous render. */
 void progress_home(struct progress_state *ps)
@@ -105,8 +108,6 @@ void progress_tty_measure(struct progress_state *ps)
 #define percent(val1, val2) \
 	((val2) ? (double) (val1) / (double) (val2) * 100 : 0.0)
 
-#define BUF_LEN 10*1024
-
 static const char *const stage_name[STAGE_COUNT] = {
 	[STAGE_SCAN]	= "scanning",
 	[STAGE_HASH]	= "hashing",
@@ -114,7 +115,7 @@ static const char *const stage_name[STAGE_COUNT] = {
 	[STAGE_DONE]	= "done",
 };
 
-/* Accent color per stage (also colors that stage's bar and prefix). */
+/* Accent color per stage (also colors that stage's bar). */
 static const char *stage_color(enum stage s)
 {
 	switch (s) {
@@ -143,10 +144,19 @@ static const char *const BAR_SUB[] = {
 #define BAR_FULL	"⣿"
 #define BAR_EMPTY	"·"
 #define BAR_WIDTH	40
-#define STAGE_PREFIX_W	8	/* widest stage name ("scanning") */
-#define STATUS_COL_W	9	/* widest worker status ("wait lock") */
-/* Worker-line left column: number(3) + gap(2) + status + gap(2) before the path. */
-#define WORKER_LEFT_W	(3 + 2 + STATUS_COL_W + 2)
+#define STATUS_COL_W	6	/* widest summary_word() ("commit", "dedupe") */
+/* A worker row's indent: the rows sit under the thread header. */
+#define ROW_INDENT	2
+/* A worker row's percent column ("100.00%") and size column ("1023.9 KiB"),
+ * both right-aligned so the digits line up from row to row. */
+#define PCT_COL_W	7
+#define SIZE_COL_W	10
+/* A worker row's columns before the path: indent, status, percent, size,
+ * each followed by a two-space gap. */
+#define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2 + PCT_COL_W + 2 + \
+			 SIZE_COL_W + 2)
+/* The bar line's columns before its first field: the bracketed bar. */
+#define BAR_LINE_W	(1 + BAR_WIDTH + 1)
 
 /*
  * How long a worker may wait for its next unit of work before its line reads
@@ -156,22 +166,145 @@ static const char *const BAR_SUB[] = {
  */
 #define IDLE_AFTER_US	(2 * REDRAW_MS * G_TIME_SPAN_MILLISECOND)
 
-/* The dim " · " separator between fields on the bar and detail lines. */
-static void detail_sep(const struct progress_state *ps)
+/*
+ * Worker rows at most. A known SSD gets 32 csum workers, and 32 rows, most of
+ * them idle at any moment, buried the stage line; the thread header above the
+ * rows covers every slot anyway.
+ */
+#define WORKER_ROWS_MAX	8
+/*
+ * Rows the block draws besides the worker rows: the spacer, the stage line
+ * and the bar line, then the blank line and the thread header. A short
+ * terminal takes rows from the worker rows only (#286).
+ */
+#define FIXED_ROWS	5
+/*
+ * Time constant of the thread header's moving average. On small files the workers
+ * pick up and finish files many times per frame, so one frame's counts are a
+ * coin toss; a second averages about ten redraws, and a real shift (the pool
+ * starving as the walk ends, or every worker blocking on the lock) still
+ * shows within a second or two.
+ */
+#define SUMMARY_TAU_US	G_TIME_SPAN_SECOND
+/* Slots a frame snapshots on the stack; more take one allocation. */
+#define VIEWS_ON_STACK	64
+
+/*
+ * A line of fields after a head (the stage bar line after its bar, the
+ * thread header after "N threads:") that drops whole fields from its end: a
+ * field is drawn only if it fits, and once one does not, no later one is. A
+ * narrow terminal loses the last fields rather than put_fitted() cutting one
+ * in half ("· 116"). The first field follows `gap` spaces, every later one
+ * the dim " · ".
+ */
+struct fields {
+	unsigned int	width;	/* visible columns the line may take */
+	unsigned int	used;	/* columns drawn so far (the head, the fields) */
+	unsigned int	gap;	/* spaces before the first field */
+	unsigned int	count;	/* fields drawn */
+	bool		full;	/* a field was left out: so is every later one */
+	const char	*sep;	/* before the next field: NULL "·", one column */
+};
+
+/* The terminal's width, 80 when it reports none (some SSH ptys say 0
+ * columns): a row wider than the terminal would wrap and desync the block. */
+static unsigned int tty_cols(const struct progress_state *ps)
 {
-	fprintf(render_to(ps), " %s·%s ", col_dim, col_reset);
+	return ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col;
 }
 
-/* Worker status word (no colon) and its color. thread_scanning is "hashing". */
-static const char *status_word(enum pscan_thread_status s)
+/* Visible columns a block line may take: no limit off a tty. */
+static unsigned int line_width(const struct progress_state *ps)
+{
+	return ps->term.tty ? tty_cols(ps) : UINT_MAX;
+}
+
+/* The arrow between the steps of a pipeline: the stages, the header's states. */
+static const char *pipeline_arrow(const struct progress_state *ps)
+{
+	return ps->term.tty ? "→" : "->";
+}
+
+/*
+ * Bytes of the next cell of `s` (`len` bytes left) and whether it takes a
+ * column: a CSI escape (ESC [ params final) takes none, a UTF-8 character
+ * one - every glyph the block draws is one column wide.
+ */
+static size_t next_cell(const char *s, size_t len, bool *visible)
+{
+	size_t n = 1;
+
+	*visible = s[0] != '\33';
+	if (!*visible) {
+		n = 2;
+		while (n < len && !(s[n] >= 0x40 && s[n] <= 0x7e))
+			n++;
+		n++;
+	} else {
+		while (n < len && ((unsigned char)s[n] & 0xc0) == 0x80)
+			n++;
+	}
+	return n > len ? len : n;
+}
+
+/* Visible columns of `s`. */
+static unsigned int visible_cols(const char *s)
+{
+	size_t len = strlen(s);
+	unsigned int cols = 0;
+	bool visible;
+
+	for (size_t i = 0; i < len; ) {
+		i += next_cell(s + i, len - i, &visible);
+		cols += visible;
+	}
+	return cols;
+}
+
+static void put_field(const struct progress_state *ps, struct fields *f,
+		      const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
+static void put_field(const struct progress_state *ps, struct fields *f,
+		      const char *fmt, ...)
+{
+	char buf[256];
+	unsigned int w;
+	va_list ap;
+
+	if (f->full)
+		return;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	w = (f->count ? 3 : f->gap) + visible_cols(buf);
+	if (f->used > f->width || w > f->width - f->used) {
+		f->full = true;
+		return;
+	}
+	f->used += w;
+	if (f->count++)
+		fprintf(render_to(ps), " %s%s%s ", col_dim, f->sep ? f->sep : "·",
+			col_reset);
+	else
+		fprintf(render_to(ps), "%*s", (int)f->gap, "");
+	fputs(buf, render_to(ps));
+}
+
+/*
+ * A state's word, in the worker rows and the thread header's counts alike,
+ * so both name a state the same way. Short, so the header's five counts of
+ * 32 slots fit 80 columns with room to spare. The rows' status column is as
+ * wide as the widest (STATUS_COL_W).
+ */
+static const char *summary_word(enum pscan_thread_status s)
 {
 	switch (s) {
 	case thread_idle:		return "idle";
-	case thread_mapping:		return "mapping";
-	case thread_scanning:		return "hashing";
-	case thread_waiting_lock:	return "wait lock";
+	case thread_mapping:		return "map";
+	case thread_scanning:		return "hash";
+	case thread_waiting_lock:	return "lock";
 	case thread_committing:		return "commit";
-	case thread_deduping:		return "deduping";
+	case thread_deduping:		return "dedupe";
 	}
 	return "";
 }
@@ -193,80 +326,92 @@ static const char *status_color(enum pscan_thread_status s)
  * Does this line read as idle? Either the slot is unclaimed, or its worker has
  * been waiting for work long enough that drawing the last file's status would
  * be a lie (a persistent csum worker keeps its line across files, so that
- * status outlives the file - see pscan_slot_waiting).
+ * status outlives the file - see pscan_slot_waiting). view_slot() asks.
  */
-static bool slot_is_idle(struct pscan_thread *t)
+static bool reads_idle(enum pscan_thread_status status, gint64 since, gint64 now)
 {
-	gint64 since = t->waiting_since;
+	return status == thread_idle || (since && now - since > IDLE_AFTER_US);
+}
 
-	return t->status == thread_idle ||
-	       (since && g_get_monotonic_time() - since > IDLE_AFTER_US);
+/*
+ * One worker slot as this frame draws it. Each atomic is read once, so a row's
+ * place in the sort and what the row shows come from the same instant.
+ * file_path is read through `t`: it holds still because the renderer runs
+ * under scan.mutex, which pscan_set_file() takes to write it.
+ */
+struct slot_view {
+	struct pscan_thread		*t;
+	unsigned int			slot;	/* index in scan.threads: ties */
+	enum pscan_thread_status	status;	/* thread_idle if it reads idle */
+	uint64_t			done, total;
+};
+
+static void view_slot(struct slot_view *v, struct pscan_thread *t,
+		      unsigned int slot, gint64 now)
+{
+	enum pscan_thread_status status = t->status;
+
+	v->t = t;
+	v->slot = slot;
+	v->status = reads_idle(status, t->waiting_since, now) ? thread_idle : status;
+	v->done = t->file_scanned_bytes;
+	v->total = t->file_total_bytes;
+}
+
+/*
+ * The biggest files in progress first, idle slots after every busy one (an
+ * idle slot's sizes are stale), ties by slot number. A file keeps its row, and
+ * its place, from its first byte to its last; ranking by bytes left put every
+ * file that had just started on top of the ones being read.
+ */
+static int cmp_view(const void *a, const void *b)
+{
+	const struct slot_view *x = a, *y = b;
+	bool xi = x->status == thread_idle, yi = y->status == thread_idle;
+
+	if (xi != yi)
+		return xi ? 1 : -1;
+	if (!xi && x->total != y->total)
+		return x->total > y->total ? -1 : 1;
+	return x->slot < y->slot ? -1 : x->slot > y->slot;
 }
 
 static void print_thread_progress(struct progress_state *ps,
-				  struct pscan_thread *t, unsigned int slot)
+				  const struct slot_view *v)
 {
-	char buf[BUF_LEN];
 	/* An escaped path can be several times its own length, and the row is
 	 * ellipsized to the terminal width afterwards anyway - so size `clean`
 	 * for the worst case rather than truncate a name into a different one. */
 	char path[PATH_MAX + 4], clean[SANITIZE_CTRL_MAX * PATH_MAX + 1];
-	const char *src = t->file_path;
-	char m_plain[160], m_col[512];
-	const char *word = status_word(t->status);
-	const char *wcol = status_color(t->status);
-	int avail, termw;
+	struct pscan_thread *t = v->t;
+	const char *src;
+	char pct[16], size[32];
+	const char *word = summary_word(v->status);
+	const char *wcol = status_color(v->status);
+	int avail;
 
-	/* Idle slots are just the dim number and word - nothing on the right. */
-	if (slot_is_idle(t)) {
-		s_printf(ps, "%s%3u%s  %s%s%s\n", col_dim, slot, col_reset,
-			 status_color(thread_idle), status_word(thread_idle),
-			 col_reset);
+	/* Idle slots are just the dim word - nothing on the right. A pool slot
+	 * not registered yet has no `t` at all (frame_slots()). */
+	if (v->status == thread_idle) {
+		s_printf(ps, "%*s%s%s%s\n", ROW_INDENT, "", wcol, word, col_reset);
 		return;
 	}
+	src = t->file_path;
 
 	/*
-	 * The metrics are built twice: a plain copy (to budget the path width by
-	 * visible columns) and a colored copy (what is actually printed). The
-	 * done size is bold, the "/" and total are dim, the percent takes the
-	 * status color - so the numbers stand out from the path.
+	 * The numbers come before the path, in fixed right-aligned columns: the
+	 * percent done (hashing and deduping only; the states that read no
+	 * bytes leave it blank) in the status color, then the file's size. The
+	 * path, whose length varies, takes what is left, so the columns stay put
+	 * from row to row and from frame to frame.
 	 */
-	switch (t->status) {
-	case thread_scanning:
-	case thread_deduping: {
-		char ds[32], ts[32];
-		double p = percent(t->file_scanned_bytes, t->file_total_bytes);
-
-		human_size_snprintf(t->file_scanned_bytes, ds, sizeof(ds));
-		human_size_snprintf(t->file_total_bytes, ts, sizeof(ts));
-		snprintf(m_plain, sizeof(m_plain), "%s/%s (%05.2f%%)", ds, ts, p);
-		snprintf(m_col, sizeof(m_col),
-			 "%s%s%s%s/%s%s %s(%05.2f%%)%s",
-			 col_bold, ds, col_reset, col_dim, ts, col_reset,
-			 wcol, p, col_reset);
-		break;
-	}
-	default: {	/* mapping / wait lock / commit: size only, no bytes yet */
-		char ss[32];
-
-		human_size_snprintf(t->file_total_bytes, ss, sizeof(ss));
-		snprintf(m_plain, sizeof(m_plain), "(size: %s)", ss);
-		snprintf(m_col, sizeof(m_col), "%s(size: %s)%s",
-			 col_dim, ss, col_reset);
-		break;
-	}
-	}
-
-	/*
-	 * Give the path whatever width remains after the fixed prefix (number +
-	 * status column), a two-space gap, and the metrics, then shorten its
-	 * middle. When the terminal width is unknown (some SSH ptys report 0
-	 * columns), fall back to 80 so a long path can't wrap onto a second row
-	 * and desync the fixed-height area. Color codes are zero-width, so the
-	 * budget is computed from the plain metrics only.
-	 */
-	termw = (int)(ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col);
-	avail = termw - WORKER_LEFT_W - (int)strlen(m_plain) - 2;	/* -2: gap before metrics */
+	if (v->status == thread_scanning || v->status == thread_deduping)
+		snprintf(pct, sizeof(pct), "%.2f%%", percent(v->done, v->total));
+	else
+		pct[0] = '\0';
+	human_size_snprintf(v->total, size, sizeof(size));
+	/* Off a tty too: a pipe gets the rows a terminal would. */
+	avail = (int)tty_cols(ps) - WORKER_LEFT_W;
 	/*
 	 * Never emit raw control bytes from a filename to the terminal (#353).
 	 * This runs per worker row per redraw (~10 Hz), so a name that needs
@@ -280,23 +425,217 @@ static void print_thread_progress(struct progress_state *ps,
 	}
 	ellipsize_path(src, path, sizeof(path), avail);
 
-	snprintf(buf, BUF_LEN, "%s%3u%s  %s%-*s%s  %s  %s",
-		 col_dim, slot, col_reset,
-		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
-	s_printf(ps, "%s\n", buf);
+	s_printf(ps, "%*s%s%-*s  %*s%s  %*s  %s\n", ROW_INDENT, "",
+		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
+		 SIZE_COL_W, size, path);
 }
 
-/* The four-word stage line: glyph + word per stage, colored by tri-state. */
+/*
+ * The thread header's states in the order it lists their counts: the order
+ * a file goes through them (scan_hash.c: map, hash, wait for the lock,
+ * commit; dedupe_queue.c: dedupe, wait, commit), idle last. struct
+ * summary_ema's averages are indexed the same way.
+ */
+static const enum pscan_thread_status summary_order[] = {
+	thread_mapping, thread_scanning, thread_deduping, thread_waiting_lock,
+	thread_committing, thread_idle,
+};
+_Static_assert(ARRAY_SIZE(summary_order) == SUMMARY_STATES,
+	       "struct summary_ema holds one average per header state");
+
+/* Remainders closer than this are a tie, which goes to summary_order. */
+#define APPORTION_TIE	1e-9
+
+/*
+ * Whole numbers for `k` shares (k <= SUMMARY_STATES) that sum to exactly
+ * `total`, by largest remainder: each share's floor, then one more for the
+ * shares with the largest remainders until the total is reached. The shares
+ * are scaled to `total` first, so a sum a rounding error off still adds up.
+ * Equal remainders go in index order, so two states tied at .5 do not trade a
+ * cell from frame to frame. All-zero shares give everything to the last one
+ * (idle).
+ */
+static void apportion(const double *share, unsigned int total,
+		      unsigned int *out)
+{
+	const unsigned int k = SUMMARY_STATES;
+	double sum = 0.0, rem[SUMMARY_STATES];
+	bool bumped[SUMMARY_STATES] = { false };
+	unsigned int given = 0;
+
+	for (unsigned int i = 0; i < k; i++)
+		sum += share[i] > 0.0 ? share[i] : 0.0;
+	for (unsigned int i = 0; i < k; i++) {
+		double q = sum > 0.0 && share[i] > 0.0 ?
+			   share[i] * total / sum : 0.0;
+
+		out[i] = (unsigned int)floor(q);
+		rem[i] = q - out[i];
+		given += out[i];
+	}
+	if (sum <= 0.0) {
+		out[k - 1] = total;
+		return;
+	}
+	while (given < total) {
+		unsigned int best = k;
+
+		for (unsigned int i = 0; i < k; i++)
+			if (!bumped[i] &&
+			    (best == k || rem[i] > rem[best] + APPORTION_TIE))
+				best = i;
+		if (best == k)		/* every share bumped: float residue */
+			best = k - 1;
+		bumped[best] = true;
+		out[best]++;
+		given++;
+	}
+}
+
+/*
+ * One step of the moving average towards this frame's `count` (per state, in
+ * summary_order), over `n` slots at monotonic time `now`. The weight is
+ * time-based, a = 1 - e^(-dt/tau): renders are not evenly spaced (a routed
+ * message redraws between the printer's ticks), and two steps of dt1 and dt2
+ * then move the average as far as one of dt1 + dt2. The first frame of a
+ * phase, or one over a different slot count, starts at its raw counts rather
+ * than ramping up from 0. An all-idle frame shows its counts but does not
+ * start the average: a phase draws frames before its workers start (the
+ * dedupe phase's "checking for deleted files" takes over the scan's idle
+ * slots), and primed there the counts read 1 of 6 busy workers a second
+ * later. The first frame with a worker busy starts it.
+ */
+static void summary_ema_step(struct summary_ema *e, const unsigned int *count,
+			     unsigned int n, gint64 now)
+{
+	double a;
+
+	if (!e->primed || e->n != n) {
+		e->primed = false;
+		for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
+			e->s[i] = count[i];
+			if (count[i] && summary_order[i] != thread_idle)
+				e->primed = true;
+		}
+		e->n = n;
+		e->last_us = now;
+		return;
+	}
+	a = now > e->last_us ?
+	    -expm1(-(double)(now - e->last_us) / SUMMARY_TAU_US) : 0.0;
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
+		e->s[i] += a * (count[i] - e->s[i]);
+	e->last_us = now;
+}
+
+/*
+ * The next frame's thread header starts at its raw counts again: the dedupe
+ * phase takes over the scan's block and slots, and an average of hashing
+ * states would take seconds to drain from its counts. Takes scan.mutex, as the
+ * renderer that steps the average runs under it.
+ */
+void progress_tty_summary_reset(struct progress_state *ps)
+{
+	g_mutex_lock(&ps->scan.mutex);
+	ps->term.summary.primed = false;
+	g_mutex_unlock(&ps->scan.mutex);
+}
+
+/*
+ * Does this phase's thread header list state `s` even at zero? The scan's
+ * workers map, hash, wait for the lock and commit; the dedupe's dedupe, wait
+ * for the lock and commit (dedupe_queue.c); both go idle. A fixed set keeps every
+ * field at its column from frame to frame: leaving out zero counts moved
+ * every field after one as it came and went.
+ */
+static bool phase_state(const struct progress_state *ps,
+			enum pscan_thread_status s)
+{
+	switch (s) {
+	case thread_scanning:
+	case thread_mapping:
+		return !ps->dd.phase;
+	case thread_deduping:
+		return ps->dd.phase;
+	case thread_waiting_lock:
+	case thread_committing:
+	case thread_idle:
+		return true;
+	}
+	return false;
+}
+
+/*
+ * The thread header, over every slot (rows or not), above the worker rows:
+ *
+ *   32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
+ *
+ * the slot count, then the count per state in summary_order, each in its
+ * state's color. An arrow joins the states a file goes through in turn (the
+ * pipeline); idle is not a step of it, so a dot sets it off. States are told by their words; the colors only repeat
+ * them. Every field stays at its column from frame to frame: the phase's
+ * states are all listed (phase_state(), a zero dim) and the counts are
+ * padded to the slot count's digits. A state outside the phase's set is
+ * listed only while a slot is in it, which no worker does. The counts are
+ * the moving average of the last second or so (struct summary_ema): on small
+ * files the workers change state many times a frame, and the raw counts
+ * jumped every redraw. The averages are apportioned to whole slots, so the
+ * counts add up to the slots. Whole fields are dropped from the end to fit
+ * (struct fields).
+ *
+ * `v` holds the `nv` slots' snapshots; the header covers `n` slots, at least
+ * the busy ones among them: the slots past the busy ones count as idle (see
+ * frame_slots()).
+ */
+static void print_thread_header(struct progress_state *ps,
+				const struct slot_view *v, unsigned int nv,
+				unsigned int n, gint64 now)
+{
+	unsigned int raw[SUMMARY_STATES] = { 0 }, cells[SUMMARY_STATES];
+	unsigned int busy = 0;
+	struct fields f = { .width = line_width(ps), .gap = 1 };
+	int digits = snprintf(NULL, 0, "%u", n);
+	char head[32];
+	struct summary_ema *e = &ps->term.summary;
+
+	for (unsigned int i = 0; i < nv; i++)
+		busy += v[i].status != thread_idle;
+	for (unsigned int j = 0; j < SUMMARY_STATES; j++) {
+		if (summary_order[j] == thread_idle) {
+			raw[j] = n - busy;	/* every slot past the busy */
+			continue;
+		}
+		for (unsigned int i = 0; i < nv; i++)
+			raw[j] += v[i].status == summary_order[j];
+	}
+	summary_ema_step(e, raw, n, now);
+	apportion(e->s, n, cells);
+
+	f.used = (unsigned int)snprintf(head, sizeof(head), "%u thread%s:", n,
+					n == 1 ? "" : "s");
+	s_printf(ps, "%s", head);
+	for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
+		enum pscan_thread_status s = summary_order[i];
+
+		if (!cells[i] && !phase_state(ps, s))
+			continue;
+		f.sep = s == thread_idle ? "·" : pipeline_arrow(ps);
+		put_field(ps, &f, "%s%*u %s%s", cells[i] ? status_color(s) : col_dim,
+			  digits, cells[i], summary_word(s), col_reset);
+	}
+	fputc('\n', render_to(ps));
+}
+
+/* The four-word stage line: glyph + word per stage, colored by tri-state,
+ * joined by arrows ("->" off a tty) in the order the stages run. */
 unsigned int progress_tty_stage_line(struct progress_state *ps)
 {
-	if (ps->term.tty)
-		fputs("\033[K", render_to(ps));
-
 	for (enum stage s = 0; s < STAGE_COUNT; s++) {
 		const char *acc = stage_color(s);
 
-		if (s)
-			fputs("   ", render_to(ps));
+		if (s)		/* the stages run in this order */
+			fprintf(render_to(ps), " %s%s%s ", col_dim,
+				pipeline_arrow(ps), col_reset);
 
 		switch (ps->stages[s]) {
 		case ST_DONE:
@@ -381,7 +720,102 @@ static enum stage current_stage(const struct progress_state *ps)
 	return ps->dd.phase ? STAGE_DEDUPE : STAGE_HASH;
 }
 
-/* Stage-prefixed progress bar + percent + ETA for the current stage. */
+/*
+ * The " · <throughput>/s" field once >1 s of data has been hashed (below
+ * that the rate is too noisy to be useful). Hashing overlaps the listing
+ * walk, so both the scanning and hashing lines show this same live rate from
+ * one definition. bytes_scanned is the per-run sum.
+ */
+static void put_hash_rate(const struct progress_state *ps, struct fields *f)
+{
+	double elapsed = elapsed_seconds();
+
+	if (ps->bytes_scanned && elapsed > 1.0)
+		put_field(ps, f, "%s/s",
+			  human_size((uint64_t)(ps->bytes_scanned / elapsed)));
+}
+
+/*
+ * The current stage's concrete numbers, as fields after the bar's percent
+ * and ETA, with no leading word: the stage line above already names the
+ * phase.
+ */
+static void put_details(const struct progress_state *ps, struct fields *f)
+{
+	if (ps->dd.phase) {
+		uint64_t done = ps->dd.done, queued = ps->dd.queued;
+		uint64_t total = ps->dd.estimate > queued ? ps->dd.estimate : queued;
+		uint64_t sd = ps->search_processed, st = ps->search_total;
+		bool pool_idle = true;
+
+		/*
+		 * The dedupe pool drains between batches while the main thread
+		 * loads / groups the next batch, so every worker slot sits idle for
+		 * a beat. Detect that and surface the current activity, so those
+		 * pauses read as work-in-progress rather than a hang.
+		 */
+		for (unsigned int i = 0; i < ps->scan.thread_count; i++)
+			if (ps->scan.threads[i]->status != thread_idle) {
+				pool_idle = false;
+				break;
+			}
+
+		/*
+		 * Before the first group is deduped there is no numeric progress
+		 * yet - show what the phase is doing (analyzing duplicates, loading
+		 * identical files, ...) instead of "0 / ~0".
+		 */
+		if (done == 0 && ps->dd.activity) {
+			put_field(ps, f, "%s", ps->dd.activity);
+			if (st)
+				put_field(ps, f, "%s/%s files", group_u64(sd),
+					  group_u64(st));
+			return;
+		}
+
+		put_field(ps, f, "%s%s%s / ~%s groups", col_bold, group_u64(done),
+			  col_reset, group_u64(total));
+		if (ps->dd.batches > 1)
+			put_field(ps, f, "batch %u/%u", ps->dd.batch,
+				  ps->dd.batches);
+		if (st)
+			put_field(ps, f, "searching extents %s/%s",
+				  group_u64(sd), group_u64(st));
+		else if (pool_idle && ps->dd.activity)
+			put_field(ps, f, "%s", ps->dd.activity);
+		put_field(ps, f, "reclaimed %s%s%s", col_green,
+			  human_size(ps->dd.reclaimed), col_reset);
+		return;
+	}
+
+	if (!ps->scan.listing_completed) {
+		/*
+		 * files_examined is the cumulative count of files the walk has
+		 * visited (reset once at pscan_run); total_files_count is how many
+		 * of them need (re)hashing. Both climb monotonically during listing.
+		 */
+		put_field(ps, f, "%s%s%s files", col_bold,
+			  group_u64(ps->scan.files_examined), col_reset);
+		put_field(ps, f, "%s%s%s need hashing", col_bold,
+			  group_u64(ps->scan.total_files_count), col_reset);
+		put_hash_rate(ps, f);	/* hashing overlaps the walk */
+		return;
+	}
+
+	put_field(ps, f, "%s%s%s / %s files", col_bold,
+		  group_u64(ps->files_scanned), col_reset,
+		  group_u64(ps->scan.total_files_count));
+	put_field(ps, f, "%s / %s", human_size(ps->bytes_scanned),
+		  human_size(ps->scan.total_bytes_count));
+	put_hash_rate(ps, f);
+}
+
+/*
+ * The current stage's line: the bar, then the percent, the ETA and the
+ * stage's numbers (put_details()) as fields, so a narrow terminal drops the
+ * last of them whole. No stage name: the stage line right above names it,
+ * the bar following its right-most spinning stage.
+ */
 static unsigned int print_bar_line(struct progress_state *ps)
 {
 	enum stage cs = current_stage(ps);
@@ -389,6 +823,7 @@ static unsigned int print_bar_line(struct progress_state *ps)
 	bool indet = false;
 	double frac = 0.0, eta = -1.0;
 	unsigned int pct = 0;
+	struct fields f = { .width = line_width(ps), .used = BAR_LINE_W, .gap = 2 };
 
 	if (ps->dd.phase) {
 		double elapsed = (g_get_monotonic_time() - ps->dd.start_us) / 1e6;
@@ -412,7 +847,7 @@ static unsigned int print_bar_line(struct progress_state *ps)
 		} else {
 			/* No work known yet (still analyzing), or the only groups
 			 * are zero-length: bounce the bar. The fuzzy group count
-			 * still feeds the detail line and JSON, not the bar. */
+			 * still feeds the numbers and JSON, not the bar. */
 			indet = true;
 		}
 	} else if (!ps->scan.listing_completed) {
@@ -431,146 +866,49 @@ static unsigned int print_bar_line(struct progress_state *ps)
 				       ps->eta_file_weight, elapsed);
 	}
 
-	s_printf(ps, "%s%-*s%s  ", acc, STAGE_PREFIX_W, stage_name[cs], col_reset);
 	render_bar(ps, frac, indet, acc);
 	if (!indet) {
-		fprintf(render_to(ps), "  %s%u%%%s", col_bold, pct, col_reset);
+		put_field(ps, &f, "%s%u%%%s", col_bold, pct, col_reset);
 		/*
 		 * An ETA beyond a year means the inputs are off (a stalled
 		 * rate sample or a corrupt total), not a real forecast; the
-		 * string is also long enough to wrap the bar line and desync
-		 * the block redraw. Show nothing until it becomes sane.
+		 * string is also long enough to push the numbers off the line.
+		 * Show nothing until it becomes sane.
 		 */
-		if (eta > 0.0 && eta < 365.0 * 86400) {
-			detail_sep(ps);
-			fprintf(render_to(ps), "ETA ~%s", human_duration(eta));
-		}
+		if (eta > 0.0 && eta < 365.0 * 86400)
+			put_field(ps, &f, "ETA ~%s", human_duration(eta));
 	}
+	put_details(ps, &f);
 	fputc('\n', render_to(ps));
 	return 1;
 }
 
 /*
- * Append " · <throughput>/s" to the detail line once >1 s of data has been
- * hashed (below that the rate is too noisy to be useful). Hashing overlaps the
- * listing walk, so both the scanning and hashing lines show this same live
- * rate from one definition. bytes_scanned is the per-run sum.
+ * The slots this frame covers (rows and thread header). The scan: every
+ * slot. The dedupe phase takes over the scan's slots
+ * (pscan_join(continues=true)), and a known SSD scans with 32 where the
+ * dedupe pool runs --io-threads, 8 say: the block showed 24 slots idle for
+ * the whole phase. So the dedupe phase
+ * covers its pool's workers (dd.workers), with every slot no worker holds
+ * counted idle, and a pool that has not claimed its slots yet (no scan came
+ * first) is already its full size. More busy slots than workers, which the
+ * claim order rules out, still all count.
  */
-static void print_hash_rate(const struct progress_state *ps)
+static unsigned int frame_slots(const struct progress_state *ps,
+				const struct slot_view *v, unsigned int nv)
 {
-	double elapsed = elapsed_seconds();
+	unsigned int workers = ps->dd.phase ? ps->dd.workers : 0, busy = 0;
 
-	if (ps->bytes_scanned && elapsed > 1.0) {
-		detail_sep(ps);
-		fprintf(render_to(ps), "%s/s", human_size((uint64_t)(ps->bytes_scanned / elapsed)));
-	}
-}
-
-/*
- * One line of concrete numbers for the current stage. Indented to line up under
- * the bar (the stage-name prefix + its two spaces) and with no leading word -
- * the stage line above already names the phase.
- */
-static unsigned int print_detail_line(struct progress_state *ps)
-{
-	s_printf(ps, "%*s", STAGE_PREFIX_W + 2, "");
-
-	if (ps->dd.phase) {
-		uint64_t done = ps->dd.done, queued = ps->dd.queued;
-		uint64_t total = ps->dd.estimate > queued ? ps->dd.estimate : queued;
-		uint64_t sd = ps->search_processed, st = ps->search_total;
-		bool pool_idle = true;
-
-		/*
-		 * The dedupe pool drains between batches while the main thread
-		 * loads / groups the next batch, so every worker slot sits idle for
-		 * a beat. Detect that and surface the current activity, so those
-		 * pauses read as work-in-progress rather than a hang.
-		 */
-		for (unsigned int i = 0; i < ps->scan.thread_count; i++)
-			if (ps->scan.threads[i]->status != thread_idle) {
-				pool_idle = false;
-				break;
-			}
-
-		/*
-		 * Before the first group is deduped there is no numeric progress
-		 * yet - show what the phase is doing (analyzing duplicates, loading
-		 * identical files, ...) here under the bar instead of "0 / ~0".
-		 */
-		if (done == 0 && ps->dd.activity) {
-			fprintf(render_to(ps), "%s", ps->dd.activity);
-			if (st) {
-				detail_sep(ps);
-				fprintf(render_to(ps), "%s/%s files", group_u64(sd), group_u64(st));
-			}
-			fputc('\n', render_to(ps));
-			return 1;
-		}
-
-		fprintf(render_to(ps), "%s%s%s / ~%s groups",
-		       col_bold, group_u64(done), col_reset, group_u64(total));
-		if (ps->dd.batches > 1) {
-			detail_sep(ps);
-			fprintf(render_to(ps), "batch %u/%u", ps->dd.batch, ps->dd.batches);
-		}
-		if (st) {
-			detail_sep(ps);
-			fprintf(render_to(ps), "searching extents %s/%s", group_u64(sd), group_u64(st));
-		} else if (pool_idle && ps->dd.activity) {
-			detail_sep(ps);
-			fprintf(render_to(ps), "%s", ps->dd.activity);
-		}
-		detail_sep(ps);
-		fprintf(render_to(ps), "reclaimed %s%s%s\n", col_green,
-		       human_size(ps->dd.reclaimed), col_reset);
-		return 1;
-	}
-
-	if (!ps->scan.listing_completed) {
-		/*
-		 * files_examined is the cumulative count of files the walk has
-		 * visited (reset once at pscan_run); total_files_count is how many
-		 * of them need (re)hashing. Both climb monotonically during listing.
-		 */
-		fprintf(render_to(ps), "%s%s%s files", col_bold,
-		       group_u64(ps->scan.files_examined), col_reset);
-		detail_sep(ps);
-		fprintf(render_to(ps), "%s%s%s need hashing", col_bold,
-		       group_u64(ps->scan.total_files_count), col_reset);
-		print_hash_rate(ps);	/* hashing overlaps the walk */
-		fputc('\n', render_to(ps));
-		return 1;
-	}
-
-	{
-		uint64_t tf = ps->scan.total_files_count, tb = ps->scan.total_bytes_count;
-
-		fprintf(render_to(ps), "%s%s%s / %s files", col_bold,
-		       group_u64(ps->files_scanned), col_reset, group_u64(tf));
-		detail_sep(ps);
-		fprintf(render_to(ps), "%s / %s", human_size(ps->bytes_scanned), human_size(tb));
-		print_hash_rate(ps);
-		fputc('\n', render_to(ps));
-		return 1;
-	}
-}
-
-/* Render the whole live totals block (stage line, bar, detail). */
-static unsigned int print_total_progress(struct progress_state *ps)
-{
-	unsigned int lines = 0;
-
-	lines += progress_tty_stage_line(ps);
-	lines += print_bar_line(ps);
-	lines += print_detail_line(ps);
-	return lines;
+	if (!workers)
+		return nv;
+	for (unsigned int i = 0; i < nv; i++)
+		busy += v[i].status != thread_idle;
+	return busy > workers ? busy : workers;
 }
 
 /*
  * Copy `line` (one row, without its newline) to stdout, cut to `cols` visible
- * columns. Escape sequences take no column, and a UTF-8 character takes one -
- * every glyph the block draws is one column wide.
+ * columns (next_cell()).
  */
 static void put_fitted(const char *line, size_t len, unsigned int cols)
 {
@@ -578,23 +916,12 @@ static void put_fitted(const char *line, size_t len, unsigned int cols)
 	size_t i = 0;
 
 	while (i < len) {
-		size_t n = 1;
+		bool visible;
+		size_t n = next_cell(line + i, len - i, &visible);
 
-		if (line[i] == '\33') {		/* CSI: ESC [ params final */
-			n = 2;
-			while (i + n < len && !(line[i + n] >= 0x40 &&
-						line[i + n] <= 0x7e))
-				n++;
-			n++;
-		} else {
-			if (used == cols)
-				break;
-			used++;
-			while (i + n < len &&
-			       ((unsigned char)line[i + n] & 0xc0) == 0x80)
-				n++;
-		}
-		fwrite(line + i, 1, n > len - i ? len - i : n, stdout);
+		if (visible && used++ == cols)
+			break;
+		fwrite(line + i, 1, n, stdout);
 		i += n;
 	}
 	/* Whatever was cut may have held the SGR reset. */
@@ -607,12 +934,16 @@ static void put_fitted(const char *line, size_t len, unsigned int cols)
  * (#286). Only the worker rows were fitted, so at 80 columns the dedupe detail
  * line wrapped, drawn_lines counted one row too few, and each redraw left a
  * stale row behind; a block taller than the terminal did the same. Rendered
- * into a buffer so every line can be cut the same way.
+ * into a buffer so every line can be cut the same way. `now` is the monotonic
+ * time the frame is drawn at (the tests pass their own).
  */
-void progress_tty_render(struct progress_state *ps)
+static void render_at(struct progress_state *ps, gint64 now)
 {
-	unsigned int lines = 0, rows = ps->term.w_row, workers = ps->scan.thread_count;
-	unsigned int cols = ps->term.w_col;
+	unsigned int lines = 0, rows = ps->term.w_row, nv = ps->scan.thread_count;
+	unsigned int cols = ps->term.w_col, n, shown, fixed;
+	bool known, tight;
+	struct slot_view stack[VIEWS_ON_STACK], *views = stack;
+	static const struct slot_view idle_view = { .status = thread_idle };
 	char *buf = NULL;
 	size_t size = 0;
 	FILE *mem;
@@ -622,31 +953,64 @@ void progress_tty_render(struct progress_state *ps)
 	progress_home(ps);	/* back to the top of the block we drew last time */
 
 	/*
-	 * Four rows below the workers (spacer, stage, bar, detail) and one for
-	 * the cursor: the rest is what the workers get.
+	 * One snapshot per slot, so a row's place and its contents, and the
+	 * header's counts, come from the same instant; sorted by file size for
+	 * the rows (the `shown` biggest files).
 	 */
-	if (ps->term.tty && rows && rows != UINT_MAX && workers + 5 > rows)
-		workers = rows > 6 ? rows - 6 : 1;
+	if (nv > ARRAY_SIZE(stack))
+		views = g_new(struct slot_view, nv);
+	for (unsigned int i = 0; i < nv; i++)
+		view_slot(&views[i], ps->scan.threads[i], i, now);
+	qsort(views, nv, sizeof(*views), cmp_view);
+	n = frame_slots(ps, views, nv);
+	shown = n < WORKER_ROWS_MAX ? n : WORKER_ROWS_MAX;
+
+	/*
+	 * FIXED_ROWS besides the worker rows and one for the cursor: the rest is
+	 * what the rows get. The header covers every slot, so a row that does
+	 * not fit is still counted there. A terminal with no room for a row
+	 * beside them loses the two blank lines first: a block taller than the
+	 * terminal scrolls its top off every frame, and the scrollback filled
+	 * with copies of the stage line at 4 rows.
+	 */
+	known = ps->term.tty && rows && rows != UINT_MAX;
+	tight = known && rows <= FIXED_ROWS + 1;
+	fixed = tight ? FIXED_ROWS - 2 : FIXED_ROWS;
+	if (known && shown + fixed + 1 > rows)
+		shown = rows > fixed + 1 ? rows - fixed - 1 : 0;
 
 	mem = open_memstream(&buf, &size);
 	ps->term.rout = mem;
+	if (!mem)		/* drawn straight out: no line erases its tail */
+		progress_wipe(ps);
 
-	/* Worker lines on top, numbered 1..N (the slot index, not the pid). */
-	for (unsigned int i = 0; i < workers; i++) {
-		print_thread_progress(ps, ps->scan.threads[i], i + 1);
+	/* Where the run is: a blank spacer that sets the block off from the
+	 * messages above, the stage line, the stage's bar. */
+	if (!tight) {
+		s_printf(ps, "\n");
 		lines++;
 	}
-	if (workers < ps->scan.thread_count) {
-		s_printf(ps, "%s  … %u more%s\n", col_dim,
-			 ps->scan.thread_count - workers, col_reset);
+	lines += progress_tty_stage_line(ps);
+	lines += print_bar_line(ps);
+
+	/* What the threads do, under a blank line: the header over every slot,
+	 * then the rows; a slot the dedupe pool has not registered yet is
+	 * idle. */
+	if (n) {
+		if (!tight) {
+			s_printf(ps, "\n");
+			lines++;
+		}
+		print_thread_header(ps, views, nv, n, now);
 		lines++;
+		for (unsigned int i = 0; i < shown; i++) {
+			print_thread_progress(ps, i < nv ? &views[i] : &idle_view);
+			lines++;
+		}
 	}
 
-	/* One blank spacer line between the workers and the stage indicator. */
-	s_printf(ps, "\n");
-	lines++;
-
-	lines += print_total_progress(ps);
+	if (views != stack)
+		g_free(views);
 
 	if (mem) {
 		fclose(mem);
@@ -655,6 +1019,9 @@ void progress_tty_render(struct progress_state *ps)
 			char *nl = memchr(p, '\n', buf + size - p);
 			size_t len = nl ? (size_t)(nl - p) : (size_t)(buf + size - p);
 
+			/* Erase what a longer line of the last frame left. */
+			if (ps->term.tty)
+				fputs("\33[K", stdout);
 			if (ps->term.tty && cols != UINT_MAX)
 				put_fitted(p, len, cols);
 			else
@@ -668,4 +1035,9 @@ void progress_tty_render(struct progress_state *ps)
 
 	progress_wipe(ps);	/* drop any rows a taller previous render left */
 	ps->term.drawn_lines = lines;
+}
+
+void progress_tty_render(struct progress_state *ps)
+{
+	render_at(ps, g_get_monotonic_time());
 }

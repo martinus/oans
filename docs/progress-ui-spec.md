@@ -32,64 +32,158 @@ per §7; the mockup below is monochrome (markdown can't show it):
 
 ```
 … scrollback (completed messages, errors) …
-  1  hashing    /home/u/media/movie.mkv              1.2 GiB/2.0 GiB (60.00%)
-  2  hashing    /home/u/…/archive/backup-2021.tar     842 MiB/842 MiB (100.0%)
-  3  mapping    /home/u/photos/IMG_8123.CR3           (size: 34.0 MiB)
-  4  wait lock  /home/u/…/repos/linux/mm/slub.c       (size: 18.0 KiB)
-  5  idle
-  6  idle
-  7  idle
-  8  idle
                                                     ← one blank line
-✔ scanning   ⠹ hashing   · dedupe   · done
-hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
-Hashing 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210 MiB/s
+✔ scanning → ⠹ hashing → · dedupe → · done
+[⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
+
+32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
+  hash     60.00%     2.0 GiB  /home/u/media/movie.mkv
+  hash     72.45%   842.0 MiB  /home/u/…/archive/backup-2021.tar
+  map                34.0 MiB  /home/u/photos/IMG_8123.CR3
+  hash     23.33%     9.0 MiB  /home/u/…/src/linux/vmlinux.o
+  lock               18.0 KiB  /home/u/…/repos/linux/mm/slub.c
+  commit              4.0 KiB  /home/u/notes/todo.txt
+  hash     25.00%     4.0 KiB  /home/u/notes/a.txt
+  hash      0.00%     4.0 KiB  /home/u/notes/b.txt
 ```
 
-Structure, top to bottom:
+Two sections, top to bottom. **Where the run is**:
 
-1. **Worker lines** — one per worker slot, numbered `1`…`N`, showing what that
-   worker is doing *right now*. No header line above them.
-2. **One blank line.**
-3. **Stage line** — the four words `scanning hashing dedupe done`, each prefixed
-   by a spinner (running), a tick (finished), or a dim dot (not started).
-4. **Progress bar + ETA** — for the current stage, prefixed by that stage's name.
-5. **Detail line** — the concrete numbers for whatever is happening now.
+1. **One blank line**, which sets the block off from the messages printed
+   above it (an "Error 2: No such file or directory while opening
+   directory …" line sat right on the block's first row).
+2. **Stage line** — the four words `scanning hashing dedupe done`, each prefixed
+   by a spinner (running), a tick (finished), or a dim dot (not started),
+   joined by dim arrows (` → `; `->` off a tty) since they run in that order.
+3. **Progress bar line** — for the current stage, the one the line above
+   shows spinning (the right-most, §5): the bar, its percent and ETA, then
+   the stage's numbers (§6), all on one line, with no stage name in front.
+
+**What the threads do**, under a blank line that sets the sections apart:
+
+4. **Thread header** — `N threads:` and the count per state over every
+   slot (§3).
+5. **Worker lines** — at most 8, the biggest files in progress, biggest
+   first, each showing what that worker is doing *right now*, indented two
+   spaces under the header.
+
+The two sections used to be interleaved (rows, a summary line with a bar
+of one braille cell per slot, then the stage's braille progress bar right
+under it): two braille bars side by side showing different things read as
+one. Now the only bar is the stage's, and the threads are counted in words.
 
 Messages and errors are printed *above* the block (existing `pscan_printf`
 behaviour) and scroll up into history; the block always stays at the bottom.
 
-The block height is `N + 4` lines (N worker slots + blank + 3). The existing
-relative-redraw already handles a variable line count, terminal scrolling, and
-resize, so this needs no new cursor bookkeeping.
+The block height is `min(N, 8) + 5` lines (blank + stage + bar + blank +
+header + worker rows). With no slots at all (before the first worker
+registers) the threads' section is left out, 3 lines.
+The existing relative-redraw already handles a variable line count, terminal
+scrolling, and resize, so this needs no new cursor bookkeeping.
 
-## 3. Worker lines (top region)
+## 3. The threads' section: header and worker lines
 
-- **One line per worker slot**, in slot order. `pscan_claim_slot` /
-  `pscan_slot_idle` already give a bounded, stable set of slots (bounded by pool
-  size, not OS-thread churn).
-- **Numbered, not the pid.** A **right-aligned 3-character** slot number (`  1`,
-  ` 10`, `100`) = the slot's 1-based index in `pscan.threads`. No brackets. The
-  pid (`tid`) stays in the struct for debugging but is never shown. *(Today the
-  line prints `[<tid>]`.)*
-- **Two spaces**, then the **status word with no colon**, then **two spaces**,
-  then the path. The status word is left-padded to a constant width so the paths
-  line up column-wise. Status words: `mapping`, `hashing`, `wait lock`, `commit`,
-  `deduping`, `idle` (the current labels, minus their trailing `:`). Constant
-  width = the widest (`wait lock`, 9).
-- Per-status trailing content is unchanged from the current hashing screen:
-  - `mapping` / `wait lock` / `commit` — `(size: <S>)`, before the first byte.
-  - `hashing` / `deduping` — `<done>/<total> (<pct>%)`
+- **At most 8 lines** (`WORKER_ROWS_MAX`), for the slots working on the 8
+  biggest files, biggest first (`total`; idle slots after every busy one,
+  since their sizes are stale; ties by slot number, so equal rows keep their
+  order between frames). A big file keeps its line, and its place, from its
+  first byte to its last; ordering by bytes left put every file that had just
+  started on top and pushed the ones being read off the screen. With 8 or
+  fewer slots (a spinning disk) every slot gets a line. The dedupe phase
+  inherits the scan's slots (`pscan_join(continues=true)`), so after an SSD
+  scan it has 32 slots and 8 lines too, its 8 workers among them. `pscan_claim_slot`
+  / `pscan_slot_idle` give a bounded, stable set of slots (bounded by pool size,
+  not OS-thread churn); a known SSD runs 32 csum workers, and 32 lines, most of
+  them idle, buried the stage line.
+- **The dedupe phase covers its pool, not the scan's slots.** It keeps the
+  scan's slots, 32 after a known SSD, while its pool runs `--io-threads`
+  workers, 8 say: the block showed 24 slots idle for the whole phase.
+  `pdedupe_begin()` takes the pool's thread count (`dd.workers`), and in
+  that phase the header and the rows cover that many slots (`8 threads:`):
+  every slot no worker holds counts as idle, and a pool whose slots
+  are not all registered yet (no scan came first) is its full size from the
+  first frame. Workers claim the lowest idle slot, so at most that many are
+  busy; if more ever were, they would all count.
+- Each frame reads every slot's status and sizes once and sorts and draws from
+  that snapshot, so a line's place and its contents agree.
+- **No number.** A slot number (the slot's index, once the pid) said nothing
+  about the file, so a line starts with its status word.
+- **Two spaces** of indent under the header, then four columns, two spaces
+  apart: the **status word**, the **percent**, the file's **size**, then the
+  path. The words are the header's (`summary_word()`), so a line and the
+  header name a state the same way: `hash`, `dedupe`, `map`, `lock`,
+  `commit`, `idle`. The word is left-padded to the widest (`commit`,
+  `dedupe`: 6).
+- The numbers come before the path, in fixed right-aligned columns
+  (`PCT_COL_W` 7, `"100.00%"`; `SIZE_COL_W` 10, `"1023.9 KiB"`), so their
+  digits line up from row to row and frame to frame, and the paths start in
+  one column. After the path, whose length varies, nothing lined up.
+  - percent: `hash` / `dedupe` only, two decimals (`0.00%`); `map` / `lock` /
+    `commit` read no bytes and leave it blank.
+  - size: the whole file (a resumed file too, #159), every busy state.
   - `idle` — nothing after the word.
-- **Colour** (per §7): the number is dim gray; the status word takes its
-  per-state colour (`idle` is the same dim gray as the number); the path is
-  default foreground; the trailing metrics are coloured so the numbers stand out
-  from the path.
+- **Colour** (per §7): the status word takes its per-state colour (`idle` dim
+  gray); the path is default foreground; the percent takes the word's colour.
 - Path ellipsizing, control-byte sanitising, and the 80-column fallback for
   zero-width ptys are kept exactly as they are (`ellipsize_path`,
-  `sanitize_ctrl`). The metrics on the right stay visible; the path's middle is
-  shortened to fit. (Colour is added with SGR escapes that occupy zero columns, so
+  `sanitize_ctrl`). The path's middle is shortened to fit what the indent and
+  the number columns leave. (Colour is added with SGR escapes that occupy zero columns, so
   the width budget is unchanged.)
+
+**Thread header**, always, right above the worker lines, over all N slots
+(whether they got a line or not):
+
+```
+32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
+```
+
+- `N threads:` (`1 thread:` for one slot), N the slots it covers: every
+  slot in the scan, the pool's size in the dedupe phase.
+- Then the count per state over all slots, each padded to the digits of
+  the slot count (two for 32 slots), in a fixed order, the one a file goes
+  through: `map`, `hash` (scan) or `dedupe` (dedupe phase), `lock`,
+  `commit`, then `idle`. A dim ` → ` (`->` off a tty) joins the pipeline's states; idle is
+  no step of it and follows a dim ` · `. The words are
+  short, and the rows use the same. At 80 columns all five counts of 32
+  slots fit (60 columns).
+- **States are told by their words**; the colours only repeat them (each
+  count in its state's colour, a zero dim). A reader who cannot tell blue
+  `map` from magenta `commit`, or a theme that remaps the eight colours,
+  loses nothing. There is no busy share: the `idle` count says it.
+- **Every field stays at its column from frame to frame.** Each phase lists a
+  fixed set of states, a zero count included (dim): the scan `hash`, `map`,
+  `lock`, `commit`, `idle`; the dedupe phase `dedupe`, `lock`, `commit`,
+  `idle` (the states its workers take). With the padding, a count going
+  from 9 to 10 moves nothing. A state outside the phase's set (no worker
+  takes one) is listed only while a slot is in it.
+- **Smoothed.** On small files the workers pick up and finish files many
+  times per frame, so one frame's counts jumped every redraw (and a per-file
+  strip showed only its lowest level). The counts are an exponential moving
+  average per state, `s += a·(c − s)` with `a = 1 − e^(−dt/τ)`, τ = 1 s,
+  `dt` the time since the last frame: frames are not evenly spaced (a
+  message routed above the block redraws it too), and the time base makes
+  two frames of `dt1` and `dt2` move the average as far as one of
+  `dt1 + dt2`. The first frame of a phase starts at its raw counts; the
+  average starts over when the slot count changes, on the scan's closing
+  frame (every slot drained, under `✔ hashing`) and when the dedupe phase
+  takes over the scan's block (`pdedupe_begin()`). A frame with every slot
+  idle shows its counts but does not start the average: the dedupe phase
+  draws frames before its workers start, and started there the counts read
+  1 of 6 busy workers a second later. So the header may still count work
+  for a second after the rows below it have gone idle.
+- The averages become whole counts by largest remainder: each state's floor,
+  then one more for the states with the largest remainders, ties in the
+  fixed order (so equal remainders do not trade a slot between frames). The
+  counts add up to the slot count.
+- On a narrow terminal the header drops whole counts from its end, so no
+  count is cut in half, and the counts that fit keep the columns they have
+  on a wide terminal; only a terminal narrower than `N threads:` cuts that.
+- **Short terminal** (#286): the blank line, the stage line, the bar line,
+  the second blank line and the header always take their rows; the worker
+  lines get what is left (and one row for the cursor), at most 8, possibly
+  0. A slot without a line is still counted in the header. At 6 rows or
+  fewer, where no worker line fits beside them, the two blank lines go
+  first: a block taller than the terminal scrolls its top off every frame.
 
 Errors continue to pile up at the top (they're `pscan_printf`'d into scrollback,
 above the live block) — unchanged.
@@ -97,7 +191,7 @@ above the live block) — unchanged.
 ## 4. Stage line
 
 ```
-✔ scanning   ⠹ hashing   · dedupe   · done
+✔ scanning → ⠹ hashing → · dedupe → · done
 ```
 
 Four fixed words in run order. Each gets a **state glyph** in front, and both the
@@ -133,7 +227,7 @@ flow shape the transitions:
    **block-level extent search** (`find_additional_dedupe` / `psearch`) → dedupe
    extents. That searching recurs *inside* the dedupe phase and interleaves with
    the actual deduping, so it can't be a clean separate stage before dedupe.
-   Instead it shows up as a sub-activity on the dedupe **detail line** (§6) while
+   Instead it shows up as a sub-activity on the dedupe stage's **numbers** (§6) while
    the `dedupe` spinner stays lit.
 
 Transitions:
@@ -151,7 +245,7 @@ One bar for the **current stage** = the right-most stage currently spinning
 the scan∥hash overlap that's `hashing`; afterwards `dedupe`.
 
 ```
-hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
+[⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 ```
 
 - **Braille bar** (per your suggestion). Sub-cell ramp for the partial trailing
@@ -168,17 +262,30 @@ hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷···········
 - **Colour** (§7): the filled portion (`⣿` + the partial cell) is the current
   stage's accent colour; the empty `·` dots are dim gray; the `[` `]` brackets are
   default foreground.
-- **Constant-width stage-name prefix** so the bar never shifts horizontally as the
-  stage changes: the stage name is left-padded to the width of the longest name
-  (`scanning`, 8) plus two spaces, then the bar. `dedupe` renders as `dedupe  `
-  (padded), so the `[` always lands in the same column. The prefix is drawn in the
-  stage's accent colour.
-- **Bar length**: fixed inner width of **40** cells. On a very narrow terminal it
-  shrinks to fit, but the prefix stays constant.
+- **No stage name in front of the bar.** The stage line right above names the
+  running stage, and the bar follows its right-most spinning one, so a name
+  there said it twice. (It was padded to `scanning`'s width plus two spaces,
+  10 columns the numbers now use.) The bar starts the line, so its `[` stays
+  in column 0 as the stage changes.
+- **Bar length**: fixed inner width of **40** cells, 42 columns with the
+  brackets. A terminal narrower than that cuts the bar.
 - Percentage always shown, right after the bar. ETA shown only once measurable
   (`> 1s` elapsed and non-zero progress), formatted with `human_duration`.
   Percent/ETA sit to the *right* of the bar, so their varying length never moves
-  the bar.
+  the bar. The stage's numbers (§6) follow them on the same line.
+- Every field after the bar is separated like the header's counts: two
+  spaces before the first (the header has one, after its colon), a dim
+  ` · ` before each later one. The
+  indeterminate bar has no percent or ETA, so the numbers come first. On a
+  narrow terminal the line drops whole fields from its end, as the header
+  does, so no number is cut in half (`put_fitted()` alone cut "· reclaimed
+  4.0 KiB" mid-word). At 80 columns the 42 columns of the bar leave 38:
+  listing keeps both counts (`17,713 files · 17,712 need hashing`, up to
+  six-digit counts) but not the rate; hashing keeps `P% · ETA ~T` and its
+  files count while they fit (`92% · ETA ~0s · 9,274 / 22,006 files` fills
+  the 80); dedupe keeps `P% · ETA ~T` and its group count while they fit
+  (`99% · ETA ~0s · 960 / ~2,003 groups`, 79). The bytes, the rate, the
+  batch and `reclaimed` need a wider terminal.
 - **ASCII fallback** (non-UTF-8 locale): `[####------]` with `#`/`-`.
 
 Per-stage bar semantics and ETA source:
@@ -200,18 +307,21 @@ rendering code; everything else reuses existing counters.
 keep the current `~` marker and the 99% cap so the bar never sits at 100% while
 work continues.
 
-## 6. Detail line
+## 6. The stage's numbers
 
-One line, current stage's concrete numbers, coloured per §7 (numbers stand out
-from labels). Reuses today's strings, minus the `\t`-prefixed multi-line blocks:
+The current stage's concrete numbers, coloured per §7 (numbers stand out from
+labels), as fields on the bar line after the percent and ETA (§5); there is
+no line of their own. In every phase, the scan's closing frame included:
 
-- **scanning** (before listing done): `48,120 files · 12,340 need hashing · 210 MiB/s`
+- **scanning** (before listing done): `48,120 files · 12,340 need hashing · 210.0 MiB/s`
   (the throughput appears once hashing, which overlaps the walk, has moved >1 s of data)
-- **hashing**: `Hashing 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210 MiB/s`
-- **dedupe**: `Deduping 512 / ~1,900 groups · batch 2/5 · reclaimed 3.4 GiB`
+- **hashing**: `12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s`
+- **dedupe**: `512 / ~1,900 groups · batch 2/5 · reclaimed 3.4 GiB`
+  - before the first group is done, what the phase is doing instead
+    (`analyzing duplicates`, `checking for deleted files`, …);
   - while the per-pass block-level extent search runs, it appends here so the work
     is visible without a separate stage:
-    `Deduping 512 / ~1,900 groups · searching extents 4.2k/9.8k · reclaimed 3.4 GiB`
+    `512 / ~1,900 groups · searching extents 4,200/9,800 · reclaimed 3.4 GiB`
 
 ## 7. Colour theme
 
@@ -225,22 +335,25 @@ are the proposed defaults, tunable in one table in the implementation.
 
 | Role         | SGR       | Meaning / where used                                          |
 |--------------|-----------|---------------------------------------------------------------|
-| gray (dim)   | `2;37`/`90` | slot numbers, `idle`, empty bar dots, not-started stage, unit suffixes/separators |
+| gray (dim)   | `2;37`/`90` | `idle`, empty bar dots, not-started stage, unit suffixes/separators |
 | blue         | `34`      | `mapping` state; `scanning` stage accent                      |
 | cyan         | `36`      | `hashing` state; `hashing` stage accent; hashing bar fill     |
 | green        | `32`      | `deduping` state; `dedupe` stage accent; dedupe bar fill; finished ticks/words |
 | yellow       | `33`      | `wait lock` state                                             |
 | magenta      | `35`      | `commit` state                                                |
-| bold bright  | `1;97`    | the "done" numeric value in metrics; running stage word (bold on its accent) |
+| bold bright  | `1;97`    | running stage word (bold on its accent)                       |
 
 **Worker line:**
-- slot number → gray
-- status word → per state: `mapping` blue · `hashing` cyan · `wait lock` yellow ·
-  `commit` magenta · `deduping` green · `idle` gray
+- status word → per state: `map` blue · `hash` cyan · `lock` yellow ·
+  `commit` magenta · `dedupe` green · `idle` gray
 - path → default foreground
-- metrics `842 MiB/842 MiB (100.0%)` → the *done* size bold/bright; the `/`,
-  the total size and the unit letters dim gray; the `(pct%)` in the status word's
-  colour. So the numbers pop out from the path and the separators recede.
+- percent → the status word's colour; size → default foreground
+
+**Thread header** (§3):
+- `N threads:` → default foreground
+- each count and its word (`18 hash`) → that state's colour, a zero count
+  gray; the ` · ` separators → gray
+- `NO_COLOR`: no colour; the words name every state
 
 **Stage line** (tri-state, per §4 table):
 - not started → dim gray dot + gray word
@@ -251,7 +364,7 @@ are the proposed defaults, tunable in one table in the implementation.
 **Progress bar** (§5):
 - filled `⣿` + partial cell → current stage's accent colour
 - empty `·` → dim gray
-- `[` `]` brackets → default; prefix stage name → its accent colour
+- `[` `]` brackets → default
 
 ## 8. Non-tty, quiet, verbose
 
@@ -270,7 +383,7 @@ When the run ends, the live block is wiped and replaced in place by the final
 state: the stage line fully ticked (all green), then a compact summary.
 
 ```
-✔ scanning   ✔ hashing   ✔ dedupe   ✔ done
+✔ scanning → ✔ hashing → ✔ dedupe → ✔ done
 Scanned 20,000 files · 9.8 GiB · deduped 1,900 groups · reclaimed 3.4 GiB · 4m02s
 ```
 
@@ -285,7 +398,7 @@ reclaimed number; wording unchanged from today.
   still renders. No special-casing.
 - **Nothing to hash** (all up to date): `hashing` bar reaches 100% instantly; fine.
 - **Empty extent search** (`search_total == 0`): already guarded (#348); the
-  dedupe detail line shows the search reaching done without NaN.
+  dedupe numbers show the search reaching done without NaN.
 - **Terminal resize / scroll**: handled by the existing relative-redraw + wipe;
   the taller/shorter block self-corrects each frame.
 - **More concurrent items than slots**: impossible — slots are claimed per work
@@ -303,9 +416,10 @@ stay put.
   `pdedupe_end`). No new threads — the existing single printer thread renders all
   of it.
 - Fold `print_scan_progress` / `print_dedupe_progress` / the standalone
-  `psearch_progress_thread` bar into **one** renderer: worker lines, blank, stage
-  line, bar, detail line. `psearch` stops drawing its own bar and just feeds
-  `search_processed/total` into the shared renderer as the dedupe detail-line
+  `psearch_progress_thread` bar into **one** renderer: blank, stage line,
+  the bar with the stage's numbers, blank, thread header, worker lines. `psearch` stops
+  drawing its own bar and just feeds `search_processed/total` into the shared
+  renderer as one of the dedupe stage's numbers, a
   sub-activity (it already does this when `dd.phase` is set — extend it to
   always).
 - Add a small colour helper: a `colour(role)` → SGR-code table gated on
@@ -314,19 +428,19 @@ stay put.
 - Reuse: `scan_eta_seconds`, `human_size`, `human_duration`, `ellipsize_path`,
   `sanitize_ctrl`, `pscan_printf`, the relative-redraw (`progress_home` /
   `progress_wipe` / `drawn_lines`).
-- New rendering: the stage line, the braille block bar (constant-width stage
-  prefix, colours), and the indeterminate (pulsing) bar for the
-  pre-listing-complete window.
+- New rendering: the stage line, the braille block bar (colours), and the
+  indeterminate (pulsing) bar for the pre-listing-complete window.
 
 ## 12. Resolved from review
 
-- **Layout / stages**: worker lines on top, blank, 4-stage line
-  (`scanning hashing dedupe done`), stage-prefixed bar, detail line. Grouping /
-  block-level extent search folded into the dedupe stage's detail line.
-- **Worker lines**: right-aligned 3-char number, no brackets, status word without
-  the colon, constant-width status column.
-- **Progress bar**: constant-width stage-name prefix, 40-cell braille bar with the
-  `BAR_SUB` ramp, `[` `]` brackets, dim-gray empty dots.
+- **Layout / stages**: blank, 4-stage line (`scanning hashing dedupe done`),
+  the current stage's bar with its numbers on the same line; then blank,
+  thread header, indented worker lines. Grouping / block-level extent search folded into the dedupe
+  stage's numbers.
+- **Worker lines**: no number, the header's short status word, a
+  constant-width status column, two spaces of indent.
+- **Progress bar**: no stage-name prefix (the stage line names it), 40-cell
+  braille bar with the `BAR_SUB` ramp, `[` `]` brackets, dim-gray empty dots.
 - **Spinner**: braille cycle.
 - **Colour**: applied generously with per-role meaning (§7); `NO_COLOR`/non-tty
   suppress it.

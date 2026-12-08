@@ -98,6 +98,8 @@ struct group_progress {
 /* Show this group on the thread's status line: target path (the group's first
  * member) plus the bytes the kernel still has to byte-verify as work total. */
 void slot_show_group(struct pscan_thread *slot, struct dupe_extents *dext);
+/* The group's first member's path: the provisional target a row shows. */
+const char *dext_first_path(struct dupe_extents *dext);
 
 #define	DEDUPE_EXTENTS_CLEANED	(-1)
 int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,

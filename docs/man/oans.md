@@ -256,9 +256,12 @@ file is recorded once.
     chooses automatically: the host CPU count capped at **8** for
     non-rotational disks (SSD/NVMe) or unknown media; fewer for a single
     spinning disk (seek-bound); and roughly two per device for a multi-device
-    btrfs pool, still capped at 8. Run with **-v** to see the detected storage
-    and the value chosen. Passing *N* explicitly disables all of this and uses
-    *N* verbatim.
+    btrfs pool, still capped at 8. On non-rotational disks file hashing gets
+    its own count, **32** threads on any number of CPUs, since a hashing
+    thread mostly waits on its read and more reads in flight keep the device
+    busy. Run with
+    **-v** to see the detected storage and the values chosen. Passing *N*
+    explicitly disables all of this and uses *N* verbatim for all three stages.
 
 **\--cpu-threads**=*N*
   ~ Number of threads for the CPU-bound duplicate-extent-finding stage. Default
@@ -658,9 +661,10 @@ exported by **\--json**; use those, or **-v**, to detect them.
 **DUPEREMOVE_SCAN_STATS**
   ~ If set (to any value), prints scan diagnostics to stderr when the scan
     ends: files whose hashes were taken over from a file with the same layout,
-    how often the hashing threads waited for work, how often a writer waited
-    for the hashfile's write lock and for how long, and how the per-file and
-    per-byte hashing costs compare with the weights the scan ETA uses. For
+    how many hashing threads ran and how often they waited for work, how
+    often a writer waited for the hashfile's write lock and for how long, and
+    how the per-file and per-byte hashing costs compare with the weights the
+    scan ETA uses. For
     telling a slow disk from lock contention; the lines may change between
     releases.
 

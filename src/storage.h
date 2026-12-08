@@ -27,9 +27,20 @@
  * plateaus at ~8 threads on metadata b-tree lock contention regardless of the
  * disk, so more just burns cores. Both the io-threads recommendation and the
  * cpu-threads default are capped here; an explicit --io-threads/--cpu-threads
- * overrides it.
+ * overrides it. The csum pool on known non-rotational storage has its own cap,
+ * HASH_THREADS_CAP.
  */
 #define AUTO_THREADS_CAP	8
+
+/*
+ * The auto-detected csum (hashing) pool on known non-rotational storage, on
+ * any number of cores. Hashers are read-latency bound (about 1.1 CPU used
+ * across 8 of them), so more of them deepen the device's I/O queue. Swept
+ * 8..48 on NVMe: gains flatten at 24-32, 48 is no better, and limited to 4
+ * or 8 cores 32 hashers still beat one per core by 36-68%. The numbers are in
+ * .claude/rules/io-threads.md.
+ */
+#define HASH_THREADS_CAP	32
 
 struct storage_profile {
 	/*
@@ -54,12 +65,21 @@ int storage_detect(const char *path, struct storage_profile *p);
 
 /*
  * Recommend a default --io-threads for this profile and CPU count. Pure, so
- * it is unit-tested directly (see tests.c). The SSD/unknown path (min(nproc,8))
- * is the measured one; the HDD and pool constants are conservative estimates,
+ * it is unit-tested directly (tests/unit/test_storage.c). The SSD/unknown
+ * path (min(nproc,8)) is the measured one; the HDD and pool constants are conservative estimates,
  * not measured -- see .claude/rules/io-threads.md before changing them.
  */
 unsigned int storage_recommend_io_threads(const struct storage_profile *p,
 					  unsigned int ncpus);
+
+/*
+ * Recommend the csum (hashing) pool size when --io-threads was not given.
+ * Pure. Known non-rotational storage gets HASH_THREADS_CAP whatever ncpus is;
+ * rotational or unknown media get exactly storage_recommend_io_threads(),
+ * since more readers there are unmeasured.
+ */
+unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
+					    unsigned int ncpus);
 
 /* One-line human summary, e.g. "btrfs pool of 4 devices, rotational (HDD)". */
 void storage_describe(const struct storage_profile *p, char *buf, size_t len);
