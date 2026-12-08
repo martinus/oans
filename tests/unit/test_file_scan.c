@@ -147,15 +147,21 @@ static void rb_free(struct filescan *fs)
 	g_mutex_clear(&fs->hash.q.lock);
 }
 
-static void rb_add(struct filescan *fs, const char *name, uint64_t ino)
+static void rb_add_sized(struct filescan *fs, const char *name, uint64_t ino,
+			 size_t size)
 {
-	struct file f = { .ino = ino, .size = 4096, .mtime = 1,
+	struct file f = { .ino = ino, .size = size, .mtime = 1,
 			  .dedupe_seq = 1 };
 
 	if (file_set_filename(&f, name))
 		abort();
 	row_batch_add(fs, &f, false);
 	mu_check(f.filename == NULL);	/* the batch owns it */
+}
+
+static void rb_add(struct filescan *fs, const char *name, uint64_t ino)
+{
+	rb_add_sized(fs, name, ino, 4096);
 }
 
 static uint64_t rb_lock_takes(void)
@@ -209,6 +215,57 @@ MU_TEST(test_a_full_row_batch_is_written_at_once) {
 	mu_assert_int_eq(1, fs.rows.n);
 	mu_assert_int_eq(ROW_BATCH_MAX, rb_queued(&fs, ids, 0));
 	row_batch_flush(&fs);
+}
+
+/*
+ * A batch whose files reach ROW_BATCH_BYTES is written at once, however few
+ * rows it has: on a warm tree the walk stays ahead of the consumer, so the
+ * file queue never runs empty, and the one big changed file among thousands
+ * of unchanged ones waited for the end of the walk to be hashed. The next
+ * batch counts from zero again.
+ */
+MU_TEST(test_a_batch_holding_a_big_file_is_written_at_once) {
+	_cleanup_(rb_free) struct filescan fs;
+	int64_t ids[3] = {0};
+
+	rb_init(&fs);
+	rb_add(&fs, "/rb/small", 910151);
+	mu_assert_int_eq(1, fs.rows.n);
+	rb_add_sized(&fs, "/rb/big", 910152, ROW_BATCH_BYTES - 4096);
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
+
+	rb_add(&fs, "/rb/after", 910153);
+	mu_assert_int_eq(1, fs.rows.n);
+}
+
+/*
+ * The batch through the consumer itself (__scan_file()): two new files wait in
+ * it, and a second link to the one that came last has it written first, then
+ * is skipped. A batch check that matches any inode writes every row alone; one
+ * that looks only at the first row gives the link a row of its own, which
+ * replaces the first link's (INSERT OR REPLACE on UNIQUE(ino, subvol)) while
+ * that row's id is queued.
+ */
+MU_TEST(test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx a = { .stx_mode = S_IFREG | 0644, .stx_ino = 910451,
+			   .stx_size = 4096, .stx_mtime = { .tv_sec = 1 } };
+	struct statx b = a;
+	_cleanup_(rb_free) struct filescan fs;
+	int64_t ids[3] = {0};
+
+	b.stx_ino = 910452;
+	rb_init(&fs);
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/ca", db, &a));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/cb", db, &b));
+	mu_assert_int_eq(2, fs.rows.n);
+	mu_assert_int_eq(0, rb_queued(&fs, ids, 3));
+
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/cb_link", db, &b));
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
+	mu_check(scan_seen_inode(&fs.seen, 910452, 0));
 }
 
 /*

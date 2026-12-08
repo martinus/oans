@@ -101,6 +101,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
 	MU_RUN(test_batched_rows_are_written_under_one_lock_and_queued_in_order);
 	MU_RUN(test_a_full_row_batch_is_written_at_once);
+	MU_RUN(test_a_batch_holding_a_big_file_is_written_at_once);
+	MU_RUN(test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link);
 	MU_RUN(test_a_failed_row_drops_only_its_own_file);
 	MU_RUN(test_a_lost_batch_queues_none_of_its_rows);
 	MU_RUN(test_a_hardlink_to_a_waiting_row_is_skipped);

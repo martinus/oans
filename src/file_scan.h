@@ -87,6 +87,15 @@ struct scan_consumer_stats {
 #define ROW_BATCH_MAX	16
 #endif
 
+/*
+ * A batch whose files hold this many bytes is written at once, however few
+ * rows it has: a walk that runs ahead of the consumer never leaves the file
+ * queue empty, and on a mostly unchanged tree the batch would otherwise hold
+ * the one big changed file until the end of the walk. A file this size takes
+ * far longer to hash (0.5 ms at 2 GB/s) than the take of the lock it costs.
+ */
+#define ROW_BATCH_BYTES	(1024 * 1024)
+
 struct scan_row {
 	struct file	f;		/* the row; f.filename is the path, owned */
 	bool		renamed;	/* the stored row has another path */
@@ -96,6 +105,7 @@ struct scan_row {
 struct scan_row_batch {
 	struct scan_row	rows[ROW_BATCH_MAX];
 	unsigned int	n;
+	uint64_t	bytes;		/* the rows' file sizes, summed */
 };
 
 /*

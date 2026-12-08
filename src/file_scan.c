@@ -366,8 +366,9 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
  * is written before its file is hashed, and its id known before anything uses
  * it (.claude/rules/hash-resume.md).
  *
- * No id from a batch lost meanwhile is handed out: those rows are gone, and the
- * scan stops (filescan_batch_lost()).
+ * No id from a batch lost meanwhile is handed out, and the scan stops
+ * (filescan_batch_lost()). The rows before a commit that fell due within this
+ * call stay on disk all the same, digest-less: the next startup prunes them.
  */
 static void row_batch_flush(struct filescan *fs)
 {
@@ -407,13 +408,14 @@ static void row_batch_flush(struct filescan *fs)
 		file_cleanup(&r->f);
 	}
 	b->n = 0;
+	b->bytes = 0;
 }
 
 /*
  * Put a file's row in the batch, for a scan that starts at the beginning: the
  * write drops whatever a previous run recorded about it and upserts the record
  * the hashing will fill in. Takes over dbfile->filename. Writes the batch once
- * it is full.
+ * it is full, or holds ROW_BATCH_BYTES of files.
  */
 static void row_batch_add(struct filescan *fs, struct file *dbfile,
 			  bool renamed)
@@ -422,7 +424,8 @@ static void row_batch_add(struct filescan *fs, struct file *dbfile,
 
 	b->rows[b->n++] = (struct scan_row){ .f = *dbfile, .renamed = renamed };
 	dbfile->filename = NULL;
-	if (b->n == ROW_BATCH_MAX)
+	b->bytes += dbfile->size;
+	if (b->n == ROW_BATCH_MAX || b->bytes >= ROW_BATCH_BYTES)
 		row_batch_flush(fs);
 }
 

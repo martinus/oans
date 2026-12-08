@@ -163,6 +163,27 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertEqual(0, second["rows"], second)
         self.assertEqual(0, second["row_acq"], second)
 
+    def test_new_file_rows_are_written_in_batches(self):
+        """File rows go out ROW_BATCH_MAX (16) at a time. Files named on the
+        command line are all queued, and the end of the walk behind them,
+        before the consumer starts, so it never waits and only a full batch
+        or the end of the walk writes one: 40 rows in exactly 3 batches. A
+        batch check that writes every row alone passes every other test."""
+        names = [f"f{i:02d}" for i in range(40)]
+        for name in names:
+            self.mkrand("tree/" + name, 4096)
+        self.sync()
+        env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1")
+        proc = self._run("-q", "--hashfile", self.hf,
+                         *(self.path("tree", n) for n in names), env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        lines = [m for m in map(self.CONSUMER.match,
+                                proc.stderr.splitlines()) if m]
+        self.assertEqual(1, len(lines), proc.stderr)
+        c = lines[0].groupdict()
+        self.assertEqual(("40", "3", "3"),
+                         (c["rows"], c["batches"], c["row_acq"]), c)
+
     def test_an_explicit_io_threads_sizes_the_walkers_and_the_csum_pool(self):
         p = self._pools("--io-threads=3")
         self.assertEqual(3, p["walk"])
