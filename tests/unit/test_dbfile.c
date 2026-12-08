@@ -2077,3 +2077,64 @@ MU_TEST(test_dbfile_a_handle_knows_whether_it_is_in_memory) {
 		mu_check(after == before);
 	}
 }
+
+/*
+ * A thread holding the write lock until the main thread is about to take it,
+ * then a little longer, so that acquisition is contended. It records its own
+ * per-thread counters, which the main thread cannot read.
+ */
+struct lock_holder {
+	_Atomic int			held;	/* 1 once it has the lock */
+	struct dbfile_lock_stats	mine;
+};
+
+static gpointer hold_write_lock(gpointer arg)
+{
+	struct lock_holder *h = arg;
+
+	dbfile_lock();
+	atomic_store(&h->held, 1);
+	g_usleep(20 * 1000);
+	dbfile_unlock();
+	dbfile_get_thread_lock_stats(&h->mine);
+	return NULL;
+}
+
+/*
+ * DUPEREMOVE_SCAN_STATS splits the write lock between the scan's consumer and
+ * the csum workers by per-thread counters: another thread's acquisitions and
+ * waits move the process totals but not this thread's, and a wait this thread
+ * sat through is its own.
+ */
+MU_TEST(test_dbfile_thread_lock_stats_count_the_calling_thread) {
+	struct dbfile_lock_stats before, after, sum = {0};
+	struct lock_holder h = {0};
+	uint64_t total0, contended0, wait0, total1, contended1, wait1;
+	GThread *t;
+
+	dbfile_get_thread_lock_stats(&before);
+	dbfile_get_lock_stats(&total0, &contended0, &wait0);
+	t = g_thread_new("lock-holder", hold_write_lock, &h);
+	while (!atomic_load(&h.held))
+		g_thread_yield();
+	dbfile_lock();			/* blocks until the holder lets go */
+	dbfile_unlock();
+	g_thread_join(t);
+	dbfile_get_thread_lock_stats(&after);
+	dbfile_get_lock_stats(&total1, &contended1, &wait1);
+
+	/* The holder's one uncontended acquisition is its own. */
+	mu_assert_int_eq(1, h.mine.total);
+	mu_assert_int_eq(0, h.mine.contended);
+	mu_assert_int_eq(0, h.mine.wait_ns);
+
+	dbfile_lock_stats_add_since(&sum, &before, &after);
+	mu_assert_int_eq(1, sum.total);
+	mu_assert_int_eq(1, sum.contended);
+	mu_check(sum.wait_ns > 0);
+
+	/* Both moved the totals. */
+	mu_assert_int_eq(2, total1 - total0);
+	mu_assert_int_eq(1, contended1 - contended0);
+	mu_check(wait1 - wait0 == sum.wait_ns);
+}

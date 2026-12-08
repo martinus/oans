@@ -56,7 +56,7 @@ paths:
   - `util timer_start`: the process start time `elapsed_seconds()` measures from.
   - `test_hooks test_hook_values`: the environment, read once (`test-hooks.md`).
   - `threads`: `spawn_fail_hook` (a test hook, read once) and `warned` (a once-per-process warning).
-  - `dbfile_core io_mutex` and its `iolock_*` counters: one write lock for every connection the process opens to the hashfile (scan writer, main handle, pool handles, the shared-cache in-memory db), so it cannot belong to one handle.
+  - `dbfile_core io_mutex` and its `iolock_*` counters: one write lock for every connection the process opens to the hashfile (scan writer, main handle, pool handles, the shared-cache in-memory db), so it cannot belong to one handle. `iolock_mine` is `__thread`, each thread's share of the counters.
   - `dbfile_schema hashfile_rebuilt`: set by whichever connection first brands a new file, read by the end-of-run vacuum on another handle.
   - `csum blocksize`: the run's block size, read across the model and the dedupe engine; a slice would touch every reader, not a mechanical move.
   - `dedupe cached`: the one filesystem's block size (one filesystem per run, `roots-and-paths.md`), cached atomically for every worker.

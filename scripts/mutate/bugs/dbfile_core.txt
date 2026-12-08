@@ -1,0 +1,31 @@
+# file: src/dbfile_core.c
+#
+# The hashfile layer's primitives: the process-wide write lock and its
+# DUPEREMOVE_SCAN_STATS counters.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_core.txt
+#
+# The tests are in tests/unit/test_dbfile.c.
+
+# ---------------------------------------------------------------- not shipped
+
+# Not shipped: written with the per-thread lock counters that split the write
+# lock between the scan's consumer and the csum workers. Each would put the
+# workers' lock time on the consumer's line.
+
+# the per-thread counters are shared by every thread
+# The consumer's acquisitions would include every csum worker's. Caught by
+# test_dbfile_thread_lock_stats_count_the_calling_thread.
+<<<
+static __thread struct dbfile_lock_stats iolock_mine;
+===
+static struct dbfile_lock_stats iolock_mine;
+>>>
+
+# a contended wait is not the waiting thread's
+# Caught by test_dbfile_thread_lock_stats_count_the_calling_thread.
+<<<
+		iolock_mine.contended++;
+		iolock_mine.wait_ns += waited;
+===
+>>>

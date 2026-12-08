@@ -7,6 +7,7 @@
 csum blocksize 1
 dbfile_core io_mutex 1
 dbfile_core iolock_contended 1
+dbfile_core iolock_mine 1	# __thread: the calling thread's share of the iolock_* counters
 dbfile_core iolock_total 1
 dbfile_core iolock_wait_ns 1
 dbfile_schema hashfile_rebuilt 1
