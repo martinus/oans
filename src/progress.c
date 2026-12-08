@@ -295,12 +295,20 @@ void pscan_reset_thread(struct pscan_thread **progress)
  */
 void pscan_finish_file(struct pscan_thread **progress)
 {
-	uint64_t scanned, total;
-
 	if (!progress || !*progress)
 		return;
-	scanned = (*progress)->file_scanned_bytes;
-	total = (*progress)->file_total_bytes;
+	pscan_finish_file_bytes(*progress);
+	pscan_files_done(*progress, 1);
+}
+
+void pscan_finish_file_bytes(struct pscan_thread *slot)
+{
+	uint64_t scanned, total;
+
+	if (!slot)
+		return;
+	scanned = slot->file_scanned_bytes;
+	total = slot->file_total_bytes;
 
 	/*
 	 * The file may have shrunk between the statx and the end of the scan;
@@ -308,11 +316,15 @@ void pscan_finish_file(struct pscan_thread **progress)
 	 * It may also have grown, so trim the overshoot.
 	 */
 	if (scanned < total)
-		(*progress)->total_scanned_bytes += total - scanned;
+		slot->total_scanned_bytes += total - scanned;
 	if (scanned > total)
-		(*progress)->total_scanned_bytes -= scanned - total;
+		slot->total_scanned_bytes -= scanned - total;
+}
 
-	(*progress)->total_scanned_files++;
+void pscan_files_done(struct pscan_thread *slot, unsigned int n)
+{
+	if (slot)
+		slot->total_scanned_files += n;
 }
 
 /*

@@ -9,7 +9,19 @@
 #include "suite.h"
 
 #include "file_scan.c"
+
+/*
+ * Seams for test_scan_hash.c: scan_hash.c's calls of these name the test's
+ * stand-ins, which watch a csum worker's batch at that moment and otherwise
+ * call the real ones (file_scan.c above keeps the real names).
+ */
+bool scan_hash_test_interrupted(void);
+int scan_hash_test_open(const char *path, bool *not_regular);
+#define interrupted scan_hash_test_interrupted
+#define open_listed_file scan_hash_test_open
 #include "scan_hash.c"
+#undef interrupted
+#undef open_listed_file
 #include "progress.c"
 #include "progress_tty.c"
 #include "progress_json.c"

@@ -50,11 +50,6 @@
 #include "test_hooks.h"
 #include "util.h"
 
-static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
-			    struct hash_buffer *buffer,
-			    struct pscan_thread *tprogress,
-			    struct csum_phases *ph);
-
 /* Now, for a worker's phase timers; 0 without DUPEREMOVE_SCAN_STATS. */
 static uint64_t phase_now(const struct csum_phases *ph)
 {
@@ -332,21 +327,31 @@ static void scan_workq_push(struct scan_workq *q, struct file_to_scan *file)
 	g_mutex_unlock(&q->lock);
 }
 
-/* Pop from the largest non-empty bucket, or NULL once drained. Blocks. O(1). */
-static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
+/*
+ * Pop from the largest non-empty bucket into *out, NULL once drained. O(1).
+ * With @wait it blocks on an empty queue; without, it returns false instead.
+ * @starved: the caller already found the queue empty (a pop without @wait),
+ * so this pop counts as one that waited, whether it does or not.
+ */
+static bool workq_pop(struct scan_workq *q, bool wait, bool starved,
+		      struct file_to_scan **out)
 {
 	struct file_to_scan *file;
 	unsigned b;
-	bool waited = false;
 
 	g_mutex_lock(&q->lock);
 	while (q->occupied == 0 && !q->draining) {
-		waited = true;		/* starved: no work, blocking on the producer */
+		if (!wait) {
+			g_mutex_unlock(&q->lock);
+			return false;
+		}
+		starved = true;		/* no work, blocking on the producer */
 		g_cond_wait(&q->cond, &q->lock);
 	}
 	if (q->occupied == 0) {
 		g_mutex_unlock(&q->lock);
-		return NULL;		/* draining and empty: worker exits */
+		*out = NULL;		/* draining and empty: worker exits */
+		return true;
 	}
 	b = highest_set_bit(q->occupied);	/* biggest non-empty bucket */
 	file = q->head[b];
@@ -358,9 +363,19 @@ static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
 	g_mutex_unlock(&q->lock);
 
 	atomic_fetch_add_explicit(&q->pops, 1, memory_order_relaxed);
-	if (waited)
+	if (starved)
 		atomic_fetch_add_explicit(&q->empty_waits, 1,
 					  memory_order_relaxed);
+	*out = file;
+	return true;
+}
+
+/* Pop from the largest non-empty bucket, or NULL once drained. Blocks. */
+static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
+{
+	struct file_to_scan *file;
+
+	workq_pop(q, true, false, &file);
 	return file;
 }
 
@@ -812,17 +827,30 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 	return true;
 }
 
-/* A hashed file's final write: its digest, and every hash still staged. */
+/*
+ * A hashed file's final write: its digest, and every hash still staged. It
+ * waits in its worker's batch (struct done_batch) until that is written, so it
+ * owns what it writes.
+ */
 struct file_done_unit {
 	struct scan_writer *writer;	/* for its fault point */
-	struct pscan_thread *tprogress;
-	struct hash_rows *rows;
+	struct pscan_thread *tprogress;	/* NULL: none to show "commit" on */
+	struct hash_rows rows;		/* taken over from the hashing core */
 	int64_t fileid;
-	unsigned char *digest;
+	unsigned char digest[DIGEST_LEN];
 	unsigned int flags;
 	unsigned int nr_extents;
 	bool inlined;
 	bool retire_checkpoint;
+	bool kept;			/* out: the work wrote all of it */
+
+	/* For after the write. */
+	unsigned char layout_key[DIGEST_LEN];
+	bool has_layout_key;
+	uint64_t size;			/* the file's, for HASH_BATCH_BYTES */
+	uint64_t bytes_read;		/* by this run: the ETA calibration's */
+	uint64_t overhead_ns;		/* setup and finish, so far */
+	uint64_t hash_ns;		/* the read+hash loop */
 };
 
 static int file_done_locked(struct dbhandle *wdb, void *arg)
@@ -830,7 +858,8 @@ static int file_done_locked(struct dbhandle *wdb, void *arg)
 	struct file_done_unit *u = arg;
 
 	(void)wdb;
-	u->tprogress->status = thread_committing;
+	if (u->tprogress)
+		u->tprogress->status = thread_committing;
 	return 0;
 }
 
@@ -848,11 +877,11 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	 * would be skipping only the tail while earlier batches were already
 	 * committed. Assert the invariant rather than trust the arithmetic.
 	 */
-	abort_on(u->inlined && u->rows->blocks_flushed != 0);
+	abort_on(u->inlined && u->rows.blocks_flushed != 0);
 
-	ret = u->inlined ? 0 : store_block_batch(u->rows, fileid, wdb);
+	ret = u->inlined ? 0 : store_block_batch(&u->rows, fileid, wdb);
 	if (!ret)
-		ret = store_extent_batch(u->rows, fileid, wdb);
+		ret = store_extent_batch(&u->rows, fileid, wdb);
 	if (!ret)
 		ret = scanw_fault_point(u->writer);
 	if (ret)
@@ -873,13 +902,158 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	 * transaction, so the pair a later run reads can never disagree.
 	 */
 	if (u->retire_checkpoint)
-		return dbfile_remove_checkpoint(wdb, fileid);
-	return 0;
+		ret = dbfile_remove_checkpoint(wdb, fileid);
+	u->kept = !ret;
+	return ret;
 }
 
 static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
 						.work = file_done_work,
 						.name = "file-done" };
+
+/*
+ * A csum worker's finished files whose final units are not written yet: up to
+ * HASH_BATCH_MAX, or HASH_BATCH_BYTES of files, written under one take of the
+ * write lock (scanw_units()), each still its own unit, so one that fails loses
+ * only its own file (#274). One take per small file queued 32 workers behind
+ * the lock (.claude/rules/dead-ends.md).
+ *
+ * Nothing reads a file's digest or hashes before its worker writes them: the
+ * layout copy learns a donor only after its write (done_batch_flush()), the
+ * consumer's seen sets go by the file row, which was written before the file
+ * was queued, and the dedupe phase starts after the workers have exited.
+ *
+ * The worker writes its batch when it is full, before it waits for work (a
+ * quiet queue must not park finished files), around a file that goes alone
+ * (file_goes_alone()), when it stops (interrupted, or the batch lost) and when
+ * it exits. Worker thread only.
+ */
+#define HASH_BATCH_MAX		16
+#define HASH_BATCH_BYTES	(1024 * 1024)
+
+struct done_batch {
+	struct file_done_unit	units[HASH_BATCH_MAX];
+	unsigned int		n;
+	uint64_t		bytes;	/* the files' sizes, summed */
+};
+
+/* One csum worker: its batch, its read buffer, its progress slot. */
+struct csum_worker {
+	struct scan_hash	*sh;
+	struct done_batch	batch;
+	/* Allocated on first use and reused across files; freed at exit. */
+	struct hash_buffer	buffer;
+	/*
+	 * These csum workers are persistent (nworkers of them, alive for the
+	 * whole scan - not a churning glib pool), so each holds a single
+	 * progress slot for its lifetime and rolls it from file to file. That
+	 * avoids the per-file claim/release that made the display flash "idle"
+	 * in the microsecond gap between small files even though the queue was
+	 * never actually empty (see pscan_finish_file). Claimed lazily on the
+	 * first file with a non-idle status so a still-unclaimed slot is never
+	 * reused by a sibling worker; a worker that gets no files never shows a
+	 * phantom line. The flip side is that between files the line keeps
+	 * showing the last one's status, so bracket the wait for the next file:
+	 * a wait long enough to outlast a couple of redraws is what makes the
+	 * line read "idle" instead of freezing on the last file's "commit" for
+	 * the rest of a walk-bound run.
+	 */
+	struct pscan_thread	*slot;
+	/* DUPEREMOVE_SCAN_STATS: this worker's phases, or NULL. */
+	struct csum_phases	*ph;
+	struct hash_batch_stats	batches;
+};
+
+/*
+ * A file written on its own, as every file once was: one that may write a
+ * checkpoint (#159), whose units keep their order and their own commit, and
+ * one that takes long enough to hash that the take of the lock is nothing
+ * next to it. The batch is written before such a file is hashed, so its
+ * files do not wait for it, and the file right after.
+ */
+static bool file_goes_alone(const struct scan_hash *sh,
+			    const struct file_to_scan *file)
+{
+	return file->resume || file->filesize >= HASH_BATCH_BYTES ||
+	       file->filesize >= sh->checkpoint_interval;
+}
+
+/*
+ * Write the worker's batch: every unit under one take of the write lock, each
+ * its own SAVEPOINT. Then, for each file its unit wrote, what follows the
+ * write: offer it as a layout-copy donor (its rows are in the open batch now,
+ * so a hit finds something to verify against; if the batch is later lost the
+ * donor's rows go with it and the re-check declines), add it to the ETA
+ * calibration and tick the interrupt test hook. Every file, written or not,
+ * counts in the progress now: the file count moves when a file's write is in
+ * the batch, not when its hashing ends.
+ */
+static void done_batch_flush(struct csum_worker *wk, enum hash_flush why)
+{
+	struct done_batch *b = &wk->batch;
+	const struct scan_hash_cfg *cfg = &wk->sh->cfg;
+	unsigned int kept = 0;
+	uint64_t t0, share;
+	bool lost;
+
+	if (!b->n)
+		return;
+
+	t0 = mono_ns();
+	if (wk->slot)
+		wk->slot->status = thread_waiting_lock;
+	scanw_units(cfg->writer, &file_done_ops, b->units, sizeof(b->units[0]),
+		    b->n);
+	/* The write's cost, shared out as each file's overhead. */
+	share = (mono_ns() - t0) / b->n;
+	lost = scanw_batch_lost(cfg->writer);
+
+	for (unsigned int i = 0; i < b->n; i++) {
+		struct file_done_unit *u = &b->units[i];
+
+		if (u->kept && !lost) {
+			if (u->has_layout_key)
+				layout_copy_add(cfg->layout, u->layout_key,
+						u->fileid);
+			scan_stats_add_hashed(cfg->stats,
+					      u->overhead_ns + share,
+					      u->hash_ns, u->bytes_read);
+			kept++;
+		}
+		free(u->rows.extents);
+		free(u->rows.blocks);
+	}
+	pscan_files_done(wk->slot, b->n);
+	wk->batches.files += b->n;
+	wk->batches.flushes[why]++;
+	b->n = 0;
+	b->bytes = 0;
+
+	/* Test hook, last: these files' rows are in the batch now, so an
+	 * interrupt raised here is one the flush is meant to save. */
+	while (kept--)
+		interrupt_test_file_tick();
+}
+
+/*
+ * Put a finished file's final unit in the batch, which takes over its rows,
+ * and write the batch once it is full, holds HASH_BATCH_BYTES of files, or
+ * the file goes alone.
+ */
+static void done_batch_add(struct csum_worker *wk,
+			   const struct file_done_unit *u, bool alone)
+{
+	struct done_batch *b = &wk->batch;
+
+	b->units[b->n++] = *u;
+	b->bytes += u->size;
+	if (alone)
+		done_batch_flush(wk, HASH_FLUSH_ALONE);
+	else if (b->n == HASH_BATCH_MAX)
+		done_batch_flush(wk, HASH_FLUSH_FULL);
+	else if (b->bytes >= HASH_BATCH_BYTES)
+		done_batch_flush(wk, HASH_FLUSH_BYTES);
+}
 
 static void close_job_fd(struct hash_job *job)
 {
@@ -893,12 +1067,14 @@ static void free_job_fiemap(struct hash_core *hc)
 	hash_core_free(hc);
 }
 
-static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
-			    struct hash_buffer *buffer,
-			    struct pscan_thread *tprogress,
-			    struct csum_phases *ph)
+static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 {
+	struct scan_hash *sh = wk->sh;
 	const struct scan_hash_cfg *cfg = &sh->cfg;
+	struct hash_buffer *buffer = &wk->buffer;
+	struct pscan_thread *tprogress = wk->slot;
+	struct csum_phases *ph = wk->ph;
+	bool alone = file_goes_alone(sh, file);
 	uint64_t t0, read0, lock0;
 	int ret = 0;
 	bool not_regular;
@@ -1145,107 +1321,121 @@ static void csum_whole_file(struct scan_hash *sh, struct file_to_scan *file,
 	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,
 						  job.fd);
 
-	tprogress->status = thread_waiting_lock;
-	if (scanw_unit(cfg->writer, &file_done_ops,
-		       &(struct file_done_unit){
-				.writer = cfg->writer,
-				.tprogress = tprogress,
-				.rows = &hc.rows,
-				.fileid = file->fileid,
-				.digest = file_digest,
-				.flags = FILE_SCAN_CHECKED |
-					 (inlined ? FILE_INLINED : 0) |
-					 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
-				.nr_extents = hc.fiemap->fm_mapped_extents,
-				.inlined = inlined,
-				.retire_checkpoint = job.last_checkpoint != 0,
-		       }))
-		return;
+	struct file_done_unit u = {
+		.writer = cfg->writer,
+		.tprogress = tprogress,
+		.rows = hc.rows,
+		.fileid = file->fileid,
+		.flags = FILE_SCAN_CHECKED |
+			 (inlined ? FILE_INLINED : 0) |
+			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
+		.nr_extents = hc.fiemap->fm_mapped_extents,
+		.inlined = inlined,
+		.retire_checkpoint = job.last_checkpoint != 0,
+		.has_layout_key = has_layout_key,
+		.size = file->filesize,
+		/* The bytes this run read: a resumed file's head was hashed
+		 * before. */
+		.bytes_read = hc.off - hashed_from,
+		/* Calibration: overhead is everything but the byte-proportional
+		 * read+hash loop (setup + finalize + DB write; the write's share
+		 * is added when the batch is written). */
+		.overhead_ns = (t_hash - t_start) + (mono_ns() - t_done),
+		.hash_ns = t_done - t_hash,
+	};
 
-	/*
-	 * Offer this file to the rest of the run. After the rows are written,
-	 * so a hit always finds something to verify against - and if the batch
-	 * is later aborted, the donor's rows go with it and the re-check simply
-	 * declines.
-	 */
+	memcpy(u.digest, file_digest, DIGEST_LEN);
 	if (has_layout_key)
-		layout_copy_add(cfg->layout, layout_key, file->fileid);
+		memcpy(u.layout_key, layout_key, DIGEST_LEN);
+	/* The unit owns the staged rows now; hash_core_free() frees none. */
+	hc.rows.extents = NULL;
+	hc.rows.blocks = NULL;
+	/* The bytes are done; the file counts once its unit is written. */
+	pscan_finish_file_bytes(tprogress);
+	finish = NULL;
+	done_batch_add(wk, &u, alone);
+}
 
-	/* Calibration: overhead is everything but the byte-proportional read+hash
-	 * loop (setup + finalize + DB write). */
-	scan_stats_add_hashed(cfg->stats,
-			      (t_hash - t_start) + (mono_ns() - t_done),
-			      t_done - t_hash,
-			      /* The bytes this run read: a resumed file's
-			       * head was hashed before. */
-			      hc.off - hashed_from);
+/*
+ * The next file for the worker to hash, or NULL once the queue is drained.
+ * The pending batch is written before the worker blocks on an empty queue.
+ */
+static struct file_to_scan *worker_next(struct csum_worker *wk)
+{
+	struct scan_workq *q = &wk->sh->q;
+	struct file_to_scan *file;
+	uint64_t t0 = phase_now(wk->ph);
 
-	/* Test hook, last: this file's rows are in the batch now, so an
-	 * interrupt raised here is one the flush is meant to save. */
-	interrupt_test_file_tick();
+	if (!workq_pop(q, false, false, &file)) {
+		phase_add(wk->ph, CSUM_QUEUE, t0);
+		done_batch_flush(wk, HASH_FLUSH_WAIT);
+		pscan_slot_waiting(wk->slot, true);
+		t0 = phase_now(wk->ph);
+		workq_pop(q, true, true, &file);
+		pscan_slot_waiting(wk->slot, false);
+	}
+	phase_add(wk->ph, CSUM_QUEUE, t0);
+	return file;
+}
+
+/* A csum worker's loop: hash files until the queue is drained. */
+static void worker_run(struct csum_worker *wk)
+{
+	struct scan_hash *sh = wk->sh;
+	struct file_to_scan *file;
+
+	while ((file = worker_next(wk))) {
+		/*
+		 * Stopping: what is done goes into the batch now, for the
+		 * scan's close to commit (interrupt.md), and the rest of the
+		 * queue is dropped.
+		 */
+		if (interrupted() || scanw_batch_lost(sh->cfg.writer)) {
+			done_batch_flush(wk, HASH_FLUSH_STOP);
+			free_file_to_scan(&file);
+			continue;
+		}
+		if (file_goes_alone(sh, file))
+			done_batch_flush(wk, HASH_FLUSH_ALONE);
+		if (!wk->slot)
+			wk->slot = pscan_claim_slot(gettid(), thread_scanning);
+		csum_whole_file(wk, file);
+	}
+	done_batch_flush(wk, HASH_FLUSH_EXIT);
 }
 
 static gpointer scan_worker(gpointer arg)
 {
 	struct scan_hash *sh = arg;
-	struct file_to_scan *file;
-	/* One read buffer per worker, allocated on first use and reused across
-	 * files; owned here so it is freed when the worker exits. */
-	struct hash_buffer buffer = {0,};
-	/*
-	 * These csum workers are persistent (nworkers of them, alive for the
-	 * whole scan - not a churning glib pool), so each holds a single progress
-	 * slot for its lifetime and rolls it from file to file. That avoids the
-	 * per-file claim/release that made the display flash "idle" in the
-	 * microsecond gap between small files even though the queue was never
-	 * actually empty (see pscan_finish_file). Claimed lazily on the first file
-	 * with a non-idle status so a still-unclaimed slot is never reused by a
-	 * sibling worker; a worker that gets no files never shows a phantom line.
-	 * The flip side is that between files the line keeps showing the last one's
-	 * status, so bracket the wait for the next file: a wait long enough to
-	 * outlast a couple of redraws is what makes the line read "idle" instead of
-	 * freezing on the last file's "commit" for the rest of a walk-bound run.
-	 */
-	struct pscan_thread *slot = NULL;
 	/* DUPEREMOVE_SCAN_STATS: this worker's phases, added in at exit. */
-	struct csum_phases mine = {0}, *ph = sh->cfg.time_phases ? &mine : NULL;
+	struct csum_phases mine = {0};
+	struct csum_worker wk = { .sh = sh,
+				  .ph = sh->cfg.time_phases ? &mine : NULL };
 	struct dbfile_lock_stats lock0 = {0}, lock1;
-	uint64_t life0 = phase_now(ph), t0;
+	uint64_t life0 = phase_now(wk.ph);
 
-	if (ph)
+	if (wk.ph)
 		dbfile_get_thread_lock_stats(&lock0);
-	for (;;) {
-		pscan_slot_waiting(slot, true);
-		t0 = phase_now(ph);
-		file = scan_workq_pop(&sh->q);
-		phase_add(ph, CSUM_QUEUE, t0);
-		pscan_slot_waiting(slot, false);
-		if (!file)
-			break;
-		if (interrupted() || scanw_batch_lost(sh->cfg.writer)) {
-			free_file_to_scan(&file);
-			continue;
-		}
-		if (!slot)
-			slot = pscan_claim_slot(gettid(), thread_scanning);
-		csum_whole_file(sh, file, &buffer, slot, ph);
-	}
+	worker_run(&wk);
 
-	if (slot)
-		pscan_slot_idle(slot);	/* out of work: park it idle */
-	free(buffer.buf);
+	if (wk.slot)
+		pscan_slot_idle(wk.slot);	/* out of work: park it idle */
+	free(wk.buffer.buf);
 
-	if (ph) {
+	g_mutex_lock(&sh->q.lock);
+	sh->batches.files += wk.batches.files;
+	for (unsigned int i = 0; i < HASH_FLUSHES; i++)
+		sh->batches.flushes[i] += wk.batches.flushes[i];
+	if (wk.ph) {
 		dbfile_get_thread_lock_stats(&lock1);
 		mine.ns[CSUM_LOCK_WAIT] = lock1.wait_ns - lock0.wait_ns;
 		mine.ns[CSUM_HOLD] = lock1.held_ns - lock0.held_ns;
 		mine.life_ns = mono_ns() - life0;
-		g_mutex_lock(&sh->q.lock);
 		for (unsigned int i = 0; i < CSUM_PHASES; i++)
 			sh->phases.ns[i] += mine.ns[i];
 		sh->phases.life_ns += mine.life_ns;
-		g_mutex_unlock(&sh->q.lock);
 	}
+	g_mutex_unlock(&sh->q.lock);
 	return NULL;
 }
 
@@ -1308,6 +1498,12 @@ void scan_hash_get_phases(const struct scan_hash *sh, struct csum_phases *out,
 {
 	*out = sh->phases;
 	*wall_ns = sh->wall_ns;
+}
+
+void scan_hash_get_batch_stats(const struct scan_hash *sh,
+			       struct hash_batch_stats *out)
+{
+	*out = sh->batches;
 }
 
 void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)

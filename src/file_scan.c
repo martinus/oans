@@ -965,6 +965,12 @@ void filescan_get_csum_phases(const struct filescan *fs,
 	scan_hash_get_phases(&fs->hash, out, wall_ns);
 }
 
+void filescan_get_csum_batches(const struct filescan *fs,
+			       struct hash_batch_stats *out)
+{
+	scan_hash_get_batch_stats(&fs->hash, out);
+}
+
 unsigned int filescan_walk_threads(const struct filescan *fs)
 {
 	return fs->walk.nthreads;

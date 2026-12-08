@@ -713,6 +713,35 @@ static void report_csum_phases(const struct filescan *fs, unsigned int workers)
 }
 
 /*
+ * DUPEREMOVE_SCAN_STATS' line on how the csum workers wrote their finished
+ * files: how many, in how many takes of the write lock, and why each batch was
+ * written (enum hash_flush).
+ */
+static void report_csum_batches(const struct filescan *fs)
+{
+	static const char *const names[HASH_FLUSHES] = {
+		[HASH_FLUSH_FULL] = "full", [HASH_FLUSH_BYTES] = "bytes",
+		[HASH_FLUSH_ALONE] = "alone", [HASH_FLUSH_WAIT] = "wait",
+		[HASH_FLUSH_STOP] = "stop", [HASH_FLUSH_EXIT] = "exit",
+	};
+	struct hash_batch_stats b;
+	uint64_t flushes = 0;
+	GString *line = g_string_new(NULL);
+
+	filescan_get_csum_batches(fs, &b);
+	for (unsigned int i = 0; i < HASH_FLUSHES; i++)
+		flushes += b.flushes[i];
+	g_string_append_printf(line, "scan-stats: csum-batches files=%" PRIu64
+			       " batches=%" PRIu64 " (", b.files, flushes);
+	for (unsigned int i = 0; i < HASH_FLUSHES; i++)
+		g_string_append_printf(line, "%s%s %" PRIu64, i ? ", " : "",
+				       names[i], b.flushes[i]);
+	g_string_append(line, ")\n");
+	eprintf("%s", line->str);
+	g_string_free(line, TRUE);
+}
+
+/*
  * Print the scan contention diagnostics gathered this run, gated on
  * DUPEREMOVE_SCAN_STATS so a benchmark run can ask for the hard numbers without
  * the timing distortion of full -v output. empty_waits/pops says how often the
@@ -757,6 +786,7 @@ void report_scan_stats(const struct filescan *fs, bool on)
 			      lock_contended, lock_wait_ns);
 	report_lock_holds(filescan_writer_stats(fs));
 	report_csum_phases(fs, workers);
+	report_csum_batches(fs);
 
 	/*
 	 * ETA calibration: the ratio of measured per-file overhead to per-byte

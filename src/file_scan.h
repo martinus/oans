@@ -248,6 +248,10 @@ const struct scanw_stats *filescan_writer_stats(const struct filescan *fs);
 void filescan_get_csum_phases(const struct filescan *fs,
 			      struct csum_phases *out, uint64_t *wall_ns);
 
+/* How the csum workers wrote their finished files, after the scan. */
+void filescan_get_csum_batches(const struct filescan *fs,
+			       struct hash_batch_stats *out);
+
 /* How many walker threads the scan ran, after the scan. */
 unsigned int filescan_walk_threads(const struct filescan *fs);
 
