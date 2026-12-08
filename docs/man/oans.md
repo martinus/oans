@@ -692,8 +692,9 @@ exported by **\--json**; use those, or **-v**, to detect them.
     checkpoints took (with one line for every hold over 50 ms, naming what
     held it), where the hashing threads spent their time (*csum-phases*:
     waiting for work, opening, mapping extents, reading, hashing, waiting for
-    the write lock and holding it), and
-    how the per-file and per-byte hashing costs compare with the weights the
+    the write lock and holding it), how the hashing threads wrote the
+    files they finished (*csum-batches*: in how many batches, and why each
+    was written), and how the per-file and per-byte hashing costs compare with the weights the
     scan ETA uses. For
     telling a slow disk from lock contention; the lines may change between
     releases.

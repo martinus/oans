@@ -89,7 +89,8 @@ int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg);
 /*
  * scanw_unit() for each of the @n args at @args, @size bytes apart, in order,
  * under one take of the write lock: the scan's listing writes its file rows
- * this way, so it does not queue behind the csum workers once per file. Each
+ * this way, so it does not queue behind the csum workers once per file, and
+ * each csum worker its finished files' final units (scan_hash.c). Each
  * is its own unit, kept or rolled back alone, and the batch may commit between
  * two of them when it is due. Once the batch is lost, no later unit's work
  * runs: each returns -1, as scanw_unit() would.
