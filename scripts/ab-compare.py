@@ -106,21 +106,21 @@ TIME_RES = [
 
 
 # The non-tty scan frame (progress_tty_render()): a spacer, the stage line,
-# the worker rows, the summary line and the bar line with its numbers. The
-# printer thread draws one when it first runs and one per REDRAW_LOG_MS
-# after, so the worker rows, counts, glyphs, bar fill, numbers, number of
-# frames and where they fall among the other stdout lines all depend on when
-# it ticks. Frames are cut out by their exact shape, so a changed format still
-# shows as a difference, and one marker line says that a frame was drawn
-# (every scan draws at least one).
+# the bar line with its numbers, then a blank line, the thread header and the
+# indented worker rows. The printer thread draws one when it first runs and
+# one per REDRAW_LOG_MS after, so the worker rows, counts, bar fill, numbers,
+# number of frames and where they fall among the other stdout lines all
+# depend on when it ticks. Frames are cut out by their exact shape, so a
+# changed format still shows as a difference, and one marker line says that
+# a frame was drawn (every scan draws at least one).
 PROGRESS_FRAME = re.compile(
     r"(?m)^\n"
     r"^[x*-] scanning   [x*-] hashing   [x*-] dedupe   [x*-] done\n"
-    r"(?:^(?:idle|hash|map|lock|commit|dedupe)(?: {2,}\S.*)?\n)*"
-    r"(?:^[hdmwc-]+…?(?:  busy .*)?\n)?"
     r"^hashing   \[[#-]{40}\](?:  \d+%(?: · ETA ~\S+)? · |  )"
     r"(?:[\d,]+ files · [\d,]+ need hashing|[\d,]+ / [\d,]+ files · \S+ \S+ / \S+ \S+)"
-    r"(?: · <RATE>)?\n")
+    r"(?: · <RATE>)?\n"
+    r"(?:^\n^\d+ threads?:(?: .*)?\n"
+    r"(?:^  (?:idle|hash|map|lock|commit|dedupe)(?: {2,}\S.*)?\n)*)?")
 
 # --progress=json records. The printer thread emits one on each phase change
 # and about one a second, so which phases it catches and with what counts

@@ -16,7 +16,7 @@
 
 # a crafted file name reaches the worker row raw (#353)
 # Whoever names a file in the scanned tree picks these bytes: an ESC clears
-# the screen or rewrites the summary. Caught by
+# the screen or rewrites the block. Caught by
 # test_progress_tty_worker_row_escapes_a_crafted_name.
 <<<
 	if (has_ctrl(t->file_path)) {
@@ -39,10 +39,10 @@
 
 # ---------------------------------------------------------------- not shipped
 #
-# The worker area (at most 8 rows: the biggest files in progress, biggest
-# first; a summary over every slot)
-# arrived with 32 csum workers on an SSD; these blocks were written with its
-# tests, not taken from a shipped bug.
+# The threads' section (a header counting every slot by state, then at most
+# 8 rows: the biggest files in progress, biggest first) arrived with 32 csum
+# workers on an SSD; these blocks were written with its tests, not taken from
+# a shipped bug.
 
 # the rows go to the smallest files
 # A 4 KiB file finishing in one read would take the rows from the big files
@@ -79,7 +79,7 @@
 
 # equal files order by the higher slot first
 # Either order is stable, but the rows are pinned lowest first.
-# Caught by test_progress_tty_32_slots_draw_8_rows_and_a_summary (24 files of
+# Caught by test_progress_tty_32_slots_draw_a_header_and_8_rows (24 files of
 # 1 MiB).
 <<<
 	return x->slot < y->slot ? -1 : x->slot > y->slot;
@@ -87,118 +87,97 @@
 	return x->slot > y->slot ? -1 : x->slot < y->slot;
 >>>
 
-# the summary covers only the slots without a row
-# The first design of the summary line; it now counts every slot, so the
-# counts and the bar describe the whole pool. Caught by
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary and
-# test_progress_tty_short_terminal_keeps_the_summary_over_all.
+# the header covers only the slots without a row
+# The first design of the summary line, the header's forerunner; it counts
+# every slot, so the counts describe the whole pool. Caught by
+# test_progress_tty_32_slots_draw_a_header_and_8_rows and
+# test_progress_tty_short_terminal_shrinks_the_rows_only.
 <<<
-		print_summary(ps, views, nv, n, now);
+		print_thread_header(ps, views, nv, n, now);
 ===
-		print_summary(ps, views + shown, nv - shown, n - shown, now);
+		print_thread_header(ps, views + shown, nv - shown, n - shown, now);
 >>>
 
 # one row per slot, however many
 # 32 rows on a known SSD, most of them idle. Caught by
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+# test_progress_tty_32_slots_draw_a_header_and_8_rows.
 <<<
 	shown = n < WORKER_ROWS_MAX ? n : WORKER_ROWS_MAX;
 ===
 	shown = n;
 >>>
 
-# the height fit forgets the summary row
-# The block is one row taller than the terminal and scrolls, and the redraw
-# homes too few rows (#286). Caught by
-# test_progress_tty_short_terminal_keeps_the_summary_over_all.
+# the height fit forgets the threads' blank line and header
+# The rows count as they did when the summary was the only line besides
+# them: the block is two rows taller than the terminal and scrolls, and the
+# redraw homes too few rows (#286). Caught by
+# test_progress_tty_short_terminal_shrinks_the_rows_only.
 <<<
-	if (ps->term.tty && rows && rows != UINT_MAX && shown + 5 > rows)
-		shown = rows > 5 ? rows - 5 : 0;
+	if (ps->term.tty && rows && rows != UINT_MAX &&
+	    shown + FIXED_ROWS + 1 > rows)
+		shown = rows > FIXED_ROWS + 1 ? rows - FIXED_ROWS - 1 : 0;
 ===
-	if (ps->term.tty && rows && rows != UINT_MAX && shown + 4 > rows)
-		shown = rows > 4 ? rows - 4 : 0;
+	if (ps->term.tty && rows && rows != UINT_MAX &&
+	    shown + FIXED_ROWS - 1 > rows)
+		shown = rows > FIXED_ROWS - 1 ? rows - FIXED_ROWS + 1 : 0;
 >>>
 
 # the snapshot ignores a worker starved for work
 # A persistent csum worker keeps its last file's status while it waits; drawn
 # as that status, a starved pool looks busy. Caught by
 # test_starved_worker_line_reads_idle and
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
+# test_progress_tty_32_slots_draw_a_header_and_8_rows.
 <<<
 	v->status = reads_idle(status, t->waiting_since, now) ? thread_idle : status;
 ===
 	v->status = status;
 >>>
 
-# the bar has no cap
-# --io-threads=200 would draw 200 cells, and put_fitted() would cut the
-# counts off any terminal. Caught by
-# test_progress_tty_bar_beyond_its_cap_says_so.
+# every count in the hashing color
+# Written with the thread header's tests. The colors repeat what the words
+# say, at a glance. Caught by test_progress_tty_header_colors_on_and_off.
 <<<
-		for (unsigned int c = 0; c < cells[i] && drawn < SUMMARY_BAR_MAX;
-		     c++, drawn++)
+		put_field(ps, &f, "%s%*u %s%s", cells[i] ? status_color(s) : col_dim,
 ===
-		for (unsigned int c = 0; c < cells[i]; c++, drawn++)
+		put_field(ps, &f, "%s%*u %s%s", cells[i] ? col_cyan : col_dim,
 >>>
 
-# every bar cell in the hashing color
-# The colors repeat what the dot densities say, at a glance. Caught by
-# test_progress_tty_summary_bar_colors_on_and_off.
-<<<
-		fprintf(render_to(ps), "%s%s%s", status_color(s), glyph,
-			col_reset);
-===
-		fprintf(render_to(ps), "%s%s%s", col_cyan, glyph,
-			col_reset);
->>>
-
-# with colors on every busy cell is full, told apart by color alone
-# How the bar first drew: blue mapping and magenta commit look alike to a
-# red-blind reader, blue and cyan to a blue-blind one. Caught by
-# test_progress_tty_summary_bar_colors_on_and_off.
-<<<
-		fprintf(render_to(ps), "%s%s%s", status_color(s), glyph,
-			col_reset);
-===
-		fprintf(render_to(ps), "%s%s%s", status_color(s),
-			*col_reset ? BAR_FULL : glyph, col_reset);
->>>
-
-# the summary's counts are cut mid-field on a narrow terminal
+# the header's counts are cut mid-field on a narrow terminal
 # put_fitted() cuts at the width, so "· 116" or "· 2" ended the line: a
 # number with its word cut off. The bar line's numbers share the check.
-# Caught by test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end,
-# test_progress_tty_bar_line_drops_whole_fields_from_the_end and
-# test_progress_tty_summary_bar_colors_on_and_off.
+# Caught by test_progress_tty_narrow_terminal_drops_header_fields_from_the_end
+# and test_progress_tty_bar_line_drops_whole_fields_from_the_end.
 <<<
-	w = (f->count ? 3 : 2) + visible_cols(buf);
+	w = (f->count ? 3 : f->gap) + visible_cols(buf);
 	if (f->used > f->width || w > f->width - f->used) {
 		f->full = true;
 		return;
 	}
 ===
-	w = (f->count ? 3 : 2) + visible_cols(buf);
+	w = (f->count ? 3 : f->gap) + visible_cols(buf);
 >>>
 
-# the bar's "…" is not counted in the width
-# One column short: at exactly the width the next field no longer fits, and
-# put_fitted() cuts "busy 100%" to "busy 100". Caught by
-# test_progress_tty_capped_bar_counts_in_the_width.
+# the header's "N threads:" is not counted in the width
+# Written with the thread header's tests (the summary's capped bar had the
+# same bug: its "…" left out). The counts are fitted as if they started at
+# column 0, and put_fitted() cuts the last one mid-word. Caught by
+# test_progress_tty_narrow_terminal_drops_header_fields_from_the_end.
 <<<
-	struct fields f = { .width = line_width(ps), .used = bar + (n > bar) };
+	f.used = (unsigned int)snprintf(head, sizeof(head), "%u thread%s:", n,
+					n == 1 ? "" : "s");
 ===
-	struct fields f = { .width = line_width(ps), .used = bar };
+	snprintf(head, sizeof(head), "%u thread%s:", n, n == 1 ? "" : "s");
 >>>
 
-# The summary's moving average, its bar grouped by state and its busy share
-# replaced a strip of per-file progress and "<size> left" that jumped every
-# frame on small files; the blocks below were written with their tests.
+# The counts' moving average (then on the summary line, now the thread
+# header) replaced a strip of per-file progress and "<size> left" that jumped
+# every frame on small files; the blocks below were written with its tests.
 
 # no smoothing: every frame shows its own counts
 # What the summary did before: on small files the workers change state many
 # times a frame and the counts jumped every redraw. Caught by
 # test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau and
-# test_progress_tty_summary_shows_the_average_over_frames.
+# test_progress_tty_header_shows_the_average_over_frames.
 <<<
 	if (!e->primed || e->n != n) {
 ===
@@ -208,7 +187,7 @@
 # the first frame ramps up from zero
 # A new phase would read all idle for a second. Caught by
 # test_summary_ema_starts_at_the_counts_and_moves_63pct_in_tau and every
-# pinned summary line.
+# pinned thread header.
 <<<
 			e->s[i] = count[i];
 			if (count[i] && summary_order[i] != thread_idle)
@@ -227,15 +206,6 @@
 				e->primed = true;
 ===
 			e->primed = true;
->>>
-
-# the busy share from the averages, not the cells shown
-# 5 mapping and 27 idle beside "busy  17%": a reader dividing the counts
-# gets 16%. Caught by test_summary_busy_pct.
-<<<
-	return n ? (200 * busy + n) / (2 * n) : 0;
-===
-	return n ? (100 * busy + n - 1) / n : 0;
 >>>
 
 # all-zero shares go to the first state
@@ -282,7 +252,7 @@
 >>>
 
 # equal remainders go to the later state
-# Either is a fixed order, but the documented one is the summary's; the
+# Either is a fixed order, but the documented one is the header's; the
 # property pins it. Caught by test_summary_apportion_by_largest_remainder and
 # test_prop_summary_apportion_sums_to_n_by_largest_remainder.
 <<<
@@ -291,35 +261,10 @@
 			    (best == k || rem[i] >= rem[best] - APPORTION_TIE))
 >>>
 
-# a wait for the lock counts as idle in the busy share
-# The worker holds a file and is part of the run's work. Caught by
-# test_summary_busy_pct and
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
-<<<
-		if (summary_order[i] != thread_idle)
-===
-		if (summary_order[i] != thread_idle &&
-		    summary_order[i] != thread_waiting_lock)
->>>
-
-# the bar draws one cell per slot in the rows' order, not grouped
-# States interleave and the eye cannot sum them; the bar would also disagree
-# with the averaged counts. Caught by
-# test_progress_tty_few_slots_all_rows_sorted_and_a_summary and
-# test_progress_tty_summary_shows_the_average_over_frames.
-<<<
-	put_bar(ps, cells, n);
-===
-	for (unsigned int i = 0; i < nv && i < SUMMARY_BAR_MAX; i++)
-		put_bar_cell(ps, v[i].status);
-	if (nv > SUMMARY_BAR_MAX)
-		fprintf(render_to(ps), "%s…%s", col_dim, col_reset);
->>>
-
 # zero counts are left out again
 # Every field after a state that came and went moved by its width, frame to
-# frame. Caught by test_progress_tty_summary_fields_keep_their_columns and
-# every pinned summary line with a zero.
+# frame. Caught by test_progress_tty_header_fields_keep_their_columns and
+# every pinned thread header with a zero.
 <<<
 		if (!cells[i] && !phase_state(ps, s))
 ===
@@ -328,7 +273,7 @@
 
 # the counts are not padded to the slot count's digits
 # A count going from 9 to 10 pushed every field after it one column right.
-# Caught by test_progress_tty_summary_fields_keep_their_columns.
+# Caught by test_progress_tty_header_fields_keep_their_columns.
 <<<
 		put_field(ps, &f, "%s%*u %s%s", cells[i] ? status_color(s) : col_dim,
 			  digits, cells[i], summary_word(s), col_reset);
@@ -337,19 +282,10 @@
 			  cells[i], summary_word(s), col_reset);
 >>>
 
-# the busy share is not padded to three digits
-# 99% to 100% pushed every count one column right. Caught by
-# test_progress_tty_summary_fields_keep_their_columns.
-<<<
-	put_field(ps, &f, "busy %s%3u%%%s", col_bold, busy_pct(cells, n),
-===
-	put_field(ps, &f, "busy %s%u%%%s", col_bold, busy_pct(cells, n),
->>>
-
-# the summary uses the long words the rows had
-# At 80 columns beside a 32-slot bar the wait-lock count, the one that shows
-# the workers blocking on the hashfile, was the first count dropped. Caught
-# by test_progress_tty_summary_bar_colors_on_and_off.
+# the header says "wait lock" where the rows say "lock"
+# The rows and the counts named one state two ways; beside the summary's
+# bar, the long word also cost the lock count its place at 80 columns.
+# Caught by test_progress_tty_header_colors_on_and_off.
 <<<
 			  digits, cells[i], summary_word(s), col_reset);
 ===
@@ -358,14 +294,14 @@
 >>>
 
 # The block's layout from a screenshot of it: the rows drop the slot number
-# and say what the summary says, the stage line goes on top under a spacer,
+# and say what the counts say, the stage line goes on top under a spacer,
 # and the stage's numbers join its bar line; the dedupe phase covers its
 # pool's workers, not the scan's slots. These blocks put the earlier layout
 # back, one part each, and were written with the tests.
 
-# the rows say "hashing" where the summary says "hash"
-# The rows and the summary named one state two ways. Caught by
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary and every pinned row.
+# the rows say "hashing" where the counts say "hash"
+# The rows and the counts named one state two ways. Caught by
+# test_progress_tty_32_slots_draw_a_header_and_8_rows and every pinned row.
 <<<
 	const char *word = summary_word(v->status);
 ===
@@ -385,45 +321,11 @@
 # A number that tells the reader nothing about the file. Caught by every
 # pinned row.
 <<<
-	snprintf(buf, BUF_LEN, "%s%-*s%s  %s  %s",
+	snprintf(buf, BUF_LEN, "%*s%s%-*s%s  %s  %s", ROW_INDENT, "",
 		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
 ===
-	snprintf(buf, BUF_LEN, "%3u  %s%-*s%s  %s  %s", v->slot + 1,
-		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
->>>
-
-# the stage line and its spacer under the summary again
-# The earlier order: rows, summary, spacer, stage line, bar. A message
-# printed above the block sat right on the first row. Caught by
-# test_progress_tty_dedupe_block_from_a_fixed_state and
-# test_progress_tty_32_slots_draw_8_rows_and_a_summary.
-<<<
-	/* One blank spacer that sets the block off from the messages above. */
-	s_printf(ps, "\n");
-	lines++;
-	lines += progress_tty_stage_line(ps);
-
-	/* The rows; a slot the dedupe pool has not registered yet is idle. */
-	for (unsigned int i = 0; i < shown; i++) {
-		print_thread_progress(ps, i < nv ? &views[i] : &idle_view);
-		lines++;
-	}
-	if (n) {
-		print_summary(ps, views, nv, n, now);
-		lines++;
-	}
-===
-	for (unsigned int i = 0; i < shown; i++) {
-		print_thread_progress(ps, i < nv ? &views[i] : &idle_view);
-		lines++;
-	}
-	if (n) {
-		print_summary(ps, views, nv, n, now);
-		lines++;
-	}
-	s_printf(ps, "\n");
-	lines++;
-	lines += progress_tty_stage_line(ps);
+	snprintf(buf, BUF_LEN, "%*s%3u  %s%-*s%s  %s  %s", ROW_INDENT, "",
+		 v->slot + 1, wcol, STATUS_COL_W, word, col_reset, path, m_col);
 >>>
 
 # the stage's numbers on a line of their own
@@ -447,9 +349,9 @@
 # put_fitted() cuts it at the width: "· reclaimed 4.0 KiB" became
 # "· recl". Caught by test_progress_tty_bar_line_drops_whole_fields_from_the_end.
 <<<
-	struct fields f = { .width = line_width(ps), .used = BAR_LINE_W };
+	struct fields f = { .width = line_width(ps), .used = BAR_LINE_W, .gap = 2 };
 ===
-	struct fields f = { .width = UINT_MAX, .used = BAR_LINE_W };
+	struct fields f = { .width = UINT_MAX, .used = BAR_LINE_W, .gap = 2 };
 >>>
 
 # the dedupe phase covers every slot the scan left
@@ -472,7 +374,7 @@
 	shown = nv < WORKER_ROWS_MAX ? nv : WORKER_ROWS_MAX;
 >>>
 
-# the summary counts only the registered slots as idle
+# the header counts only the registered slots as idle
 # The idle count misses the pool's unregistered workers, and the shares no
 # longer add up to the slots. Caught by
 # test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots.
@@ -485,7 +387,8 @@
 # a field's escapes count as columns
 # Not shipped. With colors on a real terminal dropped summary and bar fields
 # it had room for; every narrow-width test ran with colors off. Caught by
-# test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end.
+# test_progress_tty_narrow_terminal_drops_header_fields_from_the_end and
+# test_progress_tty_header_colors_on_and_off.
 <<<
 		if (s[0] == '\33' && s[1] == '[') {
 			s += 2;
@@ -498,4 +401,90 @@
 		if (((unsigned char)*s & 0xc0) != 0x80)
 ===
 		if (((unsigned char)*s & 0xc0) != 0x80)
+>>>
+
+# The block in two sections, from the user's reading of it: the summary's
+# thread-state bar sat right above the stage's progress bar, both braille,
+# showing different things. Where the run is (the stage line, the bar line)
+# now comes first, then a blank line and what the threads do (the header,
+# the rows indented under it). These blocks put the earlier layout back, one
+# part each, and were written with the tests.
+
+# the threads' section above the bar line again
+# The stage line and its bar apart, the threads between them, as before.
+# Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
+# test_progress_tty_32_slots_draw_a_header_and_8_rows.
+<<<
+	lines += progress_tty_stage_line(ps);
+	lines += print_bar_line(ps);
+===
+	lines += progress_tty_stage_line(ps);
+>>>
+
+# the header under the rows again
+# Where the summary line sat. Caught by every pinned header and row.
+<<<
+		print_thread_header(ps, views, nv, n, now);
+		lines++;
+		for (unsigned int i = 0; i < shown; i++) {
+			print_thread_progress(ps, i < nv ? &views[i] : &idle_view);
+			lines++;
+		}
+===
+		for (unsigned int i = 0; i < shown; i++) {
+			print_thread_progress(ps, i < nv ? &views[i] : &idle_view);
+			lines++;
+		}
+		print_thread_header(ps, views, nv, n, now);
+		lines++;
+>>>
+
+# no blank line between the sections
+# The header sits right on the bar line, read as one more line of the same
+# thing. Caught by test_progress_tty_dedupe_block_from_a_fixed_state and
+# test_progress_tty_32_slots_draw_a_header_and_8_rows.
+<<<
+	if (n) {
+		s_printf(ps, "\n");
+		lines++;
+		print_thread_header(ps, views, nv, n, now);
+===
+	if (n) {
+		print_thread_header(ps, views, nv, n, now);
+>>>
+
+# a busy row is not indented under the header
+# Caught by every pinned busy row.
+<<<
+	snprintf(buf, BUF_LEN, "%*s%s%-*s%s  %s  %s", ROW_INDENT, "",
+		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
+===
+	snprintf(buf, BUF_LEN, "%s%-*s%s  %s  %s",
+		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
+>>>
+
+# an idle row is not indented under the header
+# Caught by test_progress_tty_few_slots_all_rows_sorted_under_the_header and
+# test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots.
+<<<
+		s_printf(ps, "%*s%s%s%s\n", ROW_INDENT, "", wcol, word, col_reset);
+===
+		s_printf(ps, "%s%s%s\n", wcol, word, col_reset);
+>>>
+
+# the indent is left out of the path's budget
+# A row two columns wider than the terminal: put_fitted() cuts its numbers
+# off the end. Caught by test_progress_tty_a_long_path_row_fits_with_its_indent.
+<<<
+#define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2)
+===
+#define WORKER_LEFT_W	(STATUS_COL_W + 2)
+>>>
+
+# one slot reads "1 threads:"
+# Caught by test_progress_tty_dedupe_block_from_a_fixed_state.
+<<<
+					n == 1 ? "" : "s");
+===
+					"s");
 >>>

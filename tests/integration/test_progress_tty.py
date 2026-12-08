@@ -30,19 +30,19 @@ from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
 
 COLS, ROWS = 100, 30
 
-# A worker-slot row: the state's short word in a six-column status column,
-# then the path ("idle" alone). The stage's bar line, "dedupe    [", is not one.
+# A worker-slot row: indented two spaces under the thread header, the state's
+# short word in a six-column status column, then the path ("idle" alone).
+# The stage's bar line, "dedupe    [", is not one.
 WORKER_ROW = re.compile(
-    r"^(idle|hash|map|lock|commit|dedupe)(?: {2,}[^\s\[]|$)")
-# The summary line under the worker rows: the bar of one cell per slot from
-# column 0, then the busy share (or nothing, cut to a narrow terminal). A
-# pending stage on the stage line ("· dedupe") is not one.
-SUMMARY_ROW = re.compile(r"^[⣿⣶⣤⣀·]+…?(?: {2}busy|$)")
+    r"^  (idle|hash|map|lock|commit|dedupe)(?: {2,}[^\s\[]|$)")
+# The thread header above the worker rows: the slot count, then the counts
+# per state (or fewer, cut to a narrow terminal).
+HEADER_ROW = re.compile(r"^(\d+) threads?:(?: |$)")
 
 
 def _block_row(line):
-    """A row of the block's worker area: a worker row or the summary line."""
-    return WORKER_ROW.match(line) or SUMMARY_ROW.match(line)
+    """A row of the block's threads section: a worker row or the header."""
+    return WORKER_ROW.match(line) or HEADER_ROW.match(line)
 
 _CSI = re.compile(rb"\x1b\[([0-9;?]*)([A-Za-z])")
 _ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -435,10 +435,10 @@ class ProgressTtyTest(DuperemoveTest):
             self.assertEqual([], stranded,
                              f"{cols}x{rows}:\n" + "\n".join(screen))
 
-    def test_every_frame_shows_8_rows_at_most_then_the_summary(self):
+    def test_every_frame_shows_the_header_then_8_rows_at_most(self):
         """32 csum workers on an SSD drew 32 rows, most of them idle. Each
-        frame now draws at most 8 worker rows, then the summary line over
-        every slot; 12 slots here, so the rows are a part of the pool."""
+        frame now draws the thread header over every slot, then at most 8
+        worker rows; 12 slots here, so the rows are a part of the pool."""
         # Twice the groups of workers, so every dedupe worker claims a slot.
         for i in range(24):
             self.mkdup(f"tree/a{i}.bin", f"tree/b{i}.bin", 256 * 1024)
@@ -454,18 +454,17 @@ class ProgressTtyTest(DuperemoveTest):
             lines = [ln for ln in re.split(r"[\r\n]",
                                            _ANSI_TEXT.sub("", frame)) if ln]
             rows = [i for i, ln in enumerate(lines) if WORKER_ROW.match(ln)]
-            summary = [i for i, ln in enumerate(lines)
-                       if SUMMARY_ROW.match(ln)]
-            if not summary:
+            header = [i for i, ln in enumerate(lines) if HEADER_ROW.match(ln)]
+            if not header:
                 continue
-            # One cell per slot, up to the two spaces before "busy".
-            slots = len(lines[summary[0]].split("  ")[0])
+            slots = int(HEADER_ROW.match(lines[header[0]]).group(1))
             widest = max(widest, slots)
-            self.assertEqual(1, len(summary), frame)
-            # The rows right above it (a message routed above the block may
-            # come first in the frame).
+            self.assertEqual(1, len(header), frame)
+            # The rows right under it, the last lines of the frame.
             want = min(8, slots)
-            self.assertEqual(list(range(summary[0] - want, summary[0])), rows,
+            self.assertEqual(list(range(header[0] + 1, header[0] + 1 + want)),
+                             rows, "\n".join(lines))
+            self.assertEqual(len(lines), header[0] + 1 + want,
                              "\n".join(lines))
         self.assertGreater(widest, 8, "no frame had more slots than rows")
 

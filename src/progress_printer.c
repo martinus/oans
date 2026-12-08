@@ -142,7 +142,7 @@ void pscan_join(bool continues)
 		 * the hidden cursor are kept for the dedupe phase (it reuses the
 		 * now-idle slots and redraws over this block).
 		 *
-		 * The summary shows this frame's drained slots, not the average
+		 * The thread header shows this frame's drained slots, not the average
 		 * of the hashing just finished: one step would move it a tenth
 		 * of the way, and the frame stays up under "✔ hashing".
 		 */
@@ -156,7 +156,7 @@ void pscan_join(bool continues)
 	/*
 	 * No live dedupe follows (print-only / non-tty / -v): wipe the live area
 	 * clean so the report or the next output starts on a fresh line. No
-	 * summary is left behind.
+	 * thread header or worker row is left behind.
 	 */
 	progress_cursor_show(ps);
 	progress_home(ps);
@@ -299,7 +299,7 @@ void pdedupe_begin(unsigned int batches, unsigned int workers)
 	ps->term.spin_frame = 0;
 	/*
 	 * The dedupe phase keeps the scan's block and slots, so the slot count
-	 * alone would not restart the summary's average: its first frame would
+	 * alone would not restart the header's average: its first frame would
 	 * still count the hashing just finished.
 	 */
 	progress_tty_summary_reset(ps);

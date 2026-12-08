@@ -93,11 +93,11 @@ struct pdedupe_state {
 	_Atomic uint64_t	reclaimed, net_shared;
 };
 
-/* States the summary line counts (summary_order in progress_tty.c). */
+/* States the thread header counts (summary_order in progress_tty.c). */
 #define SUMMARY_STATES	6
 
 /*
- * The summary line's moving average of how many slots are in each state
+ * The thread header's moving average of how many slots are in each state
  * (progress_tty.c). The renderer steps it once per frame and
  * progress_tty_summary_reset() clears it; both run under scan.mutex (every
  * caller of progress_tty_render() holds it), which is all that serializes it.
@@ -153,7 +153,7 @@ struct progress_term {
 	 * wrong spinner frame.
 	 */
 	_Atomic unsigned int	spin_frame;
-	/* The summary line's smoothed state counts. */
+	/* The thread header's smoothed state counts. */
 	struct summary_ema	summary;
 };
 

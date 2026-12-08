@@ -256,16 +256,18 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 	progress_tty_render(&ps);
 	capture_stop(&cap, &out, &err);
 
+	/* Where the run is, then what the threads do; one slot, so "thread". */
 	mu_assert_string_eq(
 		"\n"
 		"x scanning   x hashing   * dedupe   - done\n"
-		"dedupe  /tree/a  512 B/1.0 KiB (50.00%)\n"
-		"d  busy 100% · 1 dedupe · 0 lock · 0 commit · 0 idle\n"
 		"dedupe    [########################################]  99% · "
-		"5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n",
+		"5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n"
+		"\n"
+		"1 thread: 1 dedupe · 0 lock · 0 commit · 0 idle\n"
+		"  dedupe  /tree/a  512 B/1.0 KiB (50.00%)\n",
 		out);
 	mu_assert_string_eq("", err);
-	mu_check(ps.term.drawn_lines == 5);
+	mu_check(ps.term.drawn_lines == 6);
 	mu_check(ps.dd.shown_pct == 99);
 	g_free(out);
 	g_free(err);
@@ -274,7 +276,7 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 /*
  * #353 on the fixed-state path: a file name is untrusted, so a control byte in
  * a worker's path reaches the block escaped, never raw. An ESC here would let
- * whoever named the file clear the screen or rewrite the summary.
+ * whoever named the file clear the screen or rewrite the thread header.
  */
 MU_TEST(test_progress_tty_worker_row_escapes_a_crafted_name) {
 	struct progress_state ps;
@@ -290,7 +292,7 @@ MU_TEST(test_progress_tty_worker_row_escapes_a_crafted_name) {
 
 	mu_check(strchr(out, '\x1b') == NULL);
 	mu_check(strstr(out,
-		"\ndedupe  /tree/\\x1b[2Jx  512 B/1.0 KiB (50.00%)\n") != NULL);
+		"\n  dedupe  /tree/\\x1b[2Jx  512 B/1.0 KiB (50.00%)\n") != NULL);
 	g_free(out);
 	g_free(err);
 }
@@ -350,8 +352,8 @@ MU_TEST(test_progress_json_hash_record_before_the_first_byte) {
 }
 
 /*
- * The worker area: at most WORKER_ROWS_MAX rows, biggest file first, idle
- * last, ties by slot; then one summary line over every slot. A fixed hashing
+ * The threads' section: one thread header over every slot, then at most
+ * WORKER_ROWS_MAX rows, biggest file first, idle last, ties by slot. A fixed hashing
  * state with the listing done and nothing hashed yet, so no rate and no ETA.
  */
 struct slot_spec {
@@ -455,14 +457,16 @@ static unsigned int row_slot(const char *line)
 	const char *f = strstr(line, "  /tree/f");
 	unsigned int slot = 0;
 
-	return f && sscanf(f, "  /tree/f%u", &slot) == 1 ? slot : 0;
+	return g_str_has_prefix(line, "  ") && f &&
+	       sscanf(f, "  /tree/f%u", &slot) == 1 ? slot : 0;
 }
 
 /*
- * Lines of a rendered block: the spacer, the stage line, then the rows from
- * ROW0, the summary right under them and the stage's bar line last.
+ * Lines of a rendered block: the spacer, the stage line and the stage's bar
+ * line (BAR), a blank line, the thread header (HEADER) and the rows from
+ * ROW0.
  */
-enum { ROW0 = 2 };
+enum { BAR = 2, HEADER = 4, ROW0 = 5 };
 
 /* Glyphs (UTF-8 characters) in `s`. */
 static unsigned int glyphs(const char *s)
@@ -470,7 +474,7 @@ static unsigned int glyphs(const char *s)
 	return (unsigned int)g_utf8_strlen(s, -1);
 }
 
-MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
+MU_TEST(test_progress_tty_32_slots_draw_a_header_and_8_rows) {
 	static const unsigned int busiest[] = { 1, 2, 4, 5, 6, 7, 8, 10 };
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
@@ -483,19 +487,16 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 
 	mu_assert_string_eq("", l[0]);	/* the spacer, above the stage line */
 	mu_check(g_str_has_prefix(l[1], "x scanning   * hashing"));
+	mu_check(g_str_has_prefix(l[BAR], "hashing   [#"));
+	mu_assert_string_eq("", l[BAR + 1]);	/* the sections apart */
+	/* Every slot by state: the stalled commit reads idle with the four. */
+	mu_assert_string_eq("32 threads: 24 hash ·  1 map ·  1 lock · "
+			    " 1 commit ·  5 idle", l[HEADER]);
 	for (unsigned int i = 0; i < ARRAY_SIZE(busiest); i++)
 		mu_check(row_slot(l[ROW0 + i]) == busiest[i]);
-	mu_check(g_str_has_prefix(l[ROW0], "hash    /tree/f1  928.0 KiB/1.0 MiB ("));
-	/*
-	 * Off a tty the bar is one letter per slot, grouped by state: 24 'h',
-	 * then mapping, wait lock, commit, and the five idle slots as '-'.
-	 * 27 of 32 slots are busy, the wait lock among them: 84.4%.
-	 */
-	mu_assert_string_eq("hhhhhhhhhhhhhhhhhhhhhhhhmwc-----  busy  84% · "
-			    "24 hash ·  1 map ·  1 lock ·  1 commit · "
-			    " 5 idle", l[ROW0 + 8]);
-	mu_check(g_str_has_prefix(l[ROW0 + 9], "hashing   [#"));
-	mu_check(ps.term.drawn_lines == 1 + 1 + 8 + 1 + 1);
+	mu_check(g_str_has_prefix(l[ROW0], "  hash    /tree/f1  928.0 KiB/1.0 MiB ("));
+	mu_check(l[ROW0 + 8] && !*l[ROW0 + 8] && !l[ROW0 + 9]);	/* the end */
+	mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 8);
 	g_strfreev(l);
 }
 
@@ -523,20 +524,20 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(rows); i++)
 		mu_check(row_slot(l[ROW0 + i]) == rows[i]);
-	mu_assert_string_eq("hash    /tree/f1  "
+	mu_assert_string_eq("  hash    /tree/f1  "
 			    "99.0 MiB/100.0 MiB (99.00%)", l[ROW0]);
 	/* Nothing read yet: "0.00%", not "00.00%". */
-	mu_assert_string_eq("hash    /tree/f2  0 B/90.0 MiB (0.00%)", l[ROW0 + 1]);
-	mu_assert_string_eq("hhhhhhhhh-  busy  90% ·  9 hash ·  0 map · "
-			    " 0 lock ·  0 commit ·  1 idle", l[ROW0 + 8]);
+	mu_assert_string_eq("  hash    /tree/f2  0 B/90.0 MiB (0.00%)", l[ROW0 + 1]);
+	mu_assert_string_eq("10 threads:  9 hash ·  0 map ·  0 lock · "
+			    " 0 commit ·  1 idle", l[HEADER]);
 	g_strfreev(l);
 }
 
 /*
  * Eight or fewer slots (a spinning disk, the dedupe phase): every slot gets a
- * row, sorted, and the summary is there all the same.
+ * row, sorted, and the thread header is there all the same.
  */
-MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
+MU_TEST(test_progress_tty_few_slots_all_rows_sorted_under_the_header) {
 	static const struct slot_spec spec[] = {
 		SPEC(thread_idle, 0, 0),
 		SPEC(thread_scanning, 100, 400),
@@ -550,26 +551,27 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
 	slots_state(&ps, slots, store, spec, 4);
 	l = render_lines(&ps, NULL);
 
-	/* The rows' words are the summary's, in a column as wide as the
-	 * widest; no slot number. */
-	mu_assert_string_eq("map     /tree/f4  (size: 512.0 KiB)", l[ROW0]);
-	mu_assert_string_eq("hash    /tree/f2  "
+	/* The rows' words are the header's, indented under it, in a column as
+	 * wide as the widest; no slot number. */
+	mu_assert_string_eq("4 threads: 1 hash · 1 map · 0 lock · 1 commit · "
+			    "1 idle", l[HEADER]);
+	mu_assert_string_eq("  map     /tree/f4  (size: 512.0 KiB)", l[ROW0]);
+	mu_assert_string_eq("  hash    /tree/f2  "
 			    "100.0 KiB/400.0 KiB (25.00%)", l[ROW0 + 1]);
-	mu_assert_string_eq("commit  /tree/f3  (size: 64.0 KiB)", l[ROW0 + 2]);
-	mu_assert_string_eq("idle", l[ROW0 + 3]);
-	mu_assert_string_eq("hmc-  busy  75% · 1 hash · 1 map · "
-			    "0 lock · 1 commit · 1 idle", l[ROW0 + 4]);
-	mu_check(g_str_has_prefix(l[ROW0 + 5], "hashing   [#"));
-	mu_check(ps.term.drawn_lines == 1 + 1 + 4 + 1 + 1);
+	mu_assert_string_eq("  commit  /tree/f3  (size: 64.0 KiB)", l[ROW0 + 2]);
+	mu_assert_string_eq("  idle", l[ROW0 + 3]);
+	mu_check(g_str_has_prefix(l[BAR], "hashing   [#"));
+	mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 4);
 	g_strfreev(l);
 }
 
 /*
- * #286 on a short terminal: the summary always takes a row and the worker rows
- * get the rest. It still counts every slot, so a row that does not fit is not
- * lost; nothing says "N more". The block is never taller than the terminal.
+ * #286 on a short terminal: the progress lines and the thread header always
+ * take their rows, the blank lines too, and the worker rows get the rest. The
+ * header still counts every slot, so a row that does not fit is not lost;
+ * nothing says "N more". The block is never taller than the terminal.
  */
-MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
+MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
 	struct progress_state ps;
@@ -577,7 +579,7 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 
 	thirty_two(spec);
 	for (unsigned int rows = 4; rows <= 16; rows++) {
-		unsigned int want = rows > 5 ? rows - 5 : 0, i;
+		unsigned int want = rows > 6 ? rows - 6 : 0, i;
 
 		if (want > 8)
 			want = 8;
@@ -586,25 +588,24 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 		ps.term.w_row = rows;
 		l = render_lines(&ps, NULL);
 
+		mu_check(g_str_has_prefix(l[1], "✔ scanning"));
+		mu_check(g_str_has_prefix(l[BAR], "hashing   ["));
+		mu_check(g_str_has_prefix(l[HEADER], "32 threads: 24 hash ·  1 map"));
+		mu_check(strstr(l[HEADER], "more") == NULL);
 		for (i = ROW0; row_slot(l[i]); i++)
 			;
 		mu_check(i == ROW0 + want);
-		mu_check(g_str_has_prefix(l[i], "⣿"));
-		mu_check(strstr(l[i], "24 hash ·  1 map") != NULL);
-		mu_check(strstr(l[i], "more") == NULL);
-		mu_check(g_str_has_prefix(l[i + 1], "hashing   ["));
-		mu_check(ps.term.drawn_lines == want + 4);
-		if (rows > 5)
+		mu_check(ps.term.drawn_lines == want + 5);
+		if (rows > 6)
 			mu_check(ps.term.drawn_lines < rows);
 		g_strfreev(l);
 	}
 }
 
 /*
- * On a tty each state has its own dot density, colors or not, so the groups
- * read without telling colors apart: the work full, mapping 6 dots, wait
- * lock 2, commit 4, idle the dim dot. With colors (not NO_COLOR) each cell is
- * also in its state's color.
+ * The thread header names each state by its word, colors on or off; with
+ * colors (not NO_COLOR) each count also takes its state's color, the
+ * separators dim. At 80 columns all five counts of 32 slots fit.
  */
 #define R "\33[0m"
 #define D "\33[2m"
@@ -613,27 +614,22 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 #define Y "\33[33m"
 #define M "\33[35m"
 
-#define FULL24 "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿"
-#define MONO32 FULL24 "⣶⣀⣤·····"
+#define HEADER32 "32 threads: 24 hash ·  1 map ·  1 lock ·  1 commit ·  5 idle"
 
-MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
+MU_TEST(test_progress_tty_header_colors_on_and_off) {
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
 	struct progress_state ps;
 	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
 				col_yellow, col_magenta };
-	GString *want = g_string_new(NULL);
 	char *raw, **l;
 
 	thirty_two(spec);
 	slots_state(&ps, slots, store, spec, 32);
 	ps.term.tty = true;
+	/* A tty that reports no width gets the worker rows' 80. */
 	l = render_lines(&ps, &raw);
-	mu_check(g_str_has_prefix(l[ROW0 + 8], MONO32 "  busy  84% · 24 hash"));
-	/* A tty that reports no width gets the worker rows' 80: up to column
-	 * 72, " ·  1 commit" would end at 84. The wait-lock count fits, the
-	 * reason the summary's words are short. */
-	mu_assert_string_eq("1 lock", strstr(l[ROW0 + 8], "1 lock"));
+	mu_assert_string_eq(HEADER32, l[HEADER]);
 	mu_check(strstr(raw, "\33[3") == NULL && strstr(raw, "\33[1m") == NULL &&
 		 strstr(raw, "\33[2m") == NULL);	/* no SGR */
 	g_strfreev(l);
@@ -643,28 +639,18 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 	col_cyan = C; col_yellow = Y; col_magenta = M;
 	slots_state(&ps, slots, store, spec, 32);
 	ps.term.tty = true;
-	ps.term.w_col = 120;
 	l = render_lines(&ps, &raw);
 	col_reset = saved[0]; col_bold = saved[1]; col_dim = saved[2];
 	col_blue = saved[3]; col_cyan = saved[4]; col_yellow = saved[5];
 	col_magenta = saved[6];
+	mu_assert_string_eq(HEADER32, l[HEADER]);	/* the escapes fit too */
 	g_strfreev(l);
 	l = g_strsplit(raw, "\n", -1);
 
-	/* 24 hashing cyan ⣿, mapping blue ⣶, wait lock yellow ⣀, commit magenta ⣤,
-	 * then five dim dots; the busy share bold. */
-	g_string_append(want, "\33[K");
-	for (unsigned int i = 0; i < 24; i++)
-		g_string_append(want, C "⣿" R);
-	g_string_append(want, B "⣶" R Y "⣀" R M "⣤" R
-			D "·" R D "·" R D "·" R D "·" R D "·" R
-			"  busy \33[1m 84%" R " " D "·" R " "
-			C "24 hash" R " " D "·" R " "
-			B " 1 map" R " " D "·" R " " Y " 1 lock" R
-			" " D "·" R " " M " 1 commit" R " " D "·" R " "
-			D " 5 idle" R);
-	mu_assert_string_eq(want->str, l[ROW0 + 8]);
-	g_string_free(want, TRUE);
+	mu_assert_string_eq("\33[K32 threads: " C "24 hash" R " " D "·" R " "
+			    B " 1 map" R " " D "·" R " " Y " 1 lock" R " "
+			    D "·" R " " M " 1 commit" R " " D "·" R " "
+			    D " 5 idle" R, l[HEADER]);
 	g_strfreev(l);
 	g_free(raw);
 }
@@ -677,20 +663,19 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 #undef M
 
 /*
- * #286 on a narrow terminal: every line fits the width. The summary drops whole
- * fields from its end (the last count first, the busy share after every
- * count), so no count is cut in half; only a bar wider than the terminal is
- * cut mid-way. The same with colors on: the escapes take no columns, and a
- * width counted in bytes dropped fields a real terminal had room for.
+ * #286 on a narrow terminal: every line fits the width. The thread header
+ * drops whole fields from its end (the last count first), so no count is cut
+ * in half; only a terminal narrower than "32 threads:" cuts that. The same
+ * with colors on: the escapes take no columns, and a width counted in bytes
+ * dropped fields a real terminal had room for.
  */
-MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
-	static const unsigned int widths[] = { 20, 31, 32, 33, 42, 43, 52, 53,
-					       61, 62, 71, 72, 80, 83, 84, 93,
-					       94, 140 };
-	/* The summary at 140 columns, cut after each field. */
+MU_TEST(test_progress_tty_narrow_terminal_drops_header_fields_from_the_end) {
+	static const unsigned int widths[] = { 8, 10, 11, 18, 19, 27, 28, 37,
+					       38, 49, 50, 59, 60, 140 };
+	/* The header at 140 columns, cut after each field. */
 	static const char *const fields[] = {
-		"  busy  84%", " · 24 hash", " ·  1 map", " ·  1 lock",
-		" ·  1 commit", " ·  5 idle",
+		" 24 hash", " ·  1 map", " ·  1 lock", " ·  1 commit",
+		" ·  5 idle",
 	};
 	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
 				col_yellow, col_magenta };
@@ -702,7 +687,7 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 	thirty_two(spec);
 	for (unsigned int c = 0; c < 2 * ARRAY_SIZE(widths); c++) {
 		unsigned int cols = widths[c % ARRAY_SIZE(widths)];
-		GString *want = g_string_new(NULL);
+		GString *want = g_string_new("32 threads:");
 
 		slots_state(&ps, slots, store, spec, 32);
 		ps.term.tty = true;
@@ -720,78 +705,47 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 		for (char **p = l; *p; p++)
 			mu_check(glyphs(*p) <= cols);
 
-		/* 32 columns of the bar, then whatever fits whole. */
-		g_string_append(want, MONO32);
+		/* "32 threads:", then whatever fits whole. */
 		for (unsigned int f = 0; f < ARRAY_SIZE(fields) &&
 		     glyphs(want->str) + glyphs(fields[f]) <= cols; f++)
 			g_string_append(want, fields[f]);
-		if (cols < 32)
-			mu_check(g_str_has_prefix(want->str, l[ROW0 + 8]) &&
-				 glyphs(l[ROW0 + 8]) == cols);
+		if (cols < 11)
+			mu_check(g_str_has_prefix(want->str, l[HEADER]) &&
+				 glyphs(l[HEADER]) == cols);
 		else
-			mu_assert_string_eq(want->str, l[ROW0 + 8]);
+			mu_assert_string_eq(want->str, l[HEADER]);
 		g_string_free(want, TRUE);
 		g_strfreev(l);
 	}
 }
 
 /*
- * The bar's cap counts in the width: 64 cells and the "…" are 65 columns, so
- * the busy share needs 76 and " · 70 hash" 86. One column short, each is
- * left out whole, not cut to "busy 10" or "70 has".
+ * A row is indented under the header, and its path is shortened by the
+ * indent too: the row ends with its numbers at the terminal's last column,
+ * not cut off there.
  */
-MU_TEST(test_progress_tty_capped_bar_counts_in_the_width) {
-	static const struct { unsigned int cols; const char *end; } want[] = {
-		{ 75, "…" }, { 76, "…  busy 100%" },
-		{ 85, "…  busy 100%" }, { 86, "…  busy 100% · 70 hash" },
-	};
-	enum { N = SUMMARY_BAR_MAX + 6 };
-	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
-	struct slot_spec spec[N];
+MU_TEST(test_progress_tty_a_long_path_row_fits_with_its_indent) {
+	struct pscan_thread slot, *slots[1];
 	struct progress_state ps;
 	char **l;
 
-	for (unsigned int i = 0; i < N; i++)
-		spec[i] = SPEC(thread_scanning, 0, 1024);
-	for (unsigned int i = 0; i < ARRAY_SIZE(want); i++) {
-		slots_state(&ps, slots, store, spec, N);
-		ps.term.tty = true;
-		ps.term.w_col = want[i].cols;
-		l = render_lines(&ps, NULL);
-		mu_check(g_str_has_suffix(l[ROW0 + 8], want[i].end));
-		mu_check(glyphs(l[ROW0 + 8]) <= want[i].cols);
-		g_strfreev(l);
-	}
-	g_free(store);
-}
-
-/* More slots than the bar holds: the first SUMMARY_BAR_MAX cells, then "…". */
-MU_TEST(test_progress_tty_bar_beyond_its_cap_says_so) {
-	enum { N = SUMMARY_BAR_MAX + 6 };
-	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
-	struct slot_spec spec[N];
-	struct progress_state ps;
-	char **l, *bar, *end;
-
-	for (unsigned int i = 0; i < N; i++)
-		spec[i] = SPEC(thread_scanning, 0, 1024);
-	slots_state(&ps, slots, store, spec, N);
+	dedupe_state(&ps, slots, &slot);
+	ps.term.tty = true;
+	ps.term.w_col = 80;
+	memset(slot.file_path, 'x', 200);
+	slot.file_path[0] = '/';
+	slot.file_path[200] = '\0';
 	l = render_lines(&ps, NULL);
-
-	bar = l[ROW0 + 8];
-	end = strstr(bar, "…  ");
-	mu_check(end != NULL);
-	mu_check(end - bar == SUMMARY_BAR_MAX);
-	mu_check(strspn(bar, "h") == SUMMARY_BAR_MAX);
-	mu_assert_string_eq("…  busy 100% · 70 hash ·  0 map ·  0 lock"
-			    " ·  0 commit ·  0 idle", end);
+	mu_check(g_str_has_prefix(l[ROW0], "  dedupe  /xxx"));
+	mu_check(g_str_has_suffix(l[ROW0], "x  512 B/1.0 KiB (50.00%)"));
+	mu_check(glyphs(l[ROW0]) == 80);
 	g_strfreev(l);
-	g_free(store);
 }
 
 /*
  * The stage's numbers sit on its bar line, after the percent and the ETA,
- * and a narrow terminal drops them whole from the end, as the summary does:
+ * and a narrow terminal drops them whole from the end, as the thread header
+ * does:
  * put_fitted() alone cut "· reclaimed 4.0 KiB" to "· recl".
  */
 MU_TEST(test_progress_tty_bar_line_drops_whole_fields_from_the_end) {
@@ -815,7 +769,7 @@ MU_TEST(test_progress_tty_bar_line_drops_whole_fields_from_the_end) {
 		ps.term.tty = true;
 		ps.term.w_col = cols;
 		l = render_lines(&ps, NULL);
-		bar = l[ROW0 + 2];
+		bar = l[BAR];
 		for (char **p = l; *p; p++)
 			mu_check(glyphs(*p) <= cols);
 		if (!head)	/* the stage name and the bar, 52 columns */
@@ -838,16 +792,14 @@ MU_TEST(test_progress_tty_bar_line_drops_whole_fields_from_the_end) {
 
 /*
  * The dedupe phase keeps the scan's slots, 32 on a known SSD, but its pool
- * runs 8 workers: the rows and the summary cover those 8 (the bar is 8
- * cells), not 24 slots idle for the whole phase. A pool whose slots are not
+ * runs 8 workers: the header and the rows cover those 8, not 24 slots idle
+ * for the whole phase. A pool whose slots are not
  * all registered yet (no scan came first) is still 8.
  */
 MU_TEST(test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots) {
-	static const struct { unsigned int slots, busy; const char *summary; } c[] = {
-		{ 32, 3, "ddd-----  busy  38% · 3 dedupe · 0 lock · 0 commit · "
-			 "5 idle" },
-		{ 2, 2, "dd------  busy  25% · 2 dedupe · 0 lock · 0 commit · "
-			"6 idle" },
+	static const struct { unsigned int slots, busy; const char *header; } c[] = {
+		{ 32, 3, "8 threads: 3 dedupe · 0 lock · 0 commit · 5 idle" },
+		{ 2, 2, "8 threads: 2 dedupe · 0 lock · 0 commit · 6 idle" },
 	};
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
@@ -870,15 +822,15 @@ MU_TEST(test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots) {
 			if (r < c[i].busy)
 				mu_check(row_slot(l[ROW0 + r]) == r + 1);
 			else
-				mu_assert_string_eq("idle", l[ROW0 + r]);
-		mu_assert_string_eq(c[i].summary, l[ROW0 + 8]);
-		mu_check(g_str_has_prefix(l[ROW0 + 9], "dedupe    ["));
-		mu_check(ps.term.drawn_lines == 1 + 1 + 8 + 1 + 1);
+				mu_assert_string_eq("  idle", l[ROW0 + r]);
+		mu_assert_string_eq(c[i].header, l[HEADER]);
+		mu_check(g_str_has_prefix(l[BAR], "dedupe    ["));
+		mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 8);
 		g_strfreev(l);
 	}
 }
 
-/* The summary states, as struct summary_ema indexes them. */
+/* The header's states, as struct summary_ema indexes them. */
 enum { SH, SD, SM, SW, SC, SI };
 
 /* Prime a fresh average with `count` over `n` slots at `t`. */
@@ -984,32 +936,6 @@ MU_TEST(test_summary_ema_restarts_on_a_new_slot_count_and_a_reset) {
 }
 
 /*
- * The busy share is every slot but the idle ones, a wait for the lock
- * included (the worker holds a file); rounded half up.
- */
-MU_TEST(test_summary_busy_pct) {
-	static const struct { unsigned int s[SUMMARY_STATES], pct; } c[] = {
-		{ { [SH] = 1, [SW] = 1, [SI] = 2 }, 50 },
-		{ { [SW] = 3, [SI] = 1 }, 75 },
-		{ { [SC] = 1, [SM] = 1, [SD] = 1, [SI] = 1 }, 75 },
-		{ { [SH] = 2, [SI] = 1 }, 67 },
-		{ { [SH] = 1, [SI] = 7 }, 13 },		/* 12.5 */
-		{ { [SM] = 5, [SI] = 27 }, 16 },	/* 15.6 */
-		{ { [SI] = 4 }, 0 },
-		{ { [SH] = 4 }, 100 },
-		{ { 0 }, 0 },
-	};
-
-	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
-		unsigned int n = 0;
-
-		for (unsigned int k = 0; k < SUMMARY_STATES; k++)
-			n += c[i].s[k];
-		mu_check(busy_pct(c[i].s, n) == c[i].pct);
-	}
-}
-
-/*
  * Apportionment by hand: the floors, then the largest remainders; equal
  * remainders go to the earlier state, and a sum a rounding error off still
  * gives exactly the total.
@@ -1108,13 +1034,12 @@ MU_TEST(test_prop_summary_apportion_sums_to_n_by_largest_remainder) {
 }
 
 /*
- * Over frames the summary shows the average, not the last frame: 10 slots
- * hashing, then one second (one time constant) later all idle. The average
- * is 10/e = 3.68 hashing and 6.32 idle, which rounds to 4 and 6 (they must
- * add up to 10), and 40% busy, the share of the cells shown. The raw frame
- * would say 10 idle, 0%.
+ * Over frames the thread header shows the average, not the last frame: 10
+ * slots hashing, then one second (one time constant) later all idle. The
+ * average is 10/e = 3.68 hashing and 6.32 idle, which rounds to 4 and 6
+ * (they must add up to 10). The raw frame would say 10 idle.
  */
-MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
+MU_TEST(test_progress_tty_header_shows_the_average_over_frames) {
 	static const struct slot_spec hash = SPEC(thread_scanning, 0, 1024);
 	static const struct slot_spec idle = SPEC(thread_idle, 0, 1024);
 	struct pscan_thread store[10], *slots[10];
@@ -1135,26 +1060,28 @@ MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
 	capture_stop(&cap, &out, &err);
 
 	l = g_strsplit(out, "\n", -1);
-	/* Two frames of spacer, stage line, 8 rows, summary and bar line. */
-	mu_assert_string_eq("hhhhhhhhhh  busy 100% · 10 hash ·  0 map · "
-			    " 0 lock ·  0 commit ·  0 idle", l[ROW0 + 8]);
-	mu_assert_string_eq("hhhh------  busy  40% ·  4 hash ·  0 map · "
-			    " 0 lock ·  0 commit ·  6 idle", l[ROW0 + 8 + 12]);
+	/* Two frames of spacer, stage line, bar line, blank, header and 8
+	 * rows. */
+	mu_assert_string_eq("10 threads: 10 hash ·  0 map ·  0 lock · "
+			    " 0 commit ·  0 idle", l[HEADER]);
+	mu_assert_string_eq("10 threads:  4 hash ·  0 map ·  0 lock · "
+			    " 0 commit ·  6 idle", l[HEADER + 13]);
 	g_strfreev(l);
 	g_free(out);
 	g_free(err);
 }
 
-/* Visible column (glyph offset) where each " · "-separated field of a
- * summary line starts, after the bar; `out` gets at most `max`. */
+/* Visible column (glyph offset) where each field of a thread header starts,
+ * after "N threads:"; `out` gets at most `max`. */
 static unsigned int field_columns(const char *line, unsigned int *out,
 				  unsigned int max)
 {
-	const char *p = strstr(line, "  busy"), *sep;
+	const char *p = strstr(line, "threads: "), *sep;
 	unsigned int k = 0;
 
 	if (!p)
 		return 0;
+	p += strlen("threads: ");
 	out[k++] = glyphs(line) - glyphs(p);
 	while (k < max && (sep = strstr(p, " · "))) {
 		p = sep + strlen(" · ");
@@ -1164,13 +1091,13 @@ static unsigned int field_columns(const char *line, unsigned int *out,
 }
 
 /*
- * Every field of the summary keeps its column from frame to frame: 100 slots
- * (counts three digits wide), hashing going 9 -> 10, mapping and commit 0 ->
- * 1, idle 1 -> 0 and busy 99% -> 100%. On a tty with colors, so a zero is a
- * dim field and the columns are counted past the escapes; and at a width
- * that drops the last fields, where the ones that fit stay put.
+ * Every field of the thread header keeps its column from frame to frame: 100
+ * slots (counts three digits wide), hashing going 9 -> 10, mapping and
+ * commit 0 -> 1 and idle 1 -> 0. On a tty with colors, so a zero is a dim
+ * field and the columns are counted past the escapes; and at a width that
+ * drops the last fields, where the ones that fit stay put.
  */
-MU_TEST(test_progress_tty_summary_fields_keep_their_columns) {
+MU_TEST(test_progress_tty_header_fields_keep_their_columns) {
 	enum { N = 100 };
 	static const struct { unsigned int hash, map, wait, commit, idle; } f[] = {
 		{ 9, 0, 90, 0, 1 },
@@ -1187,7 +1114,7 @@ MU_TEST(test_progress_tty_summary_fields_keep_their_columns) {
 	col_reset = "\33[0m"; col_bold = "\33[1m"; col_dim = "\33[2m";
 	col_blue = "\33[34m"; col_cyan = "\33[36m"; col_yellow = "\33[33m";
 	col_magenta = "\33[35m";
-	for (unsigned int cols = 120; cols <= 200; cols += 80)
+	for (unsigned int cols = 50; cols <= 200; cols += 150)
 		for (unsigned int i = 0; i < ARRAY_SIZE(f); i++) {
 			unsigned int k = 0, n;
 			char **l, *vis;
@@ -1207,10 +1134,10 @@ MU_TEST(test_progress_tty_summary_fields_keep_their_columns) {
 			ps.term.tty = true;
 			ps.term.w_col = cols;
 			l = render_lines(&ps, NULL);
-			vis = l[ROW0 + 8];
+			vis = l[HEADER];
 			n = field_columns(vis, got, ARRAY_SIZE(got));
-			/* 200 columns: busy and five counts; 120: four fit. */
-			mu_check(n == (cols == 200 ? 6 : 4));
+			/* 200 columns: five counts; 50: three fit. */
+			mu_check(n == (cols == 200 ? 5 : 3));
 			if (i == 0) {
 				nwant = n;
 				memcpy(want, got, sizeof(got));
