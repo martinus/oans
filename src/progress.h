@@ -120,6 +120,14 @@ void pscan_finish_file(struct pscan_thread **progress);
 void pscan_slot_idle(struct pscan_thread *slot);
 
 /*
+ * pscan_finish_file() in two halves, for a csum worker that writes a finished
+ * file's rows later, with others (scan_hash.c's batch): the byte accounting
+ * when its hashing ends, and the file count once its rows are written.
+ */
+void pscan_finish_file_bytes(struct pscan_thread *slot);
+void pscan_files_done(struct pscan_thread *slot, unsigned int n);
+
+/*
  * Bracket a persistently-held slot's wait for its next unit of work. Such a
  * slot keeps showing the last file's status between files, which is right for
  * the microsecond gap between two small files and a lie once the worker is

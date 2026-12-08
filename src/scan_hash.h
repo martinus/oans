@@ -9,7 +9,9 @@
  *
  * The listing consumer (file_scan.c) decides what to hash and queues it with
  * scan_hash_queue(); everything a worker writes goes through the scan's
- * batched writer, handed over in scan_hash_start(). Nothing here calls back
+ * batched writer, handed over in scan_hash_start(). A worker holds the final
+ * writes of the small files it finished and writes several under one take of
+ * the write lock (scan_hash.c, struct done_batch). Nothing here calls back
  * into file_scan.c: what the workers need from it is in scan_hash_cfg. The
  * queue, the workers and their settings are a struct scan_hash the scan owns
  * (struct filescan's `hash`).
@@ -159,6 +161,25 @@ struct csum_phases {
 };
 
 /*
+ * Why a csum worker wrote the finished files it held (scan_hash.c's batch):
+ * DUPEREMOVE_SCAN_STATS counts each write of a non-empty batch by its reason.
+ */
+enum hash_flush {
+	HASH_FLUSH_FULL,	/* HASH_BATCH_MAX files */
+	HASH_FLUSH_BYTES,	/* files of HASH_BATCH_BYTES */
+	HASH_FLUSH_ALONE,	/* around a file written on its own */
+	HASH_FLUSH_WAIT,	/* before waiting for work */
+	HASH_FLUSH_STOP,	/* interrupted, or the batch lost */
+	HASH_FLUSH_EXIT,	/* the worker's last */
+	HASH_FLUSHES
+};
+
+struct hash_batch_stats {
+	uint64_t	files;			/* finished files written */
+	uint64_t	flushes[HASH_FLUSHES];	/* takes of the write lock */
+};
+
+/*
  * One scan's hashing side, owned by the scan (struct filescan's `hash`) and
  * set up by scan_hash_start(). Only the functions below touch the fields.
  * Everything but the queue and the counters is written before any worker
@@ -184,6 +205,8 @@ struct scan_hash {
 	struct csum_phases	phases;
 	uint64_t		start_ns;
 	uint64_t		wall_ns;
+	/* The workers' batches, added under q.lock as each exits. */
+	struct hash_batch_stats	batches;
 };
 
 /*
@@ -235,5 +258,9 @@ void scan_hash_get_workq_stats(const struct scan_hash *sh,
  */
 void scan_hash_get_phases(const struct scan_hash *sh, struct csum_phases *out,
 			  uint64_t *wall_ns);
+
+/* How the workers wrote their finished files, after scan_hash_drain(). */
+void scan_hash_get_batch_stats(const struct scan_hash *sh,
+			       struct hash_batch_stats *out);
 
 #endif	/* __SCAN_HASH_H__ */
