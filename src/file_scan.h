@@ -84,6 +84,7 @@ struct scan_consumer_stats {
  * cost 4% wall, the workers waiting longer behind the bigger batches. A build
  * may pick another (CPPFLAGS=-DROW_BATCH_MAX=N) to measure.
  */
+/* Tuned apart from the csum workers' batch (HASH_BATCH_MAX, scan_hash.c). */
 #ifndef ROW_BATCH_MAX
 #define ROW_BATCH_MAX	16
 #endif

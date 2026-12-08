@@ -9,12 +9,11 @@
  *
  * The listing consumer (file_scan.c) decides what to hash and queues it with
  * scan_hash_queue(); everything a worker writes goes through the scan's
- * batched writer, handed over in scan_hash_start(). A worker holds the final
- * writes of the small files it finished and writes several under one take of
- * the write lock (scan_hash.c, struct done_batch). Nothing here calls back
- * into file_scan.c: what the workers need from it is in scan_hash_cfg. The
- * queue, the workers and their settings are a struct scan_hash the scan owns
- * (struct filescan's `hash`).
+ * batched writer, handed over in scan_hash_start(); a worker writes several
+ * small files' final units under one take of its lock (struct done_batch).
+ * Nothing here calls back into file_scan.c: what the workers need from it is
+ * in scan_hash_cfg. The queue, the workers and their settings are a struct
+ * scan_hash the scan owns (struct filescan's `hash`).
  */
 
 #include <stdatomic.h>
@@ -116,7 +115,12 @@ struct scan_hash_cfg {
  */
 struct scan_workq {
 	GMutex lock;
-	GCond cond;			/* signalled on push and on drain */
+	GCond cond;			/* signalled on push, broadcast on drain */
+	/*
+	 * Workers waiting on cond: a push signals only when one is, after
+	 * unlocking, so the consumer pays no wake-up per file on a busy pool.
+	 */
+	unsigned int waiters;
 	struct file_to_scan *head[SCAN_NBUCKETS];	/* per-bucket FIFO */
 	struct file_to_scan *tail[SCAN_NBUCKETS];
 	uint64_t occupied;		/* bit b set iff bucket b is non-empty */
@@ -124,16 +128,11 @@ struct scan_workq {
 	unsigned int nworkers;
 	bool draining;			/* no more pushes; drain, then workers exit */
 	/*
-	 * Set once a worker holding finished files should not wait for work
-	 * before it writes them: the listing is done, or the scan stops
-	 * (scan_hash_listing_done(), scan_hash_stopping()). Never cleared.
-	 */
-	bool no_batch_wait;
-	/*
 	 * Diagnostic counters (DUPEREMOVE_SCAN_STATS). pops counts every file
 	 * a worker dequeued; empty_waits counts the pops that found the queue
 	 * empty and had to wait for the single __scan_file() consumer to feed
-	 * them (or for the worker's own batch write, which comes first). A high
+	 * them (a worker holding finished files writes them if none comes within
+	 * its wait, and that pop still counts once). A high
 	 * empty_waits:pops ratio means the workers are starved by the serial
 	 * producer; a low one means they are kept busy and any stalls are
 	 * elsewhere (e.g. the write lock).
@@ -169,14 +168,13 @@ struct csum_phases {
 /*
  * Why a csum worker wrote the finished files it held (scan_hash.c's batch):
  * DUPEREMOVE_SCAN_STATS counts each write of a non-empty batch by its reason.
+ * The flush points: .claude/rules/scan-walk.md.
  */
 enum hash_flush {
-	HASH_FLUSH_FULL,	/* HASH_BATCH_MAX files */
-	HASH_FLUSH_BYTES,	/* files of HASH_BATCH_BYTES */
-	HASH_FLUSH_ALONE,	/* around a file written on its own */
-	HASH_FLUSH_WAIT,	/* no work within the wait, or no more */
-	HASH_FLUSH_STOP,	/* interrupted, or the batch lost */
-	HASH_FLUSH_EXIT,	/* the worker's last */
+	HASH_FLUSH_FULL,	/* count or bytes */
+	HASH_FLUSH_ALONE,	/* around a lone file */
+	HASH_FLUSH_WAIT,	/* no work in time */
+	HASH_FLUSH_END,		/* stop or exit */
 	HASH_FLUSHES
 };
 
@@ -252,19 +250,8 @@ void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
 		     uint64_t filesize, uint64_t mtime,
 		     struct scan_resume *resume);
 
-/*
- * The listing is over: no more files come, so a worker that finds the queue
- * empty writes its batch at once; DUPEREMOVE_CHECKPOINT_PAUSE may stop the
- * run now.
- */
+/* The listing is over: DUPEREMOVE_CHECKPOINT_PAUSE may stop the run now. */
 void scan_hash_listing_done(struct scan_hash *sh);
-
-/*
- * The scan stops (interrupted, the batch lost, or the walk refused): a worker
- * waiting for work with finished files held writes them now, not at the end
- * of its wait. Listing thread; once is enough.
- */
-void scan_hash_stopping(struct scan_hash *sh);
 
 /*
  * Diagnostic csum-queue counters (DUPEREMOVE_SCAN_STATS): the workers started,
