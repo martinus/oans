@@ -34,41 +34,53 @@ per §7; the mockup below is monochrome (markdown can't show it):
 … scrollback (completed messages, errors) …
                                                     ← one blank line
 ✔ scanning   ⠹ hashing   · dedupe   · done
-hash    /home/u/media/movie.mkv  1.2 GiB/2.0 GiB (60.00%)
-hash    /home/u/…/archive/backup-2021.tar  610.0 MiB/842.0 MiB (72.45%)
-map     /home/u/photos/IMG_8123.CR3  (size: 34.0 MiB)
-hash    /home/u/…/src/linux/vmlinux.o  2.1 MiB/9.0 MiB (23.33%)
-lock    /home/u/…/repos/linux/mm/slub.c  (size: 18.0 KiB)
-commit  /home/u/notes/todo.txt  (size: 4.0 KiB)
-idle
-idle
-⣿⣿⣿⣶⣀⣤··························  busy  19% ·  3 hash ·  1 map ·  1 lock ·  1 commit · 26 idle
 hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
+
+32 threads: 24 hash ·  3 map ·  4 lock ·  1 commit ·  0 idle
+  hash    /home/u/media/movie.mkv  1.2 GiB/2.0 GiB (60.00%)
+  hash    /home/u/…/archive/backup-2021.tar  610.0 MiB/842.0 MiB (72.45%)
+  map     /home/u/photos/IMG_8123.CR3  (size: 34.0 MiB)
+  hash    /home/u/…/src/linux/vmlinux.o  2.1 MiB/9.0 MiB (23.33%)
+  lock    /home/u/…/repos/linux/mm/slub.c  (size: 18.0 KiB)
+  commit  /home/u/notes/todo.txt  (size: 4.0 KiB)
+  hash    /home/u/notes/a.txt  1.0 KiB/4.0 KiB (25.00%)
+  hash    /home/u/notes/b.txt  0 B/4.0 KiB (0.00%)
 ```
 
-Structure, top to bottom:
+Two sections, top to bottom. **Where the run is**:
 
 1. **One blank line**, which sets the block off from the messages printed
    above it (an "Error 2: No such file or directory while opening
    directory …" line sat right on the block's first row).
 2. **Stage line** — the four words `scanning hashing dedupe done`, each prefixed
    by a spinner (running), a tick (finished), or a dim dot (not started).
-3. **Worker lines** — at most 8, the biggest files in progress, biggest
-   first, each showing what that worker is doing *right now*. No header line
-   above them. Then the **summary line** over every slot (§3).
-4. **Progress bar line** — for the current stage, prefixed by that stage's
+3. **Progress bar line** — for the current stage, prefixed by that stage's
    name: the bar, its percent and ETA, then the stage's numbers (§6), all on
    one line.
+
+**What the threads do**, under a blank line that sets the sections apart:
+
+4. **Thread header** — `N threads:` and the count per state over every
+   slot (§3).
+5. **Worker lines** — at most 8, the biggest files in progress, biggest
+   first, each showing what that worker is doing *right now*, indented two
+   spaces under the header.
+
+The two sections used to be interleaved (rows, a summary line with a bar
+of one braille cell per slot, then the stage's braille progress bar right
+under it): two braille bars side by side showing different things read as
+one. Now the only bar is the stage's, and the threads are counted in words.
 
 Messages and errors are printed *above* the block (existing `pscan_printf`
 behaviour) and scroll up into history; the block always stays at the bottom.
 
-The block height is `min(N, 8) + 4` lines (blank + stage + worker rows +
-summary + bar).
+The block height is `min(N, 8) + 5` lines (blank + stage + bar + blank +
+header + worker rows). With no slots at all (before the first worker
+registers) the threads' section is left out, 3 lines.
 The existing relative-redraw already handles a variable line count, terminal
 scrolling, and resize, so this needs no new cursor bookkeeping.
 
-## 3. Worker lines (top region)
+## 3. The threads' section: header and worker lines
 
 - **At most 8 lines** (`WORKER_ROWS_MAX`), for the slots working on the 8
   biggest files, biggest first (`total`; idle slots after every busy one,
@@ -84,10 +96,10 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
   them idle, buried the stage line.
 - **The dedupe phase covers its pool, not the scan's slots.** It keeps the
   scan's slots, 32 after a known SSD, while its pool runs `--io-threads`
-  workers, 8 say: the summary showed 24 slots idle for the whole phase.
+  workers, 8 say: the block showed 24 slots idle for the whole phase.
   `pdedupe_begin()` takes the pool's thread count (`dd.workers`), and in
-  that phase the rows and the summary cover that many slots, the bar 8
-  cells: every slot no worker holds counts as idle, and a pool whose slots
+  that phase the header and the rows cover that many slots (`8 threads:`):
+  every slot no worker holds counts as idle, and a pool whose slots
   are not all registered yet (no scan came first) is its full size from the
   first frame. Workers claim the lowest idle slot, so at most that many are
   busy; if more ever were, they would all count.
@@ -95,10 +107,11 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
   that snapshot, so a line's place and its contents agree.
 - **No number.** A slot number (the slot's index, once the pid) said nothing
   about the file, so a line starts with its status word.
-- The **status word**, then **two spaces**, then the path. The words are the
-  summary's (`summary_word()`), so a line and the summary name a state the
-  same way: `hash`, `dedupe`, `map`, `lock`, `commit`, `idle`. The word is
-  left-padded to the widest (`commit`, `dedupe`: 6) so the paths line up.
+- **Two spaces** of indent under the header, the **status word**, then **two
+  spaces**, then the path. The words are the header's (`summary_word()`), so
+  a line and the header name a state the same way: `hash`, `dedupe`, `map`,
+  `lock`, `commit`, `idle`. The word is left-padded to the widest
+  (`commit`, `dedupe`: 6) so the paths line up.
 - Per-status trailing content:
   - `map` / `lock` / `commit` — `(size: <S>)`, before the first byte.
   - `hash` / `dedupe` — `<done>/<total> (<pct>%)`, the percent with two
@@ -111,74 +124,59 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 - Path ellipsizing, control-byte sanitising, and the 80-column fallback for
   zero-width ptys are kept exactly as they are (`ellipsize_path`,
   `sanitize_ctrl`). The metrics on the right stay visible; the path's middle is
-  shortened to fit. (Colour is added with SGR escapes that occupy zero columns, so
+  shortened to fit, the indent counted. (Colour is added with SGR escapes that occupy zero columns, so
   the width budget is unchanged.)
 
-**Summary line**, always, right under the worker lines, over all N slots
+**Thread header**, always, right above the worker lines, over all N slots
 (whether they got a line or not):
 
 ```
-⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣶⣶⣶⣀···  busy  91% · 24 hash ·  4 map ·  1 lock ·  0 commit ·  3 idle
+32 threads: 24 hash ·  3 map ·  4 lock ·  1 commit ·  0 idle
 ```
 
-- From column 0, under the rows' status words, the **bar**: one cell per slot,
-  grouped by state into contiguous blocks in a fixed order: `hashing`,
-  `deduping`, `mapping`, `wait lock`, `commit`, `idle`. Each state has its
-  own dot density, in its colour: `hashing` and `deduping` full `⣿`, `mapping`
-  `⣶`, `commit` `⣤`, `wait lock` `⣀`, idle the empty dot `·`. The shape alone
-  tells the states apart, for readers who cannot tell the colours apart (blue
-  mapping and magenta commit for red-blindness, blue and cyan for
-  blue-blindness) and on themes that remap them. The bar shows
-  where the workers' time goes, not how far each file is. At most 64 cells
-  (`SUMMARY_BAR_MAX`); more slots end the bar in a dim `…`.
-- Then `busy NNN%`: the share of slots that are not idle (a `wait lock` is
-  busy: the worker holds a file), rounded, padded to three digits. It is
-  taken from the counts shown, so it is what a reader gets dividing them.
-- Then the count per state over all slots, in the bar's order, separated by
-  ` · `, each padded to the digits of the slot count (two for 32 slots).
-  The words are short, and the rows use the same: `hash`, `dedupe`, `map`,
-  `lock`, `commit`, `idle`. With the longer words the rows had
-  (`wait lock`), 80 columns held only the hashing and mapping counts beside
-  a 32-slot bar; now the `lock` count fits too, the one that shows workers
-  blocked on the hashfile.
+- `N threads:` (`1 thread:` for one slot), N the slots it covers: every
+  slot in the scan, the pool's size in the dedupe phase.
+- Then the count per state over all slots, separated by ` · `, each
+  padded to the digits of the slot count (two for 32 slots), in a fixed
+  order: `hash`, `dedupe`, `map`, `lock`, `commit`, `idle`. The words are
+  short, and the rows use the same. At 80 columns all five counts of 32
+  slots fit (60 columns).
+- **States are told by their words**; the colours only repeat them (each
+  count in its state's colour, a zero dim). A reader who cannot tell blue
+  `map` from magenta `commit`, or a theme that remaps the eight colours,
+  loses nothing. There is no busy share: the `idle` count says it.
 - **Every field stays at its column from frame to frame.** Each phase lists a
-  fixed set of states, a zero count included (dim): the scan `hashing`,
-  `mapping`, `wait lock`, `commit`, `idle`; the dedupe phase `deduping`,
-  `wait lock`, `commit`, `idle` (the states its workers take). With the
-  padding, a count going from 9 to 10 or the share from 99% to 100% moves
-  nothing. A state outside the phase's set (no worker takes one) is listed
-  only while a slot is in it. Only the blocks inside the bar move.
+  fixed set of states, a zero count included (dim): the scan `hash`, `map`,
+  `lock`, `commit`, `idle`; the dedupe phase `dedupe`, `lock`, `commit`,
+  `idle` (the states its workers take). With the padding, a count going
+  from 9 to 10 moves nothing. A state outside the phase's set (no worker
+  takes one) is listed only while a slot is in it.
 - **Smoothed.** On small files the workers pick up and finish files many
   times per frame, so one frame's counts jumped every redraw (and a per-file
-  strip showed only its lowest level). Bar, busy share and counts are an
-  exponential moving average per state, `s += a·(c − s)` with
-  `a = 1 − e^(−dt/τ)`, τ = 1 s, `dt` the time since the last frame: frames are
-  not evenly spaced (a message routed above the block redraws it too), and
-  the time base makes two frames of `dt1` and `dt2` move the average as far
-  as one of `dt1 + dt2`. The first frame of a phase starts at its raw counts;
-  the average starts over when the slot count changes, on the scan's closing
+  strip showed only its lowest level). The counts are an exponential moving
+  average per state, `s += a·(c − s)` with `a = 1 − e^(−dt/τ)`, τ = 1 s,
+  `dt` the time since the last frame: frames are not evenly spaced (a
+  message routed above the block redraws it too), and the time base makes
+  two frames of `dt1` and `dt2` move the average as far as one of
+  `dt1 + dt2`. The first frame of a phase starts at its raw counts; the
+  average starts over when the slot count changes, on the scan's closing
   frame (every slot drained, under `✔ hashing`) and when the dedupe phase
   takes over the scan's block (`pdedupe_begin()`). A frame with every slot
   idle shows its counts but does not start the average: the dedupe phase
-  draws frames before its workers start, and started there the summary read
-  1 of 6 busy workers a second later.
-- The averages become whole cells by largest remainder: each state's floor,
+  draws frames before its workers start, and started there the counts read
+  1 of 6 busy workers a second later. So the header may still count work
+  for a second after the rows below it have gone idle.
+- The averages become whole counts by largest remainder: each state's floor,
   then one more for the states with the largest remainders, ties in the
-  fixed order (so equal remainders do not trade a cell between frames). The
-  same cells are the printed counts, so the bar and the counts agree and add
-  up to the slot count.
-- Fields go most important first: the bar, the busy share, then the counts in
-  the bar's order. On a narrow terminal the line drops whole fields from its
-  end, so no count is cut in half, and the fields that fit keep the columns
-  they have on a wide terminal; only a bar wider than the terminal is cut
-  mid-way.
-- Not a tty: one letter per busy cell, `h` hashing, `d` deduping, `m`
-  mapping, `w` wait lock, `c` commit, and `-` for idle, as the stage bar
-  falls back to `#` and `-`.
-- **Short terminal** (#286): the summary always takes one row; the worker lines
-  get what is left after it, the blank line, the stage line and the bar line
-  (and one for the cursor), at most 8, possibly 0. A slot without a line is
-  still counted in the summary.
+  fixed order (so equal remainders do not trade a slot between frames). The
+  counts add up to the slot count.
+- On a narrow terminal the header drops whole counts from its end, so no
+  count is cut in half, and the counts that fit keep the columns they have
+  on a wide terminal; only a terminal narrower than `N threads:` cuts that.
+- **Short terminal** (#286): the blank line, the stage line, the bar line,
+  the second blank line and the header always take their rows; the worker
+  lines get what is left (and one row for the cursor), at most 8, possibly
+  0. A slot without a line is still counted in the header.
 
 Errors continue to pile up at the top (they're `pscan_printf`'d into scrollback,
 above the live block) — unchanged.
@@ -268,11 +266,14 @@ hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   (`> 1s` elapsed and non-zero progress), formatted with `human_duration`.
   Percent/ETA sit to the *right* of the bar, so their varying length never moves
   the bar. The stage's numbers (§6) follow them on the same line.
-- Every field after the bar is separated as the summary's are: two spaces
-  before the first, a dim ` · ` before each later one. The indeterminate bar
-  has no percent or ETA, so the numbers come first. On a narrow terminal the
-  line drops whole fields from its end, as the summary does, so no number is
-  cut in half (`put_fitted()` alone cut "· reclaimed 4.0 KiB" mid-word).
+- Every field after the bar is separated as the header's counts are: two
+  spaces before the first, a dim ` · ` before each later one. The
+  indeterminate bar has no percent or ETA, so the numbers come first. On a
+  narrow terminal the line drops whole fields from its end, as the header
+  does, so no number is cut in half (`put_fitted()` alone cut "· reclaimed
+  4.0 KiB" mid-word). At 80 columns the 52 columns of name and bar leave
+  room for the percent, the ETA and one short number at most: listing keeps
+  `N files`, hashing `P% · ETA ~T`, dedupe `P% · N / ~M groups`.
 - **ASCII fallback** (non-UTF-8 locale): `[####------]` with `#`/`-`.
 
 Per-stage bar semantics and ETA source:
@@ -338,15 +339,11 @@ are the proposed defaults, tunable in one table in the implementation.
   the total size and the unit letters dim gray; the `(pct%)` in the status word's
   colour. So the numbers pop out from the path and the separators recede.
 
-**Summary line** (§3):
-- each bar cell → its state's colour (as the status word), drawn in its
-  state's dot density (§3); an idle cell's `·` → gray
-- `busy` → default foreground, its percentage bold/bright
+**Thread header** (§3):
+- `N threads:` → default foreground
 - each count and its word (`18 hash`) → that state's colour, a zero count
   gray; the ` · ` separators → gray
-- `NO_COLOR`: no colour; the dot densities alone tell the blocks apart
-  (`hashing` and `deduping` share `⣿`: they never share a pool, the scan's
-  workers hash, the dedupe's dedupe), and the counts name them.
+- `NO_COLOR`: no colour; the words name every state
 
 **Stage line** (tri-state, per §4 table):
 - not started → dim gray dot + gray word
@@ -410,7 +407,7 @@ stay put.
   of it.
 - Fold `print_scan_progress` / `print_dedupe_progress` / the standalone
   `psearch_progress_thread` bar into **one** renderer: blank, stage line,
-  worker lines, summary, the bar with the stage's numbers. `psearch` stops
+  the bar with the stage's numbers, blank, thread header, worker lines. `psearch` stops
   drawing its own bar and just feeds `search_processed/total` into the shared
   renderer as one of the dedupe stage's numbers, a
   sub-activity (it already does this when `dd.phase` is set — extend it to
@@ -428,11 +425,11 @@ stay put.
 ## 12. Resolved from review
 
 - **Layout / stages**: blank, 4-stage line (`scanning hashing dedupe done`),
-  worker lines, summary, stage-prefixed bar with the stage's numbers on the
-  same line. Grouping / block-level extent search folded into the dedupe
+  stage-prefixed bar with the stage's numbers on the same line; then blank,
+  thread header, indented worker lines. Grouping / block-level extent search folded into the dedupe
   stage's numbers.
-- **Worker lines**: no number, the summary's short status word, a
-  constant-width status column.
+- **Worker lines**: no number, the header's short status word, a
+  constant-width status column, two spaces of indent.
 - **Progress bar**: constant-width stage-name prefix, 40-cell braille bar with the
   `BAR_SUB` ramp, `[` `]` brackets, dim-gray empty dots.
 - **Spinner**: braille cycle.
