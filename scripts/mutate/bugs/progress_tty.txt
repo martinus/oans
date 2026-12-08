@@ -565,7 +565,7 @@
 # turn; idle, no step, is set off by a dot. Caught by
 # test_progress_tty_32_slots_draw_a_header_and_8_rows and every pinned header.
 <<<
-		f.sep = s == thread_idle ? "·" : "→";
+		f.sep = s == thread_idle ? "·" : ps->term.tty ? "→" : "->";
 ===
 		f.sep = "·";
 >>>
