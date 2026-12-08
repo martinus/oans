@@ -96,7 +96,7 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
   not OS-thread churn); a known SSD runs 32 csum workers, and 32 lines, most of
   them idle, buried the stage line.
 - **The dedupe phase covers its pool, not the scan's slots.** It keeps the
-  scan's slots, 32 after a known SSD, while its pool runs `--io-threads`
+  scan's slots, 32 after a known SSD, while its pool runs `--dedupe-threads`
   workers, 8 say: the block showed 24 slots idle for the whole phase.
   `pdedupe_begin()` takes the pool's thread count (`dd.workers`), and in
   that phase the header and the rows cover that many slots (`8 threads:`):

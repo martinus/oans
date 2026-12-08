@@ -121,7 +121,7 @@ file is recorded once.
     arguments **replays the last run**. The stored settings - **-r**, **-d**,
     the size limits, **\--skip-zeroes**, **\--skip-readonly-subvols**,
     **\--dedupe-options** and the excludes - win over the command line. Options
-    that shape only this run (**\--io-threads**, **\--cpu-threads**, **-B**,
+    that shape only this run (the thread options, **-B**,
     **\--priority**, **-q**, **-v**) still apply, and an extra **\--exclude**
     applies to this run without being stored; the block size is always the hashfile's. That includes
     **-d**: a hashfile seeded by a read-only preview
@@ -250,22 +250,42 @@ file is recorded once.
 
 ## Threads
 
+Each pool of worker threads has its own option. Without one, `oans` inspects
+the scan target's backing storage and picks the count; run with **-v** to see
+the detected storage and every count used. A count is a whole number from 1
+to 1024. None is stored in the hashfile: each shapes only the run it is given
+to, a replay included.
+
+**\--walk-threads**=*N*
+  ~ Number of directory walkers, which list directories and read each
+    entry's metadata. Default: the host CPU count capped at **8** for
+    non-rotational disks (SSD/NVMe) or unknown media, where the btrfs
+    metadata walk stops getting faster; fewer for a single spinning disk
+    (seek-bound); and roughly two per device for a multi-device btrfs pool,
+    still capped at 8.
+
+**\--hash-threads**=*N*
+  ~ Number of threads that read and hash files. Default: **32** on
+    non-rotational disks, on any number of CPUs, since a hashing thread mostly
+    waits on its read and more reads in flight keep the device busy; on
+    spinning disks or unknown media the **\--walk-threads** default.
+
+**\--dedupe-threads**=*N*
+  ~ Number of threads that submit duplicate extents to the kernel
+    (`FIDEDUPERANGE`) with **-d**. Default: the **\--walk-threads** default.
+
+**\--search-threads**=*N*
+  ~ Number of threads for the block-level duplicate search of
+    **\--dedupe-options=partial**. Default: the host CPU count capped at **8**.
+
 **\--io-threads**=*N*
-  ~ Number of threads for the I/O-bound stages (directory walk, file hashing,
-    dedupe). By default `oans` inspects the scan target's backing storage and
-    chooses automatically: the host CPU count capped at **8** for
-    non-rotational disks (SSD/NVMe) or unknown media; fewer for a single
-    spinning disk (seek-bound); and roughly two per device for a multi-device
-    btrfs pool, still capped at 8. On non-rotational disks file hashing gets
-    its own count, **32** threads on any number of CPUs, since a hashing
-    thread mostly waits on its read and more reads in flight keep the device
-    busy. Run with
-    **-v** to see the detected storage and the values chosen. Passing *N*
-    explicitly disables all of this and uses *N* verbatim for all three stages.
+  ~ Shorthand: sets **\--walk-threads**, **\--hash-threads** and
+    **\--dedupe-threads** to *N*. A pool's own option wins over it,
+    wherever it stands on the command line: **\--io-threads=8
+    \--hash-threads=64** walks and dedupes with 8 threads and hashes with 64.
 
 **\--cpu-threads**=*N*
-  ~ Number of threads for the CPU-bound duplicate-extent-finding stage. Default
-    is the host CPU count capped at **8**; an explicit *N* overrides the cap.
+  ~ The old name of **\--search-threads**, still accepted.
 
 **\--priority**=*low*|*normal*
 
@@ -281,7 +301,7 @@ file is recorded once.
 
     <!-- -->
 
-    Like **\--io-threads**, it shapes only this run and is not stored in the
+    Like the thread options, it shapes only this run and is not stored in the
     hashfile. The idle I/O class takes effect with an I/O scheduler that
     honours it (BFQ, mq-deadline); with **none** (the usual one for NVMe) or
     kyber only the nice value applies. The nice value ranks threads within
@@ -661,7 +681,8 @@ exported by **\--json**; use those, or **-v**, to detect them.
 **DUPEREMOVE_SCAN_STATS**
   ~ If set (to any value), prints scan diagnostics to stderr when the scan
     ends: files whose hashes were taken over from a file with the same layout,
-    how many hashing threads ran and how often they waited for work, how
+    how many directory walkers ran, how many hashing threads ran and how
+    often they waited for work, how
     often a writer waited for the hashfile's write lock and for how long, and
     how the per-file and per-byte hashing costs compare with the weights the
     scan ETA uses. For
