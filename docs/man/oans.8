@@ -147,9 +147,10 @@ The stored settings \- \f[B]\-r\f[R], \f[B]\-d\f[R], the size limits,
 \f[B]\-\-dedupe\-options\f[R] and the excludes \- win over the command
 line.
 Options that shape only this run (\f[B]\-\-io\-threads\f[R],
-\f[B]\-\-cpu\-threads\f[R], \f[B]\-B\f[R], \f[B]\-q\f[R], \f[B]\-v\f[R])
-still apply, and an extra \f[B]\-\-exclude\f[R] applies to this run
-without being stored; the block size is always the hashfile\(cqs.
+\f[B]\-\-cpu\-threads\f[R], \f[B]\-B\f[R], \f[B]\-\-priority\f[R],
+\f[B]\-q\f[R], \f[B]\-v\f[R]) still apply, and an extra
+\f[B]\-\-exclude\f[R] applies to this run without being stored; the
+block size is always the hashfile\(cqs.
 That includes \f[B]\-d\f[R]: a hashfile seeded by a read\-only preview
 run replays as read\-only forever, so \f[CR]oans\f[R] warns on such a
 replay and prints the command to update it.
@@ -315,6 +316,25 @@ verbatim.
 Number of threads for the CPU\-bound duplicate\-extent\-finding stage.
 Default is the host CPU count capped at \f[B]8\f[R]; an explicit
 \f[I]N\f[R] overrides the cap.
+.TP
+\f[B]\-\-priority\f[R]=\f[I]low\f[R]|\f[I]normal\f[R]
+How hard a run competes with the machine\(cqs other work.
+\f[B]low\f[R], the default, runs every thread at nice 19 and in the
+\f[B]idle\f[R] I/O scheduling class, as the systemd unit does
+(\f[CR]Nice=19\f[R], \f[CR]IOSchedulingClass=idle\f[R]): a run takes the
+CPU and the disk when nothing else wants them, so it does not slow down
+interactive work, and may take longer on a busy machine.
+A priority that is already that low is left alone; none is ever raised.
+\f[B]normal\f[R] keeps the nice value and I/O class \f[CR]oans\f[R] was
+started with, for instance for a run you are waiting on.
+Run with \f[B]\-v\f[R] to see the priority used.
+.RS
+.PP
+Like \f[B]\-\-io\-threads\f[R], it shapes only this run and is not
+stored in the hashfile.
+The idle I/O class takes effect with an I/O scheduler that honours it
+(BFQ, mq\-deadline); with \f[B]none\f[R] only the nice value applies.
+.RE
 .SS Reporting and maintenance (each exits after running)
 .TP
 \f[B]\-\-stats\f[R]

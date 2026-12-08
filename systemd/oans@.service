@@ -21,7 +21,9 @@ ConditionPathExists=/var/cache/oans/%i.hash
 
 [Service]
 Type=oneshot
-# Background maintenance: yield CPU and disk to everything interactive.
+# Background maintenance: yield CPU and disk to everything interactive. oans
+# lowers itself to the same by default (--priority=low); these cover the whole
+# service, and --priority=normal cannot raise them.
 Nice=19
 IOSchedulingClass=idle
 # Manage /var/cache/oans (created 0755, owned by this unit's user - root).

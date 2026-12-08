@@ -270,6 +270,10 @@ commands and comparison binary are documented in the
   for zero-config scheduling.
 - **systemd `oans@` service/timer templates** (`make install-systemd`) for
   weekly, idle-priority dedupe, with a **[NAS quick-start guide](docs/nas-quickstart.md)**.
+- **Background priority by default:** every run, by hand or from the timer,
+  runs at nice 19 and in the idle I/O class, like the systemd unit, so it
+  does not slow down interactive work; `--priority=normal` keeps the
+  inherited one.
 - **Storage-aware thread defaults:** `--io-threads` is sized from the detected
   backing storage (SSD vs single spinning disk vs multi-device pool).
 - **`--exclude` takes `.gitignore`-style patterns** (as git, ripgrep and fd do):

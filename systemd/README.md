@@ -195,7 +195,12 @@ What the shipped units already set:
   machine was off happens at the next boot, and `RandomizedDelaySec=30min`, so
   several jobs do not all start at once.
 - `Nice=19` and `IOSchedulingClass=idle`, so a run gives way to everything
-  interactive.
+  interactive. oans lowers itself to the same priority on every run anyway,
+  also when started by hand (`--priority=low`, the default). It never raises a
+  priority, so `--priority=normal` in a drop-in `ExecStart=` changes nothing
+  under these two lines: to let a job compete with interactive work, reset
+  them too (`Nice=` and `IOSchedulingClass=`, empty) and pass
+  `--priority=normal`.
 - `TimeoutStopSec=5min` for a clean stop, see below.
 
 ## Stopping a run is safe
