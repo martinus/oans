@@ -16,6 +16,34 @@ class IncrementalTest(DuperemoveTest):
         self.assertEqual(fp, self.files_fingerprint(), "unchanged rescan keeps files")
         self.assertEqual(ep, self.extents_fingerprint(), "unchanged rescan keeps extents")
 
+    def test_a_rescan_of_many_row_batches_nets_no_change(self):
+        """The scan writes file rows in batches (ROW_BATCH_MAX, 64), so a tree
+        of several batches, with a hardlink inside one and another across two,
+        must come out of a rescan row for row as it went in: same ids, same
+        generations, no row written. A run that rewrote rows would show here
+        as new ids or a dedupe_seq moved past the watermark."""
+        for i in range(300):
+            self.mkrand(f"tree/d{i % 3}/f{i:03d}", 4096 + i)
+        self.hardlink("tree/d0/f000", "tree/d0/f000_link")
+        self.hardlink("tree/d1/f001", "tree/d2/zz_link")
+        self.sync()
+        rows = ("select id, filename, ino, size, mtime, dedupe_seq,"
+                " quote(digest), flags from files order by id")
+
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+        first = self.hf_query(rows)
+        self.assertEqual(300, len(first), "one row per inode")
+        self.assertEqual(0, self.hf_scalar(
+            "select count(*) from files where digest is null"))
+        blocks = self.blocks_fingerprint()
+
+        self.dm("-r", self.path("tree"), env={"DUPEREMOVE_SCAN_STATS": "1"})
+        self.assertDmOk()
+        self.assertEqual(first, self.hf_query(rows))
+        self.assertEqual(blocks, self.blocks_fingerprint())
+        self.assertRegex(self.out, r"row-write=[\d.]+s \(0 rows in 0 batches")
+
     def test_rescan_picks_up_changed_content(self):
         self.mkrand("tree/a", 40000)
         self.scan(self.path("tree"))

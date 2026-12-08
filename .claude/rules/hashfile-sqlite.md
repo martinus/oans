@@ -36,6 +36,7 @@ paths:
 # Scan writer units (#274)
 
 - Use the scan writer only through `scanw_unit()` (`dbfile_scan.c`); no caller writes a begin/end pair. It takes the write lock, runs the optional `ops->locked` (may decline), opens the unit, runs `ops->work`, keeps or rolls back by its return, commits when due (`ops->commit`: now), unlocks. Hand pairing at nine sites was review-only (`store_file_row()`'s rename failure once left a unit open).
+- `scanw_units()` runs several units under one take of the lock: the consumer's file rows, `ROW_BATCH_MAX` (64) at a time (`row_batch_flush()`, `file_scan.c`), since one take per file queued it behind 32 csum workers (`scan-walk.md`). Each row stays its own savepoint; once the batch is lost the rest return -1 and the consumer queues none of that batch's ids.
 - A failed write drops one unit, never the batch: each unit (row, block flush, checkpoint, final digest) is a `SAVEPOINT` under the write lock. A whole-batch rollback lost queued row ids and reused `files.id` (`INTEGER PRIMARY KEY`): one file's digest on another's row, exit 0.
 - If SQLite drops the transaction itself (failed `COMMIT`, `SQLITE_FULL`/`SQLITE_IOERR`; `sqlite3_get_autocommit()`), `batch_lost()` stops walk, listing and csum workers; exit 1, the next run rehashes.
 - Unit statements are prepared once per writer (`sp_exec()`; `sqlite3_exec()` of `SAVEPOINT`/`RELEASE` text cost 8% wall). Finalize them before closing the writer, or the close fails as busy.

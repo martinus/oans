@@ -99,6 +99,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_seen_files);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
+	MU_RUN(test_batched_rows_are_written_under_one_lock_and_queued_in_order);
+	MU_RUN(test_a_full_row_batch_is_written_at_once);
+	MU_RUN(test_a_failed_row_drops_only_its_own_file);
+	MU_RUN(test_a_lost_batch_queues_none_of_its_rows);
+	MU_RUN(test_a_hardlink_to_a_waiting_row_is_skipped);
+	MU_RUN(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk);
+	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);

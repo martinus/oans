@@ -59,11 +59,38 @@ struct scan_consumer_stats {
 	 */
 	uint64_t	walk_wait_ns;
 	uint64_t	describe_ns;	/* dbfile_describe_file() */
-	uint64_t	row_ns;		/* the file row's unit, lock wait included */
+	/*
+	 * Writing file rows (a batch of them, or a resumed file's seq), lock
+	 * wait included; the rows written, and the takes of the lock they cost.
+	 */
+	uint64_t	row_ns;
+	uint64_t	rows;
+	uint64_t	row_batches;
 	uint64_t	handoff_ns;	/* scan_hash_queue() */
-	/* The row units' write-lock share, and every acquisition in the loop. */
+	/* The row writes' write-lock share, and every acquisition in the loop. */
 	struct dbfile_lock_stats row_lock;
 	struct dbfile_lock_stats lock;
+};
+
+/*
+ * File rows the consumer has decided to write and not written yet (file_scan.c):
+ * written up to ROW_BATCH_MAX at a time under one take of the write lock, so
+ * the consumer does not queue behind the csum workers once per file, then
+ * queued for hashing in the order they came. Consumer thread only.
+ */
+#ifndef ROW_BATCH_MAX
+#define ROW_BATCH_MAX	64
+#endif
+
+struct scan_row {
+	struct file	f;		/* the row; f.filename is the path, owned */
+	bool		renamed;	/* the stored row has another path */
+	int64_t		fileid;		/* out: 0 when it was not written */
+};
+
+struct scan_row_batch {
+	struct scan_row	rows[ROW_BATCH_MAX];
+	unsigned int	n;
 };
 
 /*
@@ -111,6 +138,9 @@ struct filescan {
 	unsigned int		watermark;
 	unsigned int		seq;
 	unsigned int		counter;
+
+	/* File rows not written yet; consumer thread only. */
+	struct scan_row_batch	rows;
 
 	/* The skip counters and ETA calibration; outlive the scan. */
 	struct scan_stats	stats;		/* scan_stats.h */
