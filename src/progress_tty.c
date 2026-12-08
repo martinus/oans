@@ -14,7 +14,7 @@
 
 /*
  * The live progress block: up to WORKER_ROWS_MAX worker rows (the biggest
- * files in progress, most bytes left first),
+ * files in progress, biggest first),
  * a summary line over every worker slot, a blank spacer, then the stage line,
  * the bar and the detail line of the current stage. Each render
  * moves up the rows the last one drew (progress_home()), redraws every row
@@ -247,12 +247,12 @@ static uint64_t view_left(const struct slot_view *v)
 }
 
 /*
- * Which slots get a row: the biggest files in progress, idle slots after every
- * busy one (an idle slot's sizes are stale), ties by slot number. A file keeps
- * its row from its first byte to its last, where ranking by bytes left would
- * put every file that just started on top of the ones being read.
+ * The biggest files in progress first, idle slots after every busy one (an
+ * idle slot's sizes are stale), ties by slot number. A file keeps its row, and
+ * its place, from its first byte to its last; ranking by bytes left put every
+ * file that had just started on top of the ones being read.
  */
-static int cmp_view_size(const void *a, const void *b)
+static int cmp_view(const void *a, const void *b)
 {
 	const struct slot_view *x = a, *y = b;
 	bool xi = x->status == thread_idle, yi = y->status == thread_idle;
@@ -261,23 +261,6 @@ static int cmp_view_size(const void *a, const void *b)
 		return xi ? 1 : -1;
 	if (!xi && x->total != y->total)
 		return x->total > y->total ? -1 : 1;
-	return x->slot < y->slot ? -1 : x->slot > y->slot;
-}
-
-/*
- * How the chosen rows are ordered: most bytes left first, idle slots last,
- * ties by slot number so equal rows keep their order from frame to frame.
- */
-static int cmp_view_left(const void *a, const void *b)
-{
-	const struct slot_view *x = a, *y = b;
-	bool xi = x->status == thread_idle, yi = y->status == thread_idle;
-	uint64_t xl = view_left(x), yl = view_left(y);
-
-	if (xi != yi)
-		return xi ? 1 : -1;
-	if (xl != yl)
-		return xl > yl ? -1 : 1;
 	return x->slot < y->slot ? -1 : x->slot > y->slot;
 }
 
@@ -405,7 +388,7 @@ static const enum pscan_thread_status summary_order[] = {
  *   all  ⣿⣷⣶⣦⡀⡀····  6 hashing · 2 mapping · 4 idle · 1.2 GiB left
  *
  * a dim "all" in the number column (a count there would read as a slot
- * number), one glyph per slot (the rows' order, then the rest by size), the
+ * number), one glyph per slot in the rows' order (by file size), the
  * count per state in its color, and the bytes the busy slots have left in
  * their current files.
  * Most important first: a field that does not fit the width is left out with
@@ -818,16 +801,14 @@ void progress_tty_render(struct progress_state *ps)
 		shown = rows > 6 ? rows - 6 : 0;
 
 	/*
-	 * One snapshot per slot, so the rows and the summary agree: the `shown`
-	 * biggest files get the rows, ordered by bytes left; the strip follows
-	 * the rows, then the other slots by size.
+	 * One snapshot per slot, sorted by file size, so the rows (the `shown`
+	 * biggest files) and the strip (every slot, in the same order) agree.
 	 */
 	if (n > ARRAY_SIZE(stack))
 		views = g_new(struct slot_view, n);
 	for (unsigned int i = 0; i < n; i++)
 		view_slot(&views[i], ps->scan.threads[i], i + 1, now);
-	qsort(views, n, sizeof(*views), cmp_view_size);
-	qsort(views, shown, sizeof(*views), cmp_view_left);
+	qsort(views, n, sizeof(*views), cmp_view);
 
 	mem = open_memstream(&buf, &size);
 	ps->term.rout = mem;

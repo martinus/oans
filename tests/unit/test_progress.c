@@ -391,9 +391,9 @@ static void slots_state(struct progress_state *ps, struct pscan_thread **slots,
  * 32 slots: 24 hashing, one each mapping, wait lock and commit, four idle
  * slots with stale sizes (which count for nothing) and a stalled commit that
  * reads idle. The 24 hashing files are the same size, so the rows go to the
- * lowest 8 of them by slot (1, 2, 4..8, 10), ordered by bytes left; slots 2
- * and 5 tie at 704 KiB left. Slot 31's commit has nothing left yet is busy,
- * so it sorts before every idle slot in the strip.
+ * lowest 8 of them by slot (1, 2, 4..8, 10), in slot order. Slot 31's commit
+ * has nothing left yet is busy, so it sorts before every idle slot in the
+ * strip.
  */
 static void thirty_two(struct slot_spec *spec)
 {
@@ -463,7 +463,7 @@ static unsigned int glyphs(const char *s)
 }
 
 MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
-	static const unsigned int busiest[] = { 10, 8, 2, 5, 7, 6, 4, 1 };
+	static const unsigned int busiest[] = { 1, 2, 4, 5, 6, 7, 8, 10 };
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
 	struct progress_state ps;
@@ -475,15 +475,15 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(busiest); i++)
 		mu_check(row_slot(l[i]) == busiest[i]);
-	mu_check(strstr(l[0], "hashing    /tree/f10  64.0 KiB/1.0 MiB (06.25%)"));
+	mu_check(strstr(l[0], "hashing    /tree/f1  928.0 KiB/1.0 MiB ("));
 	/*
 	 * Off a tty the strip is ASCII: the ramp by share done, '-' for idle.
-	 * The rows' slots first, then the rest by size: the other 16 hashing
-	 * files, slot 12 (mapping 300 KiB, nothing read) '.', slot 20 (wait
-	 * lock 200 KiB) ';', slot 31 (commit 64 KiB, done) '#', then the five
-	 * idle slots; 13,090 KiB left over the busy ones.
+	 * By size, as the rows: the 24 hashing files by slot, slot 12 (mapping
+	 * 300 KiB, nothing read) '.', slot 20 (wait lock 200 KiB) ';', slot 31
+	 * (commit 64 KiB, done) '#', then the five idle slots; 13,090 KiB left
+	 * over the busy ones.
 	 */
-	mu_assert_string_eq("all  .;;;;=+%#**++;;.#%**==;..;#-----  "
+	mu_assert_string_eq("all  %;+;=;;.#**++;;.#%**==;..;#-----  "
 			    "24 hashing · 1 mapping · 1 wait lock · 1 commit · "
 			    "5 idle · 12.8 MiB left", l[8]);
 	mu_assert_string_eq("", l[9]);	/* the spacer */
@@ -492,14 +492,14 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 }
 
 /*
- * The rows are the 8 biggest files in progress, then ordered by bytes left.
- * Slot 1's 100 MiB file is nearly read (1 MiB left) and keeps its row, at the
- * bottom; slot 9's 20 MiB file has more left than that but is only the ninth
- * biggest, so it is in the strip only, as is slot 10, idle with stale sizes.
- * Ranking by bytes left alone would put slot 9 in and slot 1 out.
+ * The rows are the 8 biggest files in progress, biggest first. Slot 1's
+ * 100 MiB file is nearly read (1 MiB left) and keeps the top row; slot 9's
+ * 20 MiB file has more left than that but is only the ninth biggest, so it is
+ * in the strip only, as is slot 10, idle with a stale 500 MiB. Ranking by
+ * bytes left would put slot 9 in and slot 1 at the bottom or out.
  */
-MU_TEST(test_progress_tty_rows_are_the_biggest_files_by_bytes_left) {
-	static const unsigned int rows[] = { 2, 3, 4, 5, 6, 7, 8, 1 };
+MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
+	static const unsigned int rows[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 	struct slot_spec spec[10];
 	struct pscan_thread store[10], *slots[10];
 	struct progress_state ps;
@@ -516,9 +516,9 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files_by_bytes_left) {
 	for (unsigned int i = 0; i < ARRAY_SIZE(rows); i++)
 		mu_check(row_slot(l[i]) == rows[i]);
 	mu_assert_string_eq("  1  hashing    /tree/f1  "
-			    "99.0 MiB/100.0 MiB (99.00%)", l[7]);
+			    "99.0 MiB/100.0 MiB (99.00%)", l[0]);
 	/* The strip: the rows' order, then slot 9, then idle slot 10. */
-	mu_assert_string_eq("all  .......#.-  9 hashing · 1 idle · "
+	mu_assert_string_eq("all  #........-  9 hashing · 1 idle · "
 			    "441.0 MiB left", l[8]);
 	g_strfreev(l);
 }
@@ -614,7 +614,7 @@ MU_TEST(test_progress_tty_summary_strip_colors_on_and_off) {
 	l = render_lines(&ps, &raw);
 	strip = l[8] + strlen("all  ");
 	mu_check(g_str_has_prefix(strip,
-		"⡀⡆⡆⡆⡆⡇⣇⣷⣿⣧⣧⣇⣇⡆⡆⡀⣿⣷⣧⣧⡇⡇⡆⡀⡀⡆⣿·····  24 hashing"));
+		"⣷⡆⣇⡆⡇⡆⡆⡀⣿⣧⣧⣇⣇⡆⡆⡀⣿⣷⣧⣧⡇⡇⡆⡀⡀⡆⣿·····  24 hashing"));
 	/* A tty that reports no width gets the worker rows' 80. */
 	mu_assert_string_eq("1 mapping · 1 wait lock", strstr(l[8], "1 mapping"));
 	mu_check(strstr(raw, "\33[3") == NULL && strstr(raw, "\33[1m") == NULL &&
@@ -636,7 +636,7 @@ MU_TEST(test_progress_tty_summary_strip_colors_on_and_off) {
 
 	/* Mapping in blue, wait lock yellow, commit magenta, idle dots dim. */
 	mu_check(g_str_has_prefix(l[8], "\33[K" D "all" R "  "
-				  C "⡀" R C "⡆" R C "⡆" R));
+				  C "⣷" R C "⡆" R C "⣇" R));
 	mu_check(strstr(l[8], C "⡀" R B "⡀" R Y "⡆" R M "⣿" R
 			      D "·" R D "·" R D "·" R D "·" R D "·" R "  ")
 		 != NULL);
@@ -687,7 +687,7 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 			mu_check(glyphs(*p) <= cols);
 
 		/* 37 columns of "all" and the strip, then whatever fits whole. */
-		g_string_append(want, "⡀⡆⡆⡆⡆⡇⣇⣷⣿⣧⣧⣇⣇⡆⡆⡀⣿⣷⣧⣧⡇⡇⡆⡀⡀⡆⣿·····");
+		g_string_append(want, "⣷⡆⣇⡆⡇⡆⡆⡀⣿⣧⣧⣇⣇⡆⡆⡀⣿⣷⣧⣧⡇⡇⡆⡀⡀⡆⣿·····");
 		for (unsigned int f = 0; f < ARRAY_SIZE(fields) &&
 		     glyphs(want->str) + glyphs(fields[f]) <= cols; f++)
 			g_string_append(want, fields[f]);
@@ -699,6 +699,55 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 		g_string_free(want, TRUE);
 		g_strfreev(l);
 	}
+}
+
+/*
+ * A file that grew while it was hashed has read more than its listed size: it
+ * has nothing left, not 2^64 bytes less a few, which would have won it the
+ * top row and printed an exabyte figure.
+ */
+MU_TEST(test_progress_tty_a_grown_file_has_nothing_left) {
+	static const struct slot_spec spec[] = {
+		SPEC(thread_scanning, 2048, 1024),
+		SPEC(thread_scanning, 0, 512),
+	};
+	struct pscan_thread store[2], *slots[2];
+	struct progress_state ps;
+	char **l;
+
+	slots_state(&ps, slots, store, spec, 2);
+	l = render_lines(&ps, NULL);
+	mu_assert_string_eq("all  #.  2 hashing · 512.0 KiB left", l[2]);
+	g_strfreev(l);
+}
+
+/*
+ * The strip's cap counts in the width: 64 glyphs and the "…" are 65 columns,
+ * so after "all  " and "  70 hashing" the counts need exactly 82. At 81 they
+ * are left out whole, not cut to "70 hashin".
+ */
+MU_TEST(test_progress_tty_capped_strip_counts_in_the_width) {
+	enum { N = STRIP_MAX + 6 };
+	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
+	struct slot_spec spec[N];
+	struct progress_state ps;
+	char **l;
+
+	for (unsigned int i = 0; i < N; i++)
+		spec[i] = SPEC(thread_scanning, 0, 1024);
+	for (unsigned int cols = 81; cols <= 82; cols++) {
+		slots_state(&ps, slots, store, spec, N);
+		ps.term.tty = true;
+		ps.term.w_col = cols;
+		l = render_lines(&ps, NULL);
+		if (cols == 81)
+			mu_check(g_str_has_suffix(l[8], "…"));
+		else
+			mu_check(g_str_has_suffix(l[8], "…  70 hashing"));
+		mu_check(glyphs(l[8]) <= cols);
+		g_strfreev(l);
+	}
+	g_free(store);
 }
 
 /* More slots than the strip holds: the first STRIP_MAX glyphs, then "…". */
