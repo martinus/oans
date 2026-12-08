@@ -417,8 +417,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_file_list_and_replay);
 	MU_RUN(test_cli_help_version_and_usage);
 	MU_RUN(test_config_the_stored_scan_config_round_trips);
-	MU_RUN(test_config_storage_defaults_keep_an_explicit_io_threads);
-	MU_RUN(test_config_auto_threads_split_only_without_io_threads);
+	MU_RUN(test_config_storage_defaults_print_every_pool);
+	MU_RUN(test_config_each_pool_takes_its_option_then_io_threads_then_auto);
+	MU_RUN(test_config_a_pool_option_beats_io_threads_in_either_order);
 	MU_RUN(test_config_each_slice_comes_from_the_frozen_config);
 	MU_RUN(test_config_slice_flags_follow_their_options);
 	MU_RUN(test_cli_environment);

@@ -160,25 +160,9 @@ static const struct scan_walk_ops walk_ops = {
 /* Set up the walk queues. Call before seeding roots via scan_file(). */
 void filescan_walk_begin(struct filescan *fs)
 {
-	const char *walk_override;
-	unsigned int walk_nthreads;
-
-	walk_nthreads = fs->params.io_threads ? fs->params.io_threads : 1;
-	/*
-	 * Experiment (DUPEREMOVE_WALK_THREADS): decouple the walker count from the
-	 * csum/dedupe pools so a walker sweep can test whether extra directory-
-	 * walk concurrency (deeper block-layer I/O queue) speeds the cold btrfs
-	 * metadata walk, without also inflating the hashing pool.
-	 */
-	walk_override = test_hook(HOOK_WALK_THREADS);
-	if (walk_override) {
-		unsigned long n = strtoul(walk_override, NULL, 10);
-		if (n >= 1)
-			walk_nthreads = (unsigned int)n;
-	}
 	scan_roots_begin(&fs->roots);
-	scan_walk_begin(&fs->walk, &walk_ops, fs, &fs->stats, walk_nthreads,
-			fs->params.recurse);
+	scan_walk_begin(&fs->walk, &walk_ops, fs, &fs->stats,
+			fs->params.walk_threads, fs->params.recurse);
 }
 
 /* The entry point for files passed by the user */
@@ -800,6 +784,11 @@ void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
 			      uint64_t *pops, uint64_t *empty_waits)
 {
 	scan_hash_get_workq_stats(&fs->hash, workers, pops, empty_waits);
+}
+
+unsigned int filescan_walk_threads(const struct filescan *fs)
+{
+	return fs->walk.nthreads;
 }
 
 void filescan_release(struct filescan *fs)

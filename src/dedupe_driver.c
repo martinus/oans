@@ -416,7 +416,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	dd->write_db = db;
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
-			   &sink, cfg->io_threads);
+			   &sink, cfg->dedupe_threads);
 
 	for (unsigned int i = first_seq; i < max; i += stride) {
 		unsigned int hi = i + stride < max ? i + stride : max;
@@ -540,7 +540,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		return 0;
 
 	if (cfg->run_dedupe)
-		pdedupe_begin(passes, cfg->io_threads);
+		pdedupe_begin(passes, cfg->dedupe_threads);
 
 	pdedupe_set_activity("checking for deleted files");
 	{

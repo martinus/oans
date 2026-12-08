@@ -887,7 +887,7 @@ static unsigned int print_bar_line(struct progress_state *ps)
  * The slots this frame covers (rows and thread header). The scan: every
  * slot. The dedupe phase takes over the scan's slots
  * (pscan_join(continues=true)), and a known SSD scans with 32 where the
- * dedupe pool runs --io-threads, 8 say: the block showed 24 slots idle for
+ * dedupe pool runs --dedupe-threads, 8 say: the block showed 24 slots idle for
  * the whole phase. So the dedupe phase
  * covers its pool's workers (dd.workers), with every slot no worker holds
  * counted idle, and a pool that has not claimed its slots yet (no scan came

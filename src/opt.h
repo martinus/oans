@@ -29,18 +29,18 @@ struct options {
 	int run_dedupe;
 	bool recurse_dirs : 1;
 	/*
-	 * Worker-thread counts. cpu_threads is defaulted by cli_parse() before
-	 * it reads the options; io_threads stays 0 (== auto) until
-	 * apply_storage_defaults() resolves it from the scan target's storage
-	 * once the roots are known. A non-zero value here means the user set it
-	 * explicitly and auto-tuning is skipped. io_threads sizes the walkers
-	 * and the dedupe pool, hash_threads the csum pool; there is no option
-	 * for hash_threads: apply_storage_defaults() sets it, to io_threads
-	 * when --io-threads was given.
+	 * Worker-thread counts, one per pool, each 0 (== auto) until
+	 * apply_storage_defaults() resolves it once the roots are known
+	 * (resolve_thread_defaults(), cli.c): a pool's own option, else the
+	 * --io-threads shorthand (walk, hash, dedupe), else the storage's pick.
+	 * After that every pool field is non-zero. io_threads is the shorthand
+	 * as given (0: not given); nothing reads it after the resolve.
 	 */
-	unsigned int io_threads;
-	unsigned int hash_threads;
-	unsigned int cpu_threads;
+	unsigned int io_threads;	/* --io-threads: walk + hash + dedupe */
+	unsigned int walk_threads;	/* --walk-threads: directory walkers */
+	unsigned int hash_threads;	/* --hash-threads: csum pool */
+	unsigned int dedupe_threads;	/* --dedupe-threads: FIDEDUPERANGE pool */
+	unsigned int search_threads;	/* --search-threads, --cpu-threads */
 	bool skip_zeroes : 1;
 	/*
 	 * Keep read-only btrfs subvolumes (snapshots) out of the scan. Off by

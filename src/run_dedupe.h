@@ -20,7 +20,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  * Lifecycle:
  *   struct dedupe_phase ph = {0};
  *   sink = dedupe_sink_hashfile(db);
- *   dedupe_phase_begin(&ph, on_complete, ctx, &dedupe_io_sys, &sink, io_threads);
+ *   dedupe_phase_begin(&ph, on_complete, ctx, &dedupe_io_sys, &sink, dedupe_threads);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot(&ph);              // block until an in-flight slot frees
  *       batch = dedupe_begin_batch(&ph, hi);
@@ -86,7 +86,7 @@ struct dedupe_report {
  * carries every system call the workers make on the files (dedupe_io.h):
  * dedupe_io_sys, or a unit test's in-memory filesystem. `sink` takes what they
  * report to the hashfile (dedupe_sink.h). `nthreads` sizes the pool
- * (--io-threads, resolved by the front end before the config froze).
+ * (--dedupe-threads, resolved by the front end before the config froze).
  */
 void dedupe_phase_begin(struct dedupe_phase *ph,
 			void (*on_complete)(void *ctx, unsigned int seq_hi),

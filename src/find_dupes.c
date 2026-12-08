@@ -329,7 +329,7 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 				search.params.hashfile);
 			return;
 		}
-		/* Up to cpu_threads of these run at once; a smaller per-connection
+		/* Up to search_threads of these run at once; a smaller per-connection
 		 * cache bounds peak RSS on large hashfiles. The hot index/DB pages
 		 * stay warm in the shared OS page cache, so the joins keep their
 		 * speed. */

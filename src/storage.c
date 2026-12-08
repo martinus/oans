@@ -198,7 +198,7 @@ unsigned int storage_recommend_io_threads(const struct storage_profile *p,
 unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
 					    unsigned int ncpus)
 {
-	/* Rotational or unknown: the --io-threads default, unmeasured beyond. */
+	/* Rotational or unknown: the walkers' default, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
 		return storage_recommend_io_threads(p, ncpus);
 
