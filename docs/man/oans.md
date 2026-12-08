@@ -269,8 +269,8 @@ file is recorded once.
   ~ How hard a run competes with the machine's other work. **low**, the
     default, runs every thread at nice 19 and in the **idle** I/O scheduling
     class, as the systemd unit does (`Nice=19`, `IOSchedulingClass=idle`): a
-    run takes the CPU and the disk when nothing else wants them, so it does not
-    slow down interactive work, and may take longer on a busy machine. A
+    run gives way to other work for the CPU and the disk, and may take longer
+    on a busy machine. A
     priority that is already that low is left alone; none is ever raised.
     **normal** keeps the nice value and I/O class `oans` was started with, for
     instance for a run you are waiting on. Run with **-v** to see the priority
@@ -280,7 +280,10 @@ file is recorded once.
 
     Like **\--io-threads**, it shapes only this run and is not stored in the
     hashfile. The idle I/O class takes effect with an I/O scheduler that
-    honours it (BFQ, mq-deadline); with **none** only the nice value applies.
+    honours it (BFQ, mq-deadline); with **none** (the usual one for NVMe) or
+    kyber only the nice value applies. The nice value ranks threads within
+    their control group: where the cgroup v2 CPU controller is on, a run
+    started in a terminal still competes with other groups at their weight.
 
 ## Reporting and maintenance (each exits after running)
 

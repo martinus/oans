@@ -272,8 +272,8 @@ commands and comparison binary are documented in the
   weekly, idle-priority dedupe, with a **[NAS quick-start guide](docs/nas-quickstart.md)**.
 - **Background priority by default:** every run, by hand or from the timer,
   runs at nice 19 and in the idle I/O class, like the systemd unit, so it
-  does not slow down interactive work; `--priority=normal` keeps the
-  inherited one.
+  gives way to other work (the I/O class only where the disk's scheduler
+  honours it, see the man page); `--priority=normal` keeps the inherited one.
 - **Storage-aware thread defaults:** `--io-threads` is sized from the detected
   backing storage (SSD vs single spinning disk vs multi-device pool).
 - **`--exclude` takes `.gitignore`-style patterns** (as git, ripgrep and fd do):

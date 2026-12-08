@@ -75,3 +75,29 @@
 ===
 	else if (1)
 >>>
+
+# the best-effort level is never read
+# -v prints "best-effort 0" whatever the level. Not shipped. Caught by
+# test_priority_normal_prints_a_best_effort_level.
+<<<
+	p->io_level = io & OANS_IOPRIO_LEVEL_MASK;
+===
+>>>
+
+# the level keeps the hint bits
+# Since Linux 6.5 the bits above the level carry hints; an inherited hint
+# printed a level above 7. Not shipped. Caught by
+# test_priority_the_level_leaves_out_hint_bits.
+<<<
+	p->io_level = io & OANS_IOPRIO_LEVEL_MASK;
+===
+	p->io_level = io & ((1 << OANS_IOPRIO_CLASS_SHIFT) - 1);
+>>>
+
+# lowering only the I/O class reads as "as inherited"
+# Not shipped. Caught by test_priority_low_lowers_the_io_class_alone.
+<<<
+	else if (c.nice_lowered || c.io_lowered)
+===
+	else if (c.nice_lowered && c.io_lowered)
+>>>

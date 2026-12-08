@@ -28,7 +28,11 @@
  */
 #define OANS_IOPRIO_WHO_PROCESS		1
 #define OANS_IOPRIO_CLASS_SHIFT		13
-#define OANS_IOPRIO_PRIO_MASK		((1 << OANS_IOPRIO_CLASS_SHIFT) - 1)
+/*
+ * The level is the data field's low 3 bits: since Linux 6.5 the bits above
+ * it carry hints, which an inherited value may have set.
+ */
+#define OANS_IOPRIO_LEVEL_MASK		7
 #define OANS_IOPRIO_VALUE(class, data)	\
 	(((class) << OANS_IOPRIO_CLASS_SHIFT) | (data))
 
@@ -45,7 +49,7 @@ int priority_get(struct priority *p)
 	if (io < 0)
 		return -1;
 	p->io_class = io >> OANS_IOPRIO_CLASS_SHIFT;
-	p->io_level = io & OANS_IOPRIO_PRIO_MASK;
+	p->io_level = io & OANS_IOPRIO_LEVEL_MASK;
 	return 0;
 }
 

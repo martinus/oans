@@ -321,9 +321,9 @@ Default is the host CPU count capped at \f[B]8\f[R]; an explicit
 How hard a run competes with the machine\(cqs other work.
 \f[B]low\f[R], the default, runs every thread at nice 19 and in the
 \f[B]idle\f[R] I/O scheduling class, as the systemd unit does
-(\f[CR]Nice=19\f[R], \f[CR]IOSchedulingClass=idle\f[R]): a run takes the
-CPU and the disk when nothing else wants them, so it does not slow down
-interactive work, and may take longer on a busy machine.
+(\f[CR]Nice=19\f[R], \f[CR]IOSchedulingClass=idle\f[R]): a run gives way
+to other work for the CPU and the disk, and may take longer on a busy
+machine.
 A priority that is already that low is left alone; none is ever raised.
 \f[B]normal\f[R] keeps the nice value and I/O class \f[CR]oans\f[R] was
 started with, for instance for a run you are waiting on.
@@ -333,7 +333,11 @@ Run with \f[B]\-v\f[R] to see the priority used.
 Like \f[B]\-\-io\-threads\f[R], it shapes only this run and is not
 stored in the hashfile.
 The idle I/O class takes effect with an I/O scheduler that honours it
-(BFQ, mq\-deadline); with \f[B]none\f[R] only the nice value applies.
+(BFQ, mq\-deadline); with \f[B]none\f[R] (the usual one for NVMe) or
+kyber only the nice value applies.
+The nice value ranks threads within their control group: where the
+cgroup v2 CPU controller is on, a run started in a terminal still
+competes with other groups at their weight.
 .RE
 .SS Reporting and maintenance (each exits after running)
 .TP
