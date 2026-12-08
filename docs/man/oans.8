@@ -324,10 +324,13 @@ How hard a run competes with the machine\(cqs other work.
 (\f[CR]Nice=19\f[R], \f[CR]IOSchedulingClass=idle\f[R]): a run gives way
 to other work for the CPU and the disk, and may take longer on a busy
 machine.
-A priority that is already that low is left alone; none is ever raised.
+Both are the lowest there is, so no priority is ever raised.
 \f[B]normal\f[R] keeps the nice value and I/O class \f[CR]oans\f[R] was
 started with, for instance for a run you are waiting on.
 Run with \f[B]\-v\f[R] to see the priority used.
+The reporting and maintenance modes below are quick and
+single\-threaded, and always keep the priority \f[CR]oans\f[R] was
+started with.
 .RS
 .PP
 Like \f[B]\-\-io\-threads\f[R], it shapes only this run and is not

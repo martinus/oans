@@ -270,11 +270,11 @@ file is recorded once.
     default, runs every thread at nice 19 and in the **idle** I/O scheduling
     class, as the systemd unit does (`Nice=19`, `IOSchedulingClass=idle`): a
     run gives way to other work for the CPU and the disk, and may take longer
-    on a busy machine. A
-    priority that is already that low is left alone; none is ever raised.
-    **normal** keeps the nice value and I/O class `oans` was started with, for
-    instance for a run you are waiting on. Run with **-v** to see the priority
-    used.
+    on a busy machine. Both are the lowest there is, so no priority is ever
+    raised. **normal** keeps the nice value and I/O class `oans` was started
+    with, for instance for a run you are waiting on. Run with **-v** to see
+    the priority used. The reporting and maintenance modes below are quick
+    and single-threaded, and always keep the priority `oans` was started with.
 
     <!-- -->
 

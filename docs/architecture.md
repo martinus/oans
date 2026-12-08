@@ -143,10 +143,11 @@ flowchart TD
 
 1. **Configuration.** `cli_parse()` ([`cli.c`](../src/cli.c)) turns the command
    line into a `struct run_request`: the options, the mode, the paths. `main()`
-   ([`oans.c`](../src/oans.c)) lowers the process to nice 19 and the idle I/O
-   class ([`priority.c`](../src/priority.c), unless `--priority=normal`)
-   before the first thread starts, so every thread inherits it, opens the
-   hashfile and, when no paths were
+   ([`oans.c`](../src/oans.c)) ends a report mode (`-L`, `--stats`, ...) at
+   the inherited priority; for a scan it lowers the process to nice 19 and the
+   idle I/O class ([`priority.c`](../src/priority.c), unless
+   `--priority=normal`) before the first thread starts, so every thread
+   inherits it, opens the hashfile and, when no paths were
    given, replays the scan configuration the previous run stored in it
    ([`scan_config.c`](../src/scan_config.c)), so a bare `oans --hashfile=X`
    repeats the last scan. After that the configuration is frozen: `run()` takes
