@@ -564,6 +564,61 @@ MU_TEST(test_walk_a_timed_wait_is_not_the_end)
 }
 
 /*
+ * The stats-on consumer pops without waiting first (scan_walk_try_next()) so
+ * it can count the waits. That pop says "nothing yet" while the walkers are
+ * held, hands over every file once they run, and reports the end as taken
+ * with no item, as the timed pop does: else the consumer would wait on, or
+ * end before, the files still to come.
+ */
+MU_TEST(test_walk_a_pop_without_waiting_takes_every_file_and_the_end)
+{
+	char *root = wt_mkroot();
+	GHashTable *paths = g_hash_table_new_full(g_str_hash, g_str_equal,
+						  g_free, NULL);
+	struct wt_seen seen = {0};
+	struct scan_item *it = (struct scan_item *)&seen;
+	bool empty_first, ended = false;
+
+	wt_fill(root, 2, 1, 0);			/* nothing in the root */
+	for (unsigned int i = 0; i < 2; i++) {
+		char sub[PATH_MAX];
+
+		snprintf(sub, sizeof(sub), "%s/d%u", root, i);
+		wt_fill(sub, 0, 0, 3);
+	}
+
+	wt_reset(root);
+	wt_guard(__func__);
+	scan_walk_begin(&wt_w, &wt_gated_ops, &wt_admitted_dirs, &wt_stats, 2,
+			true);
+	scan_walk_push_dir(&wt_w, strdup(root));
+	scan_walk_start(&wt_w);
+	/* Every file is behind the gate: nothing is queued yet, and an empty
+	 * pop leaves `it` alone. */
+	empty_first = !scan_walk_try_next(&wt_w, &it) &&
+		      it == (struct scan_item *)&seen;
+	atomic_store(&wt_gate_open, true);
+	while (!ended) {			/* the guard's alarm bounds it */
+		if (!scan_walk_try_next(&wt_w, &it)) {
+			g_thread_yield();
+			continue;
+		}
+		if (it)
+			wt_take(&seen, paths, it, root);
+		else
+			ended = true;
+	}
+	scan_walk_finish(&wt_w);
+	wt_unguard();
+	g_hash_table_destroy(paths);
+	wt_rmroot(root);
+
+	mu_assert(empty_first, "a pop with nothing queued took something");
+	mu_assert(seen.files == 6, "a pop without waiting lost files");
+	mu_check(seen.dups == 0);
+}
+
+/*
  * A consumer may leave without draining the queue: abort, then finish. The
  * walk still ends, what it did not take is freed (the sanitizer build sees a
  * leak otherwise), and the next walk in the same process starts clean - the

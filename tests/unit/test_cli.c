@@ -851,6 +851,7 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	mu_check(sp.hashfile == NULL);
 	mu_check(!sp.keep_cached);
 	mu_check(sp.layout_copy);
+	mu_check(!sp.stats);
 	mu_check(!sp.recurse);
 	mu_check(!sp.skip_readonly_subvols);
 	mu_check(!sp.hash.block_hashes);
@@ -868,8 +869,10 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 	o.dedupe_threads = 11;
 	o.search_threads = 7;
 	o.no_layout_copy = true;
+	o.scan_stats = true;
 	sp = config_scan_params(&o);
 	mu_check(!sp.layout_copy);
+	mu_check(sp.stats);
 	mu_check(!sp.hash.extent_hashes);
 	mu_check(sp.keep_cached);
 	mu_assert_int_eq(2, sp.walk_threads);

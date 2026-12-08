@@ -134,6 +134,23 @@ void dbfile_unlock(void);
 void dbfile_get_lock_stats(uint64_t *total, uint64_t *contended,
 			   uint64_t *wait_ns);
 
+/*
+ * The same three counters for the calling thread alone (DUPEREMOVE_SCAN_STATS):
+ * read before and after a stretch of work, their difference is what that
+ * stretch spent on the lock. The scan's consumer reports its share this way,
+ * apart from the csum workers'.
+ */
+struct dbfile_lock_stats {
+	uint64_t	total;
+	uint64_t	contended;
+	uint64_t	wait_ns;
+};
+void dbfile_get_thread_lock_stats(struct dbfile_lock_stats *out);
+/* acc += now - before, field by field. */
+void dbfile_lock_stats_add_since(struct dbfile_lock_stats *acc,
+				 const struct dbfile_lock_stats *before,
+				 const struct dbfile_lock_stats *now);
+
 struct dbfile_config {
 	unsigned int	blocksize;
 	int		major;

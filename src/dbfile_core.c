@@ -50,10 +50,17 @@ static GMutex io_mutex; /* Locks db writes */
  * the total thread-time lost to the lock across the scan.
  */
 static _Atomic uint64_t iolock_total, iolock_contended, iolock_wait_ns;
+/*
+ * The calling thread's share of the three: plain, since only its own thread
+ * writes it. Always counted, like the totals (an increment of a thread-local
+ * beside an atomic one), so the clock reads stay on the contended path alone.
+ */
+static __thread struct dbfile_lock_stats iolock_mine;
 
 void dbfile_lock(void)
 {
 	atomic_fetch_add_explicit(&iolock_total, 1, memory_order_relaxed);
+	iolock_mine.total++;
 	/*
 	 * trylock first so we can tell contended acquisitions apart from
 	 * uncontended ones: if it fails the lock was held, so this caller
@@ -62,13 +69,30 @@ void dbfile_lock(void)
 	 * do not weigh on the uncontended hot path.
 	 */
 	if (!g_mutex_trylock(&io_mutex)) {
-		uint64_t t0 = mono_ns();
+		uint64_t t0 = mono_ns(), waited;
 
 		g_mutex_lock(&io_mutex);
+		waited = mono_ns() - t0;
 		atomic_fetch_add_explicit(&iolock_contended, 1, memory_order_relaxed);
-		atomic_fetch_add_explicit(&iolock_wait_ns, mono_ns() - t0,
+		atomic_fetch_add_explicit(&iolock_wait_ns, waited,
 					  memory_order_relaxed);
+		iolock_mine.contended++;
+		iolock_mine.wait_ns += waited;
 	}
+}
+
+void dbfile_get_thread_lock_stats(struct dbfile_lock_stats *out)
+{
+	*out = iolock_mine;
+}
+
+void dbfile_lock_stats_add_since(struct dbfile_lock_stats *acc,
+				 const struct dbfile_lock_stats *before,
+				 const struct dbfile_lock_stats *now)
+{
+	acc->total += now->total - before->total;
+	acc->contended += now->contended - before->contended;
+	acc->wait_ns += now->wait_ns - before->wait_ns;
 }
 
 void dbfile_get_lock_stats(uint64_t *total, uint64_t *contended,

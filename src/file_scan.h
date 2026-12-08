@@ -33,11 +33,37 @@ struct filescan_params {
 	bool		skip_readonly_subvols;
 	bool		keep_cached;	/* -d follows: leave files in the page cache */
 	bool		layout_copy;	/* false: DUPEREMOVE_NO_LAYOUT_COPY */
+	bool		stats;		/* DUPEREMOVE_SCAN_STATS: time the consumer */
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test hooks'
 	 * block_batch_max and old_hole_digests are scan_hash_start()'s.
 	 */
 	struct hash_params hash;
+};
+
+/*
+ * Where the consumer's time went (DUPEREMOVE_SCAN_STATS), over the consume
+ * loop in filescan_walk_run(): from starting the walkers to the end of the
+ * walk. The phases are disjoint stretches of the loop, so they add up to at
+ * most loop_ns; the rest is the consumer's other per-file work (the subvolume
+ * lookup, the seen sets, the listing snapshot's refresh). Without
+ * DUPEREMOVE_SCAN_STATS only `files` is counted and no clock is read.
+ */
+struct scan_consumer_stats {
+	uint64_t	files;		/* items the walk handed the consumer */
+	uint64_t	empty;		/* pops that found the file queue empty */
+	uint64_t	loop_ns;	/* the whole consume loop */
+	/*
+	 * In those empty pops, waiting on the walkers; includes ending the
+	 * listing snapshot when the wait outlasts it (#261).
+	 */
+	uint64_t	walk_wait_ns;
+	uint64_t	describe_ns;	/* dbfile_describe_file() */
+	uint64_t	row_ns;		/* the file row's unit, lock wait included */
+	uint64_t	handoff_ns;	/* scan_hash_queue() */
+	/* The row units' write-lock share, and every acquisition in the loop. */
+	struct dbfile_lock_stats row_lock;
+	struct dbfile_lock_stats lock;
 };
 
 /*
@@ -100,6 +126,8 @@ struct filescan {
 	struct layout_copy	layout;		/* layout_copy.h */
 	/* The csum work queue and workers; its counters outlive the scan. */
 	struct scan_hash	hash;		/* scan_hash.h */
+	/* Consumer thread only; outlives the scan. */
+	struct scan_consumer_stats consumer;
 };
 
 /*
@@ -148,6 +176,10 @@ bool filescan_batch_lost(const struct filescan *fs);
 
 /* The scan's counters, read after the scan (scan_stats.h). */
 const struct scan_stats *filescan_stats(const struct filescan *fs);
+
+/* Where the consumer's time went, read after the scan. */
+const struct scan_consumer_stats *
+filescan_consumer_stats(const struct filescan *fs);
 
 /* The scan's filesystem lock, read after the scan (fs_lock.h). */
 const struct fs_lock *filescan_fs_lock(const struct filescan *fs);

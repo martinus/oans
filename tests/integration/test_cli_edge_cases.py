@@ -98,6 +98,65 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertEqual(p["named"]["hash"], p["hash"], p)
         self.assertEqual(p["named"]["walk"], p["walk"], p)
 
+    CONSUMER = re.compile(
+        r"^scan-stats: consumer files=(?P<files>\d+) loop=(?P<loop>[\d.]+)s"
+        r" walk-wait=(?P<walk>[\d.]+)s \((?P<empty>\d+) empty\)"
+        r" describe=(?P<describe>[\d.]+)s row-write=(?P<row>[\d.]+)s"
+        r" \(lock-wait=(?P<row_wait>[\d.]+)s, contended (?P<row_cont>\d+)"
+        r" of (?P<row_acq>\d+)\) handoff=(?P<handoff>[\d.]+)s;"
+        r" write-lock acquisitions=(?P<acq>\d+) contended=(?P<cont>\d+)"
+        r" lock-wait=(?P<wait>[\d.]+)s, others acquisitions=(?P<o_acq>\d+)"
+        r" contended=(?P<o_cont>\d+) lock-wait=(?P<o_wait>[\d.]+)s$")
+
+    TOTALS = re.compile(r"^scan-stats: csum-queue .*; write-lock"
+                        r" acquisitions=(\d+) contended=(\d+) ")
+
+    def _consumer(self, tree):
+        """The consumer's DUPEREMOVE_SCAN_STATS line of a scan of `tree`,
+        with the process-wide lock totals of the csum-queue line as
+        `total_acq` and `total_cont`."""
+        env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1")
+        proc = self._run("-rq", "--hashfile", self.hf, tree, env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        err = proc.stderr.splitlines()
+        lines = [m for m in map(self.CONSUMER.match, err) if m]
+        totals = [m for m in map(self.TOTALS.match, err) if m]
+        self.assertEqual(1, len(lines), proc.stderr)
+        self.assertEqual(1, len(totals), proc.stderr)
+        got = lines[0].groupdict()
+        c = {k: float(v) if "." in v else int(v) for k, v in got.items()}
+        c["total_acq"], c["total_cont"] = map(int, totals[0].groups())
+        return c
+
+    def test_scan_stats_say_where_the_consumer_spent_its_time(self):
+        """The consumer's line counts every file the walk handed it, its
+        phases are disjoint parts of its loop, and the file rows it writes are
+        the write-lock acquisitions it names: one per new file, none for a
+        rescan that finds every row up to date."""
+        for name in ("a", "b", "c", "sub/d", "sub/e"):
+            self.mkrand("tree/" + name, 20000)
+        self.sync()
+        first = self._consumer(self.path("tree"))
+        second = self._consumer(self.path("tree"))
+        for c in (first, second):
+            self.assertEqual(5, c["files"], c)
+            phases = ("walk", "describe", "row", "handoff")
+            # One read of the totals: the consumer's share and the others'
+            # are its two parts, exactly.
+            self.assertEqual(c["total_acq"], c["acq"] + c["o_acq"], c)
+            self.assertEqual(c["total_cont"], c["cont"] + c["o_cont"], c)
+            # Printed to the millisecond: five roundings of half of one.
+            self.assertLessEqual(sum(c[k] for k in phases),
+                                 c["loop"] + 0.003, c)
+            self.assertLessEqual(c["row_wait"], c["row"] + 0.001, c)
+            self.assertLessEqual(c["wait"], c["loop"] + 0.001, c)
+            self.assertLessEqual(c["row_cont"], c["row_acq"], c)
+            self.assertLessEqual(c["row_acq"], c["acq"], c)
+            self.assertLessEqual(c["cont"], c["acq"], c)
+            self.assertLessEqual(c["empty"], c["files"] + 1, c)
+        self.assertEqual(5, first["row_acq"], first)
+        self.assertEqual(0, second["row_acq"], second)
+
     def test_an_explicit_io_threads_sizes_the_walkers_and_the_csum_pool(self):
         p = self._pools("--io-threads=3")
         self.assertEqual(3, p["walk"])

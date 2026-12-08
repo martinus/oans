@@ -313,6 +313,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_interrupt_stops_the_walkers);
 	MU_RUN(test_walk_the_callers_stop_stops_the_walkers);
 	MU_RUN(test_walk_a_timed_wait_is_not_the_end);
+	MU_RUN(test_walk_a_pop_without_waiting_takes_every_file_and_the_end);
 	MU_RUN(test_walk_after_an_aborted_walk_lists_everything);
 	MU_RUN(test_dedupe_report_quiet_lines);
 	MU_RUN(test_dedupe_report_full_block);
@@ -424,6 +425,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_config_slice_flags_follow_their_options);
 	MU_RUN(test_cli_environment);
 	MU_RUN(test_dbfile_a_handle_knows_whether_it_is_in_memory);
+	MU_RUN(test_dbfile_thread_lock_stats_count_the_calling_thread);
+	MU_RUN(test_dbfile_lock_stats_add_since_adds_the_difference);
 	MU_RUN(test_cli_one_option_sets_only_its_field);
 	MU_RUN(test_cli_one_is_the_smallest_size_and_count);
 	MU_RUN(test_cli_a_second_hashfile_replaces_the_first);
