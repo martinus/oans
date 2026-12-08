@@ -59,6 +59,7 @@ MU_TEST(test_scan_workq_priority) {
 	g_mutex_clear(&q.lock);
 }
 
+
 /*
  * A csum worker's batch of finished files (struct done_batch): their final
  * units written several under one take of the write lock, and when.
@@ -70,13 +71,14 @@ MU_TEST(test_scan_workq_priority) {
  * Inodes 930000 and up are this file's.
  */
 static void hb_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
-		    unsigned int n, uint64_t ino)
+		    unsigned int n, uint64_t ino, struct pscan_thread *slot)
 {
 	char name[32];
 
 	rb_init(fs);
 	fs->hash.cfg.writer = fs->writer;
 	fs->hash.cfg.stats = &fs->stats;
+	fs->hash.cfg.hash.blocksize = 128 * 1024;
 	fs->hash.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES;
 	for (unsigned int i = 0; i < n; i++) {
 		snprintf(name, sizeof(name), "/hb/%" PRIu64, ino + i);
@@ -85,7 +87,8 @@ static void hb_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
 	row_batch_flush(fs);
 	if (rb_queued(fs, ids, n) != n)
 		abort();
-	*wk = (struct csum_worker){ .sh = &fs->hash };
+	/* @slot: none of the progress block's, or NULL. */
+	*wk = (struct csum_worker){ .sh = &fs->hash, .slot = slot };
 }
 
 /* A finished file's final unit, as csum_whole_file() leaves it. */
@@ -105,7 +108,7 @@ static void hb_add(struct filescan *fs, struct csum_worker *wk, int64_t id,
 {
 	struct file_done_unit u = hb_unit(fs, id, size);
 
-	done_batch_add(wk, &u, false);
+	done_batch_add(wk, &u);
 }
 
 struct hb_count {
@@ -162,13 +165,18 @@ static struct csum_worker *hb_watched;
 static bool hb_stop;
 static unsigned int hb_calls, hb_held[4];
 
+static void hb_record(void)
+{
+	if (hb_calls < G_N_ELEMENTS(hb_held))
+		hb_held[hb_calls] = hb_watched->batch.n;
+	hb_calls++;
+}
+
 bool scan_hash_test_interrupted(void)
 {
 	if (!hb_watched)
 		return interrupted();
-	if (hb_calls < G_N_ELEMENTS(hb_held))
-		hb_held[hb_calls] = hb_watched->batch.n;
-	hb_calls++;
+	hb_record();
 	return hb_stop;
 }
 
@@ -177,25 +185,27 @@ int scan_hash_test_open(const char *path, bool *not_regular)
 {
 	if (!hb_watched)
 		return open_listed_file(path, not_regular);
-	if (hb_calls < G_N_ELEMENTS(hb_held))
-		hb_held[hb_calls] = hb_watched->batch.n;
-	hb_calls++;
+	hb_record();
 	*not_regular = true;
 	errno = EINVAL;
 	return -1;
 }
 
-static void hb_watch(struct csum_worker *wk, bool stop)
+/* Watch @wk until the returned pointer's scope ends (hb_unwatch()). */
+static struct csum_worker *hb_watch(struct csum_worker *wk, bool stop)
 {
 	hb_watched = wk;
 	hb_stop = stop;
 	hb_calls = 0;
 	memset(hb_held, 0xff, sizeof(hb_held));
+	return wk;
 }
 
+/* Ends the watch and frees the read buffer the worker's refused opens got. */
 static void hb_unwatch(struct csum_worker **wk)
 {
-	(void)wk;
+	free((*wk)->buffer.buf);
+	(*wk)->buffer.buf = NULL;
 	hb_watched = NULL;
 	hb_stop = false;
 }
@@ -210,7 +220,7 @@ MU_TEST(test_a_full_hash_batch_is_written_under_one_lock) {
 	int64_t ids[HASH_BATCH_MAX];
 	uint64_t takes;
 
-	hb_init(&fs, &wk, ids, HASH_BATCH_MAX, 930000);
+	hb_init(&fs, &wk, ids, HASH_BATCH_MAX, 930000, NULL);
 	takes = rb_lock_takes();
 	for (unsigned int i = 0; i < HASH_BATCH_MAX - 1; i++)
 		hb_add(&fs, &wk, ids[i], 4096);
@@ -235,13 +245,13 @@ MU_TEST(test_a_hash_batch_of_the_byte_cap_is_written_at_once) {
 	struct csum_worker wk;
 	int64_t ids[4];
 
-	hb_init(&fs, &wk, ids, 4, 930100);
+	hb_init(&fs, &wk, ids, 4, 930100, NULL);
 	hb_add(&fs, &wk, ids[0], 4096);
 	mu_assert_int_eq(1, wk.batch.n);
 	hb_add(&fs, &wk, ids[1], HASH_BATCH_BYTES - 4096);
 	mu_assert_int_eq(0, wk.batch.n);
 	mu_check(hb_written(&fs, ids, 4) == 3);
-	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_BYTES]);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_FULL]);
 
 	/* Past the cap, not just on it: a check for exactly the cap misses this. */
 	hb_add(&fs, &wk, ids[2], 4096);
@@ -249,7 +259,7 @@ MU_TEST(test_a_hash_batch_of_the_byte_cap_is_written_at_once) {
 	hb_add(&fs, &wk, ids[3], HASH_BATCH_BYTES);
 	mu_assert_int_eq(0, wk.batch.n);
 	mu_check(hb_written(&fs, ids, 4) == 15);
-	mu_assert_int_eq(2, wk.batches.flushes[HASH_FLUSH_BYTES]);
+	mu_assert_int_eq(2, wk.batches.flushes[HASH_FLUSH_FULL]);
 }
 
 static gpointer hb_worker(gpointer arg)
@@ -258,13 +268,10 @@ static gpointer hb_worker(gpointer arg)
 	return NULL;
 }
 
-/* What the scan's drain does to the queue, without the joins. */
+/* The scan's drain, without the joins. */
 static void hb_drain(struct filescan *fs)
 {
-	g_mutex_lock(&fs->hash.q.lock);
-	fs->hash.q.draining = true;
-	g_cond_broadcast(&fs->hash.q.cond);
-	g_mutex_unlock(&fs->hash.q.lock);
+	workq_drain(&fs->hash.q);
 }
 
 /*
@@ -296,10 +303,8 @@ static GThread *hb_start_waiting(struct filescan *fs, struct csum_worker *wk,
 {
 	GThread *t;
 
-	hb_init(fs, wk, ids, 1, ino);
+	hb_init(fs, wk, ids, 1, ino, slot);
 	fs->hash.batch_wait_us = HB_LONG_WAIT_US;
-	fs->hash.cfg.hash.blocksize = 128 * 1024;
-	wk->slot = slot;	/* none of the progress block's */
 	hb_add(fs, wk, ids[0], 4096);
 	t = g_thread_new("hb-worker", hb_worker, wk);
 	for (unsigned int i = 0; i < 5000 && !atomic_load(&slot->waiting_since);
@@ -322,7 +327,7 @@ MU_TEST(test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait) {
 	GThread *t;
 	gint64 t0, took;
 
-	hb_init(&fs, &wk, ids, 1, 930200);
+	hb_init(&fs, &wk, ids, 1, 930200, NULL);
 	fs.hash.batch_wait_us = 50 * 1000;
 	hb_add(&fs, &wk, ids[0], 4096);
 	t0 = g_get_monotonic_time();
@@ -333,39 +338,47 @@ MU_TEST(test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait) {
 
 	mu_check(took >= 50 * 1000);
 	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_WAIT]);
-	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_EXIT]);
+	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_END]);
+}
+
+/* Poll for up to 5 s until the queue has had @n pops in all. */
+static bool hb_popped(struct filescan *fs, uint64_t n)
+{
+	for (unsigned int i = 0; i < 5000; i++) {
+		if (atomic_load(&fs->hash.q.pops) >= n)
+			return true;
+		g_usleep(1000);
+	}
+	return false;
 }
 
 /*
- * Work that comes within the wait goes on top of the batch: the worker still
- * holds its finished file when it opens the new one (refused here), and
- * writes both only when the drain ends it, at once, not at the end of its
- * wait.
+ * A push wakes a waiting worker (struct scan_workq's waiters), and work that
+ * comes within the wait goes on top of the batch: the worker still holds its
+ * finished file when it opens the new one (refused here), and writes both
+ * only when the drain ends it.
  */
 MU_TEST(test_work_that_comes_within_the_wait_keeps_the_batch) {
 	_cleanup_(rb_free) struct filescan fs;
 	struct csum_worker wk;
-	_cleanup_(hb_unwatch) struct csum_worker *watch = &wk;
 	struct pscan_thread slot = {0};
 	int64_t ids[1];
-	GThread *t;
-	gint64 t0;
+	GThread *t = hb_start_waiting(&fs, &wk, ids, 930250, &slot);
+	_cleanup_(hb_unwatch) struct csum_worker *watch = hb_watch(&wk, false);
+	uint64_t pops = atomic_load(&fs.hash.q.pops);
+	bool woken;
 
-	hb_watch(watch, false);
-	t = hb_start_waiting(&fs, &wk, ids, 930250, &slot);
-	t0 = g_get_monotonic_time();
 	hb_queue(&fs, "/hb/late", 4096);
+	woken = hb_popped(&fs, pops + 1);	/* long before the deadline */
 	hb_drain(&fs);
 	g_thread_join(t);
-	hb_unwatch(&watch);
-	free(wk.buffer.buf);
 
-	mu_check(g_get_monotonic_time() - t0 < HB_LONG_WAIT_US / 2);
+	mu_check(woken);
 	mu_assert_int_eq(2, hb_calls);	/* interrupted(), then the open */
 	mu_assert_int_eq(1, hb_held[1]);
 	mu_check(hb_written(&fs, ids, 1) == 1);
 	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_WAIT]);
-	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_EXIT]);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_END]);
 	mu_assert_int_eq(2, slot.total_scanned_files);
 }
 
@@ -389,49 +402,7 @@ MU_TEST(test_a_drain_during_the_wait_writes_the_batch_at_once) {
 	mu_check(g_get_monotonic_time() - t0 < HB_LONG_WAIT_US / 2);
 	mu_check(hb_written(&fs, ids, 1) == 1);
 	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_WAIT]);
-	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_EXIT]);
-}
-
-/*
- * A stop (interrupt, lost batch, refused walk) wakes a worker in its wait for
- * work, and so does the end of the listing: no more work is coming, so it
- * writes what it holds at once and waits on for the drain.
- */
-static gint64 hb_woken_writes(void (*wake)(struct scan_hash *),
-			      unsigned int *wait_flushes, uint64_t ino)
-{
-	_cleanup_(rb_free) struct filescan fs;
-	struct csum_worker wk;
-	struct pscan_thread slot = {0};
-	int64_t ids[1];
-	GThread *t;
-	gint64 took;
-
-	t = hb_start_waiting(&fs, &wk, ids, ino, &slot);
-	wake(&fs.hash);
-	took = hb_written_after(&fs, ids, g_get_monotonic_time());
-	hb_drain(&fs);
-	g_thread_join(t);
-	*wait_flushes = wk.batches.flushes[HASH_FLUSH_WAIT];
-	return took;
-}
-
-MU_TEST(test_a_stop_during_the_wait_writes_the_batch_at_once) {
-	unsigned int wait_flushes;
-	gint64 took = hb_woken_writes(scan_hash_stopping, &wait_flushes,
-				      930270);
-
-	mu_check(took >= 0 && took < HB_LONG_WAIT_US / 2);
-	mu_assert_int_eq(1, wait_flushes);
-}
-
-MU_TEST(test_the_end_of_the_listing_writes_a_waiting_batch_at_once) {
-	unsigned int wait_flushes;
-	gint64 took = hb_woken_writes(scan_hash_listing_done, &wait_flushes,
-				      930280);
-
-	mu_check(took >= 0 && took < HB_LONG_WAIT_US / 2);
-	mu_assert_int_eq(1, wait_flushes);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_END]);
 }
 
 /*
@@ -443,7 +414,7 @@ MU_TEST(test_a_worker_writes_its_batch_when_it_exits) {
 	struct csum_worker wk;
 	int64_t ids[2];
 
-	hb_init(&fs, &wk, ids, 2, 930300);
+	hb_init(&fs, &wk, ids, 2, 930300, NULL);
 	hb_add(&fs, &wk, ids[0], 4096);
 	hb_add(&fs, &wk, ids[1], 4096);
 	fs.hash.q.draining = true;
@@ -451,7 +422,7 @@ MU_TEST(test_a_worker_writes_its_batch_when_it_exits) {
 
 	mu_assert_int_eq(0, wk.batch.n);
 	mu_check(hb_written(&fs, ids, 2) == 3);
-	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_EXIT]);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_END]);
 	mu_assert_int_eq(2, wk.batches.files);
 }
 
@@ -462,26 +433,23 @@ MU_TEST(test_a_worker_writes_its_batch_when_it_exits) {
 MU_TEST(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue) {
 	_cleanup_(rb_free) struct filescan fs;
 	struct csum_worker wk;
-	_cleanup_(hb_unwatch) struct csum_worker *watch = &wk;
 	int64_t ids[1];
 	uint64_t pops;
 
-	hb_init(&fs, &wk, ids, 1, 930400);
+	hb_init(&fs, &wk, ids, 1, 930400, NULL);
 	pops = fs.hash.q.pops;
 	hb_add(&fs, &wk, ids[0], 4096);
 	hb_queue(&fs, "/hb/dropped1", 4096);
 	hb_queue(&fs, "/hb/dropped2", 4096);
 	fs.hash.q.draining = true;
-	hb_watch(watch, true);
+	_cleanup_(hb_unwatch) struct csum_worker *watch = hb_watch(&wk, true);
 	worker_run(&wk);
-	hb_unwatch(&watch);
 
 	mu_assert_int_eq(2, hb_calls);
 	mu_assert_int_eq(1, hb_held[0]);
 	mu_assert_int_eq(0, hb_held[1]);
 	mu_check(hb_written(&fs, ids, 1) == 1);
-	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_STOP]);
-	mu_assert_int_eq(0, wk.batches.flushes[HASH_FLUSH_EXIT]);
+	mu_assert_int_eq(1, wk.batches.flushes[HASH_FLUSH_END]);
 	mu_assert_int_eq(2, fs.hash.q.pops - pops);	/* both dropped */
 }
 
@@ -493,20 +461,15 @@ MU_TEST(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue) {
 MU_TEST(test_the_batch_is_written_before_a_file_that_goes_alone) {
 	_cleanup_(rb_free) struct filescan fs;
 	struct csum_worker wk;
-	_cleanup_(hb_unwatch) struct csum_worker *watch = &wk;
 	struct pscan_thread slot = {0};
 	int64_t ids[1];
 
-	hb_init(&fs, &wk, ids, 1, 930500);
-	fs.hash.cfg.hash.blocksize = 128 * 1024;
-	wk.slot = &slot;	/* none of the progress block's */
+	hb_init(&fs, &wk, ids, 1, 930500, &slot);
 	hb_add(&fs, &wk, ids[0], 4096);
 	hb_queue(&fs, "/hb/big", HASH_BATCH_BYTES);
 	fs.hash.q.draining = true;
-	hb_watch(watch, false);
+	_cleanup_(hb_unwatch) struct csum_worker *watch = hb_watch(&wk, false);
 	worker_run(&wk);
-	hb_unwatch(&watch);
-	free(wk.buffer.buf);
 
 	mu_assert_int_eq(2, hb_calls);	/* interrupted(), then the open */
 	mu_assert_int_eq(0, hb_held[1]);
@@ -526,14 +489,14 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	int64_t ids[3];
 	uint64_t before[4], after[4];
 
-	hb_init(&fs, &wk, ids, 3, 930600);
+	hb_init(&fs, &wk, ids, 3, 930600, NULL);
 	filescan_get_eta_calibration(&fs.stats, &before[0], &before[1],
 				     &before[2], &before[3]);
 	scanw_set_fault(fs.writer, &(struct scanw_fault){
 				.step = SCANW_WRITE, .nth = 2 });
 	for (unsigned int i = 0; i < 3; i++)
 		hb_add(&fs, &wk, ids[i], 4096);
-	done_batch_flush(&wk, HASH_FLUSH_EXIT);
+	done_batch_flush(&wk, HASH_FLUSH_END);
 	filescan_get_eta_calibration(&fs.stats, &after[0], &after[1],
 				     &after[2], &after[3]);
 

@@ -113,7 +113,7 @@ static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
 {
 	struct file_to_scan *file;
 
-	workq_pop(q, WORKQ_FOREVER, false, &file);
+	workq_pop(q, NULL, WORKQ_FOREVER, false, &file);
 	return file;
 }
 

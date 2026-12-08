@@ -720,9 +720,8 @@ static void report_csum_phases(const struct filescan *fs, unsigned int workers)
 static void report_csum_batches(const struct filescan *fs)
 {
 	static const char *const names[HASH_FLUSHES] = {
-		[HASH_FLUSH_FULL] = "full", [HASH_FLUSH_BYTES] = "bytes",
-		[HASH_FLUSH_ALONE] = "alone", [HASH_FLUSH_WAIT] = "wait",
-		[HASH_FLUSH_STOP] = "stop", [HASH_FLUSH_EXIT] = "exit",
+		[HASH_FLUSH_FULL] = "full", [HASH_FLUSH_ALONE] = "alone",
+		[HASH_FLUSH_WAIT] = "wait", [HASH_FLUSH_END] = "end",
 	};
 	struct hash_batch_stats b;
 	uint64_t flushes = 0;

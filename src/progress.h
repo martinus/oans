@@ -135,9 +135,10 @@ void pscan_files_done(struct pscan_thread *slot, unsigned int n);
  * The worker just publishes when the wait started; the renderer decides when
  * that has gone on long enough to draw the line as idle instead. One atomic
  * store (plus a clock read on the `true` side), so it is cheap enough for the
- * per-file path.
+ * per-file path. Returns the time it read, also without a slot, for the
+ * caller's own deadline; 0 on the `false` side.
  */
-void pscan_slot_waiting(struct pscan_thread *slot, bool waiting);
+gint64 pscan_slot_waiting(struct pscan_thread *slot, bool waiting);
 
 /*
  * The log sink (log.h) that prints above the live progress block, which owns

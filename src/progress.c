@@ -364,11 +364,13 @@ void pscan_slot_idle(struct pscan_thread *slot)
 }
 
 /* See progress.h: the worker publishes the wait, reads_idle() judges it. */
-void pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
+gint64 pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
 {
-	if (!slot)
-		return;
-	slot->waiting_since = waiting ? g_get_monotonic_time() : 0;
+	gint64 now = waiting ? g_get_monotonic_time() : 0;
+
+	if (slot)
+		slot->waiting_since = now;
+	return now;
 }
 
 /*
