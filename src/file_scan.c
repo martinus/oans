@@ -886,6 +886,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 		.layout = &fs->layout,
 		.stats = &fs->stats,
 		.nworkers = fs->params.hash_threads,
+		.time_phases = fs->params.stats,
 		.hash = fs->params.hash,
 		.checkpoints = fs->params.hashfile != NULL,
 		.keep_cached = fs->params.keep_cached,
@@ -953,6 +954,12 @@ void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
 const struct scanw_stats *filescan_writer_stats(const struct filescan *fs)
 {
 	return &fs->writer_stats;
+}
+
+void filescan_get_csum_phases(const struct filescan *fs,
+			      struct csum_phases *out, uint64_t *wall_ns)
+{
+	scan_hash_get_phases(&fs->hash, out, wall_ns);
 }
 
 unsigned int filescan_walk_threads(const struct filescan *fs)

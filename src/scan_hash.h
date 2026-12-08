@@ -86,6 +86,8 @@ struct scan_hash_cfg {
 	struct layout_copy	*layout;	/* the scan's donor table (#206) */
 	struct scan_stats	*stats;		/* the scan's skip counters */
 	unsigned int		nworkers;	/* hash_threads; at least 1 runs */
+	/* DUPEREMOVE_SCAN_STATS: time the workers' phases (csum_phases). */
+	bool			time_phases;
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
 	 * hooks' block_batch_max and old_hole_digests are scan_hash_start()'s.
@@ -134,6 +136,29 @@ struct scan_workq {
 };
 
 /*
+ * Where the csum workers' time went (DUPEREMOVE_SCAN_STATS), summed over the
+ * workers. Each worker times its own phases and adds them in when it exits.
+ * The phases are disjoint; whatever a worker spent outside them (closing the
+ * file, the layout copy's lookup, progress bookkeeping) is the rest of its
+ * life_ns. Without DUPEREMOVE_SCAN_STATS no worker reads a clock.
+ */
+enum csum_phase {
+	CSUM_QUEUE,	/* waiting for a file to hash */
+	CSUM_OPEN,	/* open_listed_file(), its fstat included */
+	CSUM_FIEMAP,	/* do_fiemap() */
+	CSUM_READ,	/* pread() and posix_fadvise() */
+	CSUM_HASH,	/* the hashing core, less its reads and writes */
+	CSUM_LOCK_WAIT,	/* blocked on the write lock */
+	CSUM_HOLD,	/* holding it: the worker's units */
+	CSUM_PHASES
+};
+
+struct csum_phases {
+	uint64_t	ns[CSUM_PHASES];
+	uint64_t	life_ns;	/* the workers' lives, start to exit */
+};
+
+/*
  * One scan's hashing side, owned by the scan (struct filescan's `hash`) and
  * set up by scan_hash_start(). Only the functions below touch the fields.
  * Everything but the queue and the counters is written before any worker
@@ -151,6 +176,14 @@ struct scan_hash {
 	atomic_bool		walk_listed;
 	/* The last file's place in the queue; consumer thread only. */
 	uint64_t		position;
+	/*
+	 * DUPEREMOVE_SCAN_STATS: the workers' phases, added under q.lock as
+	 * each exits, and the pool's wall time from scan_hash_start() to the
+	 * end of scan_hash_drain().
+	 */
+	struct csum_phases	phases;
+	uint64_t		start_ns;
+	uint64_t		wall_ns;
 };
 
 /*
@@ -195,5 +228,12 @@ void scan_hash_listing_done(struct scan_hash *sh);
 void scan_hash_get_workq_stats(const struct scan_hash *sh,
 			       unsigned int *workers, uint64_t *pops,
 			       uint64_t *empty_waits);
+
+/*
+ * The csum workers' phases and the pool's wall time (DUPEREMOVE_SCAN_STATS),
+ * after scan_hash_drain().
+ */
+void scan_hash_get_phases(const struct scan_hash *sh, struct csum_phases *out,
+			  uint64_t *wall_ns);
 
 #endif	/* __SCAN_HASH_H__ */

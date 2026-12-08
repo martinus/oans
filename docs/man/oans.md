@@ -687,7 +687,12 @@ exported by **\--json**; use those, or **-v**, to detect them.
     where the thread that reads the walk's file list and queues files for
     hashing spent its time (*consumer*: waiting for the walkers, looking up
     each file's hashfile row, writing it, handing it to the hashing threads,
-    and its share of the write lock against all other threads'), and
+    and its share of the write lock against all other threads'), how long
+    the write lock was held each time and how long the hashfile's commits and
+    checkpoints took (with one line for every hold over 50 ms, naming what
+    held it), where the hashing threads spent their time (*csum-phases*:
+    waiting for work, opening, mapping extents, reading, hashing, waiting for
+    the write lock and holding it), and
     how the per-file and per-byte hashing costs compare with the weights the
     scan ETA uses. For
     telling a slow disk from lock contention; the lines may change between

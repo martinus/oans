@@ -678,6 +678,41 @@ static void report_lock_holds(const struct scanw_stats *w)
 }
 
 /*
+ * DUPEREMOVE_SCAN_STATS' line on where the csum workers' time went, summed over
+ * the workers: the phases of struct csum_phases, then the rest of their lives
+ * (`other`), and that sum against the pool's size times its wall time. To the
+ * microsecond: a small tree's phases are each well under a millisecond.
+ */
+static void report_csum_phases(const struct filescan *fs, unsigned int workers)
+{
+	static const char *const names[CSUM_PHASES] = {
+		[CSUM_QUEUE] = "queue", [CSUM_OPEN] = "open",
+		[CSUM_FIEMAP] = "fiemap", [CSUM_READ] = "read",
+		[CSUM_HASH] = "hash", [CSUM_LOCK_WAIT] = "lock-wait",
+		[CSUM_HOLD] = "holding",
+	};
+	struct csum_phases ph;
+	uint64_t wall_ns, named = 0;
+	GString *line = g_string_new(NULL);
+
+	filescan_get_csum_phases(fs, &ph, &wall_ns);
+	g_string_append_printf(line, "scan-stats: csum-phases workers=%u"
+			       " wall=%.6fs", workers, wall_ns / 1e9);
+	for (unsigned int i = 0; i < CSUM_PHASES; i++) {
+		named += ph.ns[i];
+		g_string_append_printf(line, " %s=%.6fs", names[i],
+				       ph.ns[i] / 1e9);
+	}
+	/* Signed: phases that overlapped would show as a negative rest. */
+	g_string_append_printf(line, " other=%.6fs; sum=%.6fs of %ux%.6fs=%.6fs\n",
+			       ((double)ph.life_ns - (double)named) / 1e9,
+			       ph.life_ns / 1e9, workers, wall_ns / 1e9,
+			       workers * (wall_ns / 1e9));
+	eprintf("%s", line->str);
+	g_string_free(line, TRUE);
+}
+
+/*
  * Print the scan contention diagnostics gathered this run, gated on
  * DUPEREMOVE_SCAN_STATS so a benchmark run can ask for the hard numbers without
  * the timing distortion of full -v output. empty_waits/pops says how often the
@@ -721,6 +756,7 @@ void report_scan_stats(const struct filescan *fs, bool on)
 	report_consumer_stats(filescan_consumer_stats(fs), lock_total,
 			      lock_contended, lock_wait_ns);
 	report_lock_holds(filescan_writer_stats(fs));
+	report_csum_phases(fs, workers);
 
 	/*
 	 * ETA calibration: the ratio of measured per-file overhead to per-byte

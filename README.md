@@ -246,8 +246,9 @@ commands and comparison binary are documented in the
 - **`--json`** — a flat metrics object for jq / Telegraf / dashboards.
 - **`--progress=json`** — one JSON object per phase (~1/s) to stderr, ending with
   a `done` event, for monitoring scheduled runs; stdout untouched.
-- **Scan diagnostics** (`DUPEREMOVE_SCAN_STATS`) — queue starvation and
-  write-lock contention counters.
+- **Scan diagnostics** (`DUPEREMOVE_SCAN_STATS`) — queue starvation,
+  write-lock contention and hold times, and where the hashing threads' time
+  goes.
 
 #### 🎯 UI & output
 
