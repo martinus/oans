@@ -249,6 +249,12 @@ void hash_rows_blocks_stored(struct hash_rows *rows);
 /* Release what `hc` holds: checksums in flight and the staged rows. */
 void hash_core_free(struct hash_core *hc);
 
+/* Release staged rows: hash_core_free()'s, or rows taken from it. */
+void hash_rows_free(struct hash_rows *rows);
+
+/* Take over the staged rows; `hc` holds none after, so frees none. */
+struct hash_rows hash_core_take_rows(struct hash_core *hc);
+
 /*
  * Whether a binary older than FILE_HOLE_EXTENT_CHECKED read the gap before
  * extent `i` into its digest, at hash block size `bsize`. Erring wide costs

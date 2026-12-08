@@ -108,11 +108,23 @@ void hash_core_free(struct hash_core *hc)
 	if (hc->extent_csum)
 		finish_running_checksum(hc->extent_csum, NULL);
 	hc->file_csum = hc->extent_csum = NULL;
+	hash_rows_free(&hc->rows);
+}
 
-	free(hc->rows.extents);
-	free(hc->rows.blocks);
-	hc->rows.extents = NULL;
-	hc->rows.blocks = NULL;
+void hash_rows_free(struct hash_rows *rows)
+{
+	free(rows->extents);
+	free(rows->blocks);
+	rows->extents = NULL;
+	rows->blocks = NULL;
+}
+
+struct hash_rows hash_core_take_rows(struct hash_core *hc)
+{
+	struct hash_rows rows = hc->rows;
+
+	hc->rows = (struct hash_rows){0};
+	return rows;
 }
 
 void hash_core_resume(struct hash_core *hc, struct running_checksum *file_csum,
