@@ -297,6 +297,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_locked_can_decline_the_unit);
 	MU_RUN(test_scanw_units_take_the_lock_once_and_keep_each_unit_alone);
 	MU_RUN(test_scanw_units_write_nothing_once_the_batch_is_lost);
+	MU_RUN(test_scanw_units_run_in_the_writers_lookaside);
 	MU_RUN(test_scanw_timing_add_counts_sums_and_keeps_the_max);
 	MU_RUN(test_scanw_stats_time_commits_and_checkpoints);
 	MU_RUN(test_scanw_stats_each_hold_line_says_what_its_time_went_on);

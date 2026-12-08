@@ -119,6 +119,20 @@ extern bool hashfile_rebuilt;
 
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
 
+/*
+ * The scan writer's connection (dbfile_schema.c, for dbfile_scan.c):
+ * dbfile_open_handle() with a lookaside allocator of
+ * SCAN_WRITER_LOOKASIDE_SLOTS slots. SQLite's default (40 slots of 1200 bytes)
+ * is all taken by the connection's prepared statements, so every cursor and
+ * register of every write went to malloc() - 6M times on a 250k-file scan,
+ * each under SQLite's global memory mutex, and all of them under the write
+ * lock (.claude/rules/hashfile-sqlite.md). Only the writer gets it: the search
+ * pool opens a connection per thread.
+ */
+#define LOOKASIDE_SLOT_SIZE		1200
+#define SCAN_WRITER_LOOKASIDE_SLOTS	512
+struct dbhandle *dbfile_open_scan_writer(char *filename);
+
 /* Run a query returning one integer and return its value; 0 on error/no row. */
 uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
 
