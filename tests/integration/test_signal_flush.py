@@ -156,7 +156,7 @@ class SignalFlushTest(DuperemoveTest):
         self.assertEqual(expected, self.fingerprints())
 
     def test_an_interrupt_mid_row_batch_leaves_only_rows_the_next_run_redoes(self):
-        """The consumer writes file rows in batches of 64 and runs far ahead
+        """The consumer writes file rows in batches of 16 and runs far ahead
         of the hashing, so the interrupt lands with rows written that no
         worker hashed, and rows still waiting in the batch. Every digest that
         is stored must be its own file's, every digest-less row must hold no

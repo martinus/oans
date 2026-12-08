@@ -17,7 +17,7 @@ class IncrementalTest(DuperemoveTest):
         self.assertEqual(ep, self.extents_fingerprint(), "unchanged rescan keeps extents")
 
     def test_a_rescan_of_many_row_batches_nets_no_change(self):
-        """The scan writes file rows in batches (ROW_BATCH_MAX, 64), so a tree
+        """The scan writes file rows in batches (ROW_BATCH_MAX, 16), so a tree
         of several batches, with a hardlink inside one and another across two,
         must come out of a rescan row for row as it went in: same ids, same
         generations, no row written. A run that rewrote rows would show here

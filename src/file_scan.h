@@ -77,9 +77,14 @@ struct scan_consumer_stats {
  * written up to ROW_BATCH_MAX at a time under one take of the write lock, so
  * the consumer does not queue behind the csum workers once per file, then
  * queued for hashing in the order they came. Consumer thread only.
+ *
+ * 16 by measurement (cold 250k tiny files, 32 csum workers, 7950X): the
+ * consumer's loop 3.4 -> 2.4 s at an unchanged wall; 64 cut it to 1.9 s but
+ * cost 4% wall, the workers waiting longer behind the bigger batches. A build
+ * may pick another (CPPFLAGS=-DROW_BATCH_MAX=N) to measure.
  */
 #ifndef ROW_BATCH_MAX
-#define ROW_BATCH_MAX	64
+#define ROW_BATCH_MAX	16
 #endif
 
 struct scan_row {
