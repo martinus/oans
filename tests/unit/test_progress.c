@@ -149,14 +149,14 @@ MU_TEST(test_claim_for_points_the_slot_at_its_work) {
 
 	reused = pscan_claim_slot_for(4243, thread_deduping, "/tree/next", 512);
 	mu_check(reused == old);
-	mu_assert_string_eq("/tree/next", reused->file_path);
+	mu_check(strcmp(reused->file_path, "/tree/next") == 0);
 	mu_check(reused->file_total_bytes == 512);
 	mu_check(reused->file_scanned_bytes == 0);
 	mu_check(reused->status == thread_deduping);
 
 	fresh = pscan_claim_slot_for(4244, thread_deduping, "/tree/new", 64);
 	mu_check(fresh != reused);
-	mu_assert_string_eq("/tree/new", fresh->file_path);
+	mu_check(strcmp(fresh->file_path, "/tree/new") == 0);
 	mu_check(fresh->file_total_bytes == 64);
 	pscan_free_threads(&pstate);
 }
