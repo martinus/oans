@@ -135,13 +135,6 @@ static void cli_done(struct cli_run *r)
 		mu_assert_string_eq("", (r)->out);			\
 	} while (0)
 
-static unsigned int cli_default_cpu_threads(void)
-{
-	unsigned int n = get_num_cpus();
-
-	return n > AUTO_THREADS_CAP ? AUTO_THREADS_CAP : n;
-}
-
 MU_TEST(test_cli_defaults) {
 	_cleanup_(cli_done) struct cli_run r;
 	const struct options *o = &r.req.opts;
@@ -160,8 +153,12 @@ MU_TEST(test_cli_defaults) {
 
 	mu_assert_int_eq(0, o->run_dedupe);
 	mu_check(!o->recurse_dirs);
-	mu_assert_int_eq(0, o->io_threads);	/* auto: storage decides */
-	mu_assert_int_eq(cli_default_cpu_threads(), o->cpu_threads);
+	/* Every pool auto (0): apply_storage_defaults() decides. */
+	mu_assert_int_eq(0, o->io_threads);
+	mu_assert_int_eq(0, o->walk_threads);
+	mu_assert_int_eq(0, o->hash_threads);
+	mu_assert_int_eq(0, o->dedupe_threads);
+	mu_assert_int_eq(0, o->search_threads);
 	mu_check(!o->skip_zeroes);
 	mu_check(!o->skip_readonly_subvols);
 	mu_check(!o->only_whole_files);
@@ -181,6 +178,7 @@ MU_TEST(test_cli_each_option_sets_its_field) {
 	const struct options *o = &r.req.opts;
 
 	cli(&r, "-d", "-r", "--io-threads=3", "--cpu-threads=5",
+	    "--walk-threads=12", "--hash-threads=13", "--dedupe-threads=14",
 	    "--skip-zeroes", "--skip-readonly-subvols",
 	    "--dedupe-options=nosame,partial", "--batchsize=7",
 	    "--hashfile=h.db", "--min-filesize=2K", "--max-filesize=10G",
@@ -200,7 +198,10 @@ MU_TEST(test_cli_each_option_sets_its_field) {
 	mu_assert_int_eq(1, o->run_dedupe);
 	mu_check(o->recurse_dirs);
 	mu_assert_int_eq(3, o->io_threads);
-	mu_assert_int_eq(5, o->cpu_threads);
+	mu_assert_int_eq(12, o->walk_threads);
+	mu_assert_int_eq(13, o->hash_threads);
+	mu_assert_int_eq(14, o->dedupe_threads);
+	mu_assert_int_eq(5, o->search_threads);
 	mu_check(o->skip_zeroes);
 	mu_check(o->skip_readonly_subvols);
 	mu_check(!o->only_whole_files);
@@ -297,42 +298,57 @@ MU_TEST(test_cli_dedupe_options) {
 	cli_done(&r);
 }
 
-/* --io-threads and --cpu-threads: a whole number from 1 to 1024 (#284). */
+/* The thread counts at a parse, by option name; NULL for an unknown one. */
+static const unsigned int *cli_thread_field(const struct options *o,
+					    const char *opt)
+{
+	if (!strcmp(opt, "--io-threads"))
+		return &o->io_threads;
+	if (!strcmp(opt, "--walk-threads"))
+		return &o->walk_threads;
+	if (!strcmp(opt, "--hash-threads"))
+		return &o->hash_threads;
+	if (!strcmp(opt, "--dedupe-threads"))
+		return &o->dedupe_threads;
+	if (!strcmp(opt, "--search-threads") || !strcmp(opt, "--cpu-threads"))
+		return &o->search_threads;
+	abort();
+}
+
+/* Every thread option: a whole number from 1 to 1024 (#284). */
 MU_TEST(test_cli_thread_counts) {
+	static const char *const opts[] = {
+		"--io-threads", "--walk-threads", "--hash-threads",
+		"--dedupe-threads", "--search-threads", "--cpu-threads",
+	};
 	static const char *const bad[] = {
 		"0", "1025", "8x", "-1", "+8", " 8", "", "99999999999999999999",
 	};
+	static const struct { const char *arg; unsigned int want; } good[] = {
+		{ "1", 1 }, { "1024", 1024 }, { "37", 37 },
+	};
 	struct cli_run r;
-	char want[256];
+	char arg[64], want[256];
 
-	cli(&r, "--io-threads=1", "--cpu-threads=1024", "dir", NULL);
-	mu_assert_int_eq(CLI_RUN, r.status);
-	mu_assert_int_eq(1, r.req.opts.io_threads);
-	mu_assert_int_eq(1024, r.req.opts.cpu_threads);
-	cli_done(&r);
-
-	cli(&r, "--io-threads=1024", "--cpu-threads=1", "dir", NULL);
-	mu_assert_int_eq(CLI_RUN, r.status);
-	mu_assert_int_eq(1024, r.req.opts.io_threads);
-	mu_assert_int_eq(1, r.req.opts.cpu_threads);
-	cli_done(&r);
-
-	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
-		char arg[64];
-
-		snprintf(arg, sizeof(arg), "--io-threads=%s", bad[i]);
-		cli(&r, arg, "dir", NULL);
-		snprintf(want, sizeof(want), "Error: --io-threads takes a whole "
-			 "number from 1 to 1024, \"%s\" found\n", bad[i]);
-		cli_refuses(&r, want);
-		cli_done(&r);
-
-		snprintf(arg, sizeof(arg), "--cpu-threads=%s", bad[i]);
-		cli(&r, arg, "dir", NULL);
-		snprintf(want, sizeof(want), "Error: --cpu-threads takes a "
-			 "whole number from 1 to 1024, \"%s\" found\n", bad[i]);
-		cli_refuses(&r, want);
-		cli_done(&r);
+	for (size_t k = 0; k < ARRAY_SIZE(opts); k++) {
+		for (size_t i = 0; i < ARRAY_SIZE(good); i++) {
+			snprintf(arg, sizeof(arg), "%s=%s", opts[k],
+				 good[i].arg);
+			cli(&r, arg, "dir", NULL);
+			mu_assert_int_eq(CLI_RUN, r.status);
+			mu_assert_int_eq(good[i].want,
+					 *cli_thread_field(&r.req.opts, opts[k]));
+			cli_done(&r);
+		}
+		for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+			snprintf(arg, sizeof(arg), "%s=%s", opts[k], bad[i]);
+			cli(&r, arg, "dir", NULL);
+			snprintf(want, sizeof(want), "Error: %s takes a whole "
+				 "number from 1 to 1024, \"%s\" found\n",
+				 opts[k], bad[i]);
+			cli_refuses(&r, want);
+			cli_done(&r);
+		}
 	}
 }
 
@@ -623,15 +639,16 @@ MU_TEST(test_cli_help_version_and_usage) {
 }
 
 /*
- * An explicit --io-threads survives and sizes the csum pool too; auto (0)
- * becomes the storage's pick, each pool its own. The -v line is printed only
- * for the auto pick, and names both counts.
+ * apply_storage_defaults() on unknown media (no root): the -v line names every
+ * pool, whether an option set it or the storage picked it.
  */
-MU_TEST(test_config_storage_defaults_keep_an_explicit_io_threads) {
+MU_TEST(test_config_storage_defaults_print_every_pool) {
 	struct storage_profile unknown = {0};
-	struct options o = { .io_threads = 3 }, explicit;
-	char want[160], *out;
-	long explicit_out;
+	struct options o = { .io_threads = 3, .hash_threads = 7 }, given;
+	unsigned int ncpus = get_num_cpus();
+	unsigned int search = ncpus < AUTO_THREADS_CAP ? ncpus : AUTO_THREADS_CAP;
+	unsigned int io = storage_recommend_io_threads(&unknown, ncpus);
+	char want[320], *out;
 	int saved_v = verbose, so;
 	FILE *f = tmpfile();
 
@@ -645,12 +662,8 @@ MU_TEST(test_config_storage_defaults_keep_an_explicit_io_threads) {
 
 	/* No assertion until stdout is back: minunit prints to it. */
 	apply_storage_defaults(&o, NULL);
-	fflush(stdout);
-	explicit_out = ftell(f);
-	explicit = o;
-
-	o.io_threads = 0;
-	o.hash_threads = 0;
+	given = o;
+	o = (struct options){0};
 	apply_storage_defaults(&o, NULL);
 	fflush(stdout);
 	if (dup2(so, STDOUT_FILENO) < 0)
@@ -659,55 +672,121 @@ MU_TEST(test_config_storage_defaults_keep_an_explicit_io_threads) {
 	verbose = saved_v;
 	out = cli_slurp(f);
 
-	mu_assert_int_eq(3, explicit.io_threads);
-	mu_assert_int_eq(3, explicit.hash_threads);
-	mu_check(explicit_out == 0);	/* explicit: no Storage line */
-	mu_assert_int_eq(storage_recommend_io_threads(&unknown,
-						      get_num_cpus()),
-			 o.io_threads);
-	mu_assert_int_eq(storage_recommend_hash_threads(&unknown,
-							get_num_cpus()),
+	mu_assert_int_eq(3, given.walk_threads);
+	mu_assert_int_eq(7, given.hash_threads);
+	mu_assert_int_eq(3, given.dedupe_threads);
+	mu_assert_int_eq(search, given.search_threads);
+	mu_assert_int_eq(io, o.walk_threads);
+	mu_assert_int_eq(storage_recommend_hash_threads(&unknown, ncpus),
 			 o.hash_threads);
-	mu_check(o.io_threads > 0);
+	mu_assert_int_eq(io, o.dedupe_threads);
+	mu_assert_int_eq(search, o.search_threads);
 	snprintf(want, sizeof(want),
-		 "Storage: single device, unknown media; using --io-threads=%u, "
-		 "%u hashing threads (--io-threads=N sets both)\n",
-		 o.io_threads, o.hash_threads);
+		 "Storage: single device, unknown media; threads: walk 3, "
+		 "hash 7, dedupe 3, search %u\n"
+		 "Storage: single device, unknown media; threads: walk %u, "
+		 "hash %u, dedupe %u, search %u\n",
+		 search, o.walk_threads, o.hash_threads, o.dedupe_threads,
+		 o.search_threads);
 	mu_assert_string_eq(want, out);
 	free(out);
 }
 
 /*
- * The split itself, on a profile apply_storage_defaults() cannot be handed
- * (it detects its own): on known non-rotational storage with many cores the
- * walkers and the dedupe pool stay at the io-threads cap while the csum pool
- * grows; an explicit count gives every pool the same, on any storage.
+ * Each pool: its own option, else --io-threads (walk, hash, dedupe only), else
+ * the storage's pick, on profiles resolve_thread_defaults() is handed (apply
+ * detects its own). Every given count differs from every pick, and the picks
+ * of hash and walk differ on the SSD, so a pool reading another's value fails.
  */
-MU_TEST(test_config_auto_threads_split_only_without_io_threads) {
-	struct storage_profile ssd = { .rotational = false,
+MU_TEST(test_config_each_pool_takes_its_option_then_io_threads_then_auto) {
+	static const struct storage_profile ssd = { .rotational = false,
 		.rotational_known = true, .num_devices = 1 };
-	struct storage_profile hdd = { .rotational = true,
+	static const struct storage_profile hdd = { .rotational = true,
 		.rotational_known = true, .num_devices = 1 };
-	struct options o = {0};
+	static const struct storage_profile unknown = {0};
+	static const struct {
+		const struct storage_profile *p;
+		unsigned int ncpus;
+		/* given: io, walk, hash, dedupe, search (0: not given) */
+		unsigned int io, walk, hash, dedupe, search;
+		/* resolved: walk, hash, dedupe, search */
+		unsigned int w, h, d, s;
+	} rows[] = {
+		/* the storage's picks */
+		{ &ssd, 64,  0, 0, 0, 0, 0,  AUTO_THREADS_CAP, HASH_THREADS_CAP,
+		  AUTO_THREADS_CAP, AUTO_THREADS_CAP },
+		{ &ssd, 3,   0, 0, 0, 0, 0,  3, HASH_THREADS_CAP, 3, 3 },
+		{ &hdd, 64,  0, 0, 0, 0, 0,  4, 4, 4, AUTO_THREADS_CAP },
+		{ &hdd, 2,   0, 0, 0, 0, 0,  2, 2, 2, 2 },
+		{ &unknown, 6, 0, 0, 0, 0, 0,  6, 6, 6, 6 },
+		{ &unknown, 0, 0, 0, 0, 0, 0,  1, 1, 1, 1 },
+		/* one option each */
+		{ &ssd, 64,  5, 0, 0, 0, 0,  5, 5, 5, AUTO_THREADS_CAP },
+		{ &ssd, 64,  0, 3, 0, 0, 0,  3, HASH_THREADS_CAP,
+		  AUTO_THREADS_CAP, AUTO_THREADS_CAP },
+		{ &ssd, 64,  0, 0, 64, 0, 0,  AUTO_THREADS_CAP, 64,
+		  AUTO_THREADS_CAP, AUTO_THREADS_CAP },
+		{ &ssd, 64,  0, 0, 0, 2, 0,  AUTO_THREADS_CAP, HASH_THREADS_CAP,
+		  2, AUTO_THREADS_CAP },
+		{ &ssd, 64,  0, 0, 0, 0, 4,  AUTO_THREADS_CAP, HASH_THREADS_CAP,
+		  AUTO_THREADS_CAP, 4 },
+		/* a pool's own option over the shorthand */
+		{ &ssd, 64,  5, 3, 0, 0, 0,  3, 5, 5, AUTO_THREADS_CAP },
+		{ &ssd, 64,  5, 0, 64, 0, 0,  5, 64, 5, AUTO_THREADS_CAP },
+		{ &ssd, 64,  5, 0, 0, 2, 0,  5, 5, 2, AUTO_THREADS_CAP },
+		{ &ssd, 64,  5, 0, 0, 0, 4,  5, 5, 5, 4 },
+		{ &hdd, 2,   40, 3, 64, 9, 4,  3, 64, 9, 4 },
+		{ &hdd, 2,   40, 0, 0, 0, 0,  40, 40, 40, 2 },
+	};
+	static char msg[160];
 
-	resolve_thread_defaults(&o, &ssd, 64);
-	mu_assert_int_eq(AUTO_THREADS_CAP, o.io_threads);
-	mu_assert_int_eq(HASH_THREADS_CAP, o.hash_threads);
+	for (size_t i = 0; i < ARRAY_SIZE(rows); i++) {
+		struct options o = {
+			.io_threads = rows[i].io, .walk_threads = rows[i].walk,
+			.hash_threads = rows[i].hash,
+			.dedupe_threads = rows[i].dedupe,
+			.search_threads = rows[i].search,
+		};
 
-	o = (struct options){0};
-	resolve_thread_defaults(&o, &hdd, 64);
-	mu_assert_int_eq(4, o.io_threads);
-	mu_assert_int_eq(4, o.hash_threads);
+		resolve_thread_defaults(&o, rows[i].p, rows[i].ncpus);
+		snprintf(msg, sizeof(msg), "row %zu: walk %u hash %u dedupe %u "
+			 "search %u, want %u %u %u %u", i, o.walk_threads,
+			 o.hash_threads, o.dedupe_threads, o.search_threads,
+			 rows[i].w, rows[i].h, rows[i].d, rows[i].s);
+		mu_assert(o.walk_threads == rows[i].w &&
+			  o.hash_threads == rows[i].h &&
+			  o.dedupe_threads == rows[i].d &&
+			  o.search_threads == rows[i].s, msg);
+	}
+}
 
-	o = (struct options){ .io_threads = 5, .hash_threads = 77 };
-	resolve_thread_defaults(&o, &ssd, 64);
-	mu_assert_int_eq(5, o.io_threads);
-	mu_assert_int_eq(5, o.hash_threads);
+/*
+ * --io-threads=8 --hash-threads=64 is walk 8, hash 64, dedupe 8 in any order:
+ * a pool's own option wins over the shorthand wherever it stands (both are
+ * only read once the parse is over), and --cpu-threads is --search-threads.
+ * The profile's own picks (2) differ from every given count.
+ */
+MU_TEST(test_config_a_pool_option_beats_io_threads_in_either_order) {
+	static const struct storage_profile hdd = { .rotational = true,
+		.rotational_known = true, .num_devices = 1 };
+	static const char *const lines[][4] = {
+		{ "--io-threads=8", "--hash-threads=64", "--cpu-threads=6" },
+		{ "--hash-threads=64", "--cpu-threads=6", "--io-threads=8" },
+		{ "--cpu-threads=6", "--io-threads=8", "--hash-threads=64" },
+	};
 
-	o = (struct options){ .io_threads = 40 };
-	resolve_thread_defaults(&o, &hdd, 2);
-	mu_assert_int_eq(40, o.io_threads);
-	mu_assert_int_eq(40, o.hash_threads);
+	for (size_t i = 0; i < ARRAY_SIZE(lines); i++) {
+		_cleanup_(cli_done) struct cli_run r;
+		struct options *o = &r.req.opts;
+
+		cli(&r, lines[i][0], lines[i][1], lines[i][2], "dir", NULL);
+		mu_assert_int_eq(CLI_RUN, r.status);
+		resolve_thread_defaults(o, &hdd, 2);
+		mu_assert_int_eq(8, o->walk_threads);
+		mu_assert_int_eq(64, o->hash_threads);
+		mu_assert_int_eq(8, o->dedupe_threads);
+		mu_assert_int_eq(6, o->search_threads);
+	}
 }
 
 /*
@@ -733,7 +812,7 @@ MU_TEST(test_config_each_slice_comes_from_the_frozen_config) {
 	mu_assert_int_eq(0, r.req.opts.run_dedupe);
 	config_from_stored(&r.req.opts, &stored);
 	apply_storage_defaults(&r.req.opts, NULL);
-	mu_check(r.req.opts.io_threads > 0);
+	mu_check(r.req.opts.walk_threads > 0);
 
 	blocksize = 8192;
 	sp = config_scan_params(&r.req.opts);
@@ -743,7 +822,7 @@ MU_TEST(test_config_each_slice_comes_from_the_frozen_config) {
 	mu_assert_string_eq("h.db", sp.hashfile);
 	mu_check(sp.min_filesize == 3000);
 	mu_check(sp.max_filesize == 7000);
-	mu_assert_int_eq(r.req.opts.io_threads, sp.io_threads);
+	mu_assert_int_eq(r.req.opts.walk_threads, sp.walk_threads);
 	mu_assert_int_eq(r.req.opts.hash_threads, sp.hash_threads);
 	mu_assert_int_eq(13, sp.batch_size);
 	mu_check(sp.recurse);
@@ -783,15 +862,17 @@ MU_TEST(test_config_slice_flags_follow_their_options) {
 
 	o.only_whole_files = true;
 	o.run_dedupe = 1;
-	o.io_threads = 2;
+	o.io_threads = 5;		/* resolved away: no slice reads it */
+	o.walk_threads = 2;
 	o.hash_threads = 9;
-	o.cpu_threads = 7;
+	o.dedupe_threads = 11;
+	o.search_threads = 7;
 	o.no_layout_copy = true;
 	sp = config_scan_params(&o);
 	mu_check(!sp.layout_copy);
 	mu_check(!sp.hash.extent_hashes);
 	mu_check(sp.keep_cached);
-	mu_assert_int_eq(2, sp.io_threads);
+	mu_assert_int_eq(2, sp.walk_threads);
 	mu_assert_int_eq(9, sp.hash_threads);
 	se = config_search_params(&o);
 	mu_assert_int_eq(7, se.nthreads);
@@ -845,7 +926,8 @@ struct cli_snap {
 	bool		recurse, skip_zeroes, skip_ro, whole, block_hash;
 	bool		same_file, progress_json, stdin_list, no_color;
 	bool		normal_priority;
-	unsigned int	io_threads, cpu_threads, batch_size, blocksize;
+	unsigned int	io_threads, walk_threads, hash_threads, dedupe_threads;
+	unsigned int	search_threads, batch_size, blocksize;
 	uint64_t	min_filesize, max_filesize;
 	const char	*hashfile;	/* NULL or the parse's string */
 	enum run_mode	mode;
@@ -856,7 +938,7 @@ struct cli_snap {
 static struct cli_snap cli_snap_defaults(void)
 {
 	return (struct cli_snap) {
-		.same_file = true, .cpu_threads = cli_default_cpu_threads(),
+		.same_file = true,
 		.batch_size = 1024, .blocksize = DEFAULT_BLOCKSIZE,
 		.min_filesize = 1, .mode = RUN_SCAN, .nfiles = 1, .file0 = "dir",
 	};
@@ -875,7 +957,10 @@ static struct cli_snap cli_snap_of(const struct cli_run *r)
 		.progress_json = o->progress_json,
 		.normal_priority = r->req.normal_priority,
 		.stdin_list = r->req.stdin_list, .no_color = r->req.no_color,
-		.io_threads = o->io_threads, .cpu_threads = o->cpu_threads,
+		.io_threads = o->io_threads, .walk_threads = o->walk_threads,
+		.hash_threads = o->hash_threads,
+		.dedupe_threads = o->dedupe_threads,
+		.search_threads = o->search_threads,
 		.batch_size = o->batch_size, .blocksize = r->blocksize,
 		.min_filesize = o->min_filesize, .max_filesize = o->max_filesize,
 		.hashfile = o->hashfile, .mode = r->req.mode,
@@ -907,7 +992,10 @@ static const char *cli_snap_diff(const struct cli_snap *want,
 	CLI_SNAP_FIELD(stdin_list);
 	CLI_SNAP_FIELD(no_color);
 	CLI_SNAP_FIELD(io_threads);
-	CLI_SNAP_FIELD(cpu_threads);
+	CLI_SNAP_FIELD(walk_threads);
+	CLI_SNAP_FIELD(hash_threads);
+	CLI_SNAP_FIELD(dedupe_threads);
+	CLI_SNAP_FIELD(search_threads);
 	CLI_SNAP_FIELD(batch_size);
 	CLI_SNAP_FIELD(blocksize);
 	CLI_SNAP_FIELD(min_filesize);
@@ -933,7 +1021,10 @@ static void w_verbose(struct cli_snap *s) { s->verbose = 1; }
 static void w_debug(struct cli_snap *s) { s->debug = s->verbose = 1; }
 static void w_hashfile(struct cli_snap *s) { s->hashfile = "h.db"; }
 static void w_io3(struct cli_snap *s) { s->io_threads = 3; }
-static void w_cpu5(struct cli_snap *s) { s->cpu_threads = 5; }
+static void w_walk4(struct cli_snap *s) { s->walk_threads = 4; }
+static void w_hash6(struct cli_snap *s) { s->hash_threads = 6; }
+static void w_dedupe9(struct cli_snap *s) { s->dedupe_threads = 9; }
+static void w_search5(struct cli_snap *s) { s->search_threads = 5; }
 static void w_zeroes(struct cli_snap *s) { s->skip_zeroes = true; }
 static void w_skip_ro(struct cli_snap *s) { s->skip_ro = true; }
 static void w_partial(struct cli_snap *s) { s->block_hash = true; }
@@ -986,8 +1077,16 @@ MU_TEST(test_cli_one_option_sets_only_its_field) {
 		{ { "--hashfile", "h.db" }, false, w_hashfile },
 		{ { "--io-threads=3" }, false, w_io3 },
 		{ { "--io-threads", "3" }, false, w_io3 },
-		{ { "--cpu-threads=5" }, false, w_cpu5 },
-		{ { "--cpu-threads", "5" }, false, w_cpu5 },
+		{ { "--walk-threads=4" }, false, w_walk4 },
+		{ { "--walk-threads", "4" }, false, w_walk4 },
+		{ { "--hash-threads=6" }, false, w_hash6 },
+		{ { "--hash-threads", "6" }, false, w_hash6 },
+		{ { "--dedupe-threads=9" }, false, w_dedupe9 },
+		{ { "--dedupe-threads", "9" }, false, w_dedupe9 },
+		{ { "--search-threads=5" }, false, w_search5 },
+		{ { "--search-threads", "5" }, false, w_search5 },
+		{ { "--cpu-threads=5" }, false, w_search5 },
+		{ { "--cpu-threads", "5" }, false, w_search5 },
 		{ { "--skip-zeroes" }, false, w_zeroes },
 		{ { "--skip-readonly-subvols" }, false, w_skip_ro },
 		{ { "--no-skip-readonly-subvols" }, false, w_none },
@@ -1064,14 +1163,18 @@ MU_TEST(test_cli_one_is_the_smallest_size_and_count) {
 	struct cli_run r;
 
 	cli(&r, "-m", "1", "-B", "1", "--max-filesize=1", "--io-threads=1",
-	    "--cpu-threads=1", "dir", NULL);
+	    "--walk-threads=1", "--hash-threads=1", "--dedupe-threads=1",
+	    "--search-threads=1", "dir", NULL);
 	mu_assert_int_eq(CLI_RUN, r.status);
 	mu_assert_string_eq("", r.err);
 	mu_check(r.req.opts.min_filesize == 1);
 	mu_check(r.req.opts.max_filesize == 1);
 	mu_assert_int_eq(1, r.req.opts.batch_size);
 	mu_assert_int_eq(1, r.req.opts.io_threads);
-	mu_assert_int_eq(1, r.req.opts.cpu_threads);
+	mu_assert_int_eq(1, r.req.opts.walk_threads);
+	mu_assert_int_eq(1, r.req.opts.hash_threads);
+	mu_assert_int_eq(1, r.req.opts.dedupe_threads);
+	mu_assert_int_eq(1, r.req.opts.search_threads);
 	cli_done(&r);
 
 	cli(&r, "-m", "0", "dir", NULL);

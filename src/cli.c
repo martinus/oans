@@ -34,8 +34,12 @@
 static const struct options options_defaults = {
 	.run_dedupe = 0,
 	.recurse_dirs = false,
+	/* Thread counts: 0 == auto, resolved in apply_storage_defaults(). */
 	.io_threads = 0,
-	.cpu_threads = 0,	/* cli_parse(): the core count, capped */
+	.walk_threads = 0,
+	.hash_threads = 0,
+	.dedupe_threads = 0,
+	.search_threads = 0,
 	.skip_zeroes = false,
 	.skip_readonly_subvols = false,
 	.only_whole_files = false,
@@ -102,6 +106,10 @@ enum {
 	VERSION_OPTION,
 	HASHFILE_OPTION,
 	IO_THREADS_OPTION,
+	WALK_THREADS_OPTION,
+	HASH_THREADS_OPTION,
+	DEDUPE_THREADS_OPTION,
+	SEARCH_THREADS_OPTION,
 	CPU_THREADS_OPTION,
 	SKIP_ZEROES_OPTION,
 	SKIP_RO_SUBVOLS_OPTION,
@@ -181,7 +189,11 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 		{ "version", 0, NULL, VERSION_OPTION },
 		{ "hashfile", 1, NULL, HASHFILE_OPTION },
 		{ "io-threads", 1, NULL, IO_THREADS_OPTION },
-		{ "cpu-threads", 1, NULL, CPU_THREADS_OPTION },
+		{ "walk-threads", 1, NULL, WALK_THREADS_OPTION },
+		{ "hash-threads", 1, NULL, HASH_THREADS_OPTION },
+		{ "dedupe-threads", 1, NULL, DEDUPE_THREADS_OPTION },
+		{ "search-threads", 1, NULL, SEARCH_THREADS_OPTION },
+		{ "cpu-threads", 1, NULL, CPU_THREADS_OPTION },	/* old name */
 		{ "skip-zeroes", 0, NULL, SKIP_ZEROES_OPTION },
 		{ "skip-readonly-subvols", 0, NULL, SKIP_RO_SUBVOLS_OPTION },
 		{ "no-skip-readonly-subvols", 0, NULL, NO_SKIP_RO_SUBVOLS_OPTION },
@@ -210,18 +222,6 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 	req->no_color = getenv("NO_COLOR") != NULL;
 	o->scan_stats = getenv("DUPEREMOVE_SCAN_STATS") != NULL;
 	o->no_layout_copy = getenv("DUPEREMOVE_NO_LAYOUT_COPY") != NULL;
-	/*
-	 * cpu_threads (the block-search pool) has no storage dependency, so
-	 * default it here to the core count, capped: beyond a handful of threads
-	 * we mostly add lock contention and a wall of progress lines. An explicit
-	 * --cpu-threads (parsed below) overrides. io_threads stays 0 (== auto)
-	 * and is resolved from the scan target's storage once the roots are
-	 * known, in apply_storage_defaults().
-	 */
-	o->cpu_threads = get_num_cpus();
-	if (o->cpu_threads > AUTO_THREADS_CAP)
-		o->cpu_threads = AUTO_THREADS_CAP;
-
 	if (argc < 2) {
 		usage();
 		return CLI_EXIT_FAILURE;
@@ -281,9 +281,29 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 					&o->io_threads))
 				return CLI_EXIT_FAILURE;
 			break;
-		case CPU_THREADS_OPTION:
+		case WALK_THREADS_OPTION:
+			if (parse_count("--walk-threads", optarg, MAX_THREADS,
+					&o->walk_threads))
+				return CLI_EXIT_FAILURE;
+			break;
+		case HASH_THREADS_OPTION:
+			if (parse_count("--hash-threads", optarg, MAX_THREADS,
+					&o->hash_threads))
+				return CLI_EXIT_FAILURE;
+			break;
+		case DEDUPE_THREADS_OPTION:
+			if (parse_count("--dedupe-threads", optarg, MAX_THREADS,
+					&o->dedupe_threads))
+				return CLI_EXIT_FAILURE;
+			break;
+		case SEARCH_THREADS_OPTION:
+			if (parse_count("--search-threads", optarg, MAX_THREADS,
+					&o->search_threads))
+				return CLI_EXIT_FAILURE;
+			break;
+		case CPU_THREADS_OPTION:	/* the old name, same field */
 			if (parse_count("--cpu-threads", optarg, MAX_THREADS,
-					&o->cpu_threads))
+					&o->search_threads))
 				return CLI_EXIT_FAILURE;
 			break;
 		case SKIP_ZEROES_OPTION:
@@ -490,43 +510,56 @@ void run_request_free(struct run_request *req)
 	req->nexcludes = 0;
 }
 
+/* A pool's own option, else the --io-threads shorthand, else `pick`. */
+static unsigned int pool_threads(unsigned int own, unsigned int shorthand,
+				 unsigned int pick)
+{
+	if (own)
+		return own;
+	return shorthand ? shorthand : pick;
+}
+
 /*
- * The thread counts for a storage profile. An explicit --io-threads
- * (io_threads != 0) sizes all three pools, so the csum pool copies it. Auto
- * (0) splits: walkers and the dedupe pool get the io-threads recommendation,
- * capped where btrfs metadata contention plateaus; the csum pool gets its own,
- * larger on known non-rotational storage. A zeroed profile (failed detect)
- * reads as unknown media, which both recommendations handle.
+ * The thread counts for a storage profile, one per pool. A pool's own option
+ * (--walk-threads, --hash-threads, --dedupe-threads, --search-threads) wins
+ * over the --io-threads shorthand for the three I/O pools whatever their order
+ * on the command line, since both are only read here. A pool with neither gets
+ * the storage's pick: walkers and the dedupe pool the io-threads
+ * recommendation, capped where btrfs metadata contention plateaus; the csum
+ * pool its own, larger on known non-rotational storage; the partial-mode
+ * search pool the core count, capped. A zeroed profile (failed detect) reads
+ * as unknown media, which both recommendations handle.
  */
 static void resolve_thread_defaults(struct options *o,
 				    const struct storage_profile *p,
 				    unsigned int ncpus)
 {
-	if (o->io_threads) {		/* explicit --io-threads (0 == auto) */
-		o->hash_threads = o->io_threads;
-		return;
-	}
-	o->io_threads = storage_recommend_io_threads(p, ncpus);
-	o->hash_threads = storage_recommend_hash_threads(p, ncpus);
+	unsigned int io = storage_recommend_io_threads(p, ncpus);
+	unsigned int search = ncpus < AUTO_THREADS_CAP ? ncpus : AUTO_THREADS_CAP;
+
+	o->walk_threads = pool_threads(o->walk_threads, o->io_threads, io);
+	o->hash_threads = pool_threads(o->hash_threads, o->io_threads,
+				       storage_recommend_hash_threads(p, ncpus));
+	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads, io);
+	o->search_threads = pool_threads(o->search_threads, 0,
+					 search ? search : 1);
 }
 
 /*
  * Apply the storage-derived defaults from the backing storage of the first scan
- * target: the scan-ETA rotational weight, and (unless the user passed
- * --io-threads) the thread defaults. Spinning disks are seek-bound and want
- * fewer concurrent readers than SSDs; a multi-device btrfs pool scales with its
- * spindle count. One storage_detect() serves both, so the weight is set before
- * the thread counts.
+ * target: the scan-ETA rotational weight, and every thread count no option
+ * set. Spinning disks are seek-bound and want fewer concurrent readers than
+ * SSDs; a multi-device btrfs pool scales with its spindle count. One
+ * storage_detect() serves both, so the weight is set before the thread counts.
  */
 void apply_storage_defaults(struct options *o, const char *root)
 {
 	struct storage_profile p = {0};
-	bool automatic = !o->io_threads;
 
 	/*
 	 * Detect the backing storage once: it sizes the thread defaults and
-	 * the scan-ETA per-file weight. The weight must be set even when
-	 * io-threads is fixed by an explicit flag, so a NAS/HDD still gets the
+	 * the scan-ETA per-file weight. The weight must be set even when every
+	 * thread count is fixed by a flag, so a NAS/HDD still gets the
 	 * rotational weight.
 	 */
 	if (root)
@@ -535,13 +568,13 @@ void apply_storage_defaults(struct options *o, const char *root)
 
 	resolve_thread_defaults(o, &p, get_num_cpus());
 
-	if (automatic && verbose) {
+	if (verbose) {
 		char desc[96];
 
 		storage_describe(&p, desc, sizeof(desc));
-		vprintf("Storage: %s; using --io-threads=%u, %u hashing threads "
-			"(--io-threads=N sets both)\n",
-			desc, o->io_threads, o->hash_threads);
+		vprintf("Storage: %s; threads: walk %u, hash %u, dedupe %u, "
+			"search %u\n", desc, o->walk_threads, o->hash_threads,
+			o->dedupe_threads, o->search_threads);
 	}
 }
 
@@ -555,7 +588,7 @@ struct filescan_params config_scan_params(const struct options *cfg)
 		.hashfile = cfg->hashfile,
 		.min_filesize = cfg->min_filesize,
 		.max_filesize = cfg->max_filesize,
-		.io_threads = cfg->io_threads,
+		.walk_threads = cfg->walk_threads,
 		.hash_threads = cfg->hash_threads,
 		.batch_size = cfg->batch_size,
 		.recurse = cfg->recurse_dirs,
@@ -574,7 +607,7 @@ struct filescan_params config_scan_params(const struct options *cfg)
 struct search_params config_search_params(const struct options *cfg)
 {
 	return (struct search_params){
-		.nthreads = cfg->cpu_threads,
+		.nthreads = cfg->search_threads,
 		.same_file = cfg->dedupe_same_file,
 		.hashfile = cfg->hashfile,
 	};

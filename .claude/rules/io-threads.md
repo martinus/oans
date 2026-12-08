@@ -6,9 +6,13 @@ paths:
   - "src/cli.c"
 ---
 
-# io-threads default (storage heuristic)
+# Thread options and their defaults (storage heuristic)
 
-- An explicit `--io-threads=N` sizes three pools (walkers, csum/read, dedupe) at N. The auto default (`io_threads == 0` in the config) is resolved on the main thread once roots are known and after a replay: `apply_storage_defaults()` in `cli.c`, called by `open_scan()` in `oans.c`; the pure part, `resolve_thread_defaults()`, takes a profile so the unit suite can hand it one. Auto splits: `io_threads` (walkers via `filescan_params.io_threads`, dedupe pool via `dedupe_phase_begin()`) and `hash_threads` (csum pool via `filescan_params.hash_threads`). No option sets `hash_threads` alone; sweep it with an explicit `--io-threads` plus `DUPEREMOVE_WALK_THREADS` holding the walkers.
+- One option per pool, each its own `struct options` field, 0 (auto) until resolved: `--walk-threads` (`walk_threads` → `filescan_params.walk_threads`), `--hash-threads` (`hash_threads` → `filescan_params.hash_threads`, the csum pool), `--dedupe-threads` (`dedupe_threads` → `dedupe_phase_begin()`), `--search-threads` (`search_threads` → `search_params.nthreads`, partial mode). `--io-threads` (`io_threads`) is a shorthand for the first three, `--cpu-threads` a second spelling of `--search-threads` (its own `case`, so an error names the spelling typed).
+- Precedence is `pool_threads()`: the pool's option, else `--io-threads` (not for search), else the pick. Resolved after the parse, never in it, so the order on the command line cannot matter (`--hash-threads=64 --io-threads=8` hashes with 64).
+- Resolved on the main thread once roots are known and after a replay: `apply_storage_defaults()` in `cli.c`, called by `open_scan()` in `oans.c`; the pure part, `resolve_thread_defaults()`, takes a profile and `ncpus` so the unit suite hands it both (`test_config_each_pool_takes_its_option_then_io_threads_then_auto`). None is stored in the scan config, so a replay takes them from its own command line.
+- `-v` prints one `Storage: ...; threads: walk W, hash H, dedupe D, search S` line, given or picked; `DUPEREMOVE_SCAN_STATS` prints `walk walkers=N` and the csum pool's `workers=N` (`test_cli_edge_cases.py` checks both against the line).
+- Picks: walkers and dedupe `storage_recommend_io_threads()`; hash `storage_recommend_hash_threads()`; search `min(ncpus, AUTO_THREADS_CAP)`, no storage dependency.
 - `storage_detect()` (`src/storage.{c,h}`): rotational-ness and device count (btrfs via `BTRFS_IOC_FS_INFO`/`DEV_INFO` → `/sys/.../queue/rotational`).
 - `storage_recommend_io_threads()`, pure and unit-tested: SSD/unknown `min(nproc,8)` (measured, `scan-walk.md`); single HDD ≤4; HDD pool ~2/device, cap 8.
 - `storage_recommend_hash_threads()`: known non-rotational `HASH_THREADS_CAP` (32) on any core count, else exactly the io-threads answer. Hashers are read-latency bound (~1.1 CPU over 8 threads).
@@ -17,6 +21,6 @@ paths:
   - Cores (`taskset`, walkers = cores; hashers one per core → 32): 4 cores `many` 18.63 → 6.00 s, `realistic` 9.33 → 3.77, `~/gra` 10.81 → 5.04; 8 cores 11.32 → 5.67, 6.13 → 3.84, 6.88 → 4.41. 4 cores at 32 hashers use 2.6 of 4 cores (0.77 at 4) and nearly match 32 cores. So the count does not follow nproc. `taskset` leaves kernel threads on the other cores: a real 4-core box gains somewhat less.
   - Larger than RAM (`bench-dedupe.py`, 3 kernel copies, 4.7 GiB, `--cap 2G`, `-r 3`): hash 6.47 → 5.76 s, hash+dedupe 14.11 → 11.92 s, identical sharing.
   - Unmeasured: HDDs (path unchanged, but a spinner misreporting `rotational=0` now gets 32 readers, not 8), SATA SSDs, xfs, small-RAM ARM boards. Unknown media keeps the io-threads answer: a failed detect may be a spindle.
-- The HDD/pool constants are unmeasured guesses. Given rotational storage, measure with `scripts/bench.py --walk-threads 4,8,16,32` instead of guessing again.
+- The HDD/pool constants are unmeasured guesses. Given rotational storage, measure with `scripts/bench.py --walk-threads 4,8,16,32` and `--hash-threads 2,4,8,16` instead of guessing again.
 - Never reintroduce `--autotune` or any self-measuring mode that writes to the hashfile (#153): it measured warm cache without root, and its persisted count beat the heuristic forever. Use `scripts/bench.py`.
-- `pscan_set_storage_rotational()` (scan-ETA weight) is set from the same `storage_detect()` even when `--io-threads` is explicit; keep that ordering in `apply_storage_defaults()`.
+- `pscan_set_storage_rotational()` (scan-ETA weight) is set from the same `storage_detect()` even when every count is given; keep that ordering in `apply_storage_defaults()`.

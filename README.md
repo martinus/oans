@@ -159,7 +159,7 @@ commands and comparison binary are documented in the
 | Streaming dedupe pipeline + page-cache prefetch | Larger-than-RAM dedupe **179.7 s → 13.8 s (~13×)** at **~2× lower peak RSS**, doing byte-for-byte identical work — [details](docs/benchmarks.md#larger-than-ram-dedupe) |
 | No cross-generation reprocessing of duplicate groups | Dedupe phase **~294 s → ~188 s (~36 %)**, kernel dedupe traffic halved, accurate accounting |
 | Batched SQLite transactions (~10 s cadence) | **~24 % faster rescans**; hundreds of thousands of file-lock syscalls collapsed to a few hundred |
-| Parallel directory walk (`--io-threads`) | Faster listing on large trees, capped where btrfs metadata contention plateaus |
+| Parallel directory walk (`--walk-threads`) | Faster listing on large trees, capped where btrfs metadata contention plateaus |
 | Compact 64-bit path-hash index | Smaller hashfile (**39.7 vs 70.9 MiB** on the larger-than-RAM tree), faster path lookups |
 | Skip post-dedupe extent measurement on interactive runs | An open + 2 `FIEMAP` ioctls saved per group member |
 
@@ -220,7 +220,7 @@ commands and comparison binary are documented in the
 - **Batched SQLite transactions** (~10 s cadence) for both the change-detection
   reads and writes — hundreds of thousands of per-file lock syscalls collapse to
   a few hundred (~24 % faster rescans).
-- **Parallel directory walk** (`--io-threads`), capped where btrfs metadata
+- **Parallel directory walk** (`--walk-threads`), capped where btrfs metadata
   contention plateaus (~8 walkers).
 - **Compact 64-bit path-hash index** instead of the full-path index.
 - **Largest-files-first (LPT) hashing** to shorten the idle tail.
@@ -274,15 +274,17 @@ commands and comparison binary are documented in the
   runs at nice 19 and in the idle I/O class, like the systemd unit, so it
   gives way to other work (the I/O class only where the disk's scheduler
   honours it, see the man page); `--priority=normal` keeps the inherited one.
-- **Storage-aware thread defaults:** `--io-threads` is sized from the detected
-  backing storage (SSD vs single spinning disk vs multi-device pool); on an SSD
-  the hashing pool gets its own default of 32 threads, since a hashing thread
-  mostly waits on its read.
+- **Storage-aware thread defaults, one option per pool:** `--walk-threads`,
+  `--hash-threads`, `--dedupe-threads` and `--search-threads` each default from
+  the detected backing storage (SSD vs single spinning disk vs multi-device
+  pool); on an SSD the hashing pool gets 32 threads, since a hashing thread
+  mostly waits on its read. `--io-threads=N` sets the first three at once,
+  and `--cpu-threads` is the old name of `--search-threads`.
 - **`--exclude` takes `.gitignore`-style patterns** (as git, ripgrep and fd do):
   a bare name like `@eaDir` or `node_modules` matches at any depth, `**` crosses
   directories, a trailing `/` means directories only. Patterns that match
   nothing are reported instead of failing silently.
-- **`--min-filesize`**, **`--cpu-threads`**, **`--no-color`** and **`-q`** added;
+- **`--min-filesize`**, the per-pool thread options, **`--no-color`** and **`-q`** added;
   the legacy `--fdupes` mode and other dead/testing options removed.
 - **Automatic housekeeping:** prune deleted files from the hashfile after a scan
   (stat-based), then VACUUM when a build or prune left it worth it.
@@ -340,7 +342,8 @@ Differences to know about:
   SQLite `application_id`; oans and duperemove will each rebuild rather than
   read the other's. Hashfiles are only caches, so nothing is lost.
 - **CLI**: a few additions (`--stats`, `--history`, `--json`, `--progress=json`,
-  `--min-filesize`, `--cpu-threads`, `--no-color`, `-q`), a few legacy/testing
+  `--min-filesize`, `--walk-threads`/`--hash-threads`/`--dedupe-threads`/
+  `--search-threads`, `--no-color`, `-q`), a few legacy/testing
   options removed.
 - Scripts that expect the `duperemove` binary keep working via the installed
   compatibility symlink, including the stable

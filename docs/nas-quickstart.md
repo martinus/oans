@@ -70,8 +70,9 @@ sudo oans -dr --hashfile=/var/cache/oans/media.hash /srv/media
 This is the expensive pass: it hashes everything and deduplicates. It
 
 - records the options and paths, so later runs need no arguments,
-- sizes its I/O threads from the detected backing storage (run with **-v** to
-  see what it picked; pass `--io-threads=N` to override), and
+- sizes its thread pools from the detected backing storage (run with **-v** to
+  see what it picked; pass `--io-threads=N` to set the walk, hash and dedupe
+  pools at once, or a pool's own option such as `--hash-threads=N`), and
 - is safe to interrupt — the kernel does each dedupe atomically and
   byte-verified, so Ctrl+C can only waste work, never corrupt data.
 

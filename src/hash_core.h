@@ -41,7 +41,7 @@ struct fiemap;
 /*
  * The read buffer's size. Files larger than this are read in successive
  * passes, so it only trades read() syscall count against memory: at
- * --io-threads=8 the old 8 MiB cost 64 MiB of resident buffers on large-file
+ * 8 hashing threads the old 8 MiB cost 64 MiB of resident buffers on large-file
  * trees. 1 MiB saturates sequential read throughput (the scan is
  * I/O/metadata-bound). Measured perf-neutral; see scripts/bench.py (--rss).
  */

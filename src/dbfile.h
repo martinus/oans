@@ -108,11 +108,11 @@ void file_cleanup(struct file *f);
  * Per-connection SQLite page-cache budgets, in KiB. Every connection defaults
  * to DB_CACHE_KB_DEFAULT; on a large hashfile that cache fills toward the cap,
  * so connections that don't run the heavy dedupe joins are given a smaller
- * budget to bound peak RSS (the search pool alone opens up to cpu_threads of
+ * budget to bound peak RSS (the search pool alone opens up to search_threads of
  * them). Override a handle's budget with dbfile_set_cache_kb() after opening.
  */
 #define DB_CACHE_KB_DEFAULT	65536	/* loader / reader / writer: the heavy joins */
-#define DB_CACHE_KB_SEARCH	32768	/* find_dupes search pool (x cpu_threads) */
+#define DB_CACHE_KB_SEARCH	32768	/* find_dupes search pool (x search_threads) */
 
 void dbfile_set_cache_kb(struct dbhandle *db, unsigned int kb);
 

@@ -28,7 +28,7 @@ paths:
 - Each layer gets a slice built from the frozen config, passed as an argument and kept beside the state it already had (`struct filescan`'s `params`, `search.params`), so no new global:
   - `config_scan_params()` → `filescan_init()` (`struct filescan_params`, whose `hash` is the `struct hash_params` `scan_hash_start()` takes);
   - `config_search_params()` → `extents_search_init()` (`struct search_params`);
-  - `cfg->io_threads` → `dedupe_phase_begin()`;
+  - `cfg->dedupe_threads` → `dedupe_phase_begin()`;
   - `struct dbhandle`'s `inmem`, set at open from the filename.
 - Enforced: `opt` is a front module, so an `opt.h` include below front is an include violation; `options.` outside front fails the options check; a new global named `options` fails statics. Inside front the compiler enforces it: `run()` and its callees see `const struct options *`.
 - A new option: a field in `struct options`, parsed in `cli_parse()`. A lower layer that reads it gets a field in its slice, filled in `config_*_params()`. `test_cli.c` checks that every slice field comes from the frozen config, not from the command line alone.

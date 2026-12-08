@@ -20,17 +20,32 @@ class CliEdgeCaseTest(DuperemoveTest):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, env=env)
 
-    def _csum_workers(self, *args):
-        """The csum pool size a scan reports with DUPEREMOVE_SCAN_STATS."""
+    def _pools(self, *args, operands=None):
+        """The walker and csum pool sizes a scan reports with
+        DUPEREMOVE_SCAN_STATS, and the counts its -v Storage line names."""
         env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1")
-        proc = self._run("-rv", "--hashfile", self.hf, *args, self._tree(),
+        if operands is None:
+            operands = [self._tree()]
+        proc = self._run("-rv", "--hashfile", self.hf, *args, *operands,
                          env=env)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        stats = [ln for ln in proc.stderr.splitlines()
-                 if ln.startswith("scan-stats: csum-queue workers=")]
-        self.assertEqual(1, len(stats), proc.stderr)
-        workers = int(stats[0].split("workers=")[1].split()[0])
-        return workers, proc.stdout
+
+        def stat(prefix):
+            lines = [ln for ln in proc.stderr.splitlines()
+                     if ln.startswith(prefix)]
+            self.assertEqual(1, len(lines), proc.stderr)
+            return int(lines[0][len(prefix):].split()[0])
+
+        storage = [ln for ln in proc.stdout.splitlines()
+                   if ln.startswith("Storage:")]
+        self.assertEqual(1, len(storage), proc.stdout)
+        named = re.search(r"; threads: walk (\d+), hash (\d+), "
+                          r"dedupe (\d+), search (\d+)$", storage[0])
+        self.assertIsNotNone(named, storage[0])
+        return {"walk": stat("scan-stats: walk walkers="),
+                "hash": stat("scan-stats: csum-queue workers="),
+                "named": dict(zip(("walk", "hash", "dedupe", "search"),
+                                  map(int, named.groups())))}
 
     def _tree(self):
         self.mkrand("tree/a.bin", 50000)
@@ -75,21 +90,77 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertIn("--help", proc.stderr)
         self.assertEqual("", proc.stdout)
 
-    def test_the_csum_pool_gets_the_hashing_thread_count(self):
-        """Without --io-threads the csum pool has its own default, which the
+    def test_the_pools_get_the_counts_the_storage_line_names(self):
+        """Without a thread option each pool has its own default, which the
         -v Storage line names; the harness's fixed --io-threads=4 hides a pool
-        sized from io_threads instead."""
-        workers, out = self._csum_workers()
-        storage = [ln for ln in out.splitlines() if ln.startswith("Storage:")]
-        self.assertEqual(1, len(storage), out)
-        hashing = re.search(r"(\d+) hashing threads", storage[0])
-        self.assertIsNotNone(hashing, storage[0])
-        hashing = int(hashing.group(1))
-        self.assertEqual(hashing, workers, storage[0])
+        sized from another pool's count."""
+        p = self._pools()
+        self.assertEqual(p["named"]["hash"], p["hash"], p)
+        self.assertEqual(p["named"]["walk"], p["walk"], p)
 
-    def test_an_explicit_io_threads_sizes_the_csum_pool(self):
-        workers, _ = self._csum_workers("--io-threads=3")
-        self.assertEqual(3, workers)
+    def test_an_explicit_io_threads_sizes_the_walkers_and_the_csum_pool(self):
+        p = self._pools("--io-threads=3")
+        self.assertEqual(3, p["walk"])
+        self.assertEqual(3, p["hash"])
+        self.assertEqual({"walk": 3, "hash": 3, "dedupe": 3},
+                         {k: p["named"][k] for k in ("walk", "hash", "dedupe")})
+
+    def test_hash_threads_alone_sizes_only_the_csum_pool(self):
+        auto = self._pools()["walk"]
+        p = self._pools("--hash-threads=5")
+        self.assertEqual(5, p["hash"])
+        self.assertEqual(auto, p["walk"])
+        self.assertEqual(p["named"]["walk"], p["walk"])
+
+    def test_walk_threads_alone_sizes_only_the_walkers(self):
+        auto = self._pools()["hash"]
+        p = self._pools("--walk-threads=2")
+        self.assertEqual(2, p["walk"])
+        self.assertEqual(auto, p["hash"])
+
+    def test_a_pool_option_beats_io_threads_in_either_order(self):
+        for args in (("--io-threads=3", "--hash-threads=5"),
+                     ("--hash-threads=5", "--io-threads=3")):
+            p = self._pools(*args)
+            self.assertEqual((3, 5), (p["walk"], p["hash"]), args)
+            self.assertEqual(3, p["named"]["dedupe"], args)
+
+    def test_dedupe_threads_sizes_the_dedupe_pool(self):
+        """The dedupe pool is read straight from the config, not through a
+        slice the unit suite checks, and DUPEREMOVE_SCAN_STATS does not cover
+        it: the pool's own -v line is the one witness. Its count differs from
+        every other pool's here, so a pool sized from the wrong option shows."""
+        self.mkdup("dup/a.bin", "dup/b.bin", 256 * 1024)
+        self.sync()
+        cases = ((("--io-threads=5", "--dedupe-threads=3"), 3),
+                 (("--dedupe-threads=3", "--io-threads=5"), 3),
+                 (("--io-threads=5",), 5),
+                 (("--walk-threads=2", "--hash-threads=6"), None))
+        for args, want in cases:
+            hf = self.path(f"pool-{len(args)}-{want}.db")
+            proc = self._run("-rdv", "--hashfile", hf, *args,
+                             self.path("dup"))
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            used = re.findall(r"^Using (\d+) threads for dedupe phase$",
+                              proc.stdout, re.M)
+            named = re.search(r"; threads: walk \d+, hash \d+, "
+                              r"dedupe (\d+), search \d+$", proc.stdout, re.M)
+            self.assertEqual(1, len(used), proc.stdout)
+            self.assertIsNotNone(named, proc.stdout)
+            if want is None:	# auto: the pool the Storage line names
+                want = int(named.group(1))
+                self.assertNotIn(int(used[0]), (2, 6), (args, proc.stdout))
+            self.assertEqual((want, want), (int(used[0]), int(named.group(1))),
+                             (args, proc.stdout))
+
+    def test_a_replay_takes_the_thread_options(self):
+        """None is stored in the scan config, so a bare --hashfile replay
+        takes them from its own command line, like --io-threads."""
+        self._pools()
+        p = self._pools("--walk-threads=2", "--hash-threads=5",
+                        "--cpu-threads=3", operands=[])
+        self.assertEqual((2, 5), (p["walk"], p["hash"]))
+        self.assertEqual(3, p["named"]["search"])
 
     def test_a_file_list_on_stdin_does_not_probe_a_path_named_dash(self):
         """With '-', the first root is the string "-": storage detection

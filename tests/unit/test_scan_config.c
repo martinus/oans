@@ -14,7 +14,7 @@
  * opposite of what the copy must put there, so a dropped or crossed copy
  * shows in both directions. The ones it does not carry (threads, -B, the
  * hashfile, --progress) stay as the command line set them, which is why
- * --io-threads and -B still apply on a replay.
+ * the thread options and -B still apply on a replay.
  */
 MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	struct options from = {
@@ -22,7 +22,8 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 		.skip_readonly_subvols = true, .only_whole_files = true,
 		.do_block_hash = true, .dedupe_same_file = false,
 		.min_filesize = 4096, .max_filesize = 8192,
-		.io_threads = 9, .cpu_threads = 10, .batch_size = 11,
+		.io_threads = 9, .walk_threads = 12, .hash_threads = 13,
+		.dedupe_threads = 14, .search_threads = 10, .batch_size = 11,
 	};
 	/* The opposite of `from` in every field config_to_stored() writes. */
 	struct scan_config sc = {
@@ -31,7 +32,8 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	struct options to = {
 		.run_dedupe = 0, .dedupe_same_file = true,
 		.min_filesize = 1, .max_filesize = 0,
-		.io_threads = 3, .cpu_threads = 4, .batch_size = 5,
+		.io_threads = 3, .walk_threads = 6, .hash_threads = 7,
+		.dedupe_threads = 8, .search_threads = 4, .batch_size = 5,
 		.hashfile = "h.db", .progress_json = true,
 	};
 
@@ -57,7 +59,10 @@ MU_TEST(test_config_the_stored_scan_config_round_trips) {
 	mu_check(to.min_filesize == 4096);
 	mu_check(to.max_filesize == 8192);
 	mu_assert_int_eq(3, to.io_threads);
-	mu_assert_int_eq(4, to.cpu_threads);
+	mu_assert_int_eq(6, to.walk_threads);
+	mu_assert_int_eq(7, to.hash_threads);
+	mu_assert_int_eq(8, to.dedupe_threads);
+	mu_assert_int_eq(4, to.search_threads);
 	mu_assert_int_eq(5, to.batch_size);
 	mu_assert_string_eq("h.db", to.hashfile);
 	mu_check(to.progress_json);

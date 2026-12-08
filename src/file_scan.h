@@ -26,7 +26,7 @@ struct filescan_params {
 	char		*hashfile;	/* NULL: in memory, so no checkpoints */
 	uint64_t	min_filesize;	/* skip regular files smaller than this */
 	uint64_t	max_filesize;	/* ... and larger than this; 0: no limit */
-	unsigned int	io_threads;	/* walkers (0: one walker) */
+	unsigned int	walk_threads;	/* walkers (0: one walker) */
 	unsigned int	hash_threads;	/* csum workers (0: one) */
 	unsigned int	batch_size;	/* files per generation (-B) */
 	bool		recurse;	/* -r */
@@ -159,5 +159,8 @@ struct layout_copy_stats filescan_layout_copied(const struct filescan *fs);
  * after the scan. */
 void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
 			      uint64_t *pops, uint64_t *empty_waits);
+
+/* How many walker threads the scan ran, after the scan. */
+unsigned int filescan_walk_threads(const struct filescan *fs);
 
 #endif	/* __FILE_SCAN_H__ */

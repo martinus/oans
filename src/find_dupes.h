@@ -17,7 +17,7 @@ bool extents_search_idle(void);
  * the frozen config. extents_search_init() copies it.
  */
 struct search_params {
-	unsigned int	nthreads;	/* --cpu-threads */
+	unsigned int	nthreads;	/* --search-threads */
 	bool		same_file;	/* match a file's extents against itself */
 	char		*hashfile;	/* each worker opens it; NULL: in memory */
 };

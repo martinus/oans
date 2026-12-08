@@ -568,9 +568,14 @@ void help(void)
 "      --exclude=PATTERN       exclude matching paths (may be repeated)\n"
 "      --dedupe-options=OPT    [no]same, [no]partial, [no]only_whole_files\n"
 "\n"
-"Threads:\n"
-"      --io-threads=N          threads for the I/O-bound stages (auto by default)\n"
-"      --cpu-threads=N         threads for duplicate-finding (default nproc, cap 8)\n"
+"Threads (each automatic by default; -v prints the counts):\n"
+"      --walk-threads=N        directory walkers\n"
+"      --hash-threads=N        file readers and hashers\n"
+"      --dedupe-threads=N      dedupe (FIDEDUPERANGE) workers\n"
+"      --search-threads=N      partial-mode block search (default nproc, cap 8)\n"
+"      --io-threads=N          shorthand: walk, hash and dedupe at N; a pool's\n"
+"                              own option wins\n"
+"      --cpu-threads=N         old name of --search-threads\n"
 "      --priority=low|normal   low (default): nice 19 and idle I/O, like the\n"
 "                              systemd unit; normal: keep the inherited one\n"
 "\n"
@@ -631,6 +636,7 @@ void report_scan_stats(const struct filescan *fs, bool on)
 
 	filescan_get_workq_stats(fs, &workers, &pops, &empty_waits);
 	dbfile_get_lock_stats(&lock_total, &lock_contended, &lock_wait_ns);
+	eprintf("scan-stats: walk walkers=%u\n", filescan_walk_threads(fs));
 	{
 		struct layout_copy_stats copied = filescan_layout_copied(fs);
 

@@ -42,7 +42,7 @@ configuration in the hashfile: `-r`, `-d`, `--exclude`, `--min-filesize`,
 `--max-filesize`, `--skip-zeroes`, `--skip-readonly-subvols`,
 `--dedupe-options` and the paths, as absolute paths. The block size (`-b`)
 belongs to the hashfile anyway. Flags that only shape one run, like
-`--io-threads`, `-q` or `-v`, are not stored.
+the thread options (`--io-threads`, `--hash-threads`, ...), `-q` or `-v`, are not stored.
 
 **Include `-d` in that first run.** The timer replays exactly what the first
 run stored. A hashfile seeded by a preview run without `-d` gives a job that

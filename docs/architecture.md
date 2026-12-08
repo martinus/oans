@@ -217,21 +217,21 @@ not listed in `scripts/statics.allow`.
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TD
     roots(["roots"]) --> dirq[/"directory queue"/]
-    dirq --> walkers["walker threads<br/>--io-threads of them"]
+    dirq --> walkers["walker threads<br/>--walk-threads of them"]
     walkers -- "subdirectories" --> dirq
     walkers --> fileq[/"file queue"/]
     fileq --> consumer["consumer: main thread<br/>owns struct filescan"]
     consumer --> workq[/"work queue, largest size class first"/]
-    workq --> csum["csum workers<br/>hash_threads of them"]
+    workq --> csum["csum workers<br/>--hash-threads of them"]
     consumer -- "scanw_unit()" --> writer[("scan writer<br/>one write lock")]
     csum -- "scanw_unit()" --> writer
 ```
 
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
-| walker ([`scan_walk.c`](../src/scan_walk.c)) | `--io-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit` | nothing of its own. It reads the filter fields of `struct filescan`, fixed before it started, and writes to three members that are safe to share: the skip counters (atomics, [`scan_stats.c`](../src/scan_stats.c)), the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)) and the filesystem lock's verified-device set ([`fs_lock.c`](../src/fs_lock.c)), each under its own mutex |
+| walker ([`scan_walk.c`](../src/scan_walk.c)) | `--walk-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit` | nothing of its own. It reads the filter fields of `struct filescan`, fixed before it started, and writes to three members that are safe to share: the skip counters (atomics, [`scan_stats.c`](../src/scan_stats.c)), the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)) and the filesystem lock's verified-device set ([`fs_lock.c`](../src/fs_lock.c)), each under its own mutex |
 | consumer, the main thread ([`file_scan.c`](../src/file_scan.c)) | 1 | compares each file with its hashfile row, stores the row, queues hashing | `struct filescan` ([`file_scan.h`](../src/file_scan.h)): the read transaction, the generation counter, the seen-inode and seen-file sets ([`scan_seen.c`](../src/scan_seen.c)), the subvolume-id cache ([`subvol_cache.c`](../src/subvol_cache.c)), and the walk, the hashing pool, the layout-copy table, the filesystem lock and the skip counters as members the other threads reach through pointers |
-| csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `hash_threads`: `--io-threads` when given, else 32 on an SSD (`storage_recommend_hash_threads()`) | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c), whose donor table has its own lock) | the file it is hashing; it reaches the scan's `struct scan_hash` (the work queue and its settings) as its thread argument |
+| csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `--hash-threads` (else `--io-threads`, else 32 on an SSD: `storage_recommend_hash_threads()`) | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c), whose donor table has its own lock) | the file it is hashing; it reaches the scan's `struct scan_hash` (the work queue and its settings) as its thread argument |
 | progress printer | 1 | draws the display | its own state |
 
 The queues between walkers and consumer are unbounded, so a walker never waits
@@ -260,8 +260,8 @@ Ctrl+C the hashfile still says exactly which generations are done.
 flowchart TD
     db[("hashfile")] -- "rows" --> producer["producer: main thread<br/>owns every filerec"]
     producer -- "push a group" --> pool[/"thread pool"/]
-    pool --> workers["dedupe workers<br/>--io-threads of them"]
-    producer -. "partial mode only" .-> search["search workers<br/>--cpu-threads of them"]
+    pool --> workers["dedupe workers<br/>--dedupe-threads of them"]
+    producer -. "partial mode only" .-> search["search workers<br/>--search-threads of them"]
     search -. "extra groups" .-> producer
     workers -- "commit_group()" --> sink["hashfile sink<br/>write lock, one transaction per group"]
     workers -- "batch finished" --> producer
@@ -271,8 +271,8 @@ flowchart TD
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
 | producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a window of generations on its own read connection, fills the batch's results trees, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
-| dedupe worker ([`dedupe_queue.c`](../src/dedupe_queue.c)) | `--io-threads` | runs one group: plan, `FIDEDUPERANGE` rounds, report to the sink | the group it was handed; reads filerec fields, and opens and closes a member's descriptor under `filerec_fd_mutex` ([`filerec.c`](../src/filerec.c)) |
-| search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--cpu-threads`, partial mode only | matches block hashes into extent groups, each on its own read connection | its slice of the search |
+| dedupe worker ([`dedupe_queue.c`](../src/dedupe_queue.c)) | `--dedupe-threads` | runs one group: plan, `FIDEDUPERANGE` rounds, report to the sink | the group it was handed; reads filerec fields, and opens and closes a member's descriptor under `filerec_fd_mutex` ([`filerec.c`](../src/filerec.c)) |
+| search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--search-threads`, partial mode only | matches block hashes into extent groups, each on its own read connection | its slice of the search |
 | progress printer | 1 | draws the display | its own state |
 
 ### Ownership rules
