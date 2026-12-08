@@ -40,7 +40,7 @@ per §7; the mockup below is monochrome (markdown can't show it):
   9  commit     /home/u/notes/todo.txt                (size: 4.0 KiB)
   2  idle
   4  idle
-all  ⣿⣿⣿⣿⣿⣿··························  busy  19% ·  3 hashing ·  1 mapping ·  1 wait lock ·  1 commit · 26 idle
+all  ⣿⣿⣿⣶⣀⣤··························  busy  19% ·  3 hash ·  1 map ·  1 lock ·  1 commit · 26 idle
                                                     ← one blank line
 ✔ scanning   ⠹ hashing   · dedupe   · done
 hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
@@ -108,7 +108,7 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
 (whether they got a line or not):
 
 ```
-all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy  91% · 24 hashing ·  4 mapping ·  1 wait lock ·  0 commit ·  3 idle
+all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣶⣶⣶⣀···  busy  91% · 24 hash ·  4 map ·  1 lock ·  0 commit ·  3 idle
 ```
 
 - `all` in the 3-character number column. A count there would read as a slot
@@ -128,6 +128,10 @@ all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
   taken from the counts shown, so it is what a reader gets dividing them.
 - Then the count per state over all slots, in the bar's order, separated by
   ` · `, each padded to the digits of the slot count (two for 32 slots).
+  The words are shorter than the rows': `hash`, `dedupe`, `map`, `lock`,
+  `commit`, `idle`. With the rows' words, 80 columns held only the hashing
+  and mapping counts beside a 32-slot bar; now the `lock` count fits too,
+  the one that shows workers blocked on the hashfile.
 - **Every field stays at its column from frame to frame.** Each phase lists a
   fixed set of states, a zero count included (dim): the scan `hashing`,
   `mapping`, `wait lock`, `commit`, `idle`; the dedupe phase `deduping`,

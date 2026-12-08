@@ -198,6 +198,25 @@ static const char *status_word(enum pscan_thread_status s)
 	return "";
 }
 
+/*
+ * The summary line's word for a state, shorter than the rows': at 80
+ * columns the bar of 32 slots and the busy share left room for the hashing
+ * and mapping counts only, and the wait-lock count, the one that shows the
+ * workers blocking on the hashfile, was the first dropped.
+ */
+static const char *summary_word(enum pscan_thread_status s)
+{
+	switch (s) {
+	case thread_idle:		return "idle";
+	case thread_mapping:		return "map";
+	case thread_scanning:		return "hash";
+	case thread_waiting_lock:	return "lock";
+	case thread_committing:		return "commit";
+	case thread_deduping:		return "dedupe";
+	}
+	return "";
+}
+
 static const char *status_color(enum pscan_thread_status s)
 {
 	switch (s) {
@@ -548,7 +567,7 @@ static void put_bar(const struct progress_state *ps, const unsigned int *cells,
 /*
  * The line under the worker rows, over every slot (rows or not):
  *
- *   all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿···  busy  91% · 24 hashing ·  4 mapping ·  1 wait lock ·  0 commit ·  3 idle
+ *   all  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣶⣶⣶⣀···  busy  91% · 24 hash ·  4 map ·  1 lock ·  0 commit ·  3 idle
  *
  * a dim "all" in the number column (a count there would read as a slot
  * number), a bar of one cell per slot grouped by state in summary_order, the
@@ -602,7 +621,7 @@ static void print_summary(struct progress_state *ps,
 		if (!cells[i] && !phase_state(ps, s))
 			continue;
 		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%*u %s",
-					       digits, cells[i], status_word(s));
+					       digits, cells[i], summary_word(s));
 		if (used > width || w > width - used)
 			goto out;
 		used += w;

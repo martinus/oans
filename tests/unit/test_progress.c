@@ -258,7 +258,7 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 
 	mu_assert_string_eq(
 		"  1  deduping   /tree/a  512 B/1.0 KiB (50.00%)\n"
-		"all  d  busy 100% · 1 deduping · 0 wait lock · 0 commit · 0 idle\n"
+		"all  d  busy 100% · 1 dedupe · 0 lock · 0 commit · 0 idle\n"
 		"\n"
 		"x scanning   x hashing   * dedupe   - done\n"
 		"dedupe    [########################################]  99%\n"
@@ -480,7 +480,7 @@ MU_TEST(test_progress_tty_32_slots_draw_8_rows_and_a_summary) {
 	 * 27 of 32 slots are busy, the wait lock among them: 84.4%.
 	 */
 	mu_assert_string_eq("all  hhhhhhhhhhhhhhhhhhhhhhhhmwc-----  busy  84% · "
-			    "24 hashing ·  1 mapping ·  1 wait lock ·  1 commit · "
+			    "24 hash ·  1 map ·  1 lock ·  1 commit · "
 			    " 5 idle", l[8]);
 	mu_assert_string_eq("", l[9]);	/* the spacer */
 	mu_check(ps.term.drawn_lines == 8 + 1 + 1 + 3);
@@ -513,8 +513,8 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 		mu_check(row_slot(l[i]) == rows[i]);
 	mu_assert_string_eq("  1  hashing    /tree/f1  "
 			    "99.0 MiB/100.0 MiB (99.00%)", l[0]);
-	mu_assert_string_eq("all  hhhhhhhhh-  busy  90% ·  9 hashing ·  0 mapping · "
-			    " 0 wait lock ·  0 commit ·  1 idle", l[8]);
+	mu_assert_string_eq("all  hhhhhhhhh-  busy  90% ·  9 hash ·  0 map · "
+			    " 0 lock ·  0 commit ·  1 idle", l[8]);
 	g_strfreev(l);
 }
 
@@ -541,8 +541,8 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_and_a_summary) {
 			    "100.0 KiB/400.0 KiB (25.00%)", l[1]);
 	mu_assert_string_eq("  3  commit     /tree/f3  (size: 64.0 KiB)", l[2]);
 	mu_assert_string_eq("  1  idle", l[3]);
-	mu_assert_string_eq("all  hmc-  busy  75% · 1 hashing · 1 mapping · "
-			    "0 wait lock · 1 commit · 1 idle", l[4]);
+	mu_assert_string_eq("all  hmc-  busy  75% · 1 hash · 1 map · "
+			    "0 lock · 1 commit · 1 idle", l[4]);
 	mu_assert_string_eq("", l[5]);
 	mu_check(ps.term.drawn_lines == 4 + 1 + 1 + 3);
 	g_strfreev(l);
@@ -574,7 +574,7 @@ MU_TEST(test_progress_tty_short_terminal_keeps_the_summary_over_all) {
 			;
 		mu_check(i == want);
 		mu_check(g_str_has_prefix(l[i], "all  "));
-		mu_check(strstr(l[i], "24 hashing ·  1 mapping") != NULL);
+		mu_check(strstr(l[i], "24 hash ·  1 map") != NULL);
 		mu_check(strstr(l[i], "more") == NULL);
 		mu_check(ps.term.drawn_lines == want + 5);
 		if (rows > 6)
@@ -612,10 +612,11 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 	slots_state(&ps, slots, store, spec, 32);
 	ps.term.tty = true;
 	l = render_lines(&ps, &raw);
-	mu_check(g_str_has_prefix(l[8], "all  " MONO32 "  busy  84% · 24 hashing"));
+	mu_check(g_str_has_prefix(l[8], "all  " MONO32 "  busy  84% · 24 hash"));
 	/* A tty that reports no width gets the worker rows' 80: up to column
-	 * 74, " ·  1 wait lock" would end at 89. */
-	mu_assert_string_eq("1 mapping", strstr(l[8], "1 mapping"));
+	 * 77, " ·  1 commit" would end at 89. The wait-lock count fits, the
+	 * reason the summary's words are short. */
+	mu_assert_string_eq("1 lock", strstr(l[8], "1 lock"));
 	mu_check(strstr(raw, "\33[3") == NULL && strstr(raw, "\33[1m") == NULL &&
 		 strstr(raw, "\33[2m") == NULL);	/* no SGR */
 	g_strfreev(l);
@@ -641,8 +642,8 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
 	g_string_append(want, B "⣶" R Y "⣀" R M "⣤" R
 			D "·" R D "·" R D "·" R D "·" R D "·" R
 			"  busy \33[1m 84%" R " " D "·" R " "
-			C "24 hashing" R " " D "·" R " "
-			B " 1 mapping" R " " D "·" R " " Y " 1 wait lock" R
+			C "24 hash" R " " D "·" R " "
+			B " 1 map" R " " D "·" R " " Y " 1 lock" R
 			" " D "·" R " " M " 1 commit" R " " D "·" R " "
 			D " 5 idle" R);
 	mu_assert_string_eq(want->str, l[8]);
@@ -665,12 +666,12 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
  * cut mid-way.
  */
 MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
-	static const unsigned int widths[] = { 20, 36, 37, 38, 47, 48, 60, 61,
-					       73, 74, 80, 88, 89, 100, 101,
-					       110, 111, 140 };
+	static const unsigned int widths[] = { 20, 36, 37, 38, 47, 48, 57, 58,
+					       66, 67, 76, 77, 80, 88, 89, 98,
+					       99, 140 };
 	/* The summary at 140 columns, cut after each field. */
 	static const char *const fields[] = {
-		"  busy  84%", " · 24 hashing", " ·  1 mapping", " ·  1 wait lock",
+		"  busy  84%", " · 24 hash", " ·  1 map", " ·  1 lock",
 		" ·  1 commit", " ·  5 idle",
 	};
 	struct pscan_thread store[32], *slots[32];
@@ -707,13 +708,13 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 
 /*
  * The bar's cap counts in the width: 64 cells and the "…" are 65 columns, so
- * after "all  " the busy share needs 81 and "  70 hashing" 94. One column
- * short, each is left out whole, not cut to "busy 10" or "70 hashin".
+ * after "all  " the busy share needs 81 and " · 70 hash" 91. One column
+ * short, each is left out whole, not cut to "busy 10" or "70 has".
  */
 MU_TEST(test_progress_tty_capped_bar_counts_in_the_width) {
 	static const struct { unsigned int cols; const char *end; } want[] = {
 		{ 80, "…" }, { 81, "…  busy 100%" },
-		{ 93, "…  busy 100%" }, { 94, "…  busy 100% · 70 hashing" },
+		{ 90, "…  busy 100%" }, { 91, "…  busy 100% · 70 hash" },
 	};
 	enum { N = SUMMARY_BAR_MAX + 6 };
 	struct pscan_thread *store = g_new0(struct pscan_thread, N), *slots[N];
@@ -753,7 +754,7 @@ MU_TEST(test_progress_tty_bar_beyond_its_cap_says_so) {
 	mu_check(end != NULL);
 	mu_check(end - bar == SUMMARY_BAR_MAX);
 	mu_check(strspn(bar, "h") == SUMMARY_BAR_MAX);
-	mu_assert_string_eq("…  busy 100% · 70 hashing ·  0 mapping ·  0 wait lock"
+	mu_assert_string_eq("…  busy 100% · 70 hash ·  0 map ·  0 lock"
 			    " ·  0 commit ·  0 idle", end);
 	g_strfreev(l);
 	g_free(store);
@@ -1017,10 +1018,10 @@ MU_TEST(test_progress_tty_summary_shows_the_average_over_frames) {
 
 	l = g_strsplit(out, "\n", -1);
 	/* Two frames of 8 rows, summary, spacer and three stage lines. */
-	mu_assert_string_eq("all  hhhhhhhhhh  busy 100% · 10 hashing ·  0 mapping · "
-			    " 0 wait lock ·  0 commit ·  0 idle", l[8]);
-	mu_assert_string_eq("all  hhhh------  busy  40% ·  4 hashing ·  0 mapping · "
-			    " 0 wait lock ·  0 commit ·  6 idle", l[8 + 13]);
+	mu_assert_string_eq("all  hhhhhhhhhh  busy 100% · 10 hash ·  0 map · "
+			    " 0 lock ·  0 commit ·  0 idle", l[8]);
+	mu_assert_string_eq("all  hhhh------  busy  40% ·  4 hash ·  0 map · "
+			    " 0 lock ·  0 commit ·  6 idle", l[8 + 13]);
 	g_strfreev(l);
 	g_free(out);
 	g_free(err);
@@ -1090,8 +1091,8 @@ MU_TEST(test_progress_tty_summary_fields_keep_their_columns) {
 			l = render_lines(&ps, NULL);
 			vis = l[8];
 			n = field_columns(vis, got, ARRAY_SIZE(got));
-			/* 200 columns: busy and five counts; 120: three fit. */
-			mu_check(n == (cols == 200 ? 6 : 3));
+			/* 200 columns: busy and five counts; 120: four fit. */
+			mu_check(n == (cols == 200 ? 6 : 4));
 			if (i == 0) {
 				nwant = n;
 				memcpy(want, got, sizeof(got));

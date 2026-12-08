@@ -159,11 +159,11 @@
 # test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end and
 # test_progress_tty_summary_bar_colors_on_and_off.
 <<<
-					       digits, cells[i], status_word(s));
+					       digits, cells[i], summary_word(s));
 		if (used > width || w > width - used)
 			goto out;
 ===
-					       digits, cells[i], status_word(s));
+					       digits, cells[i], summary_word(s));
 >>>
 
 # the bar's "…" is not counted in the width
@@ -317,10 +317,10 @@
 # Caught by test_progress_tty_summary_fields_keep_their_columns.
 <<<
 		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%*u %s",
-					       digits, cells[i], status_word(s));
+					       digits, cells[i], summary_word(s));
 ===
 		w = 3 + (unsigned int)snprintf(field, sizeof(field), "%u %s",
-					       cells[i], status_word(s));
+					       cells[i], summary_word(s));
 >>>
 
 # the busy share is not padded to three digits
@@ -338,4 +338,15 @@
 		goto out;
 	used += w;
 	fprintf(render_to(ps), "  busy %s%u%%%s", col_bold, busy, col_reset);
+>>>
+
+# the summary uses the rows' long words
+# At 80 columns beside a 32-slot bar the wait-lock count, the one that shows
+# the workers blocking on the hashfile, was the first count dropped. Caught
+# by test_progress_tty_summary_bar_colors_on_and_off and every pinned
+# summary line.
+<<<
+					       digits, cells[i], summary_word(s));
+===
+					       digits, cells[i], status_word(s));
 >>>
