@@ -481,3 +481,21 @@
 ===
 	count[thread_idle] = nv - busy;
 >>>
+
+# a field's escapes count as columns
+# Not shipped. With colors on a real terminal dropped summary and bar fields
+# it had room for; every narrow-width test ran with colors off. Caught by
+# test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end.
+<<<
+		if (s[0] == '\33' && s[1] == '[') {
+			s += 2;
+			while (*s && !(*s >= 0x40 && *s <= 0x7e))
+				s++;
+			if (*s)
+				s++;
+			continue;
+		}
+		if (((unsigned char)*s & 0xc0) != 0x80)
+===
+		if (((unsigned char)*s & 0xc0) != 0x80)
+>>>

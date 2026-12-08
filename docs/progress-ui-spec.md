@@ -242,8 +242,6 @@ the scan∥hash overlap that's `hashing`; afterwards `dedupe`.
 ```
 hashing   [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 ```
-hashing  [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷·······················]  62%  ·  ETA ~1m20s
-```
 
 - **Braille bar** (per your suggestion). Sub-cell ramp for the partial trailing
   cell:
@@ -311,9 +309,6 @@ no line of their own. In every phase, the scan's closing frame included:
   - while the per-pass block-level extent search runs, it appends here so the work
     is visible without a separate stage:
     `512 / ~1,900 groups · searching extents 4,200/9,800 · reclaimed 3.4 GiB`
-  - while the per-pass block-level extent search runs, it appends here so the work
-    is visible without a separate stage:
-    `Deduping 512 / ~1,900 groups · searching extents 4.2k/9.8k · reclaimed 3.4 GiB`
 
 ## 7. Colour theme
 

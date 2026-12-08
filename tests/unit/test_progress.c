@@ -680,7 +680,8 @@ MU_TEST(test_progress_tty_summary_bar_colors_on_and_off) {
  * #286 on a narrow terminal: every line fits the width. The summary drops whole
  * fields from its end (the last count first, the busy share after every
  * count), so no count is cut in half; only a bar wider than the terminal is
- * cut mid-way.
+ * cut mid-way. The same with colors on: the escapes take no columns, and a
+ * width counted in bytes dropped fields a real terminal had room for.
  */
 MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 	static const unsigned int widths[] = { 20, 31, 32, 33, 42, 43, 52, 53,
@@ -691,20 +692,31 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_summary_fields_from_the_end) {
 		"  busy  84%", " · 24 hash", " ·  1 map", " ·  1 lock",
 		" ·  1 commit", " ·  5 idle",
 	};
+	const char *saved[] = { col_reset, col_bold, col_dim, col_blue, col_cyan,
+				col_yellow, col_magenta };
 	struct pscan_thread store[32], *slots[32];
 	struct slot_spec spec[32];
 	struct progress_state ps;
 	char **l;
 
 	thirty_two(spec);
-	for (unsigned int c = 0; c < ARRAY_SIZE(widths); c++) {
-		unsigned int cols = widths[c];
+	for (unsigned int c = 0; c < 2 * ARRAY_SIZE(widths); c++) {
+		unsigned int cols = widths[c % ARRAY_SIZE(widths)];
 		GString *want = g_string_new(NULL);
 
 		slots_state(&ps, slots, store, spec, 32);
 		ps.term.tty = true;
 		ps.term.w_col = cols;
+		if (c >= ARRAY_SIZE(widths)) {	/* the second round in color */
+			col_reset = "\33[0m"; col_bold = "\33[1m";
+			col_dim = "\33[2m"; col_blue = "\33[34m";
+			col_cyan = "\33[36m"; col_yellow = "\33[33m";
+			col_magenta = "\33[35m";
+		}
 		l = render_lines(&ps, NULL);
+		col_reset = saved[0]; col_bold = saved[1]; col_dim = saved[2];
+		col_blue = saved[3]; col_cyan = saved[4]; col_yellow = saved[5];
+		col_magenta = saved[6];
 		for (char **p = l; *p; p++)
 			mu_check(glyphs(*p) <= cols);
 

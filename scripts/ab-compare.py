@@ -117,7 +117,7 @@ PROGRESS_FRAME = re.compile(
     r"(?m)^\n"
     r"^[x*-] scanning   [x*-] hashing   [x*-] dedupe   [x*-] done\n"
     r"(?:^(?:idle|hash|map|lock|commit|dedupe)(?: {2,}\S.*)?\n)*"
-    r"(?:^[hdmwc-]+(?:  busy .*)?\n)?"
+    r"(?:^[hdmwc-]+…?(?:  busy .*)?\n)?"
     r"^hashing   \[[#-]{40}\](?:  \d+%(?: · ETA ~\S+)? · |  )"
     r"(?:[\d,]+ files · [\d,]+ need hashing|[\d,]+ / [\d,]+ files · \S+ \S+ / \S+ \S+)"
     r"(?: · <RATE>)?\n")
