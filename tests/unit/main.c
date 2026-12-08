@@ -264,6 +264,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_u128set_an_uninitialised_set_holds_nothing);
 	MU_RUN(test_u128set_keeps_the_first_value);
 	MU_RUN(test_u128set_survives_growing_with_colliding_keys);
+	MU_RUN(test_priority_low_is_nice_19_and_idle_io);
+	MU_RUN(test_priority_low_leaves_what_is_already_low);
+	MU_RUN(test_priority_normal_keeps_the_inherited_one);
+	MU_RUN(test_priority_io_class_names);
 	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
 	MU_RUN(test_exclude_matches_the_added_patterns);
 	MU_RUN(test_exclude_a_bad_pattern_is_refused);
@@ -387,6 +391,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_size_options);
 	MU_RUN(test_cli_blocksize);
 	MU_RUN(test_cli_progress_takes_only_json);
+	MU_RUN(test_cli_priority_takes_low_or_normal);
 	MU_RUN(test_cli_a_bad_exclude_stops_the_run);
 	MU_RUN(test_cli_the_hashfile_and_its_sidecars_are_excluded);
 	MU_RUN(test_cli_report_modes);

@@ -26,7 +26,7 @@ that `layers.txt` names, and nothing above it.
 | Layer | What it holds |
 | --- | --- |
 | **base** | Output and counters every other module uses: logging (`log.c`), terminal handling (`term.c`), the progress display (`progress*.c`), memory counters (`memstats.c`), test hooks (`test_hooks.c`), the ownership checks (`ownership.h`). |
-| **platform** | Wrappers around the kernel, libc and GLib, and generic data structures: FIEMAP (`fiemap.c`), long paths (`longpath.c`), storage detection (`storage.c`), thread pools (`threads.c`), the hash functions (`csum.c`) and the hashing core (`hash_core.c`), the rbtree, `u128set.c`, and the dedupe workers' system-call table (`dedupe_io.c`). |
+| **platform** | Wrappers around the kernel, libc and GLib, and generic data structures: FIEMAP (`fiemap.c`), long paths (`longpath.c`), storage detection (`storage.c`), thread pools (`threads.c`), the run's nice value and I/O class (`priority.c`), the hash functions (`csum.c`) and the hashing core (`hash_core.c`), the rbtree, `u128set.c`, and the dedupe workers' system-call table (`dedupe_io.c`). |
 | **model** | The in-memory model of the dedupe phase: files (`filerec.c`), block hashes (`hash-tree.c`), groups of duplicate extents (`results-tree.c`). |
 | **hashfile** | The SQLite hashfile, `dbfile_*.c`. The only layer that speaks SQL. |
 | **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted files (`prune.c`). |
@@ -55,7 +55,7 @@ flowchart TD
     L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_roots, scan_seen,<br/>scan_stats, scan_walk, subvol_cache"]
     L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_history,<br/>dbfile_int, dbfile_load, dbfile_maint,<br/>dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
     L_model["<b>model</b><br/>filerec, hash-tree, results-tree"]
-    L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, rbtree,<br/>rbtree_augmented, storage, threads,<br/>u128set"]
+    L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>rbtree, rbtree_augmented, storage,<br/>threads, u128set"]
     L_base["<b>base</b><br/>debug, log, memstats, ownership,<br/>progress, progress_int, progress_json,<br/>progress_printer, progress_tty, term,<br/>test_hooks, tsan, util"]
     L_front --> L_engines
     L_front --> L_hashfile
@@ -143,7 +143,10 @@ flowchart TD
 
 1. **Configuration.** `cli_parse()` ([`cli.c`](../src/cli.c)) turns the command
    line into a `struct run_request`: the options, the mode, the paths. `main()`
-   ([`oans.c`](../src/oans.c)) opens the hashfile and, when no paths were
+   ([`oans.c`](../src/oans.c)) lowers the process to nice 19 and the idle I/O
+   class ([`priority.c`](../src/priority.c), unless `--priority=normal`)
+   before the first thread starts, so every thread inherits it, opens the
+   hashfile and, when no paths were
    given, replays the scan configuration the previous run stored in it
    ([`scan_config.c`](../src/scan_config.c)), so a bare `oans --hashfile=X`
    repeats the last scan. After that the configuration is frozen: `run()` takes

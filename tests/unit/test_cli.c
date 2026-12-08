@@ -171,6 +171,7 @@ MU_TEST(test_cli_defaults) {
 	mu_check(o->min_filesize == 1);
 	mu_check(o->max_filesize == 0);
 	mu_check(!o->progress_json);
+	mu_check(!o->normal_priority);	/* low: nice 19, idle I/O */
 	mu_assert_int_eq(DEFAULT_BLOCKSIZE, r.blocksize);
 }
 
@@ -183,7 +184,8 @@ MU_TEST(test_cli_each_option_sets_its_field) {
 	    "--skip-zeroes", "--skip-readonly-subvols",
 	    "--dedupe-options=nosame,partial", "--batchsize=7",
 	    "--hashfile=h.db", "--min-filesize=2K", "--max-filesize=10G",
-	    "--progress=json", "--no-color", "--exclude=*.iso",
+	    "--progress=json", "--priority=normal", "--no-color",
+	    "--exclude=*.iso",
 	    "--exclude=tmp/", "-b", "64K", "-q", "one", "two", NULL);
 	mu_assert_int_eq(CLI_RUN, r.status);
 	mu_assert_string_eq("", r.err);
@@ -209,6 +211,7 @@ MU_TEST(test_cli_each_option_sets_its_field) {
 	/* The whole suffix ladder: a lost `* 1024` makes this 10 MiB. */
 	mu_check(o->max_filesize == 10ULL << 30);
 	mu_check(o->progress_json);
+	mu_check(o->normal_priority);
 	mu_assert_int_eq(64 * 1024, r.blocksize);
 	mu_assert_int_eq(1, r.quiet);
 
@@ -411,6 +414,28 @@ MU_TEST(test_cli_progress_takes_only_json) {
 
 	cli(&r, "--progress=text", "dir", NULL);
 	cli_refuses(&r, "Error: --progress only supports 'json', 'text' found\n");
+	cli_done(&r);
+}
+
+/* --priority takes low or normal and nothing else, not even a prefix. */
+MU_TEST(test_cli_priority_takes_low_or_normal) {
+	static const char *const bad[] = { "idle", "", "lo", "Normal", "low," };
+	struct cli_run r;
+	char opt[64], want[128];
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		snprintf(opt, sizeof(opt), "--priority=%s", bad[i]);
+		cli(&r, opt, "dir", NULL);
+		snprintf(want, sizeof(want), "Error: --priority takes 'low' or "
+			 "'normal', '%s' found\n", bad[i]);
+		cli_refuses(&r, want);
+		cli_done(&r);
+	}
+
+	/* The last one given wins, as for every other option. */
+	cli(&r, "--priority=normal", "--priority=low", "dir", NULL);
+	mu_assert_int_eq(CLI_RUN, r.status);
+	mu_check(!r.req.opts.normal_priority);
 	cli_done(&r);
 }
 
@@ -744,6 +769,7 @@ struct cli_snap {
 	int		run_dedupe;
 	bool		recurse, skip_zeroes, skip_ro, whole, block_hash;
 	bool		same_file, progress_json, stdin_list, no_color;
+	bool		normal_priority;
 	unsigned int	io_threads, cpu_threads, batch_size, blocksize;
 	uint64_t	min_filesize, max_filesize;
 	const char	*hashfile;	/* NULL or the parse's string */
@@ -772,6 +798,7 @@ static struct cli_snap cli_snap_of(const struct cli_run *r)
 		.whole = o->only_whole_files, .block_hash = o->do_block_hash,
 		.same_file = o->dedupe_same_file,
 		.progress_json = o->progress_json,
+		.normal_priority = o->normal_priority,
 		.stdin_list = r->req.stdin_list, .no_color = r->req.no_color,
 		.io_threads = o->io_threads, .cpu_threads = o->cpu_threads,
 		.batch_size = o->batch_size, .blocksize = r->blocksize,
@@ -801,6 +828,7 @@ static const char *cli_snap_diff(const struct cli_snap *want,
 	CLI_SNAP_FIELD(block_hash);
 	CLI_SNAP_FIELD(same_file);
 	CLI_SNAP_FIELD(progress_json);
+	CLI_SNAP_FIELD(normal_priority);
 	CLI_SNAP_FIELD(stdin_list);
 	CLI_SNAP_FIELD(no_color);
 	CLI_SNAP_FIELD(io_threads);
@@ -838,6 +866,7 @@ static void w_nosame(struct cli_snap *s) { s->same_file = false; }
 static void w_whole(struct cli_snap *s) { s->whole = true; }
 static void w_batch7(struct cli_snap *s) { s->batch_size = 7; }
 static void w_json_progress(struct cli_snap *s) { s->progress_json = true; }
+static void w_normal_priority(struct cli_snap *s) { s->normal_priority = true; }
 static void w_quiet(struct cli_snap *s) { s->quiet = 1; }
 static void w_no_color(struct cli_snap *s) { s->no_color = true; }
 static void w_min2k(struct cli_snap *s) { s->min_filesize = 2048; }
@@ -898,6 +927,9 @@ MU_TEST(test_cli_one_option_sets_only_its_field) {
 		{ { "--batchsize", "7" }, false, w_batch7 },
 		{ { "--progress=json" }, false, w_json_progress },
 		{ { "--progress", "json" }, false, w_json_progress },
+		{ { "--priority=normal" }, false, w_normal_priority },
+		{ { "--priority", "normal" }, false, w_normal_priority },
+		{ { "--priority=low" }, false, w_none },
 		{ { "-q" }, false, w_quiet },
 		{ { "--quiet" }, false, w_quiet },
 		{ { "--no-color" }, false, w_no_color },

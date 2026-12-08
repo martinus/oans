@@ -29,6 +29,7 @@
 #include "filerec.h"
 #include "fs_lock.h"
 #include "interrupt.h"
+#include "priority.h"
 #include "progress.h"
 #include "scan_stats.h"
 #include "term.h"
@@ -299,6 +300,14 @@ int main(int argc, char **argv)
 	case CLI_EXIT_FAILURE:
 		exit(1);
 	}
+
+	/*
+	 * Background work, like the systemd unit: nice 19 and the idle I/O
+	 * class unless --priority=normal. Here, before the first thread: both
+	 * are per thread, and every walker, hasher and dedupe worker copies
+	 * them from the thread that creates it.
+	 */
+	priority_apply(!req.opts.normal_priority);
 
 	color_init(req.no_color);
 	progress_set_json(req.opts.progress_json);

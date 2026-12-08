@@ -151,3 +151,18 @@
 			root, strerror(errno));
 ===
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# a replay resets --priority
+# Not a shipped bug: written with --priority, which shapes one run and is not
+# stored. A replay that wrote it would lower a run asked to keep its priority.
+# Caught by test_config_the_stored_scan_config_round_trips.
+<<<
+	o->max_filesize = sc->max_filesize;
+}
+===
+	o->max_filesize = sc->max_filesize;
+	o->normal_priority = false;
+}
+>>>

@@ -58,6 +58,12 @@ struct options {
 	uint64_t max_filesize;	/* skip regular files larger than this; 0 = no limit */
 	bool progress_json : 1;	/* stream JSONL progress to stderr, no ANSI UI */
 	/*
+	 * --priority=normal: keep the inherited nice value and I/O class instead
+	 * of lowering them (priority_apply()). Shapes this run only, so the
+	 * stored scan config leaves it out, like --io-threads.
+	 */
+	bool normal_priority : 1;
+	/*
 	 * From the environment, which cli_parse() alone reads (`make
 	 * lint-arch`), in every build: not test hooks (test_hooks.h).
 	 */

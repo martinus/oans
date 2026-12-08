@@ -118,6 +118,7 @@ enum {
 	HISTORY_OPTION,
 	JSON_OPTION,
 	PROGRESS_OPTION,
+	PRIORITY_OPTION,
 };
 
 /* One-line synopsis, printed on a usage error (e.g. run with no arguments). */
@@ -196,6 +197,7 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 		{ "history", 0, NULL, HISTORY_OPTION },
 		{ "json", 0, NULL, JSON_OPTION },
 		{ "progress", 1, NULL, PROGRESS_OPTION },
+		{ "priority", 1, NULL, PRIORITY_OPTION },
 		{ NULL, 0, NULL, 0}
 	};
 
@@ -322,6 +324,17 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 				return CLI_EXIT_FAILURE;
 			}
 			o->progress_json = true;
+			break;
+		case PRIORITY_OPTION:
+			if (strcmp(optarg, "low") == 0) {
+				o->normal_priority = false;
+			} else if (strcmp(optarg, "normal") == 0) {
+				o->normal_priority = true;
+			} else {
+				eprintf("Error: --priority takes 'low' or "
+					"'normal', '%s' found\n", optarg);
+				return CLI_EXIT_FAILURE;
+			}
 			break;
 		case QUIET_OPTION:
 		case 'q':

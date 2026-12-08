@@ -25,7 +25,7 @@ layer base
 layer platform
   modules: csum fiemap glob longpath storage btrfs-util threads interrupt
   modules: rbtree rbtree_augmented list kernel ioctl file_flags u128set
-  modules: hash_core dedupe_io
+  modules: hash_core dedupe_io priority
   uses: base
 
 # The in-memory model: files, block hashes, duplicate extents.

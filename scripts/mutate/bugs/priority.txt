@@ -1,0 +1,77 @@
+# file: src/priority.c
+#
+# The run's priority: nice 19 and the idle I/O class unless --priority=normal,
+# never raising either. The tests are in tests/unit/test_priority.c; that
+# main() calls it before the first thread is tests/integration/test_priority.py.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/priority.txt
+#
+# A wrong priority fails silently: the run is as correct as before and only
+# competes harder with the machine's other work.
+
+# ---------------------------------------------------------------- not shipped
+
+# nice is lowered only part of the way
+# Not a shipped bug: written with the option, to show the nice check can fail.
+# Caught by test_priority_low_is_nice_19_and_idle_io.
+<<<
+		if (setpriority(PRIO_PROCESS, 0, PRIORITY_LOW_NICE))
+===
+		if (setpriority(PRIO_PROCESS, 0, 10))
+>>>
+
+# best-effort instead of the idle I/O class
+# Not a shipped bug: the lowest best-effort level still competes with
+# interactive I/O, which the unit's IOSchedulingClass=idle does not. Caught by
+# test_priority_low_is_nice_19_and_idle_io.
+<<<
+			    OANS_IOPRIO_VALUE(PRIORITY_IO_IDLE, 0)))
+===
+			    OANS_IOPRIO_VALUE(PRIORITY_IO_BE, 7)))
+>>>
+
+# the I/O class is not set at all
+# Not a shipped bug: only nice is lowered. Caught by
+# test_priority_low_is_nice_19_and_idle_io.
+<<<
+	if (p.io_class != PRIORITY_IO_IDLE) {
+===
+	if (0) {
+>>>
+
+# what is already at nice 19 is set again and reported as lowered
+# Not a shipped bug: -v then claims a change that did not happen. Caught by
+# test_priority_low_leaves_what_is_already_low.
+<<<
+	if (p.nice < PRIORITY_LOW_NICE) {
+===
+	if (p.nice <= PRIORITY_LOW_NICE) {
+>>>
+
+# the idle check reads the whole ioprio value, not its class
+# Not a shipped bug: an already idle run is set again and reported as
+# lowered. Caught by test_priority_low_leaves_what_is_already_low.
+<<<
+	p->io_class = io >> OANS_IOPRIO_CLASS_SHIFT;
+===
+	p->io_class = io;
+>>>
+
+# --priority=normal lowers all the same
+# Not a shipped bug: the opt-out does nothing. Caught by
+# test_priority_normal_keeps_the_inherited_one.
+<<<
+	if (lower) {
+		c = priority_lower();
+===
+	if (lower || 1) {
+		c = priority_lower();
+>>>
+
+# -v reports an untouched priority as lowered
+# Not a shipped bug. Caught by test_priority_low_leaves_what_is_already_low.
+<<<
+	else if (c.nice_lowered || c.io_lowered)
+===
+	else if (1)
+>>>
