@@ -40,26 +40,109 @@ void file_cleanup(struct file *f)
 /*
  * A statement's or savepoint's sub-journal stays in memory up to this size,
  * not SQLite's 64 KiB. The scan writer's batch of units (scanw_units()) keeps
- * one sub-journal for up to 16 file rows, which outgrew 64 and even 256 KiB
- * (31,535 spills on a cold 250k-file scan at 256 KiB, 0 at 1 MiB): a spilled
+ * one sub-journal for up to 16 file rows, which outgrows 128 KiB: a spilled
  * one is a temporary file whose every page copy is a pwrite() under the write
- * lock for the rest of the transaction. Memory stays bounded by this per
- * open sub-journal.
+ * lock for the rest of the transaction (cold 250k-file scan, 32 hashers: 10
+ * spills at 128 KiB took the lock's hold from 8.5 to 49 us per file; 0 spills
+ * at 1 MiB). Memory stays bounded by this per open sub-journal.
  */
 #define SUBJOURNAL_IN_MEMORY_BYTES	(1024 * 1024)
 
-static bool subjournal_in_memory;
+/*
+ * The most the sub-journal hands the unix VFS in one write. A sub-journal
+ * that outgrows SUBJOURNAL_IN_MEMORY_BYTES copies itself to its file in chunks
+ * of that size, but the unix VFS writes at most 128 KiB per call (the length
+ * masked with 0x1ffff in seekAndWriteFd(), SQLite 3.54.1): the first chunk was
+ * written short, the next write was empty, and SQLite answered SQLITE_FULL
+ * ("database or disk is full"), losing the batch. A resumed 256 MiB file at
+ * -b 4096 grew one unit's sub-journal past 1 MiB.
+ */
+#define SUBJOURNAL_WRITE_MAX		(64 * 1024)
 
+/*
+ * The process's default VFS: SQLite's own with xOpen wrapped, so that a
+ * sub-journal's file gets the methods of its kind with xWrite split
+ * (subjournal_write()). Every other file keeps SQLite's methods. pAppData
+ * stays the real VFS's (the unix VFS keeps its locking finder there).
+ */
+static struct {
+	sqlite3_vfs vfs;
+	sqlite3_vfs *real;
+	GMutex lock;				/* guards the next two */
+	const sqlite3_io_methods *file_methods;	/* a sub-journal's, as opened */
+	sqlite3_io_methods split_methods;	/* those, xWrite split */
+	bool ready;				/* dbfile_init() took both settings */
+} subjournal;
+
+static int subjournal_write(sqlite3_file *f, const void *buf, int len,
+			    sqlite3_int64 off)
+{
+	const char *p = buf;
+
+	while (len > 0) {
+		int n = len < SUBJOURNAL_WRITE_MAX ? len : SUBJOURNAL_WRITE_MAX;
+		int rc = subjournal.file_methods->xWrite(f, p, n, off);
+
+		if (rc != SQLITE_OK)
+			return rc;
+		p += n;
+		off += n;
+		len -= n;
+	}
+	return SQLITE_OK;
+}
+
+static int subjournal_open(sqlite3_vfs *vfs, const char *name,
+			   sqlite3_file *f, int flags, int *out_flags)
+{
+	int rc = subjournal.real->xOpen(subjournal.real, name, f, flags,
+					out_flags);
+
+	(void)vfs;
+	if (rc != SQLITE_OK || !(flags & SQLITE_OPEN_SUBJOURNAL) ||
+	    !f->pMethods)
+		return rc;
+	g_mutex_lock(&subjournal.lock);
+	if (!subjournal.file_methods) {
+		subjournal.file_methods = f->pMethods;
+		subjournal.split_methods = *f->pMethods;
+		subjournal.split_methods.xWrite = subjournal_write;
+	}
+	/* Methods of another kind would need their own copy: not split. */
+	if (f->pMethods == subjournal.file_methods)
+		f->pMethods = &subjournal.split_methods;
+	g_mutex_unlock(&subjournal.lock);
+	return rc;
+}
+
+static bool subjournal_vfs_register(void)
+{
+	subjournal.real = sqlite3_vfs_find(NULL);
+	if (!subjournal.real)
+		return false;
+	subjournal.vfs = *subjournal.real;
+	subjournal.vfs.zName = "oans-subjournal";
+	subjournal.vfs.pNext = NULL;
+	subjournal.vfs.xOpen = subjournal_open;
+	return sqlite3_vfs_register(&subjournal.vfs, 1) == SQLITE_OK;
+}
+
+/*
+ * The setting first: registering the VFS initialises SQLite, which refuses
+ * any sqlite3_config() after. A registration that fails leaves SQLite
+ * uninitialised and every open failing too.
+ */
 void dbfile_init(void)
 {
-	subjournal_in_memory =
+	subjournal.ready =
 		sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL,
-			       SUBJOURNAL_IN_MEMORY_BYTES) == SQLITE_OK;
+			       SUBJOURNAL_IN_MEMORY_BYTES) == SQLITE_OK &&
+		subjournal_vfs_register();
 }
 
 bool dbfile_subjournal_in_memory(void)
 {
-	return subjournal_in_memory;
+	return subjournal.ready;
 }
 
 static GMutex io_mutex; /* Locks db writes */

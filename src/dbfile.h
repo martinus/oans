@@ -90,10 +90,11 @@ int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
 			     unsigned int flags);
 
 /*
- * Set SQLite up for the process. Once, in main() before any thread and before
- * anything else calls SQLite (whose first open initialises it, after which
- * the setting is refused). Without it every hashfile still works; the scan
- * writer only writes slower (dbfile_subjournal_in_memory()).
+ * Set SQLite up for the process: sub-journals in memory up to 1 MiB, and the
+ * default VFS that lets them spill past that. Once, in main() before any
+ * thread and before anything else calls SQLite (whose first open initialises
+ * it, after which the setting is refused). Without it every hashfile still
+ * works; the scan writer only writes slower (dbfile_subjournal_in_memory()).
  */
 void dbfile_init(void);
 

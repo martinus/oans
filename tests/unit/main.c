@@ -299,6 +299,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_units_take_the_lock_once_and_keep_each_unit_alone);
 	MU_RUN(test_scanw_units_write_nothing_once_the_batch_is_lost);
 	MU_RUN(test_scanw_units_run_in_the_writers_lookaside);
+	MU_RUN(test_scanw_a_unit_whose_subjournal_spills_still_writes);
 	MU_RUN(test_scanw_units_share_one_savepoint_while_none_fails);
 	MU_RUN(test_scanw_units_run_again_alone_after_a_failure);
 	MU_RUN(test_scanw_units_skip_a_declined_unit_and_keep_the_rest);

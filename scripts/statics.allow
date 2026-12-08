@@ -11,7 +11,7 @@ dbfile_core iolock_mine 1	# __thread: the calling thread's share of the iolock_*
 dbfile_core iolock_timing 1	# DUPEREMOVE_SCAN_STATS: how long the lock is held, guarded by it
 dbfile_core iolock_total 1
 dbfile_core iolock_wait_ns 1
-dbfile_core subjournal_in_memory 1	# whether sqlite3_config() took dbfile_init()'s setting: process-wide
+dbfile_core subjournal 1	# dbfile_init()'s SQLite setup: the default VFS SQLite keeps a pointer to, process-wide
 dbfile_schema hashfile_rebuilt 1
 dedupe buf 1
 dedupe cached 1

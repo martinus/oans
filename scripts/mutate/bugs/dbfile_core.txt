@@ -84,9 +84,32 @@ static struct dbfile_lock_stats iolock_mine;
 # gives every unit its own SAVEPOINT, as before, and the batches' shared one is
 # untested. Caught by test_scanw_units_share_one_savepoint_while_none_fails.
 <<<
-	subjournal_in_memory =
+	subjournal.ready =
 		sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL,
-			       SUBJOURNAL_IN_MEMORY_BYTES) == SQLITE_OK;
+			       SUBJOURNAL_IN_MEMORY_BYTES) == SQLITE_OK &&
+		subjournal_vfs_register();
 ===
-	subjournal_in_memory = false;
+	subjournal.ready = false;
+>>>
+
+# a sub-journal keeps SQLite's own write
+# Its spill copies 1 MiB chunks, which the unix VFS writes only up to 128 KiB:
+# SQLITE_FULL and a lost batch on a resumed 256 MiB file at -b 4096 (gates'
+# test_resumed_file_shows_its_real_size_and_progress). Caught by
+# test_scanw_a_unit_whose_subjournal_spills_still_writes.
+<<<
+	if (f->pMethods == subjournal.file_methods)
+		f->pMethods = &subjournal.split_methods;
+===
+	if (f->pMethods == subjournal.file_methods)
+		(void)0;
+>>>
+
+# the split hands over the whole write
+# The same SQLITE_FULL, with the split in place but doing nothing. Caught by
+# test_scanw_a_unit_whose_subjournal_spills_still_writes.
+<<<
+		int n = len < SUBJOURNAL_WRITE_MAX ? len : SUBJOURNAL_WRITE_MAX;
+===
+		int n = len;
 >>>

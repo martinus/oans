@@ -522,6 +522,40 @@ static off_t scanw_file_size(const char *path)
 	return stat(path, &st) ? -1 : st.st_size;
 }
 
+static int scanw_sql_work(struct dbhandle *wdb, void *arg)
+{
+	return sqlite3_exec(wdb->db, arg, NULL, NULL, NULL) == SQLITE_OK ? 0 : -1;
+}
+
+static const struct scanw_ops scanw_sql = { .work = scanw_sql_work };
+static const struct scanw_ops scanw_sql_commit = { .work = scanw_sql_work,
+						   .commit = true };
+
+/*
+ * A unit whose sub-journal outgrows SUBJOURNAL_IN_MEMORY_BYTES (1 MiB) copies
+ * it to a file in chunks of that size, which SQLite's unix VFS writes only up
+ * to 128 KiB at a time: unsplit, the unit failed with SQLITE_FULL and lost the
+ * batch (a resumed 256 MiB file at -b 4096). 400 pages written before the
+ * unit and rewritten in it journal 1.6 MiB.
+ */
+MU_TEST(test_scanw_a_unit_whose_subjournal_spills_still_writes)
+{
+	char dir[PATH_MAX], *path;
+	struct scan_writer *w = scanw_filedb(dir, &path);
+
+	mu_check(dbfile_subjournal_in_memory());
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_sql_commit,
+		"create table spill(x blob);"
+		"with recursive n(i) as (select 1 union all select i + 1"
+		" from n where i < 400)"
+		" insert into spill select zeroblob(4000) from n"));
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_sql,
+		"update spill set x = randomblob(4000)"));
+	mu_check(!scanw_close(w));
+	scratch_remove(dir);
+	g_free(path);
+}
+
 /*
  * DUPEREMOVE_SCAN_STATS times every COMMIT of the batch (a commit unit's, and
  * the close's) and every checkpoint the listing asks for, each within the
