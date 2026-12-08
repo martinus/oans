@@ -294,3 +294,62 @@ MU_TEST(test_scanw_locked_can_decline_the_unit)
 	mu_check(!scanw_close_now(&w));
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/a"));
 }
+
+/*
+ * scanw_units(): the consumer's batched file rows. One take of the write lock
+ * for the lot, yet each row its own unit: the failed one rolls back alone, and
+ * the rows around it stay (a whole-batch rollback reused ids, #274).
+ */
+MU_TEST(test_scanw_units_take_the_lock_once_and_keep_each_unit_alone)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	struct scanw_row rows[3] = {
+		{ .name = "/scanw/a", .ino = 900080 },
+		{ .name = "/scanw/b", .ino = 900081, .ret = -5 },
+		{ .name = "/scanw/c", .ino = 900082 },
+	};
+	struct dbfile_lock_stats before, after;
+
+	dbfile_get_thread_lock_stats(&before);
+	mu_assert_int_eq(-5, scanw_units(w, &scanw_put, rows, sizeof(rows[0]),
+					 3));
+	dbfile_get_thread_lock_stats(&after);
+	mu_assert_int_eq(1, after.total - before.total);
+	for (unsigned int i = 0; i < 3; i++)
+		mu_check(rows[i].ran);
+	mu_check(!scanw_batch_lost(w));
+	mu_check(!scanw_close_now(&w));
+
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/a"));
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/c"));
+}
+
+/*
+ * A row that loses the batch takes the rows before it along, and no row after
+ * it is written: its id would come from a transaction that is gone.
+ */
+MU_TEST(test_scanw_units_write_nothing_once_the_batch_is_lost)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	struct scanw_row rows[3] = {
+		{ .name = "/scanw/a", .ino = 900090 },
+		{ .name = "/scanw/b", .ino = 900091 },
+		{ .name = "/scanw/c", .ino = 900092 },
+	};
+
+	scanw_set_fault(w, &(struct scanw_fault){ .step = SCANW_RELEASE,
+						  .nth = 2 });
+	mu_assert_int_eq(SQLITE_FULL, scanw_units(w, &scanw_put, rows,
+						  sizeof(rows[0]), 3));
+	mu_check(scanw_batch_lost(w));
+	mu_check(rows[1].ran);
+	mu_check(!rows[2].ran);
+	mu_check(scanw_close_now(&w));
+
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/a"));
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/c"));
+}

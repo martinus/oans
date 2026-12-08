@@ -86,11 +86,12 @@
 # layout_copy_try() declines in it when the donor's layout no longer matches;
 # copying anyway gives the file another file's hashes.
 <<<
-	ret = ops->locked ? ops->locked(w->db, arg) : 0;
+	int ret = ops->locked ? ops->locked(w->db, arg) : 0;
 ===
+	int ret = 0;
+
 	if (ops->locked)
 		ops->locked(w->db, arg);
-	ret = 0;
 >>>
 
 # a unit inside a unit hangs on the write lock instead of aborting
@@ -98,4 +99,53 @@
 	abort_on(pthread_equal(atomic_load_explicit(&w->unit_thread,
 ===
 	(void)(pthread_equal(atomic_load_explicit(&w->unit_thread,
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# the batched units take the write lock once per unit
+# Not a shipped bug: written with scanw_units(), to show its test can fail.
+# The scan's consumer writes its file rows in batches so it queues behind the
+# csum workers once per batch, not once per file; on a 6-core NAS with 32
+# hashers it spent half its loop waiting for that lock. Caught by
+# test_scanw_units_take_the_lock_once_and_keep_each_unit_alone.
+<<<
+		int r = unit_run(w, ops, (char *)args + i * size);
+===
+		int r;
+
+		dbfile_unlock();
+		dbfile_lock();
+		r = unit_run(w, ops, (char *)args + i * size);
+>>>
+
+# one failed row in a batch drops the rows after it
+# Not a shipped bug: written with scanw_units(). Each row is its own unit
+# (#274); a batch that stops at the first failure loses the files after it
+# with exit 0. Caught by
+# test_scanw_units_take_the_lock_once_and_keep_each_unit_alone.
+<<<
+		if (!ret)
+			ret = r;
+	}
+===
+		if (r) {
+			ret = r;
+			break;
+		}
+	}
+>>>
+
+# a lost batch still takes units
+# Not a shipped bug: written with scanw_units(), whose later rows would open a
+# fresh batch after the one that held the earlier rows' ids was lost. Caught
+# by test_scanw_units_write_nothing_once_the_batch_is_lost and
+# test_scanw_autocommit_after_an_error_loses_the_batch.
+<<<
+	if (scanw_batch_lost(w))
+		return -1;
+
+	if (!w->trans_open) {
+===
+	if (!w->trans_open) {
 >>>

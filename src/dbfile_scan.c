@@ -189,19 +189,12 @@ static void unit_abort(struct scan_writer *w)
 		batch_lost(w);
 }
 
-int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg)
+/* One unit of a scanw_units() run. Write lock held. */
+static int unit_run(struct scan_writer *w, const struct scanw_ops *ops,
+		    void *arg)
 {
-	pthread_t self = pthread_self();
-	int ret;
+	int ret = ops->locked ? ops->locked(w->db, arg) : 0;
 
-	abort_on(pthread_equal(atomic_load_explicit(&w->unit_thread,
-						    memory_order_relaxed),
-			       self));
-
-	dbfile_lock();
-	atomic_store_explicit(&w->unit_thread, self, memory_order_relaxed);
-
-	ret = ops->locked ? ops->locked(w->db, arg) : 0;
 	if (!ret)
 		ret = unit_begin(w);
 	if (!ret) {
@@ -211,11 +204,38 @@ int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg)
 		else
 			ret = unit_end(w, ops->commit);
 	}
+	return ret;
+}
+
+int scanw_units(struct scan_writer *w, const struct scanw_ops *ops, void *args,
+		size_t size, unsigned int n)
+{
+	pthread_t self = pthread_self();
+	int ret = 0;
+
+	abort_on(pthread_equal(atomic_load_explicit(&w->unit_thread,
+						    memory_order_relaxed),
+			       self));
+
+	dbfile_lock();
+	atomic_store_explicit(&w->unit_thread, self, memory_order_relaxed);
+
+	for (unsigned int i = 0; i < n; i++) {
+		int r = unit_run(w, ops, (char *)args + i * size);
+
+		if (!ret)
+			ret = r;
+	}
 
 	atomic_store_explicit(&w->unit_thread, (pthread_t)0,
 			      memory_order_relaxed);
 	dbfile_unlock();
 	return ret;
+}
+
+int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg)
+{
+	return scanw_units(w, ops, arg, 0, 1);
 }
 
 void scanw_checkpoint(struct scan_writer *w)

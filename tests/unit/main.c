@@ -277,6 +277,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_a_unit_that_cannot_open_runs_nothing);
 	MU_RUN(test_scanw_a_failed_release_loses_the_batch);
 	MU_RUN(test_scanw_locked_can_decline_the_unit);
+	MU_RUN(test_scanw_units_take_the_lock_once_and_keep_each_unit_alone);
+	MU_RUN(test_scanw_units_write_nothing_once_the_batch_is_lost);
 	/* The scan's helpers: the 128-bit key set behind the seen-inode set
 	 * and the donor table, the --exclude set, the skip counters. */
 	MU_RUN(test_u128set_finds_what_was_added_and_nothing_else);
