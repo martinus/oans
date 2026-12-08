@@ -37,14 +37,14 @@ per §7; the mockup below is monochrome (markdown can't show it):
 [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧···············]  62% · ETA ~1m20s · 12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s
 
 32 threads:  3 map → 24 hash →  4 lock →  1 commit ·  0 idle
-  hash    /home/u/media/movie.mkv  1.2 GiB/2.0 GiB (60.00%)
-  hash    /home/u/…/archive/backup-2021.tar  610.0 MiB/842.0 MiB (72.45%)
-  map     /home/u/photos/IMG_8123.CR3  (size: 34.0 MiB)
-  hash    /home/u/…/src/linux/vmlinux.o  2.1 MiB/9.0 MiB (23.33%)
-  lock    /home/u/…/repos/linux/mm/slub.c  (size: 18.0 KiB)
-  commit  /home/u/notes/todo.txt  (size: 4.0 KiB)
-  hash    /home/u/notes/a.txt  1.0 KiB/4.0 KiB (25.00%)
-  hash    /home/u/notes/b.txt  0 B/4.0 KiB (0.00%)
+  hash     60.00%     2.0 GiB  /home/u/media/movie.mkv
+  hash     72.45%   842.0 MiB  /home/u/…/archive/backup-2021.tar
+  map                34.0 MiB  /home/u/photos/IMG_8123.CR3
+  hash     23.33%     9.0 MiB  /home/u/…/src/linux/vmlinux.o
+  lock               18.0 KiB  /home/u/…/repos/linux/mm/slub.c
+  commit              4.0 KiB  /home/u/notes/todo.txt
+  hash     25.00%     4.0 KiB  /home/u/notes/a.txt
+  hash      0.00%     4.0 KiB  /home/u/notes/b.txt
 ```
 
 Two sections, top to bottom. **Where the run is**:
@@ -108,24 +108,26 @@ scrolling, and resize, so this needs no new cursor bookkeeping.
   that snapshot, so a line's place and its contents agree.
 - **No number.** A slot number (the slot's index, once the pid) said nothing
   about the file, so a line starts with its status word.
-- **Two spaces** of indent under the header, the **status word**, then **two
-  spaces**, then the path. The words are the header's (`summary_word()`), so
-  a line and the header name a state the same way: `hash`, `dedupe`, `map`,
-  `lock`, `commit`, `idle`. The word is left-padded to the widest
-  (`commit`, `dedupe`: 6) so the paths line up.
-- Per-status trailing content:
-  - `map` / `lock` / `commit` — `(size: <S>)`, before the first byte.
-  - `hash` / `dedupe` — `<done>/<total> (<pct>%)`, the percent with two
-    decimals and no zero padding (`(0.00%)`, not `(00.00%)`): the path before
-    it has no fixed width, so nothing after it lines up anyway.
+- **Two spaces** of indent under the header, then four columns, two spaces
+  apart: the **status word**, the **percent**, the file's **size**, then the
+  path. The words are the header's (`summary_word()`), so a line and the
+  header name a state the same way: `hash`, `dedupe`, `map`, `lock`,
+  `commit`, `idle`. The word is left-padded to the widest (`commit`,
+  `dedupe`: 6).
+- The numbers come before the path, in fixed right-aligned columns
+  (`PCT_COL_W` 7, `"100.00%"`; `SIZE_COL_W` 10, `"1023.9 KiB"`), so their
+  digits line up from row to row and frame to frame, and the paths start in
+  one column. After the path, whose length varies, nothing lined up.
+  - percent: `hash` / `dedupe` only, two decimals (`0.00%`); `map` / `lock` /
+    `commit` read no bytes and leave it blank.
+  - size: the whole file (a resumed file too, #159), every busy state.
   - `idle` — nothing after the word.
 - **Colour** (per §7): the status word takes its per-state colour (`idle` dim
-  gray); the path is default foreground; the trailing metrics are coloured so
-  the numbers stand out from the path.
+  gray); the path is default foreground; the percent takes the word's colour.
 - Path ellipsizing, control-byte sanitising, and the 80-column fallback for
   zero-width ptys are kept exactly as they are (`ellipsize_path`,
-  `sanitize_ctrl`). The metrics on the right stay visible; the path's middle is
-  shortened to fit, the indent counted. (Colour is added with SGR escapes that occupy zero columns, so
+  `sanitize_ctrl`). The path's middle is shortened to fit what the indent and
+  the number columns leave. (Colour is added with SGR escapes that occupy zero columns, so
   the width budget is unchanged.)
 
 **Thread header**, always, right above the worker lines, over all N slots
@@ -339,15 +341,13 @@ are the proposed defaults, tunable in one table in the implementation.
 | green        | `32`      | `deduping` state; `dedupe` stage accent; dedupe bar fill; finished ticks/words |
 | yellow       | `33`      | `wait lock` state                                             |
 | magenta      | `35`      | `commit` state                                                |
-| bold bright  | `1;97`    | the "done" numeric value in metrics; running stage word (bold on its accent) |
+| bold bright  | `1;97`    | running stage word (bold on its accent)                       |
 
 **Worker line:**
 - status word → per state: `map` blue · `hash` cyan · `lock` yellow ·
   `commit` magenta · `dedupe` green · `idle` gray
 - path → default foreground
-- metrics `842.0 MiB/842.0 MiB (100.00%)` → the *done* size bold/bright; the `/`,
-  the total size and the unit letters dim gray; the `(pct%)` in the status word's
-  colour. So the numbers pop out from the path and the separators recede.
+- percent → the status word's colour; size → default foreground
 
 **Thread header** (§3):
 - `N threads:` → default foreground

@@ -31,7 +31,8 @@ from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
 COLS, ROWS = 100, 30
 
 # A worker-slot row: indented two spaces under the thread header, the state's
-# short word in a six-column status column, then the path ("idle" alone).
+# short word in a six-column status column, then the percent (blank for map,
+# lock and commit), the file's size and the path ("idle" alone).
 # The stage's bar line starts with its bar, "[", so it is not one.
 WORKER_ROW = re.compile(
     r"^  (idle|hash|map|lock|commit|dedupe)(?: {2,}\S|$)")
@@ -118,8 +119,8 @@ def _worker_rows(data, name, status="hash"):
     so a row that only existed mid-run has to be read out of the raw stream.
 
     Filtering on the status matters: the same slot also renders the file while
-    mapping and committing, and those rows carry "(size: N)" instead of the
-    done/total the callers here are asking about.
+    mapping and committing, and those rows carry no percent, which the callers
+    here are asking about.
     """
     text = _ANSI_TEXT.sub("", data.decode("utf-8", "replace"))
     rows = []
@@ -332,7 +333,7 @@ class ProgressTtyTest(DuperemoveTest):
         Its row reports the whole file, with the bytes an earlier run already
         hashed credited up front. Reporting only the remainder is what this
         pins: the row then restarts near 0% *and* understates the file - an
-        18.4 GiB movie resumed at 3 GiB drew as "0.2 GiB/15.4 GiB (1%)", which
+        18.4 GiB movie resumed at 3 GiB drew as "0.2 GiB/15.4 GiB (1%)" (a row then said done/total), which
         is indistinguishable from the resume having silently failed, and was
         reported as exactly that.
 
@@ -377,12 +378,12 @@ class ProgressTtyTest(DuperemoveTest):
 
         # 256.0 MiB is the file. 192.0 MiB - what is left after the
         # checkpoint - is the bug: the remainder drawn as if it were the whole.
-        bad = [r for r in rows if "/256.0 MiB" not in r]
+        bad = [r for r in rows if " 256.0 MiB  " not in r]
         self.assertEqual([], bad, "a resumed row reported something other than "
                                   "the file's real size:\n  " + "\n  ".join(bad))
 
         # ... and it picks up from the checkpoint rather than starting over.
-        pct = re.search(r"\((\d+\.\d+)%\)", rows[0])
+        pct = re.search(r"(\d+\.\d+)%", rows[0])
         self.assertTrue(pct, f"no percentage in {rows[0]!r}")
         self.assertGreaterEqual(
             float(pct.group(1)), 100.0 * stopped_at / self.RESUME_SIZE,

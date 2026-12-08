@@ -151,8 +151,14 @@ static const char *const BAR_SUB[] = {
 #define STATUS_COL_W	6	/* widest summary_word() ("commit", "dedupe") */
 /* A worker row's indent: the rows sit under the thread header. */
 #define ROW_INDENT	2
-/* Worker-line left column: indent + status + gap(2) before the path. */
-#define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2)
+/* A worker row's percent column ("100.00%") and size column ("1023.9 KiB"),
+ * both right-aligned so the digits line up from row to row. */
+#define PCT_COL_W	7
+#define SIZE_COL_W	10
+/* A worker row's columns before the path: indent, status, percent, size,
+ * each followed by a two-space gap. */
+#define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2 + PCT_COL_W + 2 + \
+			 SIZE_COL_W + 2)
 /* The bar line's columns before its first field: the bracketed bar. */
 #define BAR_LINE_W	(1 + BAR_WIDTH + 1)
 
@@ -359,7 +365,7 @@ static void print_thread_progress(struct progress_state *ps,
 	char path[PATH_MAX + 4], clean[SANITIZE_CTRL_MAX * PATH_MAX + 1];
 	struct pscan_thread *t = v->t;
 	const char *src;
-	char m_plain[160], m_col[512];
+	char pct[16], size[32];
 	const char *word = summary_word(v->status);
 	const char *wcol = status_color(v->status);
 	int avail, termw;
@@ -373,46 +379,24 @@ static void print_thread_progress(struct progress_state *ps,
 	src = t->file_path;
 
 	/*
-	 * The metrics are built twice: a plain copy (to budget the path width by
-	 * visible columns) and a colored copy (what is actually printed). The
-	 * done size is bold, the "/" and total are dim, the percent takes the
-	 * status color - so the numbers stand out from the path.
+	 * The numbers come before the path, in fixed right-aligned columns: the
+	 * percent done (hashing and deduping only; the states that read no
+	 * bytes leave it blank) in the status color, then the file's size. The
+	 * path, whose length varies, takes what is left, so the columns stay put
+	 * from row to row and from frame to frame.
 	 */
-	switch (v->status) {
-	case thread_scanning:
-	case thread_deduping: {
-		char ds[32], ts[32];
-		double p = percent(v->done, v->total);
-
-		human_size_snprintf(v->done, ds, sizeof(ds));
-		human_size_snprintf(v->total, ts, sizeof(ts));
-		snprintf(m_plain, sizeof(m_plain), "%s/%s (%.2f%%)", ds, ts, p);
-		snprintf(m_col, sizeof(m_col),
-			 "%s%s%s%s/%s%s %s(%.2f%%)%s",
-			 col_bold, ds, col_reset, col_dim, ts, col_reset,
-			 wcol, p, col_reset);
-		break;
-	}
-	default: {	/* mapping / wait lock / commit: size only, no bytes yet */
-		char ss[32];
-
-		human_size_snprintf(v->total, ss, sizeof(ss));
-		snprintf(m_plain, sizeof(m_plain), "(size: %s)", ss);
-		snprintf(m_col, sizeof(m_col), "%s(size: %s)%s",
-			 col_dim, ss, col_reset);
-		break;
-	}
-	}
+	if (v->status == thread_scanning || v->status == thread_deduping)
+		snprintf(pct, sizeof(pct), "%.2f%%", percent(v->done, v->total));
+	else
+		pct[0] = '\0';
+	human_size_snprintf(v->total, size, sizeof(size));
 	/*
-	 * Give the path whatever width remains after the indent, the status
-	 * column, a two-space gap, and the metrics, then shorten its
-	 * middle. When the terminal width is unknown (some SSH ptys report 0
-	 * columns), fall back to 80 so a long path can't wrap onto a second row
-	 * and desync the fixed-height area. Color codes are zero-width, so the
-	 * budget is computed from the plain metrics only.
+	 * When the terminal width is unknown (some SSH ptys report 0 columns),
+	 * fall back to 80 so a long path can't wrap onto a second row and
+	 * desync the fixed-height area.
 	 */
 	termw = (int)(ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col);
-	avail = termw - WORKER_LEFT_W - (int)strlen(m_plain) - 2;	/* -2: gap before metrics */
+	avail = termw - WORKER_LEFT_W;
 	/*
 	 * Never emit raw control bytes from a filename to the terminal (#353).
 	 * This runs per worker row per redraw (~10 Hz), so a name that needs
@@ -426,8 +410,9 @@ static void print_thread_progress(struct progress_state *ps,
 	}
 	ellipsize_path(src, path, sizeof(path), avail);
 
-	snprintf(buf, BUF_LEN, "%*s%s%-*s%s  %s  %s", ROW_INDENT, "",
-		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
+	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
+		 SIZE_COL_W, size, path);
 	s_printf(ps, "%s\n", buf);
 }
 

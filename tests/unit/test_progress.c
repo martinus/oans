@@ -292,7 +292,7 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 		"5 / ~9 groups · batch 2/3 · reclaimed 4.0 KiB\n"
 		"\n"
 		"1 thread: 1 dedupe → 0 lock → 0 commit · 0 idle\n"
-		"  dedupe  /tree/a  512 B/1.0 KiB (50.00%)\n",
+		"  dedupe   50.00%     1.0 KiB  /tree/a\n",
 		out);
 	mu_assert_string_eq("", err);
 	mu_check(ps.term.drawn_lines == 6);
@@ -320,7 +320,7 @@ MU_TEST(test_progress_tty_worker_row_escapes_a_crafted_name) {
 
 	mu_check(strchr(out, '\x1b') == NULL);
 	mu_check(strstr(out,
-		"\n  dedupe  /tree/\\x1b[2Jx  512 B/1.0 KiB (50.00%)\n") != NULL);
+		"\n  dedupe   50.00%     1.0 KiB  /tree/\\x1b[2Jx\n") != NULL);
 	g_free(out);
 	g_free(err);
 }
@@ -522,7 +522,8 @@ MU_TEST(test_progress_tty_32_slots_draw_a_header_and_8_rows) {
 			    " 1 commit ·  5 idle", l[HEADER]);
 	for (unsigned int i = 0; i < ARRAY_SIZE(busiest); i++)
 		mu_check(row_slot(l[ROW0 + i]) == busiest[i]);
-	mu_check(g_str_has_prefix(l[ROW0], "  hash    /tree/f1  928.0 KiB/1.0 MiB ("));
+	mu_check(g_str_has_prefix(l[ROW0], "  hash     90.6"));
+	mu_check(g_str_has_suffix(l[ROW0], "%     1.0 MiB  /tree/f1"));
 	mu_check(l[ROW0 + 8] && !*l[ROW0 + 8] && !l[ROW0 + 9]);	/* the end */
 	mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 8);
 	g_strfreev(l);
@@ -552,10 +553,10 @@ MU_TEST(test_progress_tty_rows_are_the_biggest_files) {
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(rows); i++)
 		mu_check(row_slot(l[ROW0 + i]) == rows[i]);
-	mu_assert_string_eq("  hash    /tree/f1  "
-			    "99.0 MiB/100.0 MiB (99.00%)", l[ROW0]);
+	mu_assert_string_eq("  hash     99.00%   100.0 MiB  /tree/f1", l[ROW0]);
 	/* Nothing read yet: "0.00%", not "00.00%". */
-	mu_assert_string_eq("  hash    /tree/f2  0 B/90.0 MiB (0.00%)", l[ROW0 + 1]);
+	mu_assert_string_eq("  hash      0.00%    90.0 MiB  /tree/f2",
+			    l[ROW0 + 1]);
 	mu_assert_string_eq("10 threads:  0 map →  9 hash →  0 lock → "
 			    " 0 commit ·  1 idle", l[HEADER]);
 	g_strfreev(l);
@@ -580,13 +581,16 @@ MU_TEST(test_progress_tty_few_slots_all_rows_sorted_under_the_header) {
 	l = render_lines(&ps, NULL);
 
 	/* The rows' words are the header's, indented under it, in a column as
-	 * wide as the widest; no slot number. */
+	 * wide as the widest; no slot number. The percent and the size come
+	 * before the path, right-aligned, so their digits line up; the states
+	 * that read nothing leave the percent blank. */
 	mu_assert_string_eq("4 threads: 1 map → 1 hash → 0 lock → 1 commit · "
 			    "1 idle", l[HEADER]);
-	mu_assert_string_eq("  map     /tree/f4  (size: 512.0 KiB)", l[ROW0]);
-	mu_assert_string_eq("  hash    /tree/f2  "
-			    "100.0 KiB/400.0 KiB (25.00%)", l[ROW0 + 1]);
-	mu_assert_string_eq("  commit  /tree/f3  (size: 64.0 KiB)", l[ROW0 + 2]);
+	mu_assert_string_eq("  map               512.0 KiB  /tree/f4", l[ROW0]);
+	mu_assert_string_eq("  hash     25.00%   400.0 KiB  /tree/f2",
+			    l[ROW0 + 1]);
+	mu_assert_string_eq("  commit             64.0 KiB  /tree/f3",
+			    l[ROW0 + 2]);
 	mu_assert_string_eq("  idle", l[ROW0 + 3]);
 	mu_check(g_str_has_prefix(l[BAR], "[#"));
 	mu_check(ps.term.drawn_lines == 1 + 1 + 1 + 1 + 1 + 4);
@@ -800,8 +804,9 @@ MU_TEST(test_progress_tty_narrow_terminal_drops_header_fields_from_the_end) {
 
 /*
  * A row is indented under the header, and its path is shortened by the
- * indent too: the row ends with its numbers at the terminal's last column,
- * not cut off there.
+ * indent and the number columns before it: the row ends at the terminal's
+ * last column with the file's own name, which a row cut to the width by
+ * put_fitted() would lose.
  */
 MU_TEST(test_progress_tty_a_long_path_row_fits_with_its_indent) {
 	struct pscan_thread slot, *slots[1];
@@ -813,10 +818,10 @@ MU_TEST(test_progress_tty_a_long_path_row_fits_with_its_indent) {
 	ps.term.w_col = 80;
 	memset(slot.file_path, 'x', 200);
 	slot.file_path[0] = '/';
-	slot.file_path[200] = '\0';
+	strcpy(slot.file_path + 200, "/name.bin");
 	l = render_lines(&ps, NULL);
-	mu_check(g_str_has_prefix(l[ROW0], "  dedupe  /xxx"));
-	mu_check(g_str_has_suffix(l[ROW0], "x  512 B/1.0 KiB (50.00%)"));
+	mu_check(g_str_has_prefix(l[ROW0], "  dedupe   50.00%     1.0 KiB  /xxx"));
+	mu_check(g_str_has_suffix(l[ROW0], "x/name.bin"));
 	mu_check(glyphs(l[ROW0]) == 80);
 	g_strfreev(l);
 }

@@ -28,13 +28,13 @@
 
 # a file not read yet shows "(00.00%)"
 # The percent was zero-padded to five characters since the unified progress
-# UI: every row at 0 B read "0 B/505.5 KiB (00.00%)". Nothing after it on the
-# row lines up, so no padding is kept. Caught by
+# UI: every row at 0 B read "0 B/505.5 KiB (00.00%)". Re-derived for the
+# right-aligned percent column, which pads with spaces. Caught by
 # test_progress_tty_rows_are_the_biggest_files.
 <<<
-			 "%s%s%s%s/%s%s %s(%.2f%%)%s",
+		snprintf(pct, sizeof(pct), "%.2f%%", percent(v->done, v->total));
 ===
-			 "%s%s%s%s/%s%s %s(%05.2f%%)%s",
+		snprintf(pct, sizeof(pct), "%05.2f%%", percent(v->done, v->total));
 >>>
 
 # ---------------------------------------------------------------- not shipped
@@ -341,11 +341,13 @@
 # A number that tells the reader nothing about the file. Caught by every
 # pinned row.
 <<<
-	snprintf(buf, BUF_LEN, "%*s%s%-*s%s  %s  %s", ROW_INDENT, "",
-		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
+	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
+		 SIZE_COL_W, size, path);
 ===
-	snprintf(buf, BUF_LEN, "%*s%3u  %s%-*s%s  %s  %s", ROW_INDENT, "",
-		 v->slot + 1, wcol, STATUS_COL_W, word, col_reset, path, m_col);
+	snprintf(buf, BUF_LEN, "%*s%3u  %s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+		 v->slot + 1, wcol, STATUS_COL_W, word, PCT_COL_W, pct,
+		 col_reset, SIZE_COL_W, size, path);
 >>>
 
 # the stage's numbers on a line of their own
@@ -490,11 +492,13 @@
 # a busy row is not indented under the header
 # Caught by every pinned busy row.
 <<<
-	snprintf(buf, BUF_LEN, "%*s%s%-*s%s  %s  %s", ROW_INDENT, "",
-		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
+	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
+		 SIZE_COL_W, size, path);
 ===
-	snprintf(buf, BUF_LEN, "%s%-*s%s  %s  %s",
-		 wcol, STATUS_COL_W, word, col_reset, path, m_col);
+	snprintf(buf, BUF_LEN, "%s%-*s  %*s%s  %*s  %s",
+		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
+		 SIZE_COL_W, size, path);
 >>>
 
 # an idle row is not indented under the header
@@ -507,12 +511,34 @@
 >>>
 
 # the indent is left out of the path's budget
-# A row two columns wider than the terminal: put_fitted() cuts its numbers
-# off the end. Caught by test_progress_tty_a_long_path_row_fits_with_its_indent.
+# A row two columns wider than the terminal: put_fitted() cuts the end of
+# the file name off. Caught by
+# test_progress_tty_a_long_path_row_fits_with_its_indent.
 <<<
-#define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2)
+#define WORKER_LEFT_W	(ROW_INDENT + STATUS_COL_W + 2 + PCT_COL_W + 2 + \
 ===
-#define WORKER_LEFT_W	(STATUS_COL_W + 2)
+#define WORKER_LEFT_W	(STATUS_COL_W + 2 + PCT_COL_W + 2 + \
+>>>
+
+# a busy row shows neither its percent nor its size
+# The user asked for the percent and the size in front of the file name,
+# aligned: written with the change, not shipped. Caught by every pinned busy
+# row.
+<<<
+		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
+		 SIZE_COL_W, size, path);
+===
+		 wcol, STATUS_COL_W, word, PCT_COL_W, "", col_reset,
+		 SIZE_COL_W, "", path);
+>>>
+
+# the size column is left-aligned
+# Its digits then wander with the unit's width. Written with the change, not
+# shipped. Caught by test_progress_tty_few_slots_all_rows_sorted_under_the_header.
+<<<
+	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+===
+	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %-*s  %s", ROW_INDENT, "",
 >>>
 
 # one slot reads "1 threads:"
