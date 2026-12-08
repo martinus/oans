@@ -240,12 +240,15 @@ static void cull_by_poff(struct dupe_extents **ret_dext,
  */
 
 /* The group on the thread's status line (dedupe_plan.h). */
+const char *dext_first_path(struct dupe_extents *dext)
+{
+	return list_first_entry(&dext->de_extents, struct extent,
+				e_list)->e_file->filename;
+}
+
 void slot_show_group(struct pscan_thread *slot, struct dupe_extents *dext)
 {
-	pscan_set_file(slot,
-		       list_first_entry(&dext->de_extents, struct extent,
-					e_list)->e_file->filename,
-		       dext_work(dext));
+	pscan_set_file(slot, dext_first_path(dext), dext_work(dext));
 }
 
 /* Credit `bytes` of the group's work (struct group_progress, dedupe_plan.h). */

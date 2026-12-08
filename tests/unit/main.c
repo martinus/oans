@@ -118,6 +118,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_tty_few_slots_all_rows_sorted_under_the_header);
 	MU_RUN(test_progress_tty_short_terminal_shrinks_the_rows_only);
 	MU_RUN(test_progress_tty_no_slots_draw_no_thread_section);
+	MU_RUN(test_progress_tty_every_line_erases_its_tail);
 	MU_RUN(test_progress_tty_header_colors_on_and_off);
 	MU_RUN(test_progress_tty_narrow_terminal_drops_header_fields_from_the_end);
 	MU_RUN(test_progress_tty_a_long_path_row_fits_with_its_indent);
@@ -140,6 +141,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_bucket);
 	MU_RUN(test_scan_workq_priority);
 	MU_RUN(test_starved_worker_line_reads_idle);
+	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_scan_eta);
 	MU_RUN(test_group_u64);
 	MU_RUN(test_parse_size);

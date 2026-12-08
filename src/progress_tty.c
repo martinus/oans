@@ -867,6 +867,8 @@ static unsigned int print_bar_line(struct progress_state *ps)
 				       ps->eta_file_weight, elapsed);
 	}
 
+	/* Erase what a longer line left: the bar draws no s_printf() first. */
+	s_printf(ps, "%s", "");
 	render_bar(ps, frac, indet, acc);
 	if (!indet) {
 		put_field(ps, &f, "%s%u%%%s", col_bold, pct, col_reset);

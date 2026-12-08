@@ -202,6 +202,10 @@ void pdedupe_add_pushed_work(uint64_t bytes);
  */
 struct pscan_thread *pscan_claim_slot(pid_t tid,
 				      enum pscan_thread_status status);
+/* Claim a slot already pointed at `path` and `total` bytes, in one step. */
+struct pscan_thread *pscan_claim_slot_for(pid_t tid,
+					  enum pscan_thread_status status,
+					  const char *path, uint64_t total);
 
 /*
  * Point a claimed slot at the work it is now doing: copy the display path and

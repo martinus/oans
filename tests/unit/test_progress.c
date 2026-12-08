@@ -133,6 +133,34 @@ MU_TEST(test_starved_worker_line_reads_idle) {
 	pscan_free_threads(&pstate);
 }
 
+/*
+ * A dedupe worker's claim points its row at the group in the same step that
+ * marks it deduping, on a reused slot and on a new one: claimed first and
+ * pointed after, a frame in between drew "dedupe" with no path and the last
+ * group's bytes.
+ */
+MU_TEST(test_claim_for_points_the_slot_at_its_work) {
+	struct pscan_thread *old = pscan_claim_slot(4242, thread_deduping);
+	struct pscan_thread *reused, *fresh;
+
+	pscan_set_file(old, "/tree/last", 4096);
+	old->file_scanned_bytes = 4096;
+	pscan_slot_idle(old);			/* parked, its bytes left over */
+
+	reused = pscan_claim_slot_for(4243, thread_deduping, "/tree/next", 512);
+	mu_check(reused == old);
+	mu_assert_string_eq("/tree/next", reused->file_path);
+	mu_check(reused->file_total_bytes == 512);
+	mu_check(reused->file_scanned_bytes == 0);
+	mu_check(reused->status == thread_deduping);
+
+	fresh = pscan_claim_slot_for(4244, thread_deduping, "/tree/new", 64);
+	mu_check(fresh != reused);
+	mu_assert_string_eq("/tree/new", fresh->file_path);
+	mu_check(fresh->file_total_bytes == 64);
+	pscan_free_threads(&pstate);
+}
+
 /* Within eps of expected. */
 MU_TEST(test_scan_eta) {
 	const uint64_t GiB = 1ull << 30, W = 1ull << 30;   /* 1 GiB per-file weight */
@@ -603,6 +631,33 @@ MU_TEST(test_progress_tty_short_terminal_shrinks_the_rows_only) {
 		mu_check(ps.term.drawn_lines < rows);
 		g_strfreev(l);
 	}
+}
+
+/*
+ * On a tty every line of the block starts by erasing to the end of the
+ * line: a redraw writes over the last frame, and a line shorter than the
+ * one under it left that one's tail on screen ("analyzing
+ * duplicatesxesles/ 5,267,164 files", seen when the bar line lost its stage
+ * name and with it the erase that came first).
+ */
+MU_TEST(test_progress_tty_every_line_erases_its_tail) {
+	struct pscan_thread store[32], *slots[32];
+	struct slot_spec spec[32];
+	struct progress_state ps;
+	char *raw, **l, **lines;
+	unsigned int n = 0;
+
+	thirty_two(spec);
+	slots_state(&ps, slots, store, spec, 32);
+	ps.term.tty = true;
+	l = render_lines(&ps, &raw);
+	lines = g_strsplit(raw, "\n", -1);
+	for (char **p = lines; p[0] && p[1]; p++, n++)	/* not past the last \n */
+		mu_check(g_str_has_prefix(*p, "\33[K"));
+	mu_check(n == ps.term.drawn_lines);
+	g_strfreev(lines);
+	g_strfreev(l);
+	g_free(raw);
 }
 
 /*

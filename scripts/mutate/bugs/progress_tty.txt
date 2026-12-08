@@ -553,3 +553,15 @@
 ===
 			fputs("   ", render_to(ps));
 >>>
+
+# the bar line does not erase what the last frame left
+# Not shipped (seen in a real run once the stage name in front of the bar was
+# gone): a shorter bar line left the tail of the longer one,
+# "analyzing duplicatesxesles/ 5,267,164 files". Caught by
+# test_progress_tty_every_line_erases_its_tail.
+<<<
+	s_printf(ps, "%s", "");
+	render_bar(ps, frac, indet, acc);
+===
+	render_bar(ps, frac, indet, acc);
+>>>

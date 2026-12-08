@@ -165,8 +165,14 @@ static void dedupe_worker_body(void *priv)
 			"L1: a worker runs only a group pushed to it");
 	struct results_tree *res = whole_file ? &batch->res_files
 					      : &batch->res_extents;
+	/*
+	 * The row shows the group from the claim on: its first member as the
+	 * (provisional) target and, as the work total, the data the kernel has
+	 * to byte-verify (group length times the copies to dedupe).
+	 */
 	_cleanup_(pscan_reset_thread) struct pscan_thread *slot =
-				pscan_claim_slot(gettid(), thread_deduping);
+		pscan_claim_slot_for(gettid(), thread_deduping,
+				     dext_first_path(dext), dext_work(dext));
 	struct group_progress gp = { .slot = slot, .ticked = 0 };
 	/*
 	 * The group's total byte work, captured BEFORE any dedupe: the worker
@@ -198,14 +204,6 @@ static void dedupe_worker_body(void *priv)
 		g_mutex_unlock(&q->producer_mutex);
 		return;
 	}
-
-	/*
-	 * Seed the display line from the group before any work: first member
-	 * as the (provisional) target path, and the data the kernel has to
-	 * byte-verify - group length times the number of copies to dedupe -
-	 * as the work total.
-	 */
-	slot_show_group(slot, dext);
 
 	extent_dedupe_worker(q->env, dext, &gp, whole_file, res, &fiemap_bytes,
 			     &freed_bytes);
