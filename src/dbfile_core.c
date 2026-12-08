@@ -57,6 +57,35 @@ static _Atomic uint64_t iolock_total, iolock_contended, iolock_wait_ns;
  */
 static __thread struct dbfile_lock_stats iolock_mine;
 
+/*
+ * How long each take of the lock lasts (DUPEREMOVE_SCAN_STATS), from the
+ * acquisition to dbfile_unlock(): off by default, so a normal run reads no
+ * clock on the uncontended path. `since` is the current hold's start (0: not
+ * timed) and `holds` the sums; both are written only by the thread holding
+ * the lock, so the lock guards them.
+ */
+static struct {
+	_Atomic bool			on;
+	uint64_t			since;
+	struct dbfile_lock_holds	holds;
+} iolock_timing;
+
+void dbfile_lock_timing(bool on)
+{
+	atomic_store_explicit(&iolock_timing.on, on, memory_order_relaxed);
+}
+
+/* The histogram bucket of a hold of @ns: <1 ms, <10 ms, <100 ms, longer. */
+static unsigned int lock_hold_bucket(uint64_t ns)
+{
+	unsigned int b = 0;
+
+	for (uint64_t lim = 1000000; b < DBFILE_HOLD_BUCKETS - 1 && ns >= lim;
+	     lim *= 10)
+		b++;
+	return b;
+}
+
 void dbfile_lock(void)
 {
 	atomic_fetch_add_explicit(&iolock_total, 1, memory_order_relaxed);
@@ -79,6 +108,8 @@ void dbfile_lock(void)
 		iolock_mine.contended++;
 		iolock_mine.wait_ns += waited;
 	}
+	if (atomic_load_explicit(&iolock_timing.on, memory_order_relaxed))
+		iolock_timing.since = mono_ns();
 }
 
 void dbfile_get_thread_lock_stats(struct dbfile_lock_stats *out)
@@ -93,6 +124,7 @@ void dbfile_lock_stats_add_since(struct dbfile_lock_stats *acc,
 	acc->total += now->total - before->total;
 	acc->contended += now->contended - before->contended;
 	acc->wait_ns += now->wait_ns - before->wait_ns;
+	acc->held_ns += now->held_ns - before->held_ns;
 }
 
 void dbfile_get_lock_stats(uint64_t *total, uint64_t *contended,
@@ -103,8 +135,27 @@ void dbfile_get_lock_stats(uint64_t *total, uint64_t *contended,
 	*wait_ns = atomic_load_explicit(&iolock_wait_ns, memory_order_relaxed);
 }
 
+void dbfile_get_lock_holds(struct dbfile_lock_holds *out)
+{
+	g_mutex_lock(&io_mutex);
+	*out = iolock_timing.holds;
+	g_mutex_unlock(&io_mutex);
+}
+
 void dbfile_unlock(void)
 {
+	if (iolock_timing.since) {
+		struct dbfile_lock_holds *h = &iolock_timing.holds;
+		uint64_t held = mono_ns() - iolock_timing.since;
+
+		iolock_timing.since = 0;
+		h->count++;
+		h->total_ns += held;
+		if (held > h->max_ns)
+			h->max_ns = held;
+		h->hist[lock_hold_bucket(held)]++;
+		iolock_mine.held_ns += held;
+	}
 	g_mutex_unlock(&io_mutex);
 }
 
@@ -193,15 +244,18 @@ int dbfile_commit_trans(sqlite3 *db)
 /*
  * Copy what the WAL holds into the database, as far as open readers allow.
  * Once all of it is copied, the next write transaction restarts the WAL from
- * its start instead of growing it (#261). A no-op without WAL.
+ * its start instead of growing it (#261). A no-op without WAL. Returns the
+ * frames it copied.
  */
-void dbfile_checkpoint(sqlite3 *db)
+int dbfile_checkpoint(sqlite3 *db)
 {
+	int log = 0, copied = 0;
 	int ret = sqlite3_wal_checkpoint_v2(db, NULL, SQLITE_CHECKPOINT_PASSIVE,
-					    NULL, NULL);
+					    &log, &copied);
 
 	if (ret && ret != SQLITE_BUSY)	/* busy: another checkpoint runs */
 		perror_sqlite(ret, "checkpointing the WAL");
+	return copied > 0 ? copied : 0;
 }
 
 int dbfile_abort_trans(sqlite3 *db)

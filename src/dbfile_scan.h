@@ -35,6 +35,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 struct dbhandle;
 struct scan_writer;
@@ -68,6 +69,8 @@ struct scanw_ops {
 	 * checkpoint still in an open transaction protects nothing (#159).
 	 */
 	bool commit;
+	/* What the unit writes, for DUPEREMOVE_SCAN_STATS' stall lines. */
+	const char *name;
 };
 
 /*
@@ -133,5 +136,46 @@ void scanw_set_fault(struct scan_writer *w, const struct scanw_fault *f);
 
 /* Within a unit's work: 0, or the injected SCANW_WRITE failure. */
 int scanw_fault_point(struct scan_writer *w);
+
+/*
+ * Where the writer's time under the write lock goes (DUPEREMOVE_SCAN_STATS):
+ * each COMMIT of the batch, each checkpoint the listing asks for
+ * (scanw_checkpoint()), and each checkpoint SQLite runs by itself inside a
+ * COMMIT once the WAL holds wal_autocheckpoint pages. An autocheckpoint is
+ * inside its commit, so its time counts in both.
+ */
+struct scanw_timing {
+	uint64_t	count;
+	uint64_t	total_ns;
+	uint64_t	max_ns;
+};
+
+/* acc gains one event of @ns. */
+void scanw_timing_add(struct scanw_timing *acc, uint64_t ns);
+
+struct scanw_stats {
+	struct scanw_timing	commits;
+	struct scanw_timing	checkpoints;	/* scanw_checkpoint() */
+	struct scanw_timing	autocheckpoints;
+	uint64_t		ckpt_frames;	/* WAL frames both copied */
+	/* Holds over SCANW_SLOW_HOLD_NS; each printed a line. */
+	uint64_t		slow_holds;
+	/*
+	 * Pages of the writer's cache written out, all and those spilled in
+	 * the middle of a transaction (a full cache), as of the close.
+	 */
+	int			cache_writes;
+	int			cache_spills;
+};
+
+/* A hold of the write lock this long prints a line saying what held it. */
+#define SCANW_SLOW_HOLD_NS	(50 * 1000000ULL)
+
+/*
+ * Count into @stats from now on, until the close, and print a line for every
+ * hold of the write lock over SCANW_SLOW_HOLD_NS. Before any unit runs; the
+ * writer writes @stats under the write lock, so read it after scanw_close().
+ */
+void scanw_set_stats(struct scan_writer *w, struct scanw_stats *stats);
 
 #endif	/* __DBFILE_SCAN_H__ */

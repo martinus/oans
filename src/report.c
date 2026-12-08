@@ -649,6 +649,35 @@ static void report_consumer_stats(const struct scan_consumer_stats *c,
 }
 
 /*
+ * DUPEREMOVE_SCAN_STATS' lines on how long the write lock was held: every take
+ * by any thread, then the scan writer's commits and checkpoints, which may hold
+ * it far longer than a unit does.
+ */
+static void report_lock_holds(const struct scanw_stats *w)
+{
+	struct dbfile_lock_holds h;
+
+	dbfile_get_lock_holds(&h);
+	eprintf("scan-stats: write-lock holds=%" PRIu64 " total=%.3fs"
+		" avg=%.1fus max=%.3fs (<1ms %" PRIu64 ", <10ms %" PRIu64
+		", <100ms %" PRIu64 ", >=100ms %" PRIu64 ")\n",
+		h.count, h.total_ns / 1e9,
+		h.count ? h.total_ns / 1e3 / h.count : 0.0, h.max_ns / 1e9,
+		h.hist[0], h.hist[1], h.hist[2], h.hist[3]);
+	eprintf("scan-stats: scan-writer commits=%" PRIu64 " total=%.3fs"
+		" max=%.3fs; checkpoints=%" PRIu64 " total=%.3fs max=%.3fs;"
+		" autocheckpoints=%" PRIu64 " total=%.3fs max=%.3fs;"
+		" frames-copied=%" PRIu64 "; cache-pages written=%d"
+		" spilled=%d; slow-holds=%" PRIu64 "\n",
+		w->commits.count, w->commits.total_ns / 1e9,
+		w->commits.max_ns / 1e9, w->checkpoints.count,
+		w->checkpoints.total_ns / 1e9, w->checkpoints.max_ns / 1e9,
+		w->autocheckpoints.count, w->autocheckpoints.total_ns / 1e9,
+		w->autocheckpoints.max_ns / 1e9, w->ckpt_frames,
+		w->cache_writes, w->cache_spills, w->slow_holds);
+}
+
+/*
  * Print the scan contention diagnostics gathered this run, gated on
  * DUPEREMOVE_SCAN_STATS so a benchmark run can ask for the hard numbers without
  * the timing distortion of full -v output. empty_waits/pops says how often the
@@ -691,6 +720,7 @@ void report_scan_stats(const struct filescan *fs, bool on)
 		lock_contended ? lock_wait_ns / 1e3 / lock_contended : 0.0);
 	report_consumer_stats(filescan_consumer_stats(fs), lock_total,
 			      lock_contended, lock_wait_ns);
+	report_lock_holds(filescan_writer_stats(fs));
 
 	/*
 	 * ETA calibration: the ratio of measured per-file overhead to per-byte

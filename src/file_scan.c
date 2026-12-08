@@ -372,7 +372,8 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
  */
 static void row_batch_flush(struct filescan *fs)
 {
-	static const struct scanw_ops ops = { .work = file_row_work };
+	static const struct scanw_ops ops = { .work = file_row_work,
+					      .name = "file-row" };
 	struct scan_row_batch *b = &fs->rows;
 	struct scan_resume none = {0,};
 	struct dbfile_lock_stats lock0;
@@ -557,7 +558,8 @@ static int mark_checked_work(struct dbhandle *wdb, void *arg)
 	dbfile_add_file_flags(wdb, *(int64_t *)arg, FILE_SCAN_CHECKED);
 	return 0;
 }
-static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work };
+static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
+						   .name = "mark-checked" };
 
 /*
  * Whether an up-to-date row can stand, for a row an older binary hashed. An
@@ -629,7 +631,8 @@ static int seq_work(struct dbhandle *wdb, void *arg)
 	dbfile_update_dedupe_seq(wdb, u->fileid, u->seq);
 	return 0;
 }
-static const struct scanw_ops seq_ops = { .work = seq_work };
+static const struct scanw_ops seq_ops = { .work = seq_work,
+					  .name = "resume-seq" };
 
 /*
  * Returns nonzero on fatal errors only
@@ -844,6 +847,11 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 
 	fs->writer = scanw_open(fs->params.hashfile);
 	abort_on(!fs->writer);
+	if (fs->params.stats) {
+		/* Before any thread takes the lock. */
+		dbfile_lock_timing(true);
+		scanw_set_stats(fs->writer, &fs->writer_stats);
+	}
 #if OANS_TEST_HOOKS
 	{
 		/*
@@ -940,6 +948,11 @@ void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
 			      uint64_t *pops, uint64_t *empty_waits)
 {
 	scan_hash_get_workq_stats(&fs->hash, workers, pops, empty_waits);
+}
+
+const struct scanw_stats *filescan_writer_stats(const struct filescan *fs)
+{
+	return &fs->writer_stats;
 }
 
 unsigned int filescan_walk_threads(const struct filescan *fs)

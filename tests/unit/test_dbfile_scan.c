@@ -353,3 +353,142 @@ MU_TEST(test_scanw_units_write_nothing_once_the_batch_is_lost)
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/c"));
 }
+
+MU_TEST(test_scanw_timing_add_counts_sums_and_keeps_the_max)
+{
+	struct scanw_timing t = {0};
+
+	scanw_timing_add(&t, 30);
+	scanw_timing_add(&t, 50);
+	scanw_timing_add(&t, 20);
+	mu_assert_int_eq(3, t.count);
+	mu_assert_int_eq(100, t.total_ns);
+	mu_assert_int_eq(50, t.max_ns);
+}
+
+/* A writer on a hashfile of its own in a fresh scratch directory. */
+static struct scan_writer *scanw_filedb(char *dir, char **path)
+{
+	struct scan_writer *w;
+
+	scratch_make(dir, "scanw");
+	*path = g_strdup_printf("%s/h.db", dir);
+	w = scanw_open(*path);
+	if (!w)
+		abort();
+	return w;
+}
+
+/*
+ * DUPEREMOVE_SCAN_STATS times every COMMIT of the batch (a commit unit's, and
+ * the close's) and every checkpoint the listing asks for.
+ */
+MU_TEST(test_scanw_stats_time_commits_and_checkpoints)
+{
+	char dir[PATH_MAX], *path;
+	struct scan_writer *w = scanw_filedb(dir, &path);
+	struct scanw_stats st = {0};
+	struct scanw_row a = { .name = "/scanw/a", .ino = 900100 };
+	struct scanw_row b = { .name = "/scanw/b", .ino = 900101 };
+
+	scanw_set_stats(w, &st);
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &a));
+	mu_assert_int_eq(1, st.commits.count);
+	mu_check(st.commits.total_ns > 0);
+	mu_assert_int_eq(st.commits.total_ns, st.commits.max_ns);
+
+	scanw_checkpoint(w);		/* nothing open: no commit */
+	mu_assert_int_eq(1, st.commits.count);
+	mu_assert_int_eq(1, st.checkpoints.count);
+	mu_check(st.ckpt_frames > 0);	/* the commit's frames */
+
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put, &b));
+	mu_assert_int_eq(1, st.commits.count);
+	mu_check(!scanw_close(w));
+	mu_assert_int_eq(2, st.commits.count);
+	mu_check(st.cache_writes > 0);
+	mu_assert_int_eq(0, st.slow_holds);
+	g_free(path);
+	scratch_remove(dir);
+}
+
+/*
+ * Counting SQLite's own checkpoints replaces its WAL hook: the replacement
+ * still checkpoints only once a commit leaves wal_autocheckpoint frames, as
+ * the default does. One that checkpointed after every commit would change
+ * what DUPEREMOVE_SCAN_STATS measures.
+ */
+MU_TEST(test_scanw_stats_autocheckpoint_only_past_the_threshold)
+{
+	char dir[PATH_MAX], *path;
+	struct scan_writer *w = scanw_filedb(dir, &path);
+	struct scanw_stats st = {0};
+	struct scanw_row a = { .name = "/scanw/a", .ino = 900110 };
+	struct scanw_row b = { .name = "/scanw/b", .ino = 900111 };
+
+	scanw_set_stats(w, &st);	/* the default: 1000 frames */
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &a));
+	mu_assert_int_eq(0, st.autocheckpoints.count);
+	mu_check(!scanw_close(w));
+
+	w = scanw_open(path);
+	if (!w)
+		abort();
+	mu_assert_int_eq(0, dbfile_exec(w->db->db,
+					"PRAGMA wal_autocheckpoint = 2"));
+	st = (struct scanw_stats){0};
+	scanw_set_stats(w, &st);
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &b));
+	mu_assert_int_eq(1, st.commits.count);
+	mu_assert_int_eq(1, st.autocheckpoints.count);
+	mu_check(st.ckpt_frames >= 2);
+	mu_check(st.autocheckpoints.total_ns <= st.commits.total_ns);
+	mu_check(!scanw_close(w));
+	g_free(path);
+	scratch_remove(dir);
+}
+
+static GString *scanw_err;
+
+static void scanw_sink(FILE *stream, const char *fmt, va_list args)
+{
+	if (stream == stderr)
+		g_string_append_vprintf(scanw_err, fmt, args);
+}
+
+static int scanw_slow_work(struct dbhandle *wdb, void *arg)
+{
+	g_usleep(SCANW_SLOW_HOLD_NS / 1000 + 10000);
+	return scanw_put_work(wdb, arg);
+}
+
+/*
+ * A hold of the write lock over SCANW_SLOW_HOLD_NS prints a line naming the
+ * units that held it and what the time went on; a quick one prints nothing.
+ */
+MU_TEST(test_scanw_stats_a_slow_hold_says_what_held_the_lock)
+{
+	static const struct scanw_ops slow = { .work = scanw_slow_work,
+					       .name = "slowpoke" };
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	struct scanw_stats st = {0};
+	struct scanw_row a = { .name = "/scanw/a", .ino = 900120 };
+	struct scanw_row b = { .name = "/scanw/b", .ino = 900121 };
+	char *err;
+
+	scanw_set_stats(w, &st);
+	scanw_err = g_string_new(NULL);
+	log_set_sink(scanw_sink);
+	mu_assert_int_eq(0, scanw_unit(w, &scanw_put, &a));
+	mu_assert_int_eq(0, st.slow_holds);
+	mu_assert_int_eq(0, scanw_unit(w, &slow, &b));
+	log_set_sink(NULL);
+	err = g_string_free(scanw_err, FALSE);
+	mu_assert_int_eq(1, st.slow_holds);
+	mu_check(strstr(err, "scan-stats: write lock held ") == err);
+	mu_check(strstr(err, "ms by 1 slowpoke: commit 0.0ms"));
+	mu_check(!strchr(err, '\n')[1]);	/* one line */
+	g_free(err);
+	mu_check(!scanw_close_now(&w));
+}

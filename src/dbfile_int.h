@@ -125,7 +125,7 @@ uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
 int dbfile_begin_trans(sqlite3 *db);
 int dbfile_exec(sqlite3 *db, const char *sql);
 int dbfile_commit_trans(sqlite3 *db);
-void dbfile_checkpoint(sqlite3 *db);
+int dbfile_checkpoint(sqlite3 *db);
 int dbfile_abort_trans(sqlite3 *db);
 
 static inline void sqlite3_stmt_cleanup(void *p)

@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "dbfile.h"
+#include "dbfile_scan.h"
 #include "fs_lock.h"
 #include "hash_core.h"
 #include "layout_copy.h"
@@ -140,6 +141,8 @@ struct filescan {
 	struct scan_writer	*writer;
 	/* Whether the closed writer lost its batch; outlives the writer. */
 	bool			batch_lost;
+	/* The writer's commits and checkpoints (DUPEREMOVE_SCAN_STATS). */
+	struct scanw_stats	writer_stats;	/* dbfile_scan.h */
 
 	/* The listing read transaction, refreshed every COMMIT_INTERVAL_SEC. */
 	struct dbhandle		*read_db;	/* listing handle whose reads we batch */
@@ -236,6 +239,10 @@ struct layout_copy_stats filescan_layout_copied(const struct filescan *fs);
  * after the scan. */
 void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
 			      uint64_t *pops, uint64_t *empty_waits);
+
+/* The scan writer's commits and checkpoints (DUPEREMOVE_SCAN_STATS), after
+ * the scan. */
+const struct scanw_stats *filescan_writer_stats(const struct filescan *fs);
 
 /* How many walker threads the scan ran, after the scan. */
 unsigned int filescan_walk_threads(const struct filescan *fs);

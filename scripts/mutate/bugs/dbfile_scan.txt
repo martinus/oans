@@ -149,3 +149,38 @@
 ===
 	if (!w->trans_open) {
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# Not shipped: written with DUPEREMOVE_SCAN_STATS' timing of the writer's
+# commits and checkpoints. Each would misreport them, or change what the
+# stats run measures.
+
+# the WAL hook checkpoints after every commit
+# The hook replaces SQLite's own autocheckpoint; without its threshold a stats
+# run checkpoints far more often than a normal one, and measures that. Caught
+# by test_scanw_stats_autocheckpoint_only_past_the_threshold.
+<<<
+	if (frames < w->autockpt_pages)
+		return SQLITE_OK;
+===
+>>>
+
+# the longest event is the last one, not the longest
+# Caught by test_scanw_timing_add_counts_sums_and_keeps_the_max.
+<<<
+	if (ns > acc->max_ns)
+		acc->max_ns = ns;
+===
+	acc->max_ns = ns;
+>>>
+
+# a slow hold is counted but says nothing
+# The line that names what held the lock is the point. Caught by
+# test_scanw_stats_a_slow_hold_says_what_held_the_lock.
+<<<
+	if (held < SCANW_SLOW_HOLD_NS)
+		return;
+===
+	return;
+>>>

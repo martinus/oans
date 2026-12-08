@@ -29,3 +29,34 @@ static struct dbfile_lock_stats iolock_mine;
 		iolock_mine.wait_ns += waited;
 ===
 >>>
+
+# Not shipped: written with the write lock's hold timing (DUPEREMOVE_SCAN_STATS'
+# `write-lock holds` line, and each thread's held_ns for the csum workers'
+# `holding` phase). Each would misreport how long the lock was held.
+
+# a hold of exactly a decade lands in the bucket below
+# 1 ms would count as < 1 ms. Caught by
+# test_dbfile_lock_hold_bucket_splits_at_each_decade.
+<<<
+	for (uint64_t lim = 1000000; b < DBFILE_HOLD_BUCKETS - 1 && ns >= lim;
+===
+	for (uint64_t lim = 1000000; b < DBFILE_HOLD_BUCKETS - 1 && ns > lim;
+>>>
+
+# the hold is not the holding thread's
+# The csum workers' `holding` phase would read 0 and their time would land in
+# `other`. Caught by test_dbfile_lock_timing_times_each_hold_while_on.
+<<<
+		iolock_mine.held_ns += held;
+===
+>>>
+
+# the holds are timed with the timing off
+# A normal run would read the clock twice per take of the lock. Caught by
+# test_dbfile_lock_timing_times_each_hold_while_on.
+<<<
+	if (atomic_load_explicit(&iolock_timing.on, memory_order_relaxed))
+		iolock_timing.since = mono_ns();
+===
+	iolock_timing.since = mono_ns();
+>>>

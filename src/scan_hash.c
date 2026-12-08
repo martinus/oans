@@ -223,7 +223,8 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 	_cleanup_(freep) void *ext_state = malloc(cap);
 	struct scan_checkpoint cp = { .file_state = file_state,
 				      .ext_state = ext_state };
-	static const struct scanw_ops ops = { .work = resume_work };
+	static const struct scanw_ops ops = { .work = resume_work,
+					      .name = "resume" };
 	bool usable = false;
 
 	if (!file_state || !ext_state)
@@ -479,7 +480,8 @@ static int block_batch_work(struct dbhandle *wdb, void *arg)
 static int job_blocks(void *arg, const struct block_csum *blocks,
 		      unsigned int n)
 {
-	static const struct scanw_ops ops = { .work = block_batch_work };
+	static const struct scanw_ops ops = { .work = block_batch_work,
+					      .name = "block-batch" };
 	struct hash_job *job = arg;
 
 	return scanw_unit(job->sh->cfg.writer, &ops,
@@ -531,7 +533,8 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 			    int64_t fileid, uint64_t mtime)
 {
 	static const struct scanw_ops ops = { .work = checkpoint_work,
-					      .commit = true };
+					      .commit = true,
+					      .name = "hash-checkpoint" };
 	int ret;
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) void *file_state = malloc(len);
@@ -691,7 +694,8 @@ static bool decline_resume(struct scan_writer *w, struct hash_core *hc,
 			   struct file_to_scan *file,
 			   struct pscan_thread *tprogress, const char *why)
 {
-	static const struct scanw_ops ops = { .work = decline_resume_work };
+	static const struct scanw_ops ops = { .work = decline_resume_work,
+					      .name = "decline-resume" };
 	struct scan_resume *r = file->resume;
 
 	if (verbose) {
@@ -847,7 +851,8 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 }
 
 static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
-						.work = file_done_work };
+						.work = file_done_work,
+						.name = "file-done" };
 
 static void close_job_fd(struct hash_job *job)
 {

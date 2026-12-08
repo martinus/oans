@@ -170,7 +170,8 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 		     const unsigned char *key)
 {
 	static const struct scanw_ops ops = { .locked = layout_copy_check,
-					      .work = layout_copy_work };
+					      .work = layout_copy_work,
+					      .name = "layout-copy" };
 	struct layout_copy_unit u = { .f = f,
 				      .donor = layout_donor_find(lc, key) };
 
