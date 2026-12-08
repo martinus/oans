@@ -89,6 +89,14 @@ int dbfile_layout_matches(struct dbhandle *db, int64_t donor,
 int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
 			     unsigned int flags);
 
+/*
+ * Set SQLite up for the process. Once, in main() before any thread and before
+ * anything else calls SQLite (whose first open initialises it, after which
+ * the setting is refused). Without it every hashfile still works; the scan
+ * writer only writes slower (dbfile_subjournal_in_memory()).
+ */
+void dbfile_init(void);
+
 struct dbhandle *dbfile_open_handle(char *filename);
 /* Read-only open for report modes: no writes, safe to run while another oans
  * is deduping the same hashfile. NULL if missing or not an oans hashfile. */

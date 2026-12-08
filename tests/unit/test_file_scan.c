@@ -285,6 +285,8 @@ MU_TEST(test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link) {
 /*
  * A row that fails drops its own file only (#274): it is not queued with an id
  * it never got, and its inode stays unseen, so a later link may try again.
+ * The first SAVEPOINT fails: the batch's shared one, then, as the rows go one
+ * at a time, the first row's (the seam's count starts over, scanw_units()).
  */
 MU_TEST(test_a_failed_row_drops_only_its_own_file) {
 	_cleanup_(rb_free) struct filescan fs;
@@ -292,7 +294,7 @@ MU_TEST(test_a_failed_row_drops_only_its_own_file) {
 
 	rb_init(&fs);
 	scanw_set_fault(fs.writer, &(struct scanw_fault){
-				.step = SCANW_SAVEPOINT, .nth = 2 });
+				.step = SCANW_SAVEPOINT, .nth = 1 });
 	rb_add(&fs, "/rb/fa", 910201);
 	rb_add(&fs, "/rb/fb", 910202);
 	rb_add(&fs, "/rb/fc", 910203);
@@ -300,8 +302,8 @@ MU_TEST(test_a_failed_row_drops_only_its_own_file) {
 
 	mu_check(!filescan_batch_lost(&fs));
 	mu_assert_int_eq(2, rb_queued(&fs, ids, 4));
-	mu_check(scan_seen_inode(&fs.seen, 910201, 0));
-	mu_check(!scan_seen_inode(&fs.seen, 910202, 0));
+	mu_check(!scan_seen_inode(&fs.seen, 910201, 0));
+	mu_check(scan_seen_inode(&fs.seen, 910202, 0));
 	mu_check(scan_seen_inode(&fs.seen, 910203, 0));
 }
 
@@ -315,7 +317,7 @@ MU_TEST(test_a_lost_batch_queues_none_of_its_rows) {
 
 	rb_init(&fs);
 	scanw_set_fault(fs.writer, &(struct scanw_fault){
-				.step = SCANW_RELEASE, .nth = 2 });
+				.step = SCANW_RELEASE, .nth = 1 });
 	rb_add(&fs, "/rb/la", 910301);
 	rb_add(&fs, "/rb/lb", 910302);
 	row_batch_flush(&fs);

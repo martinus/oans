@@ -15,6 +15,7 @@ struct scanw_row {
 	uint64_t ino;
 	int ret;		/* what the work returns after writing */
 	bool ran;		/* out */
+	unsigned int runs;	/* out: how often the work ran */
 	struct scan_writer *w;	/* for scanw_fault_point() */
 };
 
@@ -23,6 +24,7 @@ static int scanw_put_work(struct dbhandle *wdb, void *arg)
 	struct scanw_row *r = arg;
 
 	r->ran = true;
+	r->runs++;
 	put_row(wdb, r->name, r->ino, 0, 4096, 1);
 	return r->ret;
 }
@@ -332,17 +334,19 @@ MU_TEST(test_scanw_units_take_the_lock_once_and_keep_each_unit_alone)
  */
 MU_TEST(test_scanw_units_write_nothing_once_the_batch_is_lost)
 {
+	static const struct scanw_ops faulty = { .work = scanw_fault_work };
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
 	struct scanw_row rows[3] = {
-		{ .name = "/scanw/a", .ino = 900090 },
-		{ .name = "/scanw/b", .ino = 900091 },
-		{ .name = "/scanw/c", .ino = 900092 },
+		{ .name = "/scanw/a", .ino = 900090, .w = w },
+		{ .name = "/scanw/b", .ino = 900091, .w = w },
+		{ .name = "/scanw/c", .ino = 900092, .w = w },
 	};
 
-	scanw_set_fault(w, &(struct scanw_fault){ .step = SCANW_RELEASE,
-						  .nth = 2 });
-	mu_assert_int_eq(SQLITE_FULL, scanw_units(w, &scanw_put, rows,
+	scanw_set_fault(w, &(struct scanw_fault){ .step = SCANW_WRITE,
+						  .nth = 2,
+						  .loses_batch = true });
+	mu_assert_int_eq(SQLITE_FULL, scanw_units(w, &faulty, rows,
 						  sizeof(rows[0]), 3));
 	mu_check(scanw_batch_lost(w));
 	mu_check(rows[1].ran);
@@ -353,6 +357,111 @@ MU_TEST(test_scanw_units_write_nothing_once_the_batch_is_lost)
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/c"));
 }
+/*
+ * A batch of units that all keep their writes shares one SAVEPOINT: the
+ * second SAVEPOINT the seam would fail never runs. (Each unit's own
+ * SAVEPOINT, RELEASE and sub-journal were ~1 us per new file under the
+ * write lock.) This also needs dbfile_init() to have kept the sub-journal in
+ * memory, as the suite's main() does.
+ */
+MU_TEST(test_scanw_units_share_one_savepoint_while_none_fails)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	struct scanw_row rows[3] = {
+		{ .name = "/scanw/a", .ino = 900310 },
+		{ .name = "/scanw/b", .ino = 900311 },
+		{ .name = "/scanw/c", .ino = 900312 },
+	};
+
+	scanw_set_fault(w, &(struct scanw_fault){ .step = SCANW_SAVEPOINT,
+						  .nth = 2 });
+	mu_assert_int_eq(0, scanw_units(w, &scanw_put, rows, sizeof(rows[0]),
+					3));
+	for (unsigned int i = 0; i < 3; i++)
+		mu_assert_int_eq(1, rows[i].runs);
+	mu_check(!scanw_close_now(&w));
+
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/a"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/b"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/c"));
+}
+
+/*
+ * A unit that fails in a shared SAVEPOINT takes the units before it along, so
+ * every unit runs again alone: the failed one is dropped, the others written
+ * once each. The fault seam counts from where the batch began, so the same
+ * write fails again (DUPEREMOVE_WRITE_FAIL_AT names a file, not a try).
+ */
+MU_TEST(test_scanw_units_run_again_alone_after_a_failure)
+{
+	static const struct scanw_ops faulty = { .work = scanw_fault_work };
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	struct scanw_row rows[3] = {
+		{ .name = "/scanw/a", .ino = 900320 },
+		{ .name = "/scanw/b", .ino = 900321, .ret = -5 },
+		{ .name = "/scanw/c", .ino = 900322 },
+	};
+	struct scanw_row faults[3] = {
+		{ .name = "/scanw/fa", .ino = 900323, .w = w },
+		{ .name = "/scanw/fb", .ino = 900324, .w = w },
+		{ .name = "/scanw/fc", .ino = 900325, .w = w },
+	};
+
+	mu_assert_int_eq(-5, scanw_units(w, &scanw_put, rows, sizeof(rows[0]),
+					 3));
+	mu_assert_int_eq(2, rows[0].runs);
+	mu_assert_int_eq(2, rows[1].runs);
+	mu_assert_int_eq(1, rows[2].runs);
+
+	scanw_set_fault(w, &(struct scanw_fault){ .step = SCANW_WRITE,
+						  .nth = 2 });
+	mu_assert_int_eq(SQLITE_FULL, scanw_units(w, &faulty, faults,
+						  sizeof(faults[0]), 3));
+	mu_check(!scanw_batch_lost(w));
+	mu_check(!scanw_close_now(&w));
+
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/a"));
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/c"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/fa"));
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/fb"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/fc"));
+}
+
+/* ops->locked declines a unit of a shared SAVEPOINT: that unit only. */
+static int scanw_decline_b(struct dbhandle *wdb, void *arg)
+{
+	struct scanw_row *r = arg;
+
+	return strcmp(r->name, "/scanw/b") ? 0 : 7;
+}
+
+MU_TEST(test_scanw_units_skip_a_declined_unit_and_keep_the_rest)
+{
+	static const struct scanw_ops declining = {
+		.locked = scanw_decline_b, .work = scanw_put_work };
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	struct scanw_row rows[3] = {
+		{ .name = "/scanw/a", .ino = 900330 },
+		{ .name = "/scanw/b", .ino = 900331 },
+		{ .name = "/scanw/c", .ino = 900332 },
+	};
+
+	mu_assert_int_eq(7, scanw_units(w, &declining, rows, sizeof(rows[0]),
+					3));
+	mu_assert_int_eq(1, rows[0].runs);
+	mu_assert_int_eq(0, rows[1].runs);
+	mu_assert_int_eq(1, rows[2].runs);
+	mu_check(!scanw_close_now(&w));
+
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/a"));
+	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/c"));
+}
+
 /*
  * The writer's cursors and registers come from its lookaside, not malloc():
  * SQLite's default lookaside is all taken by the prepared statements, so every

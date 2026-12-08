@@ -166,3 +166,23 @@
 	pscan_files_done(wk->slot, b->n);
 ===
 >>>
+
+# A file's final unit marks its staged rows stored
+# Not a shipped bug: written when scanw_units() learned to run a batch's units
+# again alone after one failed. Run again, the unit writes the digest without
+# the file's extent and block rows, and the file is never found in a duplicate
+# group. Caught by
+# test_a_hash_batch_written_again_keeps_every_files_rows.
+<<<
+	ret = u->inlined ? 0 :
+		dbfile_store_block_hashes(wdb, fileid, u->rows.blocks_index,
+					  u->rows.blocks);
+	if (!ret)
+		ret = dbfile_store_extent_hashes(wdb, fileid,
+						 u->rows.extents_index,
+						 u->rows.extents);
+===
+	ret = u->inlined ? 0 : store_block_batch(&u->rows, fileid, wdb);
+	if (!ret)
+		ret = store_extent_batch(&u->rows, fileid, wdb);
+>>>

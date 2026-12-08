@@ -61,7 +61,9 @@ struct scanw_ops {
 	int (*locked)(struct dbhandle *db, void *arg);
 	/*
 	 * The unit's writes. Nonzero rolls back what it wrote, and only that,
-	 * and scanw_unit() returns that value.
+	 * and scanw_unit() returns that value. scanw_units() may run it twice
+	 * for the same arg (a failure of another unit rolled the first run
+	 * back), so it must leave what it writes from as it found it.
 	 */
 	int (*work)(struct dbhandle *db, void *arg);
 	/*
@@ -91,9 +93,13 @@ int scanw_unit(struct scan_writer *w, const struct scanw_ops *ops, void *arg);
  * under one take of the write lock: the scan's listing writes its file rows
  * this way, so it does not queue behind the csum workers once per file, and
  * each csum worker its finished files' final units (scan_hash.c). Each
- * is its own unit, kept or rolled back alone, and the batch may commit between
- * two of them when it is due. Once the batch is lost, no later unit's work
- * runs: each returns -1, as scanw_unit() would.
+ * is its own unit, kept or rolled back alone. They share one SAVEPOINT while
+ * none fails, and the batch may commit after them when it is due; when one
+ * fails, the others' writes are rolled back with it and every unit runs again
+ * alone, one SAVEPOINT each, so only the failed one is dropped (ops->locked
+ * and ops->work run twice). A commit unit (ops->commit) always runs alone, and
+ * the batch may commit between two of them. Once the batch is lost, no later
+ * unit's work runs: each returns -1, as scanw_unit() would.
  *
  * Returns 0 when every unit was kept, else the first nonzero scanw_unit()
  * would have returned; the args say which (each unit's work sets its own).
@@ -117,6 +123,9 @@ bool scanw_batch_lost(struct scan_writer *w);
  * SQLITE_IOERR. SCANW_WRITE is no step of the writer's own: it fails at the
  * scanw_fault_point() a unit's work calls. DUPEREMOVE_WRITE_FAIL_AT is
  * SCANW_WRITE at the final write of the Nth file to finish hashing.
+ * scanw_units() counts a batch's shared SAVEPOINT and RELEASE once; when it
+ * goes back to one unit at a time, it rewinds the count, so the failure lands
+ * on the same unit again, as a real one would.
  */
 enum scanw_step {
 	SCANW_BEGIN,		/* BEGIN of the batch */

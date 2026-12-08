@@ -158,6 +158,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
+	MU_RUN(test_a_hash_batch_written_again_keeps_every_files_rows);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_scan_eta);
@@ -298,6 +299,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_units_take_the_lock_once_and_keep_each_unit_alone);
 	MU_RUN(test_scanw_units_write_nothing_once_the_batch_is_lost);
 	MU_RUN(test_scanw_units_run_in_the_writers_lookaside);
+	MU_RUN(test_scanw_units_share_one_savepoint_while_none_fails);
+	MU_RUN(test_scanw_units_run_again_alone_after_a_failure);
+	MU_RUN(test_scanw_units_skip_a_declined_unit_and_keep_the_rest);
 	MU_RUN(test_scanw_timing_add_counts_sums_and_keeps_the_max);
 	MU_RUN(test_scanw_stats_time_commits_and_checkpoints);
 	MU_RUN(test_scanw_stats_each_hold_line_says_what_its_time_went_on);
@@ -490,6 +494,7 @@ int main(int argc [[maybe_unused]], char *argv[]) {
 	test_hooks_load();	/* as oans's main() does, before any thread */
 	init_filerec();		/* this thread owns the filerec registry */
 	oans_tsan_init();
+	dbfile_init();		/* as oans's main() does, before any SQLite */
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();
 	return MU_EXIT_CODE;

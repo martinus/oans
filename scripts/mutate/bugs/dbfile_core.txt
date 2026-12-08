@@ -76,3 +76,17 @@ static struct dbfile_lock_stats iolock_mine;
 ===
 	return log;
 >>>
+
+# Not shipped: written with dbfile_init().
+
+# the sub-journal setting is never taken
+# SQLite refuses the setting once anything has initialised it; the writer then
+# gives every unit its own SAVEPOINT, as before, and the batches' shared one is
+# untested. Caught by test_scanw_units_share_one_savepoint_while_none_fails.
+<<<
+	subjournal_in_memory =
+		sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL,
+			       SUBJOURNAL_IN_MEMORY_BYTES) == SQLITE_OK;
+===
+	subjournal_in_memory = false;
+>>>

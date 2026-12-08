@@ -136,6 +136,9 @@ struct dbhandle *dbfile_open_scan_writer(char *filename);
 /* Run a query returning one integer and return its value; 0 on error/no row. */
 uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
 
+/* dbfile_init() kept sub-journals in memory up to 1 MiB (dbfile_core.c). */
+bool dbfile_subjournal_in_memory(void);
+
 int dbfile_begin_trans(sqlite3 *db);
 int dbfile_exec(sqlite3 *db, const char *sql);
 int dbfile_commit_trans(sqlite3 *db);

@@ -896,9 +896,17 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	 */
 	abort_on(u->inlined && u->rows.blocks_flushed != 0);
 
-	ret = u->inlined ? 0 : store_block_batch(&u->rows, fileid, wdb);
+	/*
+	 * The rows stay as they are, staged: scanw_units() runs this again
+	 * when another unit of the batch fails (units_together()).
+	 */
+	ret = u->inlined ? 0 :
+		dbfile_store_block_hashes(wdb, fileid, u->rows.blocks_index,
+					  u->rows.blocks);
 	if (!ret)
-		ret = store_extent_batch(&u->rows, fileid, wdb);
+		ret = dbfile_store_extent_hashes(wdb, fileid,
+						 u->rows.extents_index,
+						 u->rows.extents);
 	if (!ret)
 		ret = scanw_fault_point(u->writer);
 	if (ret)

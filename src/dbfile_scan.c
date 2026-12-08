@@ -51,6 +51,8 @@ struct scan_writer {
 	_Atomic(pthread_t) unit_thread;
 	struct scanw_fault fault;
 	unsigned int fault_count;	/* write lock */
+	/* scanw_units() may share one SAVEPOINT (units_together()). */
+	bool units_together;
 	/* DUPEREMOVE_SCAN_STATS: NULL when off. Written under the write lock. */
 	struct scanw_stats *stats;
 	int autockpt_pages;		/* the connection's wal_autocheckpoint */
@@ -69,6 +71,7 @@ struct scan_writer *scanw_open(char *filename)
 		free(w);
 		return NULL;
 	}
+	w->units_together = dbfile_subjournal_in_memory();
 	return w;
 }
 
@@ -339,6 +342,59 @@ static int unit_run(struct scan_writer *w, const struct scanw_ops *ops,
 	return ret;
 }
 
+/*
+ * The @n units of a scanw_units() run under one SAVEPOINT, not one each: a
+ * unit's SAVEPOINT and RELEASE, the sub-journal copy of every page it changes
+ * and the journal's buffer were ~1 us of each new file's write (8% of the
+ * hold; .claude/rules/hashfile-sqlite.md). Only while the sub-journal of a
+ * whole batch stays in memory (dbfile_init()): spilled to a file, every page
+ * it copies is a pwrite() under the write lock.
+ *
+ * True when that settled them: every unit kept (or declined by ops->locked),
+ * or the batch lost. False when they must run one at a time: the savepoint
+ * did not open, or a unit's work failed, which rolled back the writes of the
+ * units before it too. Then they run again from the first, each its own unit,
+ * so the failure drops its own unit only, and the fault seam counts as it
+ * would have without this try. Write lock held.
+ */
+static bool units_together(struct scan_writer *w, const struct scanw_ops *ops,
+			   void *args, size_t size, unsigned int n, int *ret)
+{
+	unsigned int fault_count = w->fault_count;
+	int declined = 0;
+
+	if (unit_begin(w)) {
+		w->fault_count = fault_count;
+		return false;
+	}
+
+	for (unsigned int i = 0; i < n; i++) {
+		void *arg = (char *)args + i * size;
+		int r = ops->locked ? ops->locked(w->db, arg) : 0;
+
+		if (r) {
+			if (!declined)
+				declined = r;
+			continue;
+		}
+		r = ops->work(w->db, arg);
+		if (!r)
+			continue;
+		unit_abort(w);
+		if (scanw_batch_lost(w)) {
+			*ret = declined ? declined : r;
+			return true;
+		}
+		w->fault_count = fault_count;
+		return false;
+	}
+
+	*ret = unit_end(w, false);
+	if (declined)
+		*ret = declined;
+	return true;
+}
+
 int scanw_units(struct scan_writer *w, const struct scanw_ops *ops, void *args,
 		size_t size, unsigned int n)
 {
@@ -352,7 +408,10 @@ int scanw_units(struct scan_writer *w, const struct scanw_ops *ops, void *args,
 	writer_lock(w);
 	atomic_store_explicit(&w->unit_thread, self, memory_order_relaxed);
 
-	for (unsigned int i = 0; i < n; i++) {
+	bool done = n > 1 && !ops->commit && w->units_together &&
+		    units_together(w, ops, args, size, n, &ret);
+
+	for (unsigned int i = 0; !done && i < n; i++) {
 		int r = unit_run(w, ops, (char *)args + i * size);
 
 		if (!ret)

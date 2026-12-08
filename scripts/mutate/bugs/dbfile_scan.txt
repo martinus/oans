@@ -161,6 +161,70 @@
 	w->db = dbfile_open_handle(filename);
 >>>
 
+# Not shipped: written with units_together(), the shared SAVEPOINT of a
+# scanw_units() batch.
+
+# every unit of a batch opens its own SAVEPOINT
+# A unit's SAVEPOINT, RELEASE and sub-journal were ~1 us of each new file's
+# hold. Caught by test_scanw_units_share_one_savepoint_while_none_fails.
+<<<
+	bool done = n > 1 && !ops->commit && w->units_together &&
+		    units_together(w, ops, args, size, n, &ret);
+===
+	bool done = false;
+>>>
+
+# a failure in a shared SAVEPOINT drops the whole batch
+# The units before the failure lose their writes with it, and their ids are
+# queued for hashing: the #274 shape again. Caught by
+# test_scanw_units_run_again_alone_after_a_failure.
+<<<
+		w->fault_count = fault_count;
+		return false;
+	}
+
+	*ret = unit_end(w, false);
+===
+		w->fault_count = fault_count;
+		*ret = r;
+		return true;
+	}
+
+	*ret = unit_end(w, false);
+>>>
+
+# the units run again alone, but the fault seam counts on
+# The injected failure moves to a later unit, or past the batch:
+# DUPEREMOVE_WRITE_FAIL_AT then fails no file at all. Caught by
+# test_scanw_units_run_again_alone_after_a_failure.
+<<<
+		if (scanw_batch_lost(w)) {
+			*ret = declined ? declined : r;
+			return true;
+		}
+		w->fault_count = fault_count;
+		return false;
+===
+		if (scanw_batch_lost(w)) {
+			*ret = declined ? declined : r;
+			return true;
+		}
+		return false;
+>>>
+
+# a unit ops->locked declined ends the shared SAVEPOINT's run
+# The units after it are dropped with nothing written. Caught by
+# test_scanw_units_skip_a_declined_unit_and_keep_the_rest.
+<<<
+			if (!declined)
+				declined = r;
+			continue;
+===
+			if (!declined)
+				declined = r;
+			break;
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # Not shipped: written with DUPEREMOVE_SCAN_STATS' timing of the writer's

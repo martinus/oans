@@ -505,3 +505,67 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_assert_int_eq(2, after[2] - before[2]);	/* files hashed */
 	mu_assert_int_eq(3, wk.batches.files);
 }
+
+struct hb_hash_rows {
+	int64_t fileid;
+	uint64_t n;		/* out: its extent rows plus its block rows */
+};
+
+static int hb_hash_rows_work(struct dbhandle *wdb, void *arg)
+{
+	struct hb_hash_rows *c = arg;
+	char sql[160];
+
+	snprintf(sql, sizeof(sql), "select (select count(*) from extents where"
+		 " fileid = %" PRId64 ") + (select count(*) from blocks where"
+		 " fileid = %" PRId64 ")", c->fileid, c->fileid);
+	c->n = dbfile_query_u64(wdb->db, sql);
+	return 0;
+}
+
+/* A file's extent and block rows, through the writer. Takes the write lock. */
+static uint64_t hb_hash_rows(struct filescan *fs, int64_t id)
+{
+	static const struct scanw_ops ops = { .work = hb_hash_rows_work };
+	struct hb_hash_rows c = { .fileid = id };
+
+	scanw_unit(fs->writer, &ops, &c);
+	return c.n;
+}
+
+/*
+ * When a unit fails, the batch's units run again, each alone (scanw_units()):
+ * a file written before the failure is written a second time, rows and all.
+ * Its staged extent and block rows must still be there for that; a work that
+ * marked them stored the first time wrote the second time a digest without
+ * them.
+ */
+MU_TEST(test_a_hash_batch_written_again_keeps_every_files_rows) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	int64_t ids[3];
+
+	hb_init(&fs, &wk, ids, 3, 930700, NULL);
+	scanw_set_fault(fs.writer, &(struct scanw_fault){
+				.step = SCANW_WRITE, .nth = 2 });
+	for (unsigned int i = 0; i < 3; i++) {
+		struct file_done_unit u = hb_unit(&fs, ids[i], 4096);
+
+		u.rows.extents = calloc(1, sizeof(*u.rows.extents));
+		u.rows.blocks = calloc(1, sizeof(*u.rows.blocks));
+		if (!u.rows.extents || !u.rows.blocks)
+			abort();
+		*u.rows.extents = (struct extent_csum){ .len = 4096,
+							.poff = 4096 * i };
+		u.rows.extents_count = u.rows.extents_index = 1;
+		u.rows.blocks_count = u.rows.blocks_index = 1;
+		done_batch_add(&wk, &u);
+	}
+	done_batch_flush(&wk, HASH_FLUSH_END);
+
+	mu_check(!filescan_batch_lost(&fs));
+	mu_check(hb_written(&fs, ids, 3) == 5);	/* the first and the third */
+	mu_assert_int_eq(2, hb_hash_rows(&fs, ids[0]));
+	mu_assert_int_eq(0, hb_hash_rows(&fs, ids[1]));
+	mu_assert_int_eq(2, hb_hash_rows(&fs, ids[2]));
+}

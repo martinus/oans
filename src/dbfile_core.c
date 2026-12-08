@@ -37,6 +37,31 @@ void file_cleanup(struct file *f)
 	f->filename = NULL;
 }
 
+/*
+ * A statement's or savepoint's sub-journal stays in memory up to this size,
+ * not SQLite's 64 KiB. The scan writer's batch of units (scanw_units()) keeps
+ * one sub-journal for up to 16 file rows, which outgrew 64 and even 256 KiB
+ * (31,535 spills on a cold 250k-file scan at 256 KiB, 0 at 1 MiB): a spilled
+ * one is a temporary file whose every page copy is a pwrite() under the write
+ * lock for the rest of the transaction. Memory stays bounded by this per
+ * open sub-journal.
+ */
+#define SUBJOURNAL_IN_MEMORY_BYTES	(1024 * 1024)
+
+static bool subjournal_in_memory;
+
+void dbfile_init(void)
+{
+	subjournal_in_memory =
+		sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL,
+			       SUBJOURNAL_IN_MEMORY_BYTES) == SQLITE_OK;
+}
+
+bool dbfile_subjournal_in_memory(void)
+{
+	return subjournal_in_memory;
+}
+
 static GMutex io_mutex; /* Locks db writes */
 
 /*
