@@ -72,11 +72,9 @@ static FILE *render_to(const struct progress_state *ps)
 	return ps->term.rout ? ps->term.rout : stdout;
 }
 
-#define s_printf(ps, args...) do {					\
-	if ((ps)->term.tty)						\
-		fprintf(render_to(ps), "\33[K");				\
-	fprintf(render_to(ps), args);						\
-} while (0)
+/* Print into the block. render_at() erases each line's tail as it copies
+ * the frame out, so no line has to remember to. */
+#define s_printf(ps, args...) fprintf(render_to(ps), args)
 
 /* Move the cursor to the top-left of the block drawn in the previous render. */
 void progress_home(struct progress_state *ps)
@@ -109,8 +107,6 @@ void progress_tty_measure(struct progress_state *ps)
 
 #define percent(val1, val2) \
 	((val2) ? (double) (val1) / (double) (val2) * 100 : 0.0)
-
-#define BUF_LEN 10*1024
 
 static const char *const stage_name[STAGE_COUNT] = {
 	[STAGE_SCAN]	= "scanning",
@@ -210,32 +206,57 @@ struct fields {
 	const char	*sep;	/* before the next field: NULL "·", one column */
 };
 
-/* Visible columns a block line may take: no limit off a tty, 80 if the tty
- * reports none. */
-static unsigned int line_width(const struct progress_state *ps)
+/* The terminal's width, 80 when it reports none (some SSH ptys say 0
+ * columns): a row wider than the terminal would wrap and desync the block. */
+static unsigned int tty_cols(const struct progress_state *ps)
 {
-	if (!ps->term.tty)
-		return UINT_MAX;
 	return ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col;
 }
 
-/* Visible columns of `s`: CSI escapes take none, a UTF-8 character one. */
+/* Visible columns a block line may take: no limit off a tty. */
+static unsigned int line_width(const struct progress_state *ps)
+{
+	return ps->term.tty ? tty_cols(ps) : UINT_MAX;
+}
+
+/* The arrow between the steps of a pipeline: the stages, the header's states. */
+static const char *pipeline_arrow(const struct progress_state *ps)
+{
+	return ps->term.tty ? "→" : "->";
+}
+
+/*
+ * Bytes of the next cell of `s` (`len` bytes left) and whether it takes a
+ * column: a CSI escape (ESC [ params final) takes none, a UTF-8 character
+ * one - every glyph the block draws is one column wide.
+ */
+static size_t next_cell(const char *s, size_t len, bool *visible)
+{
+	size_t n = 1;
+
+	*visible = s[0] != '\33';
+	if (!*visible) {
+		n = 2;
+		while (n < len && !(s[n] >= 0x40 && s[n] <= 0x7e))
+			n++;
+		n++;
+	} else {
+		while (n < len && ((unsigned char)s[n] & 0xc0) == 0x80)
+			n++;
+	}
+	return n > len ? len : n;
+}
+
+/* Visible columns of `s`. */
 static unsigned int visible_cols(const char *s)
 {
+	size_t len = strlen(s);
 	unsigned int cols = 0;
+	bool visible;
 
-	while (*s) {
-		if (s[0] == '\33' && s[1] == '[') {
-			s += 2;
-			while (*s && !(*s >= 0x40 && *s <= 0x7e))
-				s++;
-			if (*s)
-				s++;
-			continue;
-		}
-		if (((unsigned char)*s & 0xc0) != 0x80)
-			cols++;
-		s++;
+	for (size_t i = 0; i < len; ) {
+		i += next_cell(s + i, len - i, &visible);
+		cols += visible;
 	}
 	return cols;
 }
@@ -358,7 +379,6 @@ static int cmp_view(const void *a, const void *b)
 static void print_thread_progress(struct progress_state *ps,
 				  const struct slot_view *v)
 {
-	char buf[BUF_LEN];
 	/* An escaped path can be several times its own length, and the row is
 	 * ellipsized to the terminal width afterwards anyway - so size `clean`
 	 * for the worst case rather than truncate a name into a different one. */
@@ -368,7 +388,7 @@ static void print_thread_progress(struct progress_state *ps,
 	char pct[16], size[32];
 	const char *word = summary_word(v->status);
 	const char *wcol = status_color(v->status);
-	int avail, termw;
+	int avail;
 
 	/* Idle slots are just the dim word - nothing on the right. A pool slot
 	 * not registered yet has no `t` at all (frame_slots()). */
@@ -390,13 +410,8 @@ static void print_thread_progress(struct progress_state *ps,
 	else
 		pct[0] = '\0';
 	human_size_snprintf(v->total, size, sizeof(size));
-	/*
-	 * When the terminal width is unknown (some SSH ptys report 0 columns),
-	 * fall back to 80 so a long path can't wrap onto a second row and
-	 * desync the fixed-height area.
-	 */
-	termw = (int)(ps->term.w_col == UINT_MAX ? 80 : ps->term.w_col);
-	avail = termw - WORKER_LEFT_W;
+	/* Off a tty too: a pipe gets the rows a terminal would. */
+	avail = (int)tty_cols(ps) - WORKER_LEFT_W;
 	/*
 	 * Never emit raw control bytes from a filename to the terminal (#353).
 	 * This runs per worker row per redraw (~10 Hz), so a name that needs
@@ -410,10 +425,9 @@ static void print_thread_progress(struct progress_state *ps,
 	}
 	ellipsize_path(src, path, sizeof(path), avail);
 
-	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+	s_printf(ps, "%*s%s%-*s  %*s%s  %*s  %s\n", ROW_INDENT, "",
 		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
 		 SIZE_COL_W, size, path);
-	s_printf(ps, "%s\n", buf);
 }
 
 /*
@@ -441,9 +455,10 @@ _Static_assert(ARRAY_SIZE(summary_order) == SUMMARY_STATES,
  * cell from frame to frame. All-zero shares give everything to the last one
  * (idle).
  */
-static void apportion(const double *share, unsigned int k, unsigned int total,
+static void apportion(const double *share, unsigned int total,
 		      unsigned int *out)
 {
+	const unsigned int k = SUMMARY_STATES;
 	double sum = 0.0, rem[SUMMARY_STATES];
 	bool bumped[SUMMARY_STATES] = { false };
 	unsigned int given = 0;
@@ -576,23 +591,25 @@ static void print_thread_header(struct progress_state *ps,
 				const struct slot_view *v, unsigned int nv,
 				unsigned int n, gint64 now)
 {
-	unsigned int count[thread_deduping + 1] = { 0 };
-	unsigned int raw[SUMMARY_STATES], cells[SUMMARY_STATES], busy = 0;
+	unsigned int raw[SUMMARY_STATES] = { 0 }, cells[SUMMARY_STATES];
+	unsigned int busy = 0;
 	struct fields f = { .width = line_width(ps), .gap = 1 };
 	int digits = snprintf(NULL, 0, "%u", n);
 	char head[32];
 	struct summary_ema *e = &ps->term.summary;
 
 	for (unsigned int i = 0; i < nv; i++)
-		if (v[i].status != thread_idle) {
-			count[v[i].status]++;
-			busy++;
+		busy += v[i].status != thread_idle;
+	for (unsigned int j = 0; j < SUMMARY_STATES; j++) {
+		if (summary_order[j] == thread_idle) {
+			raw[j] = n - busy;	/* every slot past the busy */
+			continue;
 		}
-	count[thread_idle] = n - busy;
-	for (unsigned int i = 0; i < SUMMARY_STATES; i++)
-		raw[i] = count[summary_order[i]];
+		for (unsigned int i = 0; i < nv; i++)
+			raw[j] += v[i].status == summary_order[j];
+	}
 	summary_ema_step(e, raw, n, now);
-	apportion(e->s, SUMMARY_STATES, n, cells);
+	apportion(e->s, n, cells);
 
 	f.used = (unsigned int)snprintf(head, sizeof(head), "%u thread%s:", n,
 					n == 1 ? "" : "s");
@@ -602,8 +619,7 @@ static void print_thread_header(struct progress_state *ps,
 
 		if (!cells[i] && !phase_state(ps, s))
 			continue;
-		/* The pipeline's arrow, as the stage line draws it off a tty. */
-		f.sep = s == thread_idle ? "·" : ps->term.tty ? "→" : "->";
+		f.sep = s == thread_idle ? "·" : pipeline_arrow(ps);
 		put_field(ps, &f, "%s%*u %s%s", cells[i] ? status_color(s) : col_dim,
 			  digits, cells[i], summary_word(s), col_reset);
 	}
@@ -614,15 +630,12 @@ static void print_thread_header(struct progress_state *ps,
  * joined by arrows ("->" off a tty) in the order the stages run. */
 unsigned int progress_tty_stage_line(struct progress_state *ps)
 {
-	if (ps->term.tty)
-		fputs("\033[K", render_to(ps));
-
 	for (enum stage s = 0; s < STAGE_COUNT; s++) {
 		const char *acc = stage_color(s);
 
 		if (s)		/* the stages run in this order */
 			fprintf(render_to(ps), " %s%s%s ", col_dim,
-				ps->term.tty ? "→" : "->", col_reset);
+				pipeline_arrow(ps), col_reset);
 
 		switch (ps->stages[s]) {
 		case ST_DONE:
@@ -853,8 +866,6 @@ static unsigned int print_bar_line(struct progress_state *ps)
 				       ps->eta_file_weight, elapsed);
 	}
 
-	/* Erase what a longer line left: the bar draws no s_printf() first. */
-	s_printf(ps, "%s", "");
 	render_bar(ps, frac, indet, acc);
 	if (!indet) {
 		put_field(ps, &f, "%s%u%%%s", col_bold, pct, col_reset);
@@ -897,8 +908,7 @@ static unsigned int frame_slots(const struct progress_state *ps,
 
 /*
  * Copy `line` (one row, without its newline) to stdout, cut to `cols` visible
- * columns. Escape sequences take no column, and a UTF-8 character takes one -
- * every glyph the block draws is one column wide.
+ * columns (next_cell()).
  */
 static void put_fitted(const char *line, size_t len, unsigned int cols)
 {
@@ -906,23 +916,12 @@ static void put_fitted(const char *line, size_t len, unsigned int cols)
 	size_t i = 0;
 
 	while (i < len) {
-		size_t n = 1;
+		bool visible;
+		size_t n = next_cell(line + i, len - i, &visible);
 
-		if (line[i] == '\33') {		/* CSI: ESC [ params final */
-			n = 2;
-			while (i + n < len && !(line[i + n] >= 0x40 &&
-						line[i + n] <= 0x7e))
-				n++;
-			n++;
-		} else {
-			if (used == cols)
-				break;
-			used++;
-			while (i + n < len &&
-			       ((unsigned char)line[i + n] & 0xc0) == 0x80)
-				n++;
-		}
-		fwrite(line + i, 1, n > len - i ? len - i : n, stdout);
+		if (visible && used++ == cols)
+			break;
+		fwrite(line + i, 1, n, stdout);
 		i += n;
 	}
 	/* Whatever was cut may have held the SGR reset. */
@@ -982,6 +981,8 @@ static void render_at(struct progress_state *ps, gint64 now)
 
 	mem = open_memstream(&buf, &size);
 	ps->term.rout = mem;
+	if (!mem)		/* drawn straight out: no line erases its tail */
+		progress_wipe(ps);
 
 	/* Where the run is: a blank spacer that sets the block off from the
 	 * messages above, the stage line, the stage's bar. */
@@ -1018,6 +1019,9 @@ static void render_at(struct progress_state *ps, gint64 now)
 			char *nl = memchr(p, '\n', buf + size - p);
 			size_t len = nl ? (size_t)(nl - p) : (size_t)(buf + size - p);
 
+			/* Erase what a longer line of the last frame left. */
+			if (ps->term.tty)
+				fputs("\33[K", stdout);
 			if (ps->term.tty && cols != UINT_MAX)
 				put_fitted(p, len, cols);
 			else

@@ -341,11 +341,11 @@
 # A number that tells the reader nothing about the file. Caught by every
 # pinned row.
 <<<
-	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+	s_printf(ps, "%*s%s%-*s  %*s%s  %*s  %s\n", ROW_INDENT, "",
 		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
 		 SIZE_COL_W, size, path);
 ===
-	snprintf(buf, BUF_LEN, "%*s%3u  %s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+	s_printf(ps, "%*s%3u  %s%-*s  %*s%s  %*s  %s\n", ROW_INDENT, "",
 		 v->slot + 1, wcol, STATUS_COL_W, word, PCT_COL_W, pct,
 		 col_reset, SIZE_COL_W, size, path);
 >>>
@@ -416,9 +416,9 @@
 # longer add up to the slots. Caught by
 # test_progress_tty_dedupe_covers_the_pool_not_the_scan_slots.
 <<<
-	count[thread_idle] = n - busy;
+			raw[j] = n - busy;	/* every slot past the busy */
 ===
-	count[thread_idle] = nv - busy;
+			raw[j] = nv - busy;	/* every slot past the busy */
 >>>
 
 # a field's escapes count as columns
@@ -427,17 +427,9 @@
 # test_progress_tty_narrow_terminal_drops_header_fields_from_the_end and
 # test_progress_tty_header_colors_on_and_off.
 <<<
-		if (s[0] == '\33' && s[1] == '[') {
-			s += 2;
-			while (*s && !(*s >= 0x40 && *s <= 0x7e))
-				s++;
-			if (*s)
-				s++;
-			continue;
-		}
-		if (((unsigned char)*s & 0xc0) != 0x80)
+		cols += visible;
 ===
-		if (((unsigned char)*s & 0xc0) != 0x80)
+		cols++;
 >>>
 
 # The block in two sections, from the user's reading of it: the summary's
@@ -492,11 +484,11 @@
 # a busy row is not indented under the header
 # Caught by every pinned busy row.
 <<<
-	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+	s_printf(ps, "%*s%s%-*s  %*s%s  %*s  %s\n", ROW_INDENT, "",
 		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
 		 SIZE_COL_W, size, path);
 ===
-	snprintf(buf, BUF_LEN, "%s%-*s  %*s%s  %*s  %s",
+	s_printf(ps, "%s%-*s  %*s%s  %*s  %s\n",
 		 wcol, STATUS_COL_W, word, PCT_COL_W, pct, col_reset,
 		 SIZE_COL_W, size, path);
 >>>
@@ -536,9 +528,9 @@
 # Its digits then wander with the unit's width. Written with the change, not
 # shipped. Caught by test_progress_tty_few_slots_all_rows_sorted_under_the_header.
 <<<
-	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %*s  %s", ROW_INDENT, "",
+	s_printf(ps, "%*s%s%-*s  %*s%s  %*s  %s\n", ROW_INDENT, "",
 ===
-	snprintf(buf, BUF_LEN, "%*s%s%-*s  %*s%s  %-*s  %s", ROW_INDENT, "",
+	s_printf(ps, "%*s%s%-*s  %*s%s  %-*s  %s\n", ROW_INDENT, "",
 >>>
 
 # one slot reads "1 threads:"
@@ -565,7 +557,7 @@
 # turn; idle, no step, is set off by a dot. Caught by
 # test_progress_tty_32_slots_draw_a_header_and_8_rows and every pinned header.
 <<<
-		f.sep = s == thread_idle ? "·" : ps->term.tty ? "→" : "->";
+		f.sep = s == thread_idle ? "·" : pipeline_arrow(ps);
 ===
 		f.sep = "·";
 >>>
@@ -575,29 +567,31 @@
 # test_progress_tty_32_slots_draw_a_header_and_8_rows.
 <<<
 			fprintf(render_to(ps), " %s%s%s ", col_dim,
-				ps->term.tty ? "→" : "->", col_reset);
+				pipeline_arrow(ps), col_reset);
 ===
 			fputs("   ", render_to(ps));
 >>>
 
-# the bar line does not erase what the last frame left
+# a line does not erase what the last frame left
 # Not shipped (seen in a real run once the stage name in front of the bar was
-# gone): a shorter bar line left the tail of the longer one,
-# "analyzing duplicatesxesles/ 5,267,164 files". Caught by
-# test_progress_tty_every_line_erases_its_tail.
+# gone): the bar line, the one line not drawn with s_printf(), left the tail
+# of the longer one, "analyzing duplicatesxesles/ 5,267,164 files".
+# Re-derived for the erase render_at() now writes before every line. Caught
+# by test_progress_tty_every_line_erases_its_tail.
 <<<
-	s_printf(ps, "%s", "");
-	render_bar(ps, frac, indet, acc);
+			/* Erase what a longer line of the last frame left. */
+			if (ps->term.tty)
+				fputs("\33[K", stdout);
 ===
-	render_bar(ps, frac, indet, acc);
 >>>
 
-# the thread header draws "→" off a tty
-# The stage line falls back to "->" in a pipe or a log; the header kept the
-# Unicode arrow (code review of #391, not shipped). Caught by
+# the pipelines draw "→" off a tty
+# The stage line fell back to "->" in a pipe or a log, and the header kept
+# the Unicode arrow (code review of #391, not shipped); both share
+# pipeline_arrow() now. Caught by
 # test_progress_tty_dedupe_block_from_a_fixed_state.
 <<<
-		f.sep = s == thread_idle ? "·" : ps->term.tty ? "→" : "->";
+	return ps->term.tty ? "→" : "->";
 ===
-		f.sep = s == thread_idle ? "·" : "→";
+	return "→";
 >>>

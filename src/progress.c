@@ -317,8 +317,8 @@ void pscan_finish_file(struct pscan_thread **progress)
 
 /*
  * Point a claimed slot at its current unit of work. The path is a plain string
- * the renderer reads under scan.mutex, so the write takes that mutex too; the
- * byte fields are atomic and need no lock.
+ * the renderer reads under scan.mutex, so the write takes that mutex too, and
+ * the sizes with it, so a frame never pairs the new path with the old size.
  */
 void pscan_set_file(struct pscan_thread *slot, const char *path,
 		    uint64_t total_bytes)
@@ -327,11 +327,8 @@ void pscan_set_file(struct pscan_thread *slot, const char *path,
 		return;
 
 	g_mutex_lock(&pstate.scan.mutex);
-	progress_copy_path(slot->file_path, sizeof(slot->file_path), path);
+	slot_point_at(slot, path, total_bytes);
 	g_mutex_unlock(&pstate.scan.mutex);
-
-	slot->file_total_bytes = total_bytes;
-	slot->file_scanned_bytes = 0;
 }
 
 /*

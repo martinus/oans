@@ -196,9 +196,10 @@ void pdedupe_add_pushed_work(uint64_t bytes);
 
 /*
  * Claim a per-thread display line for one unit of work (file scan / dedupe
- * group) and mark it with `status`; point it at the work with pscan_set_file(). Release it with pscan_reset_thread(). Claim
- * per work item, not per OS thread: pool threads get reaped and respawned,
- * which would strand dead threads' lines and grow the display unboundedly.
+ * group) and mark it with `status`; point it at the work with
+ * pscan_set_file(). Release it with pscan_reset_thread(). Claim per work item,
+ * not per OS thread: pool threads get reaped and respawned, which would strand
+ * dead threads' lines and grow the display unboundedly.
  */
 struct pscan_thread *pscan_claim_slot(pid_t tid,
 				      enum pscan_thread_status status);

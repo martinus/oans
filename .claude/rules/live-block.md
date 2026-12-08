@@ -31,5 +31,6 @@ Nothing prints past the live progress block (#179):
     - Averages become whole counts once (`apportion()`, largest remainder, ties in `summary_order`), so they sum to the slot count. Rounding each count alone summed to more or fewer slots than there are.
   - A pty test that counts rows per frame splits the stream at the home (`ESC[nA`), and a frame may start with a message routed above the block.
   - Render into `render_to(ps)` (`term.rout`), never a swapped `stdout` (unlocked writers; TSan).
+  - `render_at()` writes `\33[K` before every line it copies out, so no line opts in: the bar line, the one not drawn with `s_printf()`, left a longer line's tail (`test_progress_tty_every_line_erases_its_tail`).
   - `log_printf()` preserves `errno` around any sink, because callers count by it (`filescan_count_errno_skip(stats, errno)`) and `open_memstream()`/`free()` clobbered it.
 - #286: `main()` calls `progress_abandon()` on exit to restore the cursor a failed scan or signal left hidden; it writes nothing after a finished block.

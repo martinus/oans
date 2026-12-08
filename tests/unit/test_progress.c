@@ -1047,7 +1047,7 @@ MU_TEST(test_summary_apportion_by_largest_remainder) {
 	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
 		unsigned int out[SUMMARY_STATES];
 
-		apportion(c[i].s, SUMMARY_STATES, c[i].total, out);
+		apportion(c[i].s, c[i].total, out);
 		for (unsigned int k = 0; k < SUMMARY_STATES; k++)
 			mu_check(out[k] == c[i].want[k]);
 	}
@@ -1097,7 +1097,7 @@ MU_TEST(test_prop_summary_apportion_sums_to_n_by_largest_remainder) {
 				s[i] = s[i] * n / sum;
 		}
 
-		apportion(s, SUMMARY_STATES, n, out);
+		apportion(s, n, out);
 		for (unsigned int i = 0; i < SUMMARY_STATES; i++) {
 			total += out[i];
 			prop_check(&p, fabs(out[i] - s[i]) < 1.0 + 1e-9);
