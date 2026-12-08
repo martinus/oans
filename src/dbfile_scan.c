@@ -64,7 +64,7 @@ struct scan_writer *scanw_open(char *filename)
 
 	if (!w)
 		return NULL;
-	w->db = dbfile_open_handle(filename);
+	w->db = dbfile_open_scan_writer(filename);
 	if (!w->db) {
 		free(w);
 		return NULL;

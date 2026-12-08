@@ -25,7 +25,7 @@
 #include "dbfile_int.h"
 
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
-				     bool readonly);
+				     bool readonly, int lookaside);
 
 /*
  * Explain why a hashfile could not be opened. SQLite collapses most failures
@@ -580,7 +580,7 @@ static int dbfile_set_modes(sqlite3 *db, bool readonly)
  */
 bool hashfile_rebuilt;
 
-static int dbfile_prepare(sqlite3 **db_p, bool readonly)
+static int dbfile_prepare(sqlite3 **db_p, bool readonly, int lookaside)
 {
 	sqlite3 *db = *db_p;
 	struct dbfile_config cfg;
@@ -653,11 +653,11 @@ static int dbfile_prepare(sqlite3 **db_p, bool readonly)
 		 * version did) left the caller using freed memory and leaking this new
 		 * one.
 		 */
-		db = __dbfile_open_handle(dbpath, false, false);
+		db = __dbfile_open_handle(dbpath, false, false, lookaside);
 		*db_p = db;
 		if (!db)
 			return -1;
-		return dbfile_prepare(db_p, false);
+		return dbfile_prepare(db_p, false, lookaside);
 	}
 
 	/* May store the default config, if fields were missing
@@ -726,8 +726,12 @@ static void make_new_hashfile_private(sqlite3 *db)
 			path, strerror(errno));
 }
 
+/*
+ * @lookaside: slots of LOOKASIDE_SLOT_SIZE bytes for the connection's
+ * lookaside allocator (see dbfile_open_scan_writer()); 0 keeps SQLite's.
+ */
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
-				     bool readonly)
+				     bool readonly, int lookaside)
 {
 	int ret;
 	sqlite3 *db;
@@ -751,11 +755,20 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	if (ret == SQLITE_CANTOPEN && !force_create && !readonly) {
 		vprintf("Cannot open an existing hashfile, retrying in create mode\n");
 		sqlite3_close(db);
-		return __dbfile_open_handle(filename, true, false);
+		return __dbfile_open_handle(filename, true, false, lookaside);
 	}
 
 	if (ret) {
 		report_db_open_error(filename, db);
+		sqlite3_close(db);
+		return NULL;
+	}
+
+	/* Before anything takes lookaside memory, or SQLite refuses (busy). */
+	if (lookaside &&
+	    sqlite3_db_config(db, SQLITE_DBCONFIG_LOOKASIDE, NULL,
+			      LOOKASIDE_SLOT_SIZE, lookaside)) {
+		eprintf("Error: cannot set up the hashfile writer's memory\n");
 		sqlite3_close(db);
 		return NULL;
 	}
@@ -816,7 +829,8 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 					strerror(ret));
 				return NULL;
 			}
-			return __dbfile_open_handle(filename, true, false);
+			return __dbfile_open_handle(filename, true, false,
+						    lookaside);
 		case HASHFILE_FOREIGN:
 			/* escape-ok: oans's own --hashfile argument. */
 			if (app_id)
@@ -839,7 +853,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 		return NULL;
 	}
 
-	ret = dbfile_prepare(&db, readonly);
+	ret = dbfile_prepare(&db, readonly, lookaside);
 	if (ret) {
 		sqlite3_close(db);
 		return NULL;
@@ -856,11 +870,12 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	}											\
 } while (0)
 
-static struct dbhandle *open_handle(char *filename, bool readonly)
+static struct dbhandle *open_handle(char *filename, bool readonly,
+				    int lookaside)
 {
 	struct dbhandle *result = calloc(1, sizeof(struct dbhandle));
 	result->inmem = !filename;
-	result->db = __dbfile_open_handle(filename, false, readonly);
+	result->db = __dbfile_open_handle(filename, false, readonly, lookaside);
 
 	if (!result->db)
 		goto err;
@@ -1242,7 +1257,12 @@ err:
 
 struct dbhandle *dbfile_open_handle(char *filename)
 {
-	return open_handle(filename, false);
+	return open_handle(filename, false, 0);
+}
+
+struct dbhandle *dbfile_open_scan_writer(char *filename)
+{
+	return open_handle(filename, false, SCAN_WRITER_LOOKASIDE_SLOTS);
 }
 
 /*
@@ -1253,7 +1273,7 @@ struct dbhandle *dbfile_open_handle(char *filename)
  */
 struct dbhandle *dbfile_open_handle_ro(char *filename)
 {
-	return open_handle(filename, true);
+	return open_handle(filename, true, 0);
 }
 
 /*
