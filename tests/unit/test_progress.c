@@ -198,14 +198,23 @@ MU_TEST(test_printer_stop_ends_the_pause) {
 	g_free(err);
 }
 
-static gpointer draw_a_frame(gpointer p)
+static gint drawer_stop;
+
+/*
+ * Draws a frame every 20 ms until told to stop, like the printer: one frame
+ * after a fixed sleep raced the waiter, which missed it if it read the count
+ * after the frame (a descheduled runner) and then waited out its timeout.
+ */
+static gpointer draw_frames(gpointer p)
 {
 	struct progress_state *ps = p;
 
-	g_usleep(20 * 1000);
-	g_mutex_lock(&ps->scan.mutex);
-	frame_drawn(ps);
-	g_mutex_unlock(&ps->scan.mutex);
+	while (!g_atomic_int_get(&drawer_stop)) {
+		g_usleep(20 * 1000);
+		g_mutex_lock(&ps->scan.mutex);
+		frame_drawn(ps);
+		g_mutex_unlock(&ps->scan.mutex);
+	}
 	return NULL;
 }
 
@@ -236,14 +245,16 @@ MU_TEST(test_a_frame_wait_ends_at_the_next_frame) {
 
 	ps.printer.running = true;
 	ps.json = false;
-	drawer = g_thread_new("drawer", draw_a_frame, &ps);
+	g_atomic_int_set(&drawer_stop, 0);
+	drawer = g_thread_new("drawer", draw_frames, &ps);
 	t0 = g_get_monotonic_time();
 	drawn = frame_wait(&ps, timeout_ms);
 	waited_ms = (g_get_monotonic_time() - t0) / 1000;
+	g_atomic_int_set(&drawer_stop, 1);
 	g_thread_join(drawer);
 
 	mu_check(drawn);
-	mu_assert_int_eq(1, (int)ps.term.frames);
+	mu_check(ps.term.frames >= 1);
 	mu_assert(waited_ms < timeout_ms / 2, "the wait ran to its timeout");
 }
 

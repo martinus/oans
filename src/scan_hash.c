@@ -162,7 +162,9 @@ _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
  * hashing and reading its first byte, until the progress printer has drawn
  * that row (pscan_await_frame(), at most HASH_AWAIT_FRAME_MS). A pty test then
  * sees the row however fast the machine hashes the rest: a resumed file's
- * remainder took less than one redraw on CI, and no frame showed it. The
+ * remainder took less than one redraw on CI, and no frame showed it. A wait
+ * that ends without a frame says so on stderr; the test fails on that line,
+ * since a printer that stopped waking it would otherwise pass in 10 s. The
  * worker reads it through test_hook() itself: main() set it before any thread.
  *
  * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
@@ -1248,8 +1250,10 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	}
 
 	tprogress->status = thread_scanning;	/* first byte imminent: show % */
-	if (test_hook(HOOK_HASH_AWAIT_FRAME))
-		pscan_await_frame(HASH_AWAIT_FRAME_MS);
+	if (test_hook(HOOK_HASH_AWAIT_FRAME) &&
+	    !pscan_await_frame(HASH_AWAIT_FRAME_MS))
+		eprintf("test hook: no frame drawn within %u ms\n",
+			HASH_AWAIT_FRAME_MS);
 	t_hash = mono_ns();	/* calibration: setup done, read+hash begins */
 	hashed_from = hc.off;	/* past a resumed file's head */
 

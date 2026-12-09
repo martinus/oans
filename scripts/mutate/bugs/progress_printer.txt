@@ -84,8 +84,8 @@
 >>>
 
 # the wait runs with no printer to end it
-# Not a shipped bug: written with frame_wait(). Under -q, or with
-# --progress=json, no frame comes, and each hashed file waits out the timeout.
+# Not a shipped bug: written with frame_wait(). With --progress=json the
+# printer runs but draws no frame, and each hashed file waits out the timeout.
 # Caught by test_a_frame_wait_ends_at_the_next_frame.
 <<<
 	if (!ps->printer.running || ps->json)

@@ -319,10 +319,9 @@ class ProgressTtyTest(DuperemoveTest):
                          f"worker rows left on screen:\n  {screen}")
         self.assertIn("2 permission denied", screen)
 
-    # Depends on hashing outlasting one REDRAW_MS (100 ms) tick, so the row
-    # exists at a redraw. Kept CPU-bound (4K blocks, partial mode) rather than
-    # sized in bytes: a faster disk shrinks an I/O-bound run but not this one.
-    # If it ever goes quiet, raise SIZE rather than deleting the assertion.
+    # The size does not matter: DUPEREMOVE_HASH_AWAIT_FRAME holds the worker
+    # until a frame has drawn the row. A bigger file only narrowed the race
+    # with the 100 ms redraw, and 256 MiB still lost it on CI.
     RESUME_SIZE = 8 * 1024 * 1024
     RESUME_CKPT = 2 * 1024 * 1024
 
@@ -354,10 +353,12 @@ class ProgressTtyTest(DuperemoveTest):
         # The worker waits for a frame to draw its row before it reads on:
         # the printer redraws every ~100 ms, and on CI the remainder (192 MiB
         # then) was hashed between two frames, so none showed the row.
-        rows = _worker_rows(_run_in_pty(
+        raw = _run_in_pty(
             [DUPEREMOVE, "-r", "--hashfile", self.hf, tree] + opts,
-            env=dict(os.environ, DUPEREMOVE_HASH_AWAIT_FRAME="1", **env)),
-            "movie.bin")
+            env=dict(os.environ, DUPEREMOVE_HASH_AWAIT_FRAME="1", **env))
+        self.assertNotIn("no frame drawn", "\n".join(_render(raw)),
+                         "the printer never woke the waiting worker")
+        rows = _worker_rows(raw, "movie.bin")
         self.assertTrue(rows, "the resumed file never appeared in the block")
 
         # 8.0 MiB is the file. 6.0 MiB - what is left after the checkpoint -
