@@ -304,6 +304,7 @@ int main(int argc, char **argv)
 	/* Once, before any thread: from here on the hooks are only read. */
 	test_hooks_load();
 	oans_tsan_init();	/* TSAN builds only; see tsan.h */
+	dbfile_sqlite_config();	/* before any hashfile is opened */
 
 	init_filerec();
 
