@@ -79,7 +79,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 
 /*
  * After the scan: prune deleted files, build the search indexes, then dedupe
- * (-d) or print the duplicates, a window of generations at a time. *report
+ * (-d) or print the duplicates, a window of generations at a time. A run
+ * that would print none of it (-q without -d or -v) stops after the prune. *report
  * is filled only when the dedupe phase ran. Answers 0, or -1 on a failed load.
  */
 int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,

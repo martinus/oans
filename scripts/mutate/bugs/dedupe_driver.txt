@@ -52,3 +52,57 @@
 ===
 		int64_t pruned = 0;
 >>>
+
+# ---------------------------------------------------------------- a -q scan without -d
+
+# a -q run without -d loads the whole report and prints none of it
+# Shipped until the run learned to stop after the prune: every group of every
+# window was loaded and dropped (0.7 s of a 1.2 s warm rescan of 223k files),
+# and the search indexes built for those loads. Not a wrong answer, a slow
+# one. Caught by test_dedupe_driver_quiet_report_mode_loads_nothing.
+<<<
+	if (!finds_duplicates(cfg))
+		return 0;
+===
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# -q -v loses the load lines
+# Not a shipped bug: written with the -q stop above, to show that -v keeps the
+# loads (their -v lines print under -q). Caught by
+# test_dedupe_driver_quiet_verbose_report_mode_still_loads.
+<<<
+	return cfg->run_dedupe || !quiet || verbose;
+===
+	return cfg->run_dedupe || !quiet;
+>>>
+
+# the -q stop skips the prune
+# Not a shipped bug: written with the -q stop above. The prune is the
+# hashfile's upkeep, not part of the report: skipped, a scan-only timer (the
+# systemd unit runs -q) keeps every deleted file's rows. Caught by
+# test_dedupe_driver_quiet_report_mode_loads_nothing.
+<<< additive
+	pdedupe_set_activity("checking for deleted files");
+===
+	if (!finds_duplicates(cfg))
+		return 0;
+	pdedupe_set_activity("checking for deleted files");
+>>>
+
+# the -q stop builds the search indexes anyway
+# Not a shipped bug: written with the -q stop above, to show the test sees the
+# index build, which cost 0.2 s of a first scan for loads that never run.
+# Caught by test_dedupe_driver_quiet_report_mode_loads_nothing.
+<<<
+	if (!finds_duplicates(cfg))
+		return 0;
+
+	pdedupe_set_activity("building search indexes");
+===
+	pdedupe_set_activity("building search indexes");
+	(void)dbfile_create_search_indexes(db);
+	if (!finds_duplicates(cfg))
+		return 0;
+>>>

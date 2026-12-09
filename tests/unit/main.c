@@ -482,6 +482,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
+	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
+	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
 }
 

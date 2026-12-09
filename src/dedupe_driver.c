@@ -224,6 +224,20 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 }
 
 /*
+ * Whether the run looks for duplicates at all. With -d it dedupes them; without,
+ * it only prints them, and -q without -v prints nothing of the report: not the
+ * groups (print_dupes_table()), not the -v load lines, not the search's notice
+ * (find_additional_dedupe()). The report fills no counter, no run_history row
+ * and no --progress=json record either (those come from the dedupe phase), so
+ * such a run would load every group only to drop it: 0.7 s of a 1.2 s warm
+ * rescan of 223k files.
+ */
+static bool finds_duplicates(const struct options *cfg)
+{
+	return cfg->run_dedupe || !quiet || verbose;
+}
+
+/*
  * Report-only path (no -d): load the dupe groups for generations (seq_lo,
  * seq_hi] and print them. The dedupe path uses the streaming pipeline below.
  */
@@ -566,6 +580,15 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		}
 		free(pr.gone_dir);
 	}
+
+	/*
+	 * A run that looks for no duplicates stops after the prune: the indexes
+	 * serve only the loads below (and the work estimate), and the next run
+	 * that loads builds them. A hashfile that has them keeps them up to date
+	 * on every scan anyway (dbfile_create_search_indexes()).
+	 */
+	if (!finds_duplicates(cfg))
+		return 0;
 
 	pdedupe_set_activity("building search indexes");
 	(void)dbfile_create_search_indexes(db);

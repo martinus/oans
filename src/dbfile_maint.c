@@ -25,7 +25,8 @@
  * digest keys are the worst case for incremental B-tree maintenance, and a
  * one-shot build sorts once instead. Once built they persist in the hashfile,
  * so later incremental scans keep them up to date cheaply and the "if not
- * exists" below is a no-op.
+ * exists" below is a no-op. A run that looks for no duplicates (-q without -d
+ * or -v, process_duplicates()) does not build them.
  */
 int dbfile_create_search_indexes(struct dbhandle *db)
 {
