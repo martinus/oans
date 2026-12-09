@@ -25,7 +25,9 @@
  * digest keys are the worst case for incremental B-tree maintenance, and a
  * one-shot build sorts once instead. Once built they persist in the hashfile,
  * so later incremental scans keep them up to date cheaply and the "if not
- * exists" below is a no-op.
+ * exists" below is a no-op. A run that looks for no duplicates (-q without -d
+ * or -v, process_duplicates()) does not build them, and a prune's rebuild
+ * puts back only a set that was there (dbfile_remove_file_ids()).
  */
 int dbfile_create_search_indexes(struct dbhandle *db)
 {
@@ -310,10 +312,24 @@ static int prune_by_delete(struct dbhandle *db, const int64_t *gone, size_t n)
 	return ret == SQLITE_DONE ? 0 : -1;
 }
 
+/*
+ * Whether the hashfile has the search indexes. They are built as one set, so
+ * any of them counts: a set a failed build left short is completed by the next
+ * dbfile_create_search_indexes().
+ */
+static bool has_search_indexes(struct dbhandle *db)
+{
+	return dbfile_query_u64(db->db,
+		"select count(*) from sqlite_master where type = 'index' and "
+		"name in ('idx_blocks_digest', 'idx_extents_digest_len', "
+		"'idx_files_digest_size')") > 0;
+}
+
 int64_t dbfile_remove_file_ids(struct dbhandle *db, const int64_t *ids,
 			       size_t n)
 {
 	uint64_t rows;
+	bool indexed;
 
 	if (n == 0)
 		return 0;
@@ -324,12 +340,18 @@ int64_t dbfile_remove_file_ids(struct dbhandle *db, const int64_t *ids,
 	 * whole table out and back to drop one row.
 	 */
 	rows = dbfile_query_u64(db->db, "select count(*) from files");
+	indexed = has_search_indexes(db);
 	if (rows > 0 && n * 100 >= rows * PRUNE_REBUILD_PCT &&
 	    prune_by_rebuild(db, ids, n) == 0) {
-		/* Put back the search indexes the rebuild dropped, in one sort
+		/*
+		 * Put back the search indexes the rebuild dropped, in one sort
 		 * each. A failure is reported there and leaves the rows gone:
-		 * the indexes are rebuilt by the next caller that wants them. */
-		(void)dbfile_create_search_indexes(db);
+		 * the indexes are rebuilt by the next caller that wants them.
+		 * A hashfile that had none gets none: the runs that look for no
+		 * duplicates (process_duplicates()) leave them unbuilt.
+		 */
+		if (indexed)
+			(void)dbfile_create_search_indexes(db);
 		return (int64_t)n;
 	}
 	if (prune_by_delete(db, ids, n) == 0)

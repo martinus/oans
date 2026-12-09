@@ -176,3 +176,98 @@ MU_TEST(test_dedupe_driver_report_mode_prints_the_groups) {
 	g_free(out);
 	g_free(err);
 }
+
+/* What a run without -d left behind, and what it printed. */
+struct dd_quiet_run {
+	int		ret;
+	char		*out, *err;
+	unsigned long long filerecs;	/* loaded and not yet freed */
+	uint64_t	rows;		/* the files table after the prune */
+	uint64_t	indexes;	/* search indexes in the hashfile */
+};
+
+/*
+ * process_duplicates() without -d on two copies of one file plus the row of a
+ * deleted third, under the given -q and -v.
+ */
+static void dd_quiet_run(int q, int v, struct dd_quiet_run *r)
+{
+	char dir[PATH_MAX], f1[PATH_MAX], f2[PATH_MAX], *path, *deleted;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024, .dedupe_same_file = true };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	int saved_q = quiet, saved_v = verbose;
+	struct capture c;
+
+	scratch_file(dir, "f1", 8192, 'a', f1);
+	scratch_file(dir, "f2", 8192, 'a', f2);
+	deleted = g_strdup_printf("%s/deleted", dir);
+	cfg.hashfile = path;
+	dd_file(db, f1, 1, 8192, 1);
+	dd_file(db, f2, 2, 8192, 1);
+	dd_file(db, deleted, 3, 8192, 1);
+	quiet = q;
+	verbose = v;
+
+	capture_start(&c);
+	r->ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	capture_stop(&c, &r->out, &r->err);
+
+	quiet = saved_q;
+	verbose = saved_v;
+	r->filerecs = num_filerecs;
+	free_all_filerecs();
+	r->rows = dbfile_query_u64(db->db, "select count(*) from files");
+	r->indexes = dbfile_query_u64(db->db,
+		"select count(*) from sqlite_master where type = 'index' "
+		"and name in ('idx_blocks_digest', 'idx_extents_digest_len', "
+		"'idx_files_digest_size')");
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(deleted);
+	g_free(path);
+}
+
+/*
+ * -q without -d prints nothing of the report, so the run stops after the
+ * prune: it loads no group (each window's filerecs would still be on the list)
+ * and builds no search index, which only the loads use. The prune is the
+ * hashfile's upkeep and still runs.
+ */
+MU_TEST(test_dedupe_driver_quiet_report_mode_loads_nothing) {
+	struct dd_quiet_run r;
+
+	dd_quiet_run(1, 0, &r);
+
+	mu_assert_int_eq(0, r.ret);
+	mu_assert_string_eq("", r.out);
+	mu_assert_string_eq("", r.err);
+	mu_check(r.rows == 2);		/* the deleted file's row is gone */
+	mu_check(r.filerecs == 0);
+	mu_check(r.indexes == 0);
+	g_free(r.out);
+	g_free(r.err);
+}
+
+/*
+ * -q -v still prints the loads' -v lines, so it loads as a run without -q
+ * does, and builds the indexes for it.
+ */
+MU_TEST(test_dedupe_driver_quiet_verbose_report_mode_still_loads) {
+	struct dd_quiet_run r;
+
+	dd_quiet_run(1, 1, &r);
+
+	mu_assert_int_eq(0, r.ret);
+	mu_check(strstr(r.out, "Loading identical files...\n") != NULL);
+	mu_check(strstr(r.out, "Found 0 identical extents\n") != NULL);
+	mu_check(!strstr(r.out, "Showing "));	/* -q: no table */
+	mu_assert_string_eq("", r.err);
+	mu_check(r.rows == 2);
+	mu_check(r.filerecs == 2);		/* the group's two members */
+	mu_check(r.indexes == 3);
+	g_free(r.out);
+	g_free(r.err);
+}

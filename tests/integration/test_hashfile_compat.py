@@ -168,10 +168,12 @@ class CompatChecks:
 
     def read_write_run(self):
         """A rescan the way a user would run one: replay the stored config,
-        or name the root when there is none."""
+        or name the root when there is none. Without -q: a -q run without -d
+        looks for no duplicates and so builds no search index, which the
+        golden schema holds."""
         if self.kind == "upgrade" and self.stores_scan_config():
-            return self.dm()
-        return self.dm("-r", self.root)
+            return self.dm(quiet=False)
+        return self.dm("-r", self.root, quiet=False)
 
     # -- reports ---------------------------------------------------------------
 

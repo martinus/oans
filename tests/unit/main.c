@@ -160,6 +160,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
+	MU_RUN(test_printer_stop_ends_the_pause);
 	MU_RUN(test_scan_eta);
 	MU_RUN(test_group_u64);
 	MU_RUN(test_parse_size);
@@ -265,6 +266,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for);
 	MU_RUN(test_dbfile_each_file_path_hands_every_row_in_table_order);
 	MU_RUN(test_dbfile_removing_most_files_keeps_the_survivor_whole);
+	MU_RUN(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked);
 	MU_RUN(test_dbfile_removing_exactly_half_rebuilds);
 	MU_RUN(test_dbfile_removing_under_half_deletes_row_by_row);
 	MU_RUN(test_dbfile_removing_a_few_files_deletes_them_with_their_hashes);
@@ -482,6 +484,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
+	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
+	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
 }
 

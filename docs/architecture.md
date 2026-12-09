@@ -128,7 +128,7 @@ flowchart TD
 
     writer --> db[("hashfile<br/>SQLite in WAL mode")]
     db --> prep["prune deleted files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
-    prep -- "without -d" --> print["print the duplicate groups<br/>report_duplicates()"]
+    prep -- "without -d" --> print["print the duplicate groups<br/>report_duplicates()<br/>(-q without -v: nothing, the run ends)"]
     prep -- "with -d" --> producer
 
     subgraph dedupe["dedupe phase: stream_duplicates() in dedupe_driver.c"]
@@ -168,7 +168,8 @@ flowchart TD
    [the hashfile](#5-the-hashfile)).
 4. **Find duplicates.** `process_duplicates()` drops the rows of files that
    are gone from disk ([`prune.c`](../src/prune.c)), builds the search indexes,
-   and estimates the work for the progress bar. The SQL that groups
+   and estimates the work for the progress bar. Without `-d`, `-q` (and no
+   `-v`) leaves nothing to print, so such a run stops after the prune. The SQL that groups
    identical files and extents is in [`dbfile_load.c`](../src/dbfile_load.c).
    It hands out plain rows; [`dedupe_load.c`](../src/dedupe_load.c) builds
    filerecs (a *filerec*, `struct filerec` in [`filerec.h`](../src/filerec.h),

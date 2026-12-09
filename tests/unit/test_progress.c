@@ -161,6 +161,43 @@ MU_TEST(test_claim_for_points_the_slot_at_its_work) {
 	pscan_free_threads(&pstate);
 }
 
+/* How many frames a capture holds: each ends with the stage line's last stage. */
+static unsigned int frames_in(const char *out)
+{
+	unsigned int n = 0;
+
+	for (const char *p = out; (p = strstr(p, "done\n")); p++)
+		n++;
+	return n;
+}
+
+/*
+ * Stopping the printer ends its pause between frames: into a file it draws
+ * once per REDRAW_LOG_MS, and a stop that waited out the pause kept a piped
+ * run's main thread in the join for most of a second (591 ms measured). The
+ * pause itself keeps its length: the thread draws its first frame before it
+ * pauses (and before it looks at the flag), so 50 ms in there is exactly one.
+ */
+MU_TEST(test_printer_stop_ends_the_pause) {
+	struct capture c;
+	char *out, *err;
+	gint64 t0, waited_ms;
+
+	capture_start(&c);	/* stdout is a file: one frame per REDRAW_LOG_MS */
+	pscan_run();
+	g_usleep(50 * 1000);	/* the first frame is drawn, the pause begun */
+	t0 = g_get_monotonic_time();
+	pscan_join(false);
+	waited_ms = (g_get_monotonic_time() - t0) / 1000;
+	capture_stop(&c, &out, &err);
+
+	mu_check(pstate.printer.thread == NULL);
+	mu_assert(waited_ms < REDRAW_LOG_MS / 2, "the stop waited out the pause");
+	mu_assert_int_eq(1, (int)frames_in(out));
+	g_free(out);
+	g_free(err);
+}
+
 /* Within eps of expected. */
 MU_TEST(test_scan_eta) {
 	const uint64_t GiB = 1ull << 30, W = 1ull << 30;   /* 1 GiB per-file weight */
