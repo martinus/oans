@@ -274,7 +274,7 @@ flowchart TD
     pool --> workers["dedupe workers<br/>--dedupe-threads of them"]
     producer -. "partial mode only" .-> search["search workers<br/>--search-threads of them"]
     search -. "extra groups" .-> producer
-    workers -- "commit_group()" --> sink["hashfile sink<br/>write lock, a transaction per 256 groups"]
+    workers -- "commit_group()" --> sink["hashfile sink<br/>write lock, a transaction per 256 groups<br/>or 100 ms (timer); per group in partial mode"]
     workers -- "batch finished" --> producer
     producer -- "reap in generation order" --> seq["advance dedupe_seq"]
 ```

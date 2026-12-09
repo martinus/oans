@@ -1,7 +1,10 @@
 #ifndef	__DEDUPE_LOAD_H__
 #define	__DEDUPE_LOAD_H__
 
+#include <stdbool.h>
 #include <stdint.h>
+
+#include <glib.h>
 
 struct dbhandle;
 struct filerec;
@@ -56,18 +59,25 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
  * the next group's, so a commit costs about its groups' pages: batching saves
  * the per-commit part and what pages the groups share.
  *
- * Commit every DEDUPE_COMMIT_GROUPS groups, or once the open transaction is
- * DEDUPE_COMMIT_AGE_NS old at the next group, so a slow trickle of groups
- * commits too; and at each batch's reap (flush()).
+ * Commit every DEDUPE_COMMIT_GROUPS groups, and at each batch's reap
+ * (flush()). And within about DEDUPE_COMMIT_AGE_NS of a transaction's begin,
+ * whatever the workers do: the sink's timer thread commits a transaction that
+ * old. An open transaction holds the hashfile's write lock against every other
+ * process, and opening a hashfile writes its config table (dbfile_prepare()),
+ * so `oans -R` or a second scan waited out the busy timeout (30 s) and failed
+ * while every worker sat in a long FIDEDUPERANGE with rows uncommitted. A
+ * check at the next group's commit cannot bound that: the next group may be
+ * minutes away.
  */
 #define	DEDUPE_COMMIT_GROUPS	256
 #define	DEDUPE_COMMIT_AGE_NS	(100ULL * 1000 * 1000)
 
 /*
  * The hashfile sink's state, owned by the phase's caller (stream_duplicates()):
- * the run's handle, the open transaction, and what DUPEREMOVE_SCAN_STATS
- * reports. Every field past the limits is written under dbfile_lock(); read
- * the counters after the phase.
+ * the run's handle, the open transaction, its timer, and what
+ * DUPEREMOVE_SCAN_STATS reports. Set the limits before the first group (the
+ * timer starts with it); every field from `pending` to `commit_ns` is written
+ * under dbfile_lock(); read the counters after dedupe_sink_hashfile_end().
  */
 struct dedupe_sink_hashfile {
 	struct dbhandle	*db;
@@ -78,6 +88,17 @@ struct dedupe_sink_hashfile {
 	uint64_t	groups;		/* commit_group() calls */
 	uint64_t	commits;	/* COMMITs it ran */
 	uint64_t	commit_ns;	/* and how long they took */
+	uint64_t	aged;		/* of which the timer's */
+	/*
+	 * The timer thread (sink_timer()), started by the first transaction.
+	 * Under `mu`: open_since, the open transaction's begun_ns as the timer
+	 * last heard of it (0: none), and stop.
+	 */
+	GThread		*timer;
+	GMutex		mu;
+	GCond		cond;
+	uint64_t	open_since;
+	bool		stop;
 };
 
 /*
@@ -88,9 +109,12 @@ struct dedupe_sink_hashfile {
  * scan corrects the row. A transaction SQLite rolls back (disk full, I/O
  * error) or whose COMMIT fails loses the rows of every group in it, at most
  * DEDUPE_COMMIT_GROUPS; the next group begins a new one. `s` is set up here
- * and must outlive the ops.
+ * and must outlive the ops; end it with dedupe_sink_hashfile_end().
  */
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db);
+/* Commit what is open, stop the timer, free what the sink holds. After the
+ * last call through its ops (the phase's end). */
+void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s);
 
 #endif	/* __DEDUPE_LOAD_H__ */

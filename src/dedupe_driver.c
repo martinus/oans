@@ -412,7 +412,8 @@ struct dedupe_stats {
 	uint64_t			wall_ns;
 	uint64_t			acquisitions, contended, wait_ns;
 	struct dbfile_lock_holds	holds;	/* count and total_ns */
-	struct dedupe_sink_hashfile	sink;	/* its groups, commits */
+	/* The sink's (struct dedupe_sink_hashfile). */
+	uint64_t			groups, commits, commit_ns, aged;
 };
 
 static void dedupe_stats_begin(struct dedupe_stats *st, bool on)
@@ -442,31 +443,42 @@ static void dedupe_stats_end(struct dedupe_stats *st,
 	st->wait_ns = wait_ns - st->wait_ns;
 	st->holds.count = h.count - st->holds.count;
 	st->holds.total_ns = h.total_ns - st->holds.total_ns;
-	st->sink = *hs;
+	st->groups = hs->groups;
+	st->commits = hs->commits;
+	st->commit_ns = hs->commit_ns;
+	st->aged = hs->aged;
 }
 
 static void dedupe_stats_print(const struct dedupe_stats *st)
 {
 	eprintf("scan-stats: dedupe wall=%.3fs groups=%" PRIu64 " commits=%"
-		PRIu64 " (%.3fs); write-lock acquisitions=%" PRIu64
-		" contended=%" PRIu64 " lock-wait=%.3fs holds=%" PRIu64
+		PRIu64 " (%.3fs, %" PRIu64 " by age); write-lock acquisitions=%"
+		PRIu64 " contended=%" PRIu64 " lock-wait=%.3fs holds=%" PRIu64
 		" held=%.3fs\n",
-		st->wall_ns / 1e9, st->sink.groups, st->sink.commits,
-		st->sink.commit_ns / 1e9, st->acquisitions, st->contended,
+		st->wall_ns / 1e9, st->groups, st->commits,
+		st->commit_ns / 1e9, st->aged, st->acquisitions, st->contended,
 		st->wait_ns / 1e9, st->holds.count, st->holds.total_ns / 1e9);
 }
 
 /*
- * Groups per hashfile commit. Partial mode's search threads open their own
- * handles during the phase, and opening one writes the config table
- * (dbfile_prepare()): behind a transaction the sink keeps open across groups
- * that write fails (SQLITE_BUSY with a hashfile, SQLITE_LOCKED in memory), the
- * thread searches nothing, and the run waits out the busy timeout. One group
- * per commit leaves the database to them between groups, as before batching.
+ * The run's hashfile sink, `s`, writing to `db`; end it with
+ * dedupe_sink_hashfile_end(). Partial mode commits each group: its search
+ * threads open their own handles during the phase, and opening one writes the
+ * config table (dbfile_prepare()). Behind a transaction the sink keeps open
+ * across groups that write failed (SQLITE_BUSY with a hashfile, SQLITE_LOCKED
+ * in memory), the thread searched nothing, and the run waited out the busy
+ * timeout. One group per commit leaves the database to them between groups,
+ * as before batching.
  */
-static unsigned int sink_groups_per_commit(const struct options *cfg)
+static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s,
+						  struct dbhandle *db,
+						  const struct options *cfg)
 {
-	return cfg->do_block_hash ? 1 : DEDUPE_COMMIT_GROUPS;
+	struct dedupe_sink_ops ops = dedupe_sink_hashfile(s, db);
+
+	if (cfg->do_block_hash)
+		s->max_groups = 1;
+	return ops;
 }
 
 /*
@@ -483,14 +495,11 @@ static int stream_duplicates(struct dedupe_driver *dd,
 {
 	bool inmem = !cfg->hashfile;
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
-	/* The workers' writes go to the run's handle; the phase reads it. */
 	struct dedupe_sink_hashfile hs;
-	const struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
+	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
 	unsigned int pass = 0;
-
-	hs.max_groups = sink_groups_per_commit(cfg);
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -504,6 +513,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
+	/* The workers' writes go to the run's handle; the phase reads it. */
+	sink = dedupe_sink_for_run(&hs, db, cfg);
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
@@ -555,6 +566,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	*report = dedupe_phase_end(&phase);
+	dedupe_sink_hashfile_end(&hs);
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, elapsed_seconds());
 	if (cfg->scan_stats)

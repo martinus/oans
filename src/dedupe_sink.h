@@ -57,7 +57,8 @@ struct dedupe_sink_ops {
 	 * of them, even none. Takes the write lock, calls g->locked, applies
 	 * the rows, unlocks. The rows may wait in a transaction shared with
 	 * later groups until flush() (the hashfile sink commits every
-	 * DEDUPE_COMMIT_GROUPS groups or DEDUPE_COMMIT_AGE_NS).
+	 * DEDUPE_COMMIT_GROUPS groups, and its timer thread one that is
+	 * DEDUPE_COMMIT_AGE_NS old).
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
 	/*

@@ -133,9 +133,9 @@
 # Written with the line, not a shipped bug. Caught by
 # test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
 <<<
-		st->wall_ns / 1e9, st->sink.groups, st->sink.commits,
+		st->wall_ns / 1e9, st->groups, st->commits,
 ===
-		st->wall_ns / 1e9, st->sink.commits, st->sink.groups,
+		st->wall_ns / 1e9, st->commits, st->groups,
 >>>
 
 # partial mode batches its commits too
@@ -144,7 +144,7 @@
 # the sink's open transaction refuses ("database is locked"), so they search
 # nothing. Caught by test_dedupe_driver_partial_mode_commits_each_group.
 <<<
-	return cfg->do_block_hash ? 1 : DEDUPE_COMMIT_GROUPS;
+	if (cfg->do_block_hash)
+		s->max_groups = 1;
 ===
-	return DEDUPE_COMMIT_GROUPS;
 >>>
