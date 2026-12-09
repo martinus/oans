@@ -30,6 +30,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *       dedupe_push(&ph, batch, false);
  *       dedupe_seal_batch(&ph, batch);       // enqueue + reap completed batches
  *   report = dedupe_phase_end(&ph);          // drain, tear down
+ *   dedupe_sink_hashfile_end(&hs);           // commit, stop the sink's timer
  *   dedupe_report_print(&report, ...);       // the front end prints it
  *
  * on_complete(ctx, seq_hi) is called on the producer thread as each batch is reaped,

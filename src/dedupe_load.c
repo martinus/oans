@@ -171,7 +171,11 @@ static void sink_tell_timer(struct dedupe_sink_hashfile *s, uint64_t since)
 	g_mutex_unlock(&s->mu);
 }
 
-/* Commit the open transaction. The caller holds dbfile_lock(). */
+/*
+ * Commit the open transaction. The caller holds dbfile_lock(). A COMMIT that
+ * fails may leave it open (SQLITE_BUSY, a deferred constraint): the timer
+ * then tries again an age later, so it still never holds the lock unbounded.
+ */
 static void sink_commit_locked(struct dedupe_sink_hashfile *s)
 {
 	uint64_t t0 = mono_ns();
@@ -180,7 +184,12 @@ static void sink_commit_locked(struct dedupe_sink_hashfile *s)
 	s->commit_ns += mono_ns() - t0;
 	s->commits++;
 	s->pending = 0;
-	sink_tell_timer(s, 0);
+	if (dbfile_group_open(s->db)) {
+		s->begun_ns = mono_ns();
+		sink_tell_timer(s, s->begun_ns);
+	} else {
+		sink_tell_timer(s, 0);
+	}
 }
 
 /*

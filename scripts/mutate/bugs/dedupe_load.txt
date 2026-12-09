@@ -136,6 +136,69 @@
 				sink_tell_timer(s, 0);
 ===
 >>>
+
+# Timer bugs below never shipped: each is a way the timer, added on the same
+# branch as the batching, was or could be written wrong. The wait's
+# arithmetic in sink_timer() (the deadline, the one-second cap) has no
+# block: a test that catches a wrong deadline must time the wakeup to a few
+# milliseconds, which fails under valgrind and a loaded box.
+
+# the timer is not woken when a transaction opens: a lost wakeup
+# Sleeping with none open, it never hears of the next one, so every
+# transaction after the timer's first commit is unbounded again, the bug the
+# timer exists for. Caught by
+# test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to (its
+# second transaction on one sink) and test_dedupe_write_lock.py (three
+# groups: held 3.9 s at a stretch).
+<<<
+	s->open_since = since;
+	g_cond_signal(&s->cond);
+===
+	s->open_since = since;
+>>>
+
+# a commit tells the timer a transaction is still open
+# The timer then wakes at once for a transaction that is not there and
+# takes the write lock in a loop until the next group. Caught by
+# test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to (lock
+# takes while none is open).
+<<<
+	} else {
+		sink_tell_timer(s, 0);
+	}
+===
+	} else {
+		sink_tell_timer(s, 1);
+	}
+>>>
+
+# a failed COMMIT that leaves the transaction open ends the timer's watch
+# SQLITE_BUSY or a deferred constraint keeps the transaction, and with it
+# the write lock, open until the next group or flush. Caught by
+# test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to.
+<<<
+	if (dbfile_group_open(s->db)) {
+		s->begun_ns = mono_ns();
+		sink_tell_timer(s, s->begun_ns);
+	} else {
+		sink_tell_timer(s, 0);
+	}
+===
+	sink_tell_timer(s, 0);
+>>>
+
+# the end does not join the timer
+# The thread outlives the sink it reads, whose mutex and condition are
+# cleared under it. The static sink in the tests hides the use after free, so
+# the test checks that the end forgets the thread. Caught by
+# test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to; about one
+# replay in five reads `hang` instead, the thread running on into the next
+# test's sink.
+<<<
+		g_thread_join(s->timer);
+		s->timer = NULL;
+===
+>>>
 # the count is not reset by a commit
 # Every group after the first max_groups commits by itself. Caught by
 # test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush.

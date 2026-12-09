@@ -1109,12 +1109,41 @@ static void sink_counts(const struct dedupe_sink_hashfile *hs,
 	dbfile_unlock();
 }
 
+/* Wait up to `ms` for the timer to commit the open transaction. */
+static void sink_await_commit(const struct dedupe_sink_hashfile *hs,
+			      unsigned int ms, uint64_t *commits,
+			      uint64_t *aged, bool *open)
+{
+	gint64 deadline = g_get_monotonic_time() + (gint64)ms * 1000;
+
+	do {
+		g_usleep(5 * 1000);
+		sink_counts(hs, commits, aged, open);
+	} while (*open && g_get_monotonic_time() < deadline);
+}
+
+/* How often the write lock is taken in the next `ms` ms: a loop takes it
+ * thousands of times. */
+static uint64_t sink_lock_takes_during(unsigned int ms)
+{
+	uint64_t takes0, takes1, contended, wait_ns;
+
+	dbfile_get_lock_stats(&takes0, &contended, &wait_ns);
+	g_usleep(ms * 1000);
+	dbfile_get_lock_stats(&takes1, &contended, &wait_ns);
+	return takes1 - takes0;
+}
+
 /*
  * A transaction no group comes to commit - every worker in a long
  * FIDEDUPERANGE - is committed by the sink's timer once it is max_age_ns old:
  * open, it holds the hashfile's write lock against every other process, whose
  * open writes the config table. Not before: a younger one stays open for the
- * groups after it.
+ * groups after it. Every transaction, not only the first: the timer must hear
+ * of the next one (a lost wakeup left all but the first unbounded). Nor does
+ * a COMMIT that failed and left the transaction open (a deferred foreign key
+ * here, SQLITE_BUSY in a run) end the timer's watch. And it sleeps while none
+ * is open, rather than looping on the lock.
  */
 MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	struct dbhandle *db = memdb();
@@ -1122,10 +1151,10 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	struct dedupe_sink_ops sink;
 	struct sink_locked_probe probe;
 	uint64_t commits, aged, young_commits, young_aged;
-	uint64_t takes0, takes1, contended, wait_ns;
-	bool open, young_open;
+	uint64_t again_aged, failed_aged, idle_takes, rolled_takes;
+	bool open, young_open, again_open, failed_open, failed_kept_open;
+	bool timer_joined;
 	int64_t id[3];
-	gint64 deadline;
 
 	sink_fixture(db, id);
 
@@ -1143,12 +1172,16 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
 			{ .fileid = id[1], .loff = 0, .poff = 2097152 },
 		    }, 1, &probe);
-	deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-	do {
-		g_usleep(5 * 1000);
-		sink_counts(hs, &commits, &aged, &open);
-	} while (open && g_get_monotonic_time() < deadline);
+	sink_await_commit(hs, 5000, &commits, &aged, &open);
+	/* Then nothing open: the timer sleeps. */
+	idle_takes = sink_lock_takes_during(100);
+	/* Again, on the same sink: the timer hears of the second one too. */
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[1], .loff = 8192, .poff = 2105344 },
+		    }, 1, &probe);
+	sink_await_commit(hs, 2000, &commits, &again_aged, &again_open);
 	sink_stop();
+	timer_joined = !sink_hs.timer;
 
 	/* Rolled back by SQLite before it aged: the timer lets it go. */
 	sink = sink_start(db, 20ULL * 1000 * 1000);
@@ -1161,15 +1194,39 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	sqlite3_exec(db->db, "rollback", NULL, NULL, NULL);
 	dbfile_unlock();
 	g_usleep(50 * 1000);	/* past the limit: the timer wakes once */
-	dbfile_get_lock_stats(&takes0, &contended, &wait_ns);
-	g_usleep(100 * 1000);
-	dbfile_get_lock_stats(&takes1, &contended, &wait_ns);
+	rolled_takes = sink_lock_takes_during(100);
 	sink_stop();
 
+	/* A COMMIT that fails and leaves it open: the timer tries again. */
+	exec(db, "create temp table sink_fk_parent(id integer primary key);"
+		 "create temp table sink_fk_child(p integer references"
+		 " sink_fk_parent(id) deferrable initially deferred)");
+	sink = sink_start(db, 20ULL * 1000 * 1000);
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[0], .loff = 8192, .poff = 1056768 },
+		    }, 1, &probe);
+	dbfile_lock();
+	exec(db, "insert into sink_fk_child values (7)");
+	dbfile_unlock();
+	sink.flush(sink.arg);	/* fails: the child has no parent */
+	dbfile_lock();
+	failed_kept_open = dbfile_group_open(db);
+	exec(db, "delete from sink_fk_child");
+	dbfile_unlock();
+	sink_await_commit(hs, 2000, &commits, &failed_aged, &failed_open);
+	sink_stop();
+	exec(db, "drop table sink_fk_child; drop table sink_fk_parent");
+
 	mu_check(young_commits == 0 && young_aged == 0 && young_open);
-	mu_check(takes1 - takes0 < 20);	/* not a loop on the lock */
-	mu_check(!open);
-	mu_check(commits == 1 && aged == 1);
+	mu_check(aged == 1);
+	mu_check(idle_takes < 20);	/* not a loop on the lock */
+	mu_check(!again_open && again_aged == 2);
+	mu_check(timer_joined);
+	mu_check(rolled_takes < 20);
+	mu_check(failed_kept_open);
+	mu_check(!failed_open && failed_aged >= 1);
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
+	mu_check(sink_poff(db, id[1], 8192) == 2105344);
+	mu_check(sink_poff(db, id[0], 8192) == 1056768);
 	sink_fixture_end(db);
 }

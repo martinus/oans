@@ -76,7 +76,7 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
  * The hashfile sink's state, owned by the phase's caller (stream_duplicates()):
  * the run's handle, the open transaction, its timer, and what
  * DUPEREMOVE_SCAN_STATS reports. Set the limits before the first group (the
- * timer starts with it); every field from `pending` to `commit_ns` is written
+ * timer starts with it); every field from `pending` to `timer` is written
  * under dbfile_lock(); read the counters after dedupe_sink_hashfile_end().
  */
 struct dedupe_sink_hashfile {
