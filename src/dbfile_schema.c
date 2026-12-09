@@ -731,10 +731,9 @@ static void make_new_hashfile_private(sqlite3 *db)
  * sub-journal, in memory up to SQLITE_CONFIG_STMTJRNL_SPILL bytes (64 KiB by
  * default). One unit past that makes it a temp file for the rest of the
  * transaction, and every later unit then writes through the file system under
- * the write lock (.claude/rules/hashfile-sqlite.md). A new small file's final
- * unit, its row insert plus its extents (#401), spilled 64 KiB in every run:
- * the lock was held 12.8 s instead of 2.2 s for 250k files. 120 KiB never
- * spilled. It stays below 128 KiB: the unix VFS writes at most 0x1ffff bytes
+ * the write lock (.claude/rules/hashfile-sqlite.md): the slow-hold runs, 5 of
+ * 20 cold scans of 250k small files on the NAS at 64 KiB, 0 of 20 at 120 KiB.
+ * It stays below 128 KiB: the unix VFS writes at most 0x1ffff bytes
  * per call (seekAndWriteFd()), and a sub-journal spilling a larger chunk
  * failed with SQLITE_FULL.
  *
