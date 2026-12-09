@@ -270,6 +270,7 @@ MU_TEST(test_dedupe_driver_quiet_verbose_report_mode_still_loads) {
 	mu_check(r.indexes == 3);
 	g_free(r.out);
 	g_free(r.err);
+}
 
 /*
  * DUPEREMOVE_SCAN_STATS' dedupe line counts the write lock's takes between
