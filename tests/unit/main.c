@@ -266,6 +266,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for);
 	MU_RUN(test_dbfile_each_file_path_hands_every_row_in_table_order);
 	MU_RUN(test_dbfile_removing_most_files_keeps_the_survivor_whole);
+	MU_RUN(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked);
 	MU_RUN(test_dbfile_removing_exactly_half_rebuilds);
 	MU_RUN(test_dbfile_removing_under_half_deletes_row_by_row);
 	MU_RUN(test_dbfile_removing_a_few_files_deletes_them_with_their_hashes);

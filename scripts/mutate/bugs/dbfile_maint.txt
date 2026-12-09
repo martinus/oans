@@ -61,8 +61,23 @@
 # The removal's own caller then has to know to build them again; one that
 # does not runs every dedupe-phase lookup as a full scan.
 <<<
-		(void)dbfile_create_search_indexes(db);
+		if (indexed)
+			(void)dbfile_create_search_indexes(db);
 ===
+>>>
+
+# a rebuild builds search indexes the hashfile did not have
+# Not a shipped bug: found in review of the branch that added the -q stop
+# (process_duplicates() leaves the indexes unbuilt when the run looks for no
+# duplicates), before the rebuild asked first. A -q run without -d that pruned
+# half the files built all three, a sort of every digest, for loads that never
+# run. Caught by
+# test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked.
+<<<
+		if (indexed)
+			(void)dbfile_create_search_indexes(db);
+===
+		(void)dbfile_create_search_indexes(db);
 >>>
 
 # a rebuild leaves foreign keys off

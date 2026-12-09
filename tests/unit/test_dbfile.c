@@ -893,6 +893,37 @@ MU_TEST(test_dbfile_removing_most_files_keeps_the_survivor_whole) {
 }
 
 /*
+ * The rebuild puts back only search indexes that were there: a hashfile that
+ * only runs looking for no duplicates scanned (-q without -d) has none, and a
+ * prune of half its files must not build them for loads that never run.
+ */
+MU_TEST(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
+	int64_t gone[2], keep;
+
+	mu_check(dbfile_exec(db->db,
+		 "drop index if exists idx_blocks_digest;"
+		 "drop index if exists idx_extents_digest_len;"
+		 "drop index if exists idx_files_digest_size;") == 0);
+	gone[0] = put_file(db, "/tree/absent-1", 1, 1);
+	keep = put_file(db, "/tree/present", 2, 1);
+	gone[1] = put_file(db, "/tree/absent-2", 3, 1);
+	mu_check(dbfile_store_extent_hashes(db, gone[0], 1, &ext) == 0);
+	mu_check(dbfile_store_extent_hashes(db, keep, 1, &ext) == 0);
+
+	mu_check(dbfile_remove_file_ids(db, gone, 2) == 2);
+
+	mu_check(stats_of(db).num_files == 1);
+	/* Copied back, not deleted around (rowid 2): this was the rebuild. */
+	mu_check(dbfile_query_u64(db->db, "select max(rowid) from extents") == 1);
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from sqlite_master where type = 'index' and "
+		 "name in ('idx_blocks_digest', 'idx_extents_digest_len', "
+		 "'idx_files_digest_size')") == 0);
+}
+
+/*
  * PRUNE_REBUILD_PCT is inclusive: exactly half the files goes by rebuild, which
  * compacts rowids, and fewer goes row by row, which leaves the gaps. One
  * extent per file, so the extents' max(rowid) tells the two apart.
