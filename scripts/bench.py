@@ -38,8 +38,10 @@ Examples
   # Sweep io-threads and also capture peak RSS.
   scripts/bench.py -p many --io-threads 2,4,8,16 --rss
 
-  # The binary's own storage-derived defaults (no --io-threads/--cpu-threads)
-  # against fixed counts; --walk-threads still pins the walkers.
+  # Without --io-threads every cell runs the binary's own storage-derived
+  # thread counts, what a user gets. Sweep them against fixed counts (N passes
+  # --io-threads=N --cpu-threads=N); --walk-threads still pins the walkers.
+  # Compare with numbers from before the default was auto: --io-threads 8.
   scripts/bench.py -p many --io-threads auto,8,32 --walk-threads 8
 
   # Print each cell's command line and environment; time nothing.
@@ -65,8 +67,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_IO = 8       # io-threads when the user doesn't sweep --io-threads
-AUTO = None          # an io-threads cell that passes no thread flags
+AUTO = None          # an io-threads cell that passes no thread flags (the default)
 DROP_CACHES = "echo 3 | sudo -n tee /proc/sys/vm/drop_caches"
 
 
@@ -460,7 +461,7 @@ def parse_variants(specs: list[str]) -> list[tuple[str, dict[str, str]]]:
 def parse_io_threads(spec: str | None) -> list[int | None]:
     """Comma-separated counts, each a positive integer or `auto` (AUTO)."""
     if not spec:
-        return [DEFAULT_IO]
+        return [AUTO]
     out = []
     for x in (x.strip() for x in spec.split(",")):
         if x == "auto":
@@ -595,7 +596,7 @@ def main() -> None:
     ap.add_argument("--io-threads",
                     help=f"comma-separated io-threads to sweep, each N or 'auto' (pass no "
                          f"--io-threads/--cpu-threads: the binary's storage defaults); "
-                         f"N also sets --cpu-threads (default {DEFAULT_IO})")
+                         f"N also sets --cpu-threads (default auto)")
     ap.add_argument("--walk-threads",
                     help="comma-separated --walk-threads to sweep (walkers alone; a binary "
                          "older than the option gets DUPEREMOVE_WALK_THREADS)")
