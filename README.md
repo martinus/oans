@@ -5,11 +5,14 @@
 [![CI](https://github.com/martinus/oans/actions/workflows/ci.yml/badge.svg)](https://github.com/martinus/oans/actions/workflows/ci.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](LICENSE)
 
-<!-- assets/demo.gif was generated with:
-     DEMO_UNIQUE=9765 DEMO_DUP_GROUPS=273 DEMO_COPIES=4 DEMO_MEAN_KB=1234 DEMO_LOSSY=80 \
-       scripts/demo/record.sh -->
+<!-- The demo GIF is a GitHub attachment (on PR #409), not a repository file, so
+     re-recording it does not grow the history. To replace it: run
+     scripts/demo/record.sh (see its header; this one used copies of ~/.rustup,
+     ~/.cargo, a Linux clone with its git objects, a `git archive` of Linux v6.12,
+     AFLplusplus and bitcoin: 15 GB, 422k files), drag demo.gif into any issue or
+     PR comment, and put the user-attachments URL below. -->
 <p align="center">
-  <img src="assets/demo.gif" width="900"
+  <img src="https://github.com/user-attachments/assets/38651df7-e4e8-483f-8fbe-7dc2936a3d65" width="900"
        alt="oans scanning a large tree, deduplicating it, and reporting the space reclaimed">
 </p>
 

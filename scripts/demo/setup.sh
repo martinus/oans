@@ -12,6 +12,11 @@
 # per-file `head`), and copies are made with a parallel `cp`. Finally the page
 # cache is dropped so the recorded scan reads cold from disk.
 #
+# DEMO_SOURCE=<dir>[:<dir>...] copies real trees instead, each into
+# tree/<name without a leading dot> (e.g. ~/.rustup:~/.cargo:~/src/linux; the
+# rustup toolchains share many identical files): plain copies, --reflink=never,
+# so the originals are never touched and the dedupe has real work.
+#
 #   usage: setup.sh <work-dir on btrfs or xfs>
 set -euo pipefail
 
@@ -35,6 +40,37 @@ case "$fstype" in
 esac
 
 rm -rf "$DEST/tree"; rm -f "$DEST"/demo.hash* "$DEST"/.jobs_* "$DEST"/.chunk_* "$DEST"/.reclaim
+
+# Drop the page cache so the recorded scan reads cold from disk (realistic, and
+# it makes the hashing phase visibly longer). Works without an interactive root
+# shell: a direct write when running as root, otherwise the passwordless
+# `sudo -n tee /proc/sys/vm/drop_caches` that dev boxes grant for exactly this
+# (the same mechanism scripts/bench.py uses). Best-effort.
+drop_caches() {
+  [ "${DROP_CACHES:-1}" = 1 ] || return 0
+  sync
+  if ! { echo 3 > /proc/sys/vm/drop_caches; } 2>/dev/null \
+     && ! echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null 2>&1; then
+    echo "note: could not drop caches (need root, or passwordless" \
+         "'sudo tee /proc/sys/vm/drop_caches'); scan reads warm. DROP_CACHES=0 to skip." >&2
+  fi
+}
+
+if [ -n "${DEMO_SOURCE:-}" ]; then
+  IFS=: read -ra sources <<< "$DEMO_SOURCE"
+  for src in "${sources[@]}"; do
+    [ -d "$src" ] || { echo "error: DEMO_SOURCE entry $src is not a directory" >&2; exit 1; }
+    name=$(basename "$src"); name=${name#.}
+    echo "Copying $src -> tree/$name ..."
+    mkdir -p "$DEST/tree/$name"
+    cp -a --reflink=never "$src/." "$DEST/tree/$name/"
+  done
+  drop_caches
+  printf 'tree: %s  (%d files, copies of %s)\n' \
+    "$(du -sh "$DEST/tree" | cut -f1)" "$(find "$DEST/tree" -type f | wc -l)" "$DEMO_SOURCE"
+  exit 0
+fi
+
 mkdir -p "$DEST/tree/data" "$DEST/tree/dup"
 nworkers=$(nproc 2>/dev/null || echo 4)
 
@@ -90,19 +126,7 @@ fi
 reclaim_kb=$(cat "$DEST/.reclaim")
 rm -f "$DEST"/.jobs_gen "$DEST"/.jobs_copy "$DEST"/.chunk_gen.* "$DEST"/.reclaim
 
-# 5) Drop the page cache so the recorded scan reads cold from disk (realistic,
-#    and it makes the hashing phase visibly longer). Works without an interactive
-#    root shell: a direct write when running as root, otherwise the passwordless
-#    `sudo -n tee /proc/sys/vm/drop_caches` that dev boxes grant for exactly this
-#    (the same mechanism scripts/bench.py uses). Best-effort.
-if [ "${DROP_CACHES:-1}" = 1 ]; then
-  sync
-  if ! { echo 3 > /proc/sys/vm/drop_caches; } 2>/dev/null \
-     && ! echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null 2>&1; then
-    echo "note: could not drop caches (need root, or passwordless" \
-         "'sudo tee /proc/sys/vm/drop_caches'); scan reads warm. DROP_CACHES=0 to skip." >&2
-  fi
-fi
+drop_caches
 
 printf 'tree: %s  (%d files = %d unique + %d groups x%d; ~%d MiB reclaimable across %d groups)\n' \
   "$(du -sh "$DEST/tree" | cut -f1)" \

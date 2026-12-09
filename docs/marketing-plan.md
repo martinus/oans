@@ -142,7 +142,7 @@ against the live repo on **2026-07-26**.
     the backfill note here is obsolete. (A Copr/OBS build for Fedora/openSUSE
     stays optional.)
 - **[done] Demo GIF in the README.** A scripted, reproducible screencast
-  (`scripts/demo/`, PR #76) records scan → dedupe → `--stats`/`--history` and is
+  (`scripts/demo/`, PR #76) records a cold-cache scan + dedupe of real trees, then the rerun, and is
   embedded as the hero image at the top of the README. Your single best piece of
   post collateral — done.
 - **[done] "How it compares" FAQ (bees / ZFS / duperemove)** added to the README
