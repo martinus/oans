@@ -22,7 +22,7 @@ paths:
 - A faked buffer is a whole number of hash blocks: `-b 96K` does not divide the 1 MiB buffer, and a block after a fake, hashed off the grid a plain read uses, matches nothing.
 - `is_area_ignored()` may let `fill_buffer()` fake a 1 MiB buffer with zeroes only when no byte of the area is data (all hole or `FIEMAP_SKIP_FLAGS` extent); otherwise data before a `posix_fallocate` tail hashes as zeroes.
 - An extent's digest excludes the hole before it. A partial-block hole is read as zeroes and `get_extent()` answers the next extent, whose row says `fe_logical`/`fe_length`; `process_extents()` steps over the gap.
-- UNWRITTEN is zeroes only once flushed (XFS delalloc, writes into a fallocated range); `do_fiemap()` counts with `FIEMAP_FLAG_SYNC`. The harness's `syncfs()` before `dm()` hides this, so the test uses `settle=False` and `serial` (xfs flake of `test_a_crafted_name_...`).
+- UNWRITTEN is zeroes only once flushed (XFS delalloc, writes into a fallocated range); `do_fiemap()`'s first ioctl passes `FIEMAP_FLAG_SYNC` (the single call, or the fallback's count). The harness's `syncfs()` before `dm()` hides this, so the test uses `settle=False` and `serial` (xfs flake of `test_a_crafted_name_...`).
 - Compare against the digest of the same bytes written out (`test_prealloc.py`); "the digests differ" passes for garbage.
 
 ## Repairing old hashfiles

@@ -216,7 +216,7 @@ static struct fiemap *fiemap_map(const struct dedupe_io_ops *io, int fd,
 }
 
 /*
- * FIEMAP_FLAG_SYNC on the counting call: the scan decides from this map which
+ * FIEMAP_FLAG_SYNC on the first call: the scan decides from this map which
  * bytes it may skip reading, so the map must describe data, not writeback in
  * progress. Data written but not yet flushed can sit over an UNWRITTEN extent:
  * XFS converts delalloc to unwritten before the write, and to written only
@@ -225,11 +225,61 @@ static struct fiemap *fiemap_map(const struct dedupe_io_ops *io, int fd,
  * and the file stored a digest of bytes it never held. The flush makes the
  * kernel finish all of that first, and costs nothing on a clean file.
  */
+static struct fiemap *fiemap_count_and_map(const struct dedupe_io_ops *io,
+					   int fd)
+{
+	return fiemap_map(io, fd, 0, ~0ULL,
+			  count_extents(io, fd, 0, ~0ULL, FIEMAP_FLAG_SYNC));
+}
+
+/*
+ * Slots of the first try at a whole file's map. A real file has one extent or
+ * a few (~/git/linux: 1.17 mean, p99 2), so this holds it, and costs 1.8 KiB
+ * for the time one file is hashed.
+ */
+#define FIEMAP_INLINE_EXTENTS	32
+
+/*
+ * The whole file's map in one ioctl when it fits FIEMAP_INLINE_EXTENTS slots,
+ * else the count-then-map pair. The pair was two ioctls for every file, and on
+ * btrfs each walks the file's extent items again, cloning extent buffers: a
+ * sixth of a csum worker's CPU on a tree of small files (#396).
+ *
+ * A full buffer is trusted only when fiemap_map_complete() can vouch for it
+ * from its records; otherwise the pair maps the file again from the start, so
+ * every caller still gets every record (hash_core's hole and preallocation
+ * rules and the layout key read them all). The first try is wasted only on a
+ * file of more than FIEMAP_INLINE_EXTENTS extents, and the kernel stops at the
+ * last slot, so it costs a fraction of the count that follows.
+ */
+static struct fiemap *fiemap_whole(const struct dedupe_io_ops *io, int fd)
+{
+	struct fiemap *fm;
+
+	fm = calloc(1, sizeof(*fm) +
+		    FIEMAP_INLINE_EXTENTS * sizeof(struct fiemap_extent));
+	if (!fm)
+		return NULL;
+	fm->fm_length = ~0ULL;
+	fm->fm_flags = FIEMAP_FLAG_SYNC;
+	fm->fm_extent_count = FIEMAP_INLINE_EXTENTS;
+
+	if (io->ioctl(fd, FS_IOC_FIEMAP, fm) < 0) {
+		eprintf("fiemap: %s\n", strerror(errno));
+		free(fm);
+		return NULL;
+	}
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+	    !test_hook(HOOK_FIEMAP_UNSTABLE))
+		return fm;
+
+	free(fm);
+	return fiemap_count_and_map(io, fd);
+}
+
 struct fiemap *do_fiemap(int fd)
 {
-	return fiemap_map(&dedupe_io_sys, fd, 0, ~0ULL,
-			  count_extents(&dedupe_io_sys, fd, 0, ~0ULL,
-					FIEMAP_FLAG_SYNC));
+	return fiemap_whole(&dedupe_io_sys, fd);
 }
 
 /*

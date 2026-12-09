@@ -1004,18 +1004,139 @@ static struct adj_file adj_open(const char *name)
 	return f;
 }
 
+/*
+ * Both ways a whole file is mapped: do_fiemap()'s single ioctl, which this
+ * two-extent file fits, and the count-then-map pair it falls back to for a
+ * file of more extents, whose count comes back short here.
+ */
 MU_TEST(test_fiemap_map_outgrows_a_short_count) {
 	_cleanup_(adj_close) struct adj_file f = adj_open(__func__);
-	_cleanup_(freep) struct fiemap *fm = NULL;
+	struct fiemap *maps[2] = { NULL, NULL };
 
 	if (f.fd < 0)
 		return;
+	maps[0] = do_fiemap(f.fd);
+	maps[1] = fiemap_count_and_map(&dedupe_io_sys, f.fd);
+	for (unsigned int i = 0; i < 2; i++) {
+		struct fiemap *fm = maps[i];
+
+		mu_assert(fm != NULL, "a file nobody writes was mapped as changed");
+		mu_assert_int_eq(2, fm->fm_mapped_extents);
+		mu_check(fm->fm_extents[0].fe_flags & FIEMAP_EXTENT_SHARED);
+		mu_check(!(fm->fm_extents[1].fe_flags & FIEMAP_EXTENT_SHARED));
+		mu_check(fm->fm_extents[1].fe_flags & FIEMAP_EXTENT_LAST);
+	}
+	free(maps[0]);
+	free(maps[1]);
+}
+
+/*
+ * The FIEMAP calls fiemap_whole() makes through fw_io: how many, and the flags
+ * and slots of the first few. Every other call goes to the real one.
+ */
+static unsigned int fw_calls;
+static uint32_t fw_flags[4], fw_slots[4];
+
+static int fw_ioctl(int fd, unsigned long request, void *arg)
+{
+	if (request == FS_IOC_FIEMAP) {
+		const struct fiemap *fm = arg;
+
+		if (fw_calls < ARRAY_SIZE(fw_flags)) {
+			fw_flags[fw_calls] = fm->fm_flags;
+			fw_slots[fw_calls] = fm->fm_extent_count;
+		}
+		fw_calls++;
+	}
+	return dedupe_io_sys.ioctl(fd, request, arg);
+}
+
+static const struct dedupe_io_ops fw_io = { .ioctl = fw_ioctl };
+
+/*
+ * A whole file of a few extents is mapped in one ioctl, with slots for them,
+ * and that one flushes the file's dirty data first (FIEMAP_FLAG_SYNC; the
+ * definition of do_fiemap() says why). The count-then-map pair took two for
+ * every file, and on btrfs each walks the extents again (#396).
+ */
+MU_TEST(test_fiemap_maps_a_small_file_in_one_ioctl) {
+	_cleanup_(fm_close) struct fm_file f = fm_open(__func__, 2, true);
+	_cleanup_(freep) struct fiemap *fm = NULL;
+	_cleanup_(freep) struct fiemap *pair = NULL;
+
+	if (f.fd < 0)
+		return;
+	pair = fiemap_count_and_map(&dedupe_io_sys, f.fd);
+	mu_check(pair != NULL);
+	fw_calls = 0;
+	fm = fiemap_whole(&fw_io, f.fd);
+	mu_check(fm != NULL);
+
+	mu_assert_int_eq(1, fw_calls);
+	mu_check(fw_flags[0] & FIEMAP_FLAG_SYNC);
+	mu_check(fw_slots[0] > 0);
+	/* Two chunks: two records, or more on a compressed filesystem. */
+	mu_check(fm->fm_mapped_extents >= 2);
+	mu_assert_int_eq(pair->fm_mapped_extents, fm->fm_mapped_extents);
+	mu_check(memcmp(fm->fm_extents, pair->fm_extents,
+			fm->fm_mapped_extents * sizeof(struct fiemap_extent)) == 0);
+}
+
+static void fw_unset_unstable(int *unused)
+{
+	(void)unused;
+	unsetenv("DUPEREMOVE_FIEMAP_UNSTABLE");
+	test_hooks_load();
+}
+
+/*
+ * DUPEREMOVE_FIEMAP_UNSTABLE makes a file of a few extents read as one that
+ * outran its map too, though the single call has no retry of its own: the
+ * integration suite's skip test scans such a file.
+ */
+MU_TEST(test_an_unstable_map_hook_reaches_a_small_file) {
+	_cleanup_(fm_close) struct fm_file f = fm_open(__func__, 1, false);
+	_cleanup_(freep) struct fiemap *fm = NULL;
+	_cleanup_(fw_unset_unstable) int hook = 0;
+
+	if (f.fd < 0)
+		return;
+	setenv("DUPEREMOVE_FIEMAP_UNSTABLE", "1", 1);
+	test_hooks_load();
+	errno = 0;
 	fm = do_fiemap(f.fd);
-	mu_assert(fm != NULL, "a file nobody writes was mapped as changed");
-	mu_assert_int_eq(2, fm->fm_mapped_extents);
-	mu_check(fm->fm_extents[0].fe_flags & FIEMAP_EXTENT_SHARED);
-	mu_check(!(fm->fm_extents[1].fe_flags & FIEMAP_EXTENT_SHARED));
-	mu_check(fm->fm_extents[1].fe_flags & FIEMAP_EXTENT_LAST);
+	mu_check(fm == NULL);
+	mu_assert_int_eq(EAGAIN, errno);
+}
+
+/*
+ * A file of more extents than the first call has slots for is mapped again by
+ * the pair, never handed back as the records that fit: readers take the
+ * missing tail for a hole, and the hole rules and the layout key read every
+ * record.
+ */
+MU_TEST(test_fiemap_maps_more_extents_than_one_ioctl_holds) {
+	const unsigned int chunks = FIEMAP_INLINE_EXTENTS + 8;
+	_cleanup_(fm_close) struct fm_file f = fm_open(__func__, chunks, true);
+	_cleanup_(freep) struct fiemap *fm = NULL;
+	const struct fiemap_extent *last;
+
+	if (f.fd < 0)
+		return;
+	fw_calls = 0;
+	fm = fiemap_whole(&fw_io, f.fd);
+	mu_check(fm != NULL);
+
+	/* A record per chunk, or more on a compressed filesystem. */
+	mu_check(fm->fm_mapped_extents >= chunks);
+	mu_check(fm->fm_mapped_extents <= fm->fm_extent_count);
+	last = &fm->fm_extents[fm->fm_mapped_extents - 1];
+	mu_check(last->fe_flags & FIEMAP_EXTENT_LAST);
+	mu_check(last->fe_logical + last->fe_length >= f.size);
+	/* The first try, then the count (which flushes again) and the map. */
+	mu_check(fw_calls >= 3);
+	mu_check(fw_flags[1] & FIEMAP_FLAG_SYNC);
+	mu_assert_int_eq(0, fw_slots[1]);
 }
 
 /*

@@ -236,6 +236,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_maps_a_real_file);
 	MU_RUN(test_fiemap_map_never_claims_more_than_it_holds);
 	MU_RUN(test_fiemap_map_outgrows_a_short_count);
+	MU_RUN(test_fiemap_maps_a_small_file_in_one_ioctl);
+	MU_RUN(test_an_unstable_map_hook_reaches_a_small_file);
+	MU_RUN(test_fiemap_maps_more_extents_than_one_ioctl_holds);
 	MU_RUN(test_fiemap_map_complete);
 	MU_RUN(test_fiemap_range_answers_for_the_range_asked_for);
 	MU_RUN(test_fiemap_counts_nothing_shared_in_a_fresh_file);
