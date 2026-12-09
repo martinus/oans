@@ -141,6 +141,14 @@ void pscan_files_done(struct pscan_thread *slot, unsigned int n);
 gint64 pscan_slot_waiting(struct pscan_thread *slot, bool waiting);
 
 /*
+ * For the DUPEREMOVE_HASH_AWAIT_FRAME hook: block until the printer thread has
+ * drawn a frame that shows what the caller stored in its slot before the
+ * call, or `timeout_ms` passed. Returns at once, false, when no printer draws
+ * frames (-q, --progress=json); true once a frame was drawn.
+ */
+bool pscan_await_frame(unsigned int timeout_ms);
+
+/*
  * The log sink (log.h) that prints above the live progress block, which owns
  * the bottom of the screen. main() installs it with log_set_sink(); everything
  * then prints through the dprintf/vprintf/qprintf/eprintf macros, never by

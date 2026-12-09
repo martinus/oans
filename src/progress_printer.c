@@ -61,6 +61,43 @@ static void printer_wait(struct progress_state *ps, unsigned int ms)
 	g_mutex_unlock(&ps->printer.mutex);
 }
 
+/* The printer thread drew a frame: wake frame_wait(). Under scan.mutex. */
+static void frame_drawn(struct progress_state *ps)
+{
+	ps->term.frames++;
+	g_cond_broadcast(&ps->term.frame_cond);
+}
+
+/*
+ * Wait until the printer thread has drawn a frame that began after this call,
+ * or `timeout_ms` passed; at once if no printer draws frames (none runs, or
+ * --progress=json). A frame renders under scan.mutex, so it shows whatever the
+ * caller stored before the call. True if a frame was drawn in time.
+ */
+static bool frame_wait(struct progress_state *ps, unsigned int timeout_ms)
+{
+	gint64 end = g_get_monotonic_time() +
+		     (gint64)timeout_ms * G_TIME_SPAN_MILLISECOND;
+	uint64_t seen;
+	bool drawn;
+
+	if (!ps->printer.running || ps->json)
+		return false;
+	g_mutex_lock(&ps->scan.mutex);
+	seen = ps->term.frames;
+	while (ps->term.frames == seen &&
+	       g_cond_wait_until(&ps->term.frame_cond, &ps->scan.mutex, end))
+		;
+	drawn = ps->term.frames != seen;
+	g_mutex_unlock(&ps->scan.mutex);
+	return drawn;
+}
+
+bool pscan_await_frame(unsigned int timeout_ms)
+{
+	return frame_wait(&pstate, timeout_ms);
+}
+
 static void *pscan_progress_thread(void *p)
 {
 	struct progress_state *ps = p;
@@ -96,6 +133,7 @@ static void *pscan_progress_thread(void *p)
 
 		g_mutex_lock(&ps->scan.mutex);
 		progress_tty_render(ps);
+		frame_drawn(ps);
 		g_mutex_unlock(&ps->scan.mutex);
 
 		ps->term.spin_frame++;	/* advance every spinner + the indeterminate bar */

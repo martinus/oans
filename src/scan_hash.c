@@ -158,12 +158,21 @@ _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
  * hashing. It holds a run in the middle of a large file after the listing is
  * done, so a test can look at the hashfile as the run leaves it there (#261).
  *
+ * DUPEREMOVE_HASH_AWAIT_FRAME holds each worker, between showing a file as
+ * hashing and reading its first byte, until the progress printer has drawn
+ * that row (pscan_await_frame(), at most HASH_AWAIT_FRAME_MS). A pty test then
+ * sees the row however fast the machine hashes the rest: a resumed file's
+ * remainder took less than one redraw on CI, and no frame showed it. The
+ * worker reads it through test_hook() itself: main() set it before any thread.
+ *
  * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
  * scan reads into the next extent's digest and saves version 1 checksum states
  * (running_checksum_save() reads it too): what binaries before
  * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the checkpoints such a
  * binary leaves and resume them with this one.
  */
+#define HASH_AWAIT_FRAME_MS	10000
+
 static inline unsigned int checkpoint_stop_after(const struct scan_hash *sh)
 {
 #if OANS_TEST_HOOKS
@@ -1238,9 +1247,11 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		return;
 	}
 
+	tprogress->status = thread_scanning;	/* first byte imminent: show % */
+	if (test_hook(HOOK_HASH_AWAIT_FRAME))
+		pscan_await_frame(HASH_AWAIT_FRAME_MS);
 	t_hash = mono_ns();	/* calibration: setup done, read+hash begins */
 	hashed_from = hc.off;	/* past a resumed file's head */
-	tprogress->status = thread_scanning;	/* first byte imminent: show % */
 
 	/*
 	 * The core's own time: its reads, and the block flushes and checkpoints

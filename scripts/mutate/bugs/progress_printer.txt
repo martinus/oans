@@ -48,3 +48,49 @@
 ===
 	gint64 end = g_get_monotonic_time() + (gint64)ms;
 >>>
+
+# the frame wakes no one waiting for it
+# Not a shipped bug: written with frame_wait() for the
+# DUPEREMOVE_HASH_AWAIT_FRAME hook. The waiter sleeps to its timeout, 10 s per
+# hashed file in the pty test, and still passes there. Caught by
+# test_a_frame_wait_ends_at_the_next_frame.
+<<<
+	ps->term.frames++;
+	g_cond_broadcast(&ps->term.frame_cond);
+===
+	ps->term.frames++;
+>>>
+
+# the frame is not counted
+# Not a shipped bug: written with frame_wait(). Woken, the waiter sees the
+# same count and waits on to its timeout. Caught by
+# test_a_frame_wait_ends_at_the_next_frame.
+<<<
+	ps->term.frames++;
+	g_cond_broadcast(&ps->term.frame_cond);
+===
+	g_cond_broadcast(&ps->term.frame_cond);
+>>>
+
+# the wait does not wait
+# Not a shipped bug: written with frame_wait(). The worker reads on before
+# any frame shows its row, which is the race the hook exists to close. Caught
+# by test_a_frame_wait_ends_at_the_next_frame.
+<<<
+	while (ps->term.frames == seen &&
+	       g_cond_wait_until(&ps->term.frame_cond, &ps->scan.mutex, end))
+		;
+===
+>>>
+
+# the wait runs with no printer to end it
+# Not a shipped bug: written with frame_wait(). Under -q, or with
+# --progress=json, no frame comes, and each hashed file waits out the timeout.
+# Caught by test_a_frame_wait_ends_at_the_next_frame.
+<<<
+	if (!ps->printer.running || ps->json)
+		return false;
+===
+	if (!ps->printer.running)
+		return false;
+>>>

@@ -16,6 +16,7 @@ Nothing prints past the live progress block (#179):
 - Route on `printer.thread || progress_block_live()` (#179): `pscan_join(continues=true)` … `pdedupe_begin()` keeps a block up with no printer.
 - Route whole lines (one call = one redraw); `report_scan_skips()` builds a `GString` first.
 - Non-tty is untouched (`progress_block_live()` needs `term.tty`). `tests/integration/test_progress_tty.py` replays a pty; invariant: no worker-slot row or thread header survives a run (`_block_row()`).
+  - A pty test that needs a csum worker's row on screen sets `DUPEREMOVE_HASH_AWAIT_FRAME`: each worker waits after marking a file hashing until the printer has drawn a frame (`pscan_await_frame()`, the `term.frames` count under `scan.mutex`). The printer redraws every `REDRAW_MS`, and on CI a resumed 256 MiB file's remainder hashed between two frames through 5 retries; a bigger file or more retries only narrows that race.
 - #203: `print_above_block()` writes to the caller's `FILE *`; the block is stdout-only. Keep both `fflush`es (erase before message, message before redraw) or streams interleave.
   - `--progress=json` shares stderr with diagnostics; consumers skip unparsable lines. Write each record as one buffer, not several `fprintf()`s (#286), or an `eprintf()` lands inside it.
 - #286: redraw only if `progress_block_live()` held before the message (pipes got a block dump per `-v` line; the search printer redrew a dead block).

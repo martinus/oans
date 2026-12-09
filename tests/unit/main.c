@@ -164,6 +164,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);
+	MU_RUN(test_a_frame_wait_ends_at_the_next_frame);
 	MU_RUN(test_scan_eta);
 	MU_RUN(test_group_u64);
 	MU_RUN(test_parse_size);
