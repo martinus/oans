@@ -281,17 +281,56 @@ static void hb_real_run(struct hb_real *r)
 }
 
 /*
- * Hash one real file of @size bytes, written into @dir. Returns the files the
- * worker wrote.
+ * A scratch directory for real files to hash, in @dir (PATH_MAX), or false
+ * with a named skip line where the filesystem has no FIEMAP (tmpfs): the scan
+ * skips every file there. hb_scratch_free() takes it away, also when an
+ * assertion returns early.
+ */
+static bool hb_scratch_make(char *dir, const char *tag, const char *test)
+{
+	struct fiemap probe = { .fm_length = ~0ULL };
+	char path[PATH_MAX];
+	bool ok;
+	int fd;
+
+	/* A file's, not the directory's: btrfs maps no directory. */
+	scratch_make(dir, tag);
+	scratch_file(dir, "probe", 0, 0, path);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		abort();
+	ok = ioctl(fd, FS_IOC_FIEMAP, &probe) == 0 ||
+	     (errno != EOPNOTSUPP && errno != ENOTTY);
+	close(fd);
+	unlink(path);
+	if (!ok) {
+		printf("\n[scan_hash] skipping %s: %s has no FIEMAP\n", test,
+		       dir);
+		scratch_remove(dir);
+		dir[0] = '\0';
+	}
+	return ok;
+}
+
+static void hb_scratch_free(char (*dir)[PATH_MAX])
+{
+	if ((*dir)[0])
+		scratch_remove(*dir);
+}
+
+/*
+ * Hash one real file of @size bytes, written into @dir, with or without a
+ * dedupe to follow (@keep_cached). Returns the files the worker wrote.
  */
 static unsigned int hb_hash_real_file(const char *dir, size_t size,
-				      uint64_t ino)
+				      uint64_t ino, bool keep_cached)
 {
 	_cleanup_(hb_real_free) struct hb_real r;
 	char path[PATH_MAX];
 
 	scratch_file(dir, "f", size, 0x5a, path);
 	hb_real_init(&r, ino, false);
+	r.fs.hash.cfg.keep_cached = keep_cached;
 	rb_add_sized(&r.fs, path, ino, size);
 	hb_real_run(&r);
 	unlink(path);
@@ -299,27 +338,36 @@ static unsigned int hb_hash_real_file(const char *dir, size_t size,
 }
 
 /*
- * A file one read takes whole gets no fadvise (#396): readahead has no second
- * read to prepare, and dropping its pages freed at most one buffer's worth of
- * clean cache, for two of a worker's 11 calls per file. A larger file still
- * gets both: readahead for its later reads, and its pages dropped after a scan
- * with no dedupe to follow.
+ * A file one read takes whole gets no readahead advice (#396): there is no
+ * second read to prepare, and it was one of a worker's 11 calls per file. Its
+ * pages are dropped after a scan-only run all the same, as a larger file's
+ * are: that keeps a tree of small files from evicting everything else. With a
+ * dedupe to follow (keep_cached), neither is dropped.
  */
-MU_TEST(test_only_a_file_larger_than_one_read_gets_fadvise) {
-	char dir[PATH_MAX];
+MU_TEST(test_only_a_file_larger_than_one_read_gets_readahead_advice) {
+	_cleanup_(hb_scratch_free) char dir[PATH_MAX] = "";
 
-	scratch_make(dir, "advice");
-	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930700));
-	mu_assert_int_eq(0, hb_advice_n);
-	mu_assert_int_eq(1, hb_hash_real_file(dir, READ_BUF_LEN, 930701));
-	mu_assert_int_eq(0, hb_advice_n);
+	if (!hb_scratch_make(dir, "advice", __func__))
+		return;
+	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930700, false));
+	mu_assert_int_eq(1, hb_advice_n);
+	mu_assert_int_eq(POSIX_FADV_DONTNEED, hb_advice[0]);
+	mu_assert_int_eq(1, hb_hash_real_file(dir, READ_BUF_LEN, 930701, false));
+	mu_assert_int_eq(1, hb_advice_n);
+	mu_assert_int_eq(POSIX_FADV_DONTNEED, hb_advice[0]);
 
 	mu_assert_int_eq(1, hb_hash_real_file(dir, READ_BUF_LEN + 4096,
-					      930702));
+					      930702, false));
 	mu_assert_int_eq(2, hb_advice_n);
 	mu_assert_int_eq(POSIX_FADV_SEQUENTIAL, hb_advice[0]);
 	mu_assert_int_eq(POSIX_FADV_DONTNEED, hb_advice[1]);
-	scratch_remove(dir);
+
+	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930703, true));
+	mu_assert_int_eq(0, hb_advice_n);
+	mu_assert_int_eq(1, hb_hash_real_file(dir, READ_BUF_LEN + 4096,
+					      930704, true));
+	mu_assert_int_eq(1, hb_advice_n);
+	mu_assert_int_eq(POSIX_FADV_SEQUENTIAL, hb_advice[0]);
 }
 
 /*
@@ -327,15 +375,15 @@ MU_TEST(test_only_a_file_larger_than_one_read_gets_fadvise) {
  * it asked for again with a second fstat per file before #396.
  */
 MU_TEST(test_the_subvolume_check_gets_the_device_the_open_saw) {
-	char dir[PATH_MAX];
+	_cleanup_(hb_scratch_free) char dir[PATH_MAX] = "";
 	struct stat st;
 
-	scratch_make(dir, "dev");
+	if (!hb_scratch_make(dir, "dev", __func__))
+		return;
 	if (stat(dir, &st))
 		abort();
-	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930710));
+	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930710, false));
 	mu_check(hb_ro_dev == st.st_dev);
-	scratch_remove(dir);
 }
 
 /*
@@ -348,7 +396,8 @@ MU_TEST(test_the_subvolume_check_gets_the_device_the_open_saw) {
 MU_TEST(test_a_layout_copy_gets_the_device_the_open_saw) {
 	_cleanup_(hb_real_free) struct hb_real r;
 	const size_t size = READ_BUF_LEN + 4096;	/* LAYOUT_COPY_MIN_SIZE */
-	char dir[PATH_MAX], donor[PATH_MAX], clone[PATH_MAX];
+	_cleanup_(hb_scratch_free) char dir[PATH_MAX] = "";
+	char donor[PATH_MAX], clone[PATH_MAX];
 	_cleanup_(freep) uint64_t *buf = malloc(size);
 	uint64_t seed = 0x9e3779b97f4a7c15ULL;
 	struct stat st;
@@ -363,7 +412,8 @@ MU_TEST(test_a_layout_copy_gets_the_device_the_open_saw) {
 		seed ^= seed << 17;
 		buf[w] = seed;
 	}
-	scratch_make(dir, "copy");
+	if (!hb_scratch_make(dir, "copy", __func__))
+		return;
 	if ((size_t)snprintf(donor, sizeof(donor), "%s/donor", dir) >=
 	    sizeof(donor) ||
 	    (size_t)snprintf(clone, sizeof(clone), "%s/clone", dir) >=
@@ -379,7 +429,6 @@ MU_TEST(test_a_layout_copy_gets_the_device_the_open_saw) {
 		       __func__, dir);
 		close(fd);
 		close(cfd);
-		scratch_remove(dir);
 		return;
 	}
 	close(fd);
@@ -388,7 +437,6 @@ MU_TEST(test_a_layout_copy_gets_the_device_the_open_saw) {
 	rb_add_sized(&r.fs, donor, 930720, size);
 	rb_add_sized(&r.fs, clone, 930721, size);
 	hb_real_run(&r);
-	scratch_remove(dir);
 
 	mu_assert_int_eq(1, atomic_load(&r.fs.layout.copied_files));
 	mu_check(hb_ro_dev == st.st_dev);

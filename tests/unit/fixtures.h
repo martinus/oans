@@ -421,9 +421,10 @@ struct fm_file {
  * The count pass and the mapping pass agree with each other and with the file.
  *
  * do_fiemap() falls back to two ioctls for a file of many extents - count,
- * then map that many - so the interesting failure is them disagreeing: a map sized from a stale count either truncates
- * the extent list or leaves uninitialised records at the end, and every caller
- * walks fm_mapped_extents believing it.
+ * then map that many - so the interesting failure is them disagreeing: a map
+ * sized from a stale count either truncates the extent list or leaves
+ * uninitialised records at the end, and every caller walks fm_mapped_extents
+ * believing it.
  */
 
 /*

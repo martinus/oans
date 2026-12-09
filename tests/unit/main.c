@@ -155,7 +155,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_work_that_comes_within_the_wait_keeps_the_batch);
 	MU_RUN(test_a_drain_during_the_wait_writes_the_batch_at_once);
 	MU_RUN(test_a_worker_writes_its_batch_when_it_exits);
-	MU_RUN(test_only_a_file_larger_than_one_read_gets_fadvise);
+	MU_RUN(test_only_a_file_larger_than_one_read_gets_readahead_advice);
 	MU_RUN(test_the_subvolume_check_gets_the_device_the_open_saw);
 	MU_RUN(test_a_layout_copy_gets_the_device_the_open_saw);
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
@@ -239,6 +239,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_map_never_claims_more_than_it_holds);
 	MU_RUN(test_fiemap_map_outgrows_a_short_count);
 	MU_RUN(test_fiemap_maps_a_small_file_in_one_ioctl);
+	MU_RUN(test_a_failed_fiemap_maps_nothing);
 	MU_RUN(test_an_unstable_map_hook_reaches_a_small_file);
 	MU_RUN(test_fiemap_maps_more_extents_than_one_ioctl_holds);
 	MU_RUN(test_fiemap_map_complete);

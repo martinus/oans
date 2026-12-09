@@ -217,3 +217,32 @@
 ===
 	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL))
 >>>
+
+# a failed first try is taken for an empty map
+# Not a shipped bug: the file reads as one hole, and its digest is of zeroes
+# it never held. Caught by test_a_failed_fiemap_maps_nothing.
+<<<
+	if (io->ioctl(fd, FS_IOC_FIEMAP, fm) < 0) {
+		eprintf("fiemap: %s\n", strerror(errno));
+		free(fm);
+		return NULL;
+	}
+===
+	if (io->ioctl(fd, FS_IOC_FIEMAP, fm) < 0)
+		eprintf("fiemap: %s\n", strerror(errno));
+>>>
+
+# a failed first try falls back to the pair
+# Not a shipped bug: an error is asked twice more, and the pair's count of 0
+# then decides. Caught by test_a_failed_fiemap_maps_nothing.
+<<<
+		free(fm);
+		return NULL;
+	}
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+===
+		free(fm);
+		return fiemap_count_and_map(io, fd);
+	}
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+>>>

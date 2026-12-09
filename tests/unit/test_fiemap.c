@@ -1036,6 +1036,7 @@ MU_TEST(test_fiemap_map_outgrows_a_short_count) {
  */
 static unsigned int fw_calls;
 static uint32_t fw_flags[4], fw_slots[4];
+static int fw_fail_errno;	/* nonzero: every FIEMAP fails with it */
 
 static int fw_ioctl(int fd, unsigned long request, void *arg)
 {
@@ -1047,6 +1048,10 @@ static int fw_ioctl(int fd, unsigned long request, void *arg)
 			fw_slots[fw_calls] = fm->fm_extent_count;
 		}
 		fw_calls++;
+		if (fw_fail_errno) {
+			errno = fw_fail_errno;
+			return -1;
+		}
 	}
 	return dedupe_io_sys.ioctl(fd, request, arg);
 }
@@ -1080,6 +1085,22 @@ MU_TEST(test_fiemap_maps_a_small_file_in_one_ioctl) {
 	mu_assert_int_eq(pair->fm_mapped_extents, fm->fm_mapped_extents);
 	mu_check(memcmp(fm->fm_extents, pair->fm_extents,
 			fm->fm_mapped_extents * sizeof(struct fiemap_extent)) == 0);
+}
+
+/*
+ * A FIEMAP that fails is no map. Taken for an empty one, the file reads as a
+ * single hole: hashed as zeroes it gets a digest of bytes it never held. The
+ * stand-in fails before the descriptor is used, so no file is needed.
+ */
+MU_TEST(test_a_failed_fiemap_maps_nothing) {
+	_cleanup_(freep) struct fiemap *fm = NULL;
+
+	fw_calls = 0;
+	fw_fail_errno = EIO;
+	fm = fiemap_whole(&fw_io, -1);
+	fw_fail_errno = 0;
+	mu_check(fm == NULL);
+	mu_assert_int_eq(1, fw_calls);
 }
 
 static void fw_unset_unstable(int *unused)
