@@ -389,7 +389,15 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
  * the database.
  */
 
-int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile);
+/*
+ * A file's row, as f->id (0: the next free id); with f->digest_valid, a hashed
+ * file's, with its digest, flags and @nr_extents. Returns the id, 0 on error.
+ * dbfile_store.c has the rest.
+ */
+int64_t dbfile_store_file_info(struct dbhandle *db, const struct file *f,
+			       unsigned int nr_extents);
+/* The largest file id, 0 for an empty table, -1 on error. */
+int64_t dbfile_max_file_id(struct dbhandle *db);
 int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,
 				uint64_t nb_hash, const struct block_csum *hashes);
 int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,

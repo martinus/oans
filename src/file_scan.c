@@ -305,7 +305,8 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	 * the rows of an interrupted, refused or lost scan, which only drains
 	 * the walk from here on: written and queued as they would have been
 	 * (an interrupt leaves them digest-less, for the next startup to
-	 * prune; a lost batch writes none).
+	 * prune; a lost batch writes none). A new small file queued before the
+	 * stop has no row until its worker writes it, and none if it never does.
 	 */
 	row_batch_flush(fs);
 	fs->consumer.loop_ns += consumer_now(fs) - loop0;
@@ -340,7 +341,7 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
 	struct scan_row *r = arg;
 	struct file *dbfile = &r->f;
 
-	if (r->renamed && dbfile_rename_file(wdb, dbfile->id, dbfile->filename)) {
+	if (r->renamed && dbfile_rename_file(wdb, r->old_id, dbfile->filename)) {
 		vprintf("dbfile_rename_file failed\n");
 		return -1;
 	}
@@ -351,11 +352,11 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
 	 * were a fifth of the consumer's time under the write lock on a first
 	 * scan (.claude/rules/hashfile-sqlite.md).
 	 */
-	if (dbfile->id)
-		dbfile_remove_hashes(wdb, dbfile->id);
+	if (r->old_id)
+		dbfile_remove_hashes(wdb, r->old_id);
 
-	/* Upsert the file record */
-	r->fileid = dbfile_store_file_info(wdb, dbfile);
+	/* Upsert the file record, as its new id */
+	r->fileid = dbfile_store_file_info(wdb, dbfile, 0);
 	return r->fileid ? 0 : -1;
 }
 
@@ -363,9 +364,9 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
  * Write the file rows waiting in the batch (struct scan_row_batch), all under
  * one take of the write lock but each its own unit: a row that fails drops
  * only its own file, as one scanw_unit() per file did (#274). Then, in the
- * order they came, mark each written file seen and queue it for hashing. A row
- * is written before its file is hashed, and its id known before anything uses
- * it (.claude/rules/hash-resume.md).
+ * order they came, mark each written file seen and queue it for hashing. Such a
+ * row is written before its file is hashed (.claude/rules/hash-resume.md); a
+ * new small file's goes in with its digest instead (queue_new_file()).
  *
  * No id from a batch lost meanwhile is handed out, and the scan stops
  * (filescan_batch_lost()). The rows before a commit that fell due within this
@@ -415,20 +416,44 @@ static void row_batch_flush(struct filescan *fs)
 
 /*
  * Put a file's row in the batch, for a scan that starts at the beginning: the
- * write drops whatever a previous run recorded about it and upserts the record
- * the hashing will fill in. Takes over dbfile->filename. Writes the batch once
- * it is full, or holds ROW_BATCH_BYTES of files.
+ * write drops whatever a previous run recorded about it (the row @old_id, 0 for
+ * none) and upserts the record the hashing will fill in, as dbfile->id.
+ * Takes over dbfile->filename. Writes the batch once it is full, or holds
+ * ROW_BATCH_BYTES of files.
  */
 static void row_batch_add(struct filescan *fs, struct file *dbfile,
-			  bool renamed)
+			  int64_t old_id, bool renamed)
 {
 	struct scan_row_batch *b = &fs->rows;
 
-	b->rows[b->n++] = (struct scan_row){ .f = *dbfile, .renamed = renamed };
+	b->rows[b->n++] = (struct scan_row){ .f = *dbfile, .old_id = old_id,
+					     .renamed = renamed };
 	dbfile->filename = NULL;
 	b->bytes += dbfile->size;
 	if (b->n == ROW_BATCH_MAX || b->bytes >= ROW_BATCH_BYTES)
 		row_batch_flush(fs);
+}
+
+/*
+ * Hand a new file to the csum workers without writing its row: its worker
+ * inserts the row with the digest, in one unit (#401). Its id is taken
+ * (dbfile->id), so the file and its inode are marked seen now; if the unit
+ * fails, no row has that id, and a later link to the inode is skipped as one
+ * to a file whose hashing failed is.
+ */
+static void queue_new_file(struct filescan *fs, const struct file *dbfile)
+{
+	uint64_t t0;
+
+	/* the prune can skip it once it is on disk */
+	scan_seen_mark_file(&fs->seen, dbfile->id);
+	/* Remember this inode so later hardlinks are skipped. */
+	scan_seen_mark_inode(&fs->seen, dbfile->ino, dbfile->subvol);
+
+	t0 = consumer_now(fs);
+	scan_hash_queue_new(&fs->hash, dbfile);
+	fs->consumer.handoff_ns += consumer_now(fs) - t0;
+	fs->consumer.worker_rows++;
 }
 
 /* Whether a row for this inode waits in the batch. */
@@ -459,6 +484,29 @@ static unsigned int scan_next_seq(struct filescan *fs)
 		fs->counter = 0;
 	}
 	return fs->seq;
+}
+
+/*
+ * The id of the next row this scan writes, 0 on error: one above the largest
+ * in the hashfile at the first, then counting up in listing order. Every row
+ * the scan inserts takes one, the consumer's and the csum workers' (#401)
+ * alike: a new file's id is known when it is queued, and the ids follow the
+ * listing as they did when the consumer inserted every row. Had SQLite picked
+ * a free id for one row, it could have been one a queued file holds.
+ *
+ * The listing connection reads the largest before the scan has inserted
+ * anything, so it sees every row there is. Consumer thread only.
+ */
+static int64_t scan_take_id(struct filescan *fs, struct dbhandle *db)
+{
+	if (!fs->next_id) {
+		int64_t max = dbfile_max_file_id(db);
+
+		if (max < 0)
+			return 0;
+		fs->next_id = max + 1;
+	}
+	return fs->next_id++;
 }
 
 /*
@@ -773,7 +821,16 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 					   dbfile.filename, &resume);
 
 	if (!resumed) {
-		row_batch_add(fs, &dbfile, file_renamed);
+		int64_t old_id = dbfile.id;
+
+		dbfile.id = scan_take_id(fs, db);
+		if (!dbfile.id)
+			return 0;
+		if (!old_id && scan_hash_inserts_row(&fs->hash, dbfile.size)) {
+			queue_new_file(fs, &dbfile);
+			return 0;
+		}
+		row_batch_add(fs, &dbfile, old_id, file_renamed);
 		return 0;
 	}
 

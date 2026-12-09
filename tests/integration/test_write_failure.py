@@ -57,7 +57,9 @@ class WriteFailureTest(DuperemoveTest):
                   env={"DUPEREMOVE_WRITE_FAIL_AT": FAIL_AT})
         self.assertEqual(0, self.rc, self.out)
         rows, digests, right, extents, right_extents = self.counts()
-        self.assertEqual(NFILES, rows)
+        # These files are new and small: each one's row goes in with its
+        # digest, in its final write (#401), so the failed file has none.
+        self.assertEqual(NFILES - 1, rows)
         self.assertEqual(NFILES - 1, digests, "one file is missing, no more")
         self.assertEqual(digests, right, "every digest is its own file's")
         self.assertEqual(extents, right_extents,

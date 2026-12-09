@@ -77,3 +77,36 @@
 	cp->size = sqlite3_column_int64(stmt, 2);
 	cp->mtime = sqlite3_column_int64(stmt, 1);
 >>>
+
+# ---------------------------------------------------------------- #401
+
+# a hashed file's row is inserted without its flags
+# Not a shipped bug: a new small file's row goes in with its digest in one
+# insert, so a bind left out drops a column the update used to write. Caught by
+# test_a_new_files_final_unit_inserts_its_row.
+<<<
+	ret = f->digest_valid ? sqlite3_bind_int64(stmt, 10, f->flags)
+			      : sqlite3_bind_null(stmt, 10);
+===
+	ret = sqlite3_bind_null(stmt, 10);
+>>>
+
+# a hashed file's row is inserted without its extent count
+# Not a shipped bug, as above: nr_extents orders a group's target election.
+# Caught by test_a_new_files_final_unit_inserts_its_row.
+<<<
+	ret = sqlite3_bind_int64(stmt, 11, f->digest_valid ? nr_extents : 0);
+===
+	ret = sqlite3_bind_int64(stmt, 11, 0);
+>>>
+
+# the row's id is left to SQLite
+# Not a shipped bug: the scan numbers its rows itself, so a new file's id is
+# known when it is queued; SQLite's pick would be another queued file's.
+# Caught by test_rows_take_their_ids_in_listing_order_whoever_writes_them.
+<<<
+	ret = f->id ? sqlite3_bind_int64(stmt, 8, f->id)
+		    : sqlite3_bind_null(stmt, 8);
+===
+	ret = sqlite3_bind_null(stmt, 8);
+>>>

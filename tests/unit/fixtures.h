@@ -186,7 +186,7 @@ static int abort_query_cb(void *unused [[maybe_unused]])
 	f.size = size;
 	f.mtime = 1000;
 	f.dedupe_seq = seq;
-	id = dbfile_store_file_info(db, &f);
+	id = dbfile_store_file_info(db, &f, 0);
 	if (id <= 0)
 		abort();
 	return id;

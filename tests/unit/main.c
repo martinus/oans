@@ -108,6 +108,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_hardlink_to_a_waiting_row_is_skipped);
 	MU_RUN(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk);
 	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
+	MU_RUN(test_a_new_small_file_is_queued_for_its_worker_to_insert_its_row);
+	MU_RUN(test_rows_take_their_ids_in_listing_order_whoever_writes_them);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
@@ -158,6 +160,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
+	MU_RUN(test_a_new_files_final_unit_inserts_its_row);
+	MU_RUN(test_which_new_files_their_workers_insert);
+	MU_RUN(test_a_new_file_stopped_mid_file_writes_no_checkpoint);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_scan_eta);

@@ -918,7 +918,8 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 
 #define	WRITE_FILE							\
 "insert or replace into files (ino, subvol, filename, path_hash, size, "\
-"mtime, dedupe_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);"
+"mtime, dedupe_seq, id, digest, flags, nr_extents) "			\
+"VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);"
 	dbfile_prepare_stmt(write_file, WRITE_FILE);
 
 	/*
@@ -1171,7 +1172,9 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 	 * `digest is not null` distinguishes a fully hashed file from one left
 	 * partway through by an interrupted run (#159). Without it, matching
 	 * mtime and size would read as "up to date" for a file that has no
-	 * digest at all - the row is written before hashing starts, not after.
+	 * digest at all - the row of a file that goes alone or had one already
+	 * is written before hashing starts, not after (a new small file's goes
+	 * in with its digest, #401).
 	 */
 #define SELECT_FILE_CHANGES						\
 "select mtime, size, filename, id, digest is not null, flags from files " \

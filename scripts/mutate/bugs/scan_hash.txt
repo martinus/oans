@@ -166,3 +166,71 @@
 	pscan_files_done(wk->slot, b->n);
 ===
 >>>
+
+# A new file's final unit does not insert its row
+# Not a shipped bug (#401): the unit writes hashes and a digest for a row that
+# is not there, and the file is lost. Caught by
+# test_a_new_files_final_unit_inserts_its_row.
+<<<
+	if (u->insert_row && store_new_row(wdb, u))
+		return -1;
+===
+>>>
+
+# A new file's row goes in without its digest
+# Not a shipped bug (#401): the file looks unhashed, and the next startup
+# prunes it. Caught by test_a_new_files_final_unit_inserts_its_row.
+<<<
+		.digest_valid = true,
+		.flags = u->flags,
+===
+		.flags = u->flags,
+>>>
+
+# An old file's digest is not written
+# Not a shipped bug (#401): the update is skipped for the wrong rows. Caught
+# by test_a_full_hash_batch_is_written_under_one_lock.
+<<<
+	if (!u->insert_row) {
+		ret = dbfile_update_scanned_file(wdb, fileid, u->digest,
+===
+	if (u->insert_row) {
+		ret = dbfile_update_scanned_file(wdb, fileid, u->digest,
+>>>
+
+# A worker inserts the row of a file that goes alone
+# Not a shipped bug (#401): a file of HASH_BATCH_BYTES and up may checkpoint
+# before its final unit, and a checkpoint needs the row. Caught by
+# test_which_new_files_their_workers_insert.
+<<<
+	return size < HASH_BATCH_BYTES && size < sh->checkpoint_interval &&
+===
+	return size < sh->checkpoint_interval &&
+>>>
+
+# A worker inserts the row of a file past a lowered checkpoint interval
+# Not a shipped bug (#401): DUPEREMOVE_CHECKPOINT_BYTES below 1 MiB, and the
+# file checkpoints with no row. Caught by
+# test_which_new_files_their_workers_insert.
+<<<
+	return size < HASH_BATCH_BYTES && size < sh->checkpoint_interval &&
+===
+	return size < HASH_BATCH_BYTES &&
+>>>
+
+# A worker inserts the row of a file whose block hashes flush mid-file
+# Not a shipped bug (#401): the flush (#161) writes block rows for a file with
+# no row yet. Caught by test_which_new_files_their_workers_insert.
+<<<
+	       (!p->block_hashes || size / p->blocksize < p->block_batch_max) &&
+===
+>>>
+
+# A new file stopped mid-file checkpoints
+# Not a shipped bug (#401): the checkpoint refers to a row not written yet,
+# and fails. Caught by test_a_new_file_stopped_mid_file_writes_no_checkpoint.
+<<<
+		.checkpoints_enabled = cfg->checkpoints && !file->insert_row,
+===
+		.checkpoints_enabled = cfg->checkpoints,
+>>>

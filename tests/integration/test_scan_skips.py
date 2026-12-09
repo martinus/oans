@@ -100,8 +100,8 @@ class ScanSkipsTest(DuperemoveTest):
         self.assertIn("extents changed while mapping it", self.out)
         self.assertIn("1 changed while hashing", self.out,
                       "the skipped file was not counted")
-        self.assertEqual([(None,)], self.hf_query(
-            "select digest from files"),
+        self.assertEqual(0, self.hf_scalar(
+            "select count(*) from files where digest is not null"),
             "a file with no map must not be stored as hashed")
 
     def test_history_marks_a_degraded_run(self):

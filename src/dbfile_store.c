@@ -48,37 +48,65 @@ bind_error:
 	return ret;
 }
 
-/* Returns 0 on error, and the inserted rowid on success */
-int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile)
+/*
+ * Insert a file's row, replacing any row of the same inode or path
+ * (UNIQUE(ino, subvol), UNIQUE(path_hash); their hashes go by the cascade).
+ * The row is f->id, or the next free id for 0. With f->digest_valid it is a
+ * hashed file's row, written with its digest, f->flags and @nr_extents (#401);
+ * without, those stay unset for the hashing to fill in. Returns the row's id,
+ * 0 on error.
+ */
+int64_t dbfile_store_file_info(struct dbhandle *db, const struct file *f,
+			       unsigned int nr_extents)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.write_file;
 
-	ret = sqlite3_bind_int64(stmt, 1, dbfile->ino);
+	ret = sqlite3_bind_int64(stmt, 1, f->ino);
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_int64(stmt, 2, dbfile->subvol);
+	ret = sqlite3_bind_int64(stmt, 2, f->subvol);
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_text(stmt, 3, dbfile->filename, -1, SQLITE_STATIC);
+	ret = sqlite3_bind_text(stmt, 3, f->filename, -1, SQLITE_STATIC);
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_int64(stmt, 4, csum_path(dbfile->filename));
+	ret = sqlite3_bind_int64(stmt, 4, csum_path(f->filename));
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_int64(stmt, 5, dbfile->size);
+	ret = sqlite3_bind_int64(stmt, 5, f->size);
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_int64(stmt, 6, dbfile->mtime);
+	ret = sqlite3_bind_int64(stmt, 6, f->mtime);
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_int(stmt, 7, dbfile->dedupe_seq);
+	ret = sqlite3_bind_int(stmt, 7, f->dedupe_seq);
+	if (ret)
+		goto bind_error;
+
+	ret = f->id ? sqlite3_bind_int64(stmt, 8, f->id)
+		    : sqlite3_bind_null(stmt, 8);
+	if (ret)
+		goto bind_error;
+
+	ret = f->digest_valid ? sqlite3_bind_blob(stmt, 9, f->digest,
+						  DIGEST_LEN, SQLITE_STATIC)
+			      : sqlite3_bind_null(stmt, 9);
+	if (ret)
+		goto bind_error;
+
+	ret = f->digest_valid ? sqlite3_bind_int64(stmt, 10, f->flags)
+			      : sqlite3_bind_null(stmt, 10);
+	if (ret)
+		goto bind_error;
+
+	ret = sqlite3_bind_int64(stmt, 11, f->digest_valid ? nr_extents : 0);
 	if (ret)
 		goto bind_error;
 
@@ -95,6 +123,26 @@ bind_error:
 		perror_sqlite(ret, "binding values");
 out_error:
 	return 0;
+}
+
+/*
+ * The largest file id in the hashfile, 0 for none, -1 on error: the scan
+ * numbers the rows it writes from the next one (file_scan.c).
+ */
+int64_t dbfile_max_file_id(struct dbhandle *db)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int ret;
+
+	ret = sqlite3_prepare_v2(db->db, "select max(id) from files;", -1,
+				 &stmt, NULL);
+	if (ret == SQLITE_OK)
+		ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "reading the largest file id");
+		return -1;
+	}
+	return sqlite3_column_int64(stmt, 0);
 }
 
 /* Step a statement that returns no rows, reporting anything but a clean end. */

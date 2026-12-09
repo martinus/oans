@@ -396,11 +396,11 @@ static void workq_drain(struct scan_workq *q)
 	g_mutex_unlock(&q->lock);
 }
 
-void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
-		     uint64_t filesize, uint64_t mtime,
-		     struct scan_resume *resume)
+/* A request for the queue, with what every file has. */
+static struct file_to_scan *new_file_to_scan(const char *path, int64_t fileid,
+					     uint64_t filesize, uint64_t mtime)
 {
-	struct file_to_scan *file = malloc(sizeof(*file));
+	struct file_to_scan *file = calloc(1, sizeof(*file));
 
 	abort_on(!file);
 	file->path = strdup(path);
@@ -408,20 +408,46 @@ void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
 	file->fileid = fileid;
 	file->filesize = filesize;
 	file->mtime = mtime;
+	return file;
+}
+
+/* Number it in the queue, count its bytes as the run's work, and push it. */
+static void queue_file(struct scan_hash *sh, struct file_to_scan *file)
+{
+	file->file_position = ++sh->position;
+
+	/* Only the bytes still to be read are this run's work. */
+	pscan_set_progress(1, file->filesize - file_resume_off(file));
+	scan_workq_push(&sh->q, file);
+}
+
+void scan_hash_queue_new(struct scan_hash *sh, const struct file *row)
+{
+	struct file_to_scan *file = new_file_to_scan(row->filename, row->id,
+						     row->size, row->mtime);
+
+	abort_on(row->id <= 0);
+	file->insert_row = true;
+	file->dedupe_seq = row->dedupe_seq;
+	file->ino = row->ino;
+	file->subvol = row->subvol;
+	queue_file(sh, file);
+}
+
+void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
+		     uint64_t filesize, uint64_t mtime,
+		     struct scan_resume *resume)
+{
+	struct file_to_scan *file = new_file_to_scan(path, fileid, filesize,
+						     mtime);
+
 	if (resume->csum) {
 		file->resume = malloc(sizeof(*file->resume));
 		abort_on(!file->resume);
 		*file->resume = *resume;
 		resume->csum = resume->ext_csum = NULL;	/* the request owns them */
-	} else {
-		file->resume = NULL;
 	}
-	file->file_position = ++sh->position;
-	file->next = NULL;
-
-	/* Only the bytes still to be read are this run's work. */
-	pscan_set_progress(1, filesize - file_resume_off(file));
-	scan_workq_push(&sh->q, file);
+	queue_file(sh, file);
 }
 
 /*
@@ -543,6 +569,8 @@ static int job_blocks(void *arg, const struct block_csum *blocks,
 					      .name = "block-batch" };
 	struct hash_job *job = arg;
 
+	/* Never for a new file: its row is not written yet (#401). */
+	abort_on(job->file->insert_row);
 	return scanw_unit(job->sh->cfg.writer, &ops,
 			  &(struct block_batch_unit){ job->file->fileid,
 						      blocks, n });
@@ -861,6 +889,18 @@ struct file_done_unit {
 	bool retire_checkpoint;
 	bool kept;			/* out: the work wrote all of it */
 
+	/*
+	 * A new file's row, inserted by this unit as `fileid` with the digest
+	 * (file_to_scan's insert_row): its path (owned), inode, subvolume,
+	 * mtime and generation; `size` below is its size.
+	 */
+	bool insert_row;
+	char *path;
+	uint64_t ino;
+	uint64_t subvol;
+	uint64_t mtime;
+	unsigned int dedupe_seq;
+
 	/* For after the write. */
 	unsigned char layout_key[DIGEST_LEN];
 	bool has_layout_key;
@@ -880,11 +920,39 @@ static int file_done_locked(struct dbhandle *wdb, void *arg)
 	return 0;
 }
 
+/* A new file's row with its digest, as one insert (#401). */
+static int store_new_row(struct dbhandle *wdb,
+			 const struct file_done_unit *u)
+{
+	struct file row = {
+		.id = u->fileid,
+		.filename = u->path,
+		.ino = u->ino,
+		.subvol = u->subvol,
+		.size = u->size,
+		.mtime = u->mtime,
+		.dedupe_seq = u->dedupe_seq,
+		.digest_valid = true,
+		.flags = u->flags,
+	};
+
+	memcpy(row.digest, u->digest, DIGEST_LEN);
+	return dbfile_store_file_info(wdb, &row, u->nr_extents) == u->fileid ?
+	       0 : -1;
+}
+
 static int file_done_work(struct dbhandle *wdb, void *arg)
 {
 	struct file_done_unit *u = arg;
 	int64_t fileid = u->fileid;
 	int ret;
+
+	/*
+	 * A new file's row goes in first, digest and all: its hashes refer to
+	 * it (foreign keys). A failure below rolls it back with them.
+	 */
+	if (u->insert_row && store_new_row(wdb, u))
+		return -1;
 
 	/*
 	 * Do not store the blocks if the file is inlined.
@@ -907,11 +975,14 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	/* Flag the file if its last extent is INLINED.
 	 * Attempt to deduplicate those will never succeed and will produce a lot
 	 * of needless work: https://github.com/markfasheh/duperemove/issues/316
+	 * A new file's insert above wrote them already.
 	 */
-	ret = dbfile_update_scanned_file(wdb, fileid, u->digest, u->flags,
-					 u->nr_extents);
-	if (ret)
-		return ret;
+	if (!u->insert_row) {
+		ret = dbfile_update_scanned_file(wdb, fileid, u->digest,
+						 u->flags, u->nr_extents);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * The file is hashed, so there is nothing left to resume: retire the
@@ -996,6 +1067,15 @@ static bool file_goes_alone(const struct scan_hash *sh,
 	       file->filesize >= sh->checkpoint_interval;
 }
 
+bool scan_hash_inserts_row(const struct scan_hash *sh, uint64_t size)
+{
+	const struct hash_params *p = &sh->cfg.hash;
+
+	return size < HASH_BATCH_BYTES && size < sh->checkpoint_interval &&
+	       (!p->block_hashes || size / p->blocksize < p->block_batch_max) &&
+	       !layout_copy_wanted(sh->cfg.layout, size);
+}
+
 /*
  * Write the worker's batch under one take of the write lock, then what follows
  * each kept unit's write. A donor is offered only now, so a layout-copy hit
@@ -1040,6 +1120,7 @@ static void done_batch_flush(struct csum_worker *wk, enum hash_flush why)
 			kept++;
 		}
 		hash_rows_free(&u->rows);
+		free(u->path);
 	}
 	pscan_files_done(wk->slot, b->n);
 	wk->batches.files += b->n;
@@ -1096,7 +1177,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.tprogress = tprogress,
 		.ph = ph,
 		.fd = -1,
-		.checkpoints_enabled = cfg->checkpoints,
+		/* A new file has no row a checkpoint could hang off (#401). */
+		.checkpoints_enabled = cfg->checkpoints && !file->insert_row,
 	};
 	_cleanup_(free_job_fiemap) struct hash_core hc = {0,};
 	unsigned char file_digest[DIGEST_LEN];
@@ -1351,11 +1433,20 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		 * is added when the batch is written). */
 		.overhead_ns = (t_hash - t_start) + (mono_ns() - t_done),
 		.hash_ns = t_done - t_hash,
+		.insert_row = file->insert_row,
+		.ino = file->ino,
+		.subvol = file->subvol,
+		.mtime = file->mtime,
+		.dedupe_seq = file->dedupe_seq,
 	};
 
 	memcpy(u.digest, file_digest, DIGEST_LEN);
 	if (has_layout_key)
 		memcpy(u.layout_key, layout_key, DIGEST_LEN);
+	if (u.insert_row) {
+		u.path = file->path;	/* the unit's now, for the row */
+		file->path = NULL;
+	}
 	/* The bytes are done; the file counts once its unit is written. */
 	pscan_finish_file_bytes(tprogress);
 	finish = NULL;

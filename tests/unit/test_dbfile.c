@@ -600,7 +600,7 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 		abort();
 	f.ino = 111; f.subvol = 222; f.size = 333; f.mtime = 444;
 	f.dedupe_seq = 5;
-	id = dbfile_store_file_info(db, &f);
+	id = dbfile_store_file_info(db, &f, 0);
 	mu_check(id > 0);
 
 	/*
@@ -1699,7 +1699,7 @@ MU_TEST(test_a_refused_write_is_reported_rather_than_swallowed) {
 	f.subvol = 1;
 	f.size = 4096;
 	f.mtime = 222;
-	mu_assert(dbfile_store_file_info(db, &f) <= 0,
+	mu_assert(dbfile_store_file_info(db, &f, 0) <= 0,
 		  "a refused insert reported a rowid");
 
 	memset(digest, 0xcd, sizeof(digest));

@@ -686,7 +686,8 @@ exported by **\--json**; use those, or **-v**, to detect them.
     often a writer waited for the hashfile's write lock and for how long,
     where the thread that reads the walk's file list and queues files for
     hashing spent its time (*consumer*: waiting for the walkers, looking up
-    each file's hashfile row, writing it, handing it to the hashing threads,
+    each file's hashfile row, writing the rows of changed and large new
+    files, handing files to the hashing threads,
     and its share of the write lock against all other threads'), how long
     the write lock was held each time and how long the hashfile's commits and
     checkpoints took (with one line for every hold over 50 ms, naming what

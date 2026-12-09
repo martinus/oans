@@ -26,6 +26,7 @@
 #include "hash_core.h"
 
 struct dbhandle;
+struct file;
 struct layout_copy;
 struct scan_stats;
 struct scan_writer;
@@ -58,6 +59,15 @@ struct file_to_scan {
 	int64_t fileid;
 	size_t filesize;
 	uint64_t mtime;		/* stamped into any checkpoint this file writes */
+
+	/*
+	 * A new file with no row yet (scan_hash_queue_new()): its final unit
+	 * inserts the row as `fileid`, with these and its digest (#401).
+	 */
+	bool insert_row;
+	unsigned int dedupe_seq;
+	uint64_t ino;
+	uint64_t subvol;
 
 	/*
 	 * NULL for the ordinary case of hashing from the start, which is every
@@ -249,6 +259,23 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 void scan_hash_queue(struct scan_hash *sh, const char *path, int64_t fileid,
 		     uint64_t filesize, uint64_t mtime,
 		     struct scan_resume *resume);
+
+/*
+ * Whether a new file of @size bytes can have its row inserted by its worker,
+ * with its digest, in the final unit (scan_hash_queue_new()): nothing of it is
+ * written before that unit. Not a file that goes alone (it may checkpoint), nor
+ * one whose block hashes flush mid-file (#161), nor a layout-copy candidate
+ * (#206): each of those writes rows that need the file's row first.
+ */
+bool scan_hash_inserts_row(const struct scan_hash *sh, uint64_t size);
+
+/*
+ * Hand a new file to the hashing pool with what its row needs: `row` (its
+ * id, path, inode, subvolume, size, mtime and generation; copied). Its worker
+ * inserts the row with the digest, in one unit (#401), so the listing writes
+ * none. Only for a file scan_hash_inserts_row() takes. Listing thread only.
+ */
+void scan_hash_queue_new(struct scan_hash *sh, const struct file *row);
 
 /* The listing is over: DUPEREMOVE_CHECKPOINT_PAUSE may stop the run now. */
 void scan_hash_listing_done(struct scan_hash *sh);

@@ -67,6 +67,8 @@ struct scan_consumer_stats {
 	uint64_t	row_ns;
 	uint64_t	rows;
 	uint64_t	row_batches;
+	/* New files queued for their workers to insert the rows (#401). */
+	uint64_t	worker_rows;
 	uint64_t	handoff_ns;	/* scan_hash_queue() */
 	/* The row writes' write-lock share, and every acquisition in the loop. */
 	struct dbfile_lock_stats row_lock;
@@ -99,7 +101,9 @@ struct scan_consumer_stats {
 #define ROW_BATCH_BYTES	(1024 * 1024)
 
 struct scan_row {
-	struct file	f;		/* the row; f.filename is the path, owned */
+	/* The row, f.id its new id (scan_take_id()); f.filename is owned. */
+	struct file	f;
+	int64_t		old_id;		/* the stored row's, or 0 */
 	bool		renamed;	/* the stored row has another path */
 	int64_t		fileid;		/* out: 0 when it was not written */
 };
@@ -157,6 +161,11 @@ struct filescan {
 	unsigned int		watermark;
 	unsigned int		seq;
 	unsigned int		counter;
+	/*
+	 * The id the next row this scan writes gets (scan_take_id()); 0
+	 * until the first. Consumer thread only.
+	 */
+	int64_t			next_id;
 
 	/* File rows not written yet; consumer thread only. */
 	struct scan_row_batch	rows;

@@ -165,3 +165,63 @@
 		if (b->rows[i].f.ino == ino
 >>>
 
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with #401 (a new small file's row inserted by
+# its csum worker, with the digest), to show its tests can fail; none shipped.
+
+# new small files go through the row batch again
+# The consumer writes their rows, a take of the write lock per batch on its
+# critical path. Caught by
+# test_a_new_small_file_is_queued_for_its_worker_to_insert_its_row.
+<<<
+		if (!old_id && scan_hash_inserts_row(&fs->hash, dbfile.size)) {
+===
+		if (old_id && scan_hash_inserts_row(&fs->hash, dbfile.size)) {
+>>>
+
+# a queued new file's inode is not marked seen
+# A second link to it is queued too, and its row replaces the first link's
+# (INSERT OR REPLACE on UNIQUE(ino, subvol)). Caught by
+# test_a_new_small_file_is_queued_for_its_worker_to_insert_its_row.
+<<<
+	/* Remember this inode so later hardlinks are skipped. */
+	scan_seen_mark_inode(&fs->seen, dbfile->ino, dbfile->subvol);
+
+	t0 = consumer_now(fs);
+	scan_hash_queue_new(&fs->hash, dbfile);
+===
+	t0 = consumer_now(fs);
+	scan_hash_queue_new(&fs->hash, dbfile);
+>>>
+
+# a queued new file's id is not marked seen
+# The prune stat()s every new file's row after a first scan. Caught by
+# test_a_new_small_file_is_queued_for_its_worker_to_insert_its_row.
+<<<
+	/* the prune can skip it once it is on disk */
+	scan_seen_mark_file(&fs->seen, dbfile->id);
+===
+>>>
+
+# the ids start at the largest there is, not above it
+# The first row the scan writes replaces the row that has that id. Caught by
+# test_a_new_small_file_is_queued_for_its_worker_to_insert_its_row.
+<<<
+		fs->next_id = max + 1;
+===
+		fs->next_id = max;
+>>>
+
+# the consumer's rows take the id SQLite picks
+# The next free id is a queued new file's, whose row is not written yet: its
+# worker's insert then replaces this row while its id is queued. Caught by
+# test_rows_take_their_ids_in_listing_order_whoever_writes_them.
+<<<
+	/* Upsert the file record, as its new id */
+	r->fileid = dbfile_store_file_info(wdb, dbfile, 0);
+===
+	dbfile->id = 0;
+	r->fileid = dbfile_store_file_info(wdb, dbfile, 0);
+>>>

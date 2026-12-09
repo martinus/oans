@@ -159,11 +159,13 @@ static void hb_queue(struct filescan *fs, const char *path, uint64_t size)
 
 /*
  * The stand-ins' watch (tu_scan.c's seams): while set, each call records how
- * many units the watched worker held, and interrupted() answers `stop`.
+ * many units the watched worker held, and interrupted() answers `stop`, or
+ * true from call hb_stop_from on. hb_real_open has the open seam open the
+ * file after all.
  */
 static struct csum_worker *hb_watched;
-static bool hb_stop;
-static unsigned int hb_calls, hb_held[4];
+static bool hb_stop, hb_real_open;
+static unsigned int hb_calls, hb_held[4], hb_stop_from = UINT_MAX;
 
 static void hb_record(void)
 {
@@ -174,10 +176,12 @@ static void hb_record(void)
 
 bool scan_hash_test_interrupted(void)
 {
+	unsigned int call = hb_calls;
+
 	if (!hb_watched)
 		return interrupted();
 	hb_record();
-	return hb_stop;
+	return hb_stop || call >= hb_stop_from;
 }
 
 /* Refuses every file it is asked to open, as a FIFO at the name would be. */
@@ -186,6 +190,8 @@ int scan_hash_test_open(const char *path, bool *not_regular)
 	if (!hb_watched)
 		return open_listed_file(path, not_regular);
 	hb_record();
+	if (hb_real_open)
+		return open_listed_file(path, not_regular);
 	*not_regular = true;
 	errno = EINVAL;
 	return -1;
@@ -208,6 +214,8 @@ static void hb_unwatch(struct csum_worker **wk)
 	(*wk)->buffer.buf = NULL;
 	hb_watched = NULL;
 	hb_stop = false;
+	hb_stop_from = UINT_MAX;
+	hb_real_open = false;
 }
 
 /*
@@ -504,4 +512,182 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_check(hb_written(&fs, ids, 3) == 5);	/* the first and the third */
 	mu_assert_int_eq(2, after[2] - before[2]);	/* files hashed */
 	mu_assert_int_eq(3, wk.batches.files);
+}
+
+
+/*
+ * New files whose final unit inserts their row (#401): ids above every row
+ * there is, as the listing would take them (scan_take_id()).
+ */
+static int hb_max_id_work(struct dbhandle *wdb, void *arg)
+{
+	*(int64_t *)arg = dbfile_max_file_id(wdb);
+	return 0;
+}
+
+static int64_t hb_next_id(struct filescan *fs)
+{
+	static const struct scanw_ops ops = { .work = hb_max_id_work };
+	int64_t max = -1;
+
+	scanw_unit(fs->writer, &ops, &max);
+	if (max < 0)
+		abort();
+	return max + 1;
+}
+
+/* A new file's final unit: @id and what its row needs, path owned. */
+static struct file_done_unit hb_new_unit(struct filescan *fs, int64_t id,
+					 const char *path, uint64_t ino)
+{
+	struct file_done_unit u = hb_unit(fs, id, 4096);
+
+	u.insert_row = true;
+	u.path = strdup(path);
+	if (!u.path)
+		abort();
+	u.ino = ino;
+	u.subvol = 5;
+	u.mtime = 77;
+	u.dedupe_seq = 9;
+	u.flags = FILE_SCAN_CHECKED | FILE_INLINED;
+	u.nr_extents = 3;
+	return u;
+}
+
+struct hb_row {
+	int64_t id;
+	int64_t found;	/* out: rows with every field as hb_new_unit() set it */
+};
+
+static int hb_row_work(struct dbhandle *wdb, void *arg)
+{
+	struct hb_row *r = arg;
+	char sql[256];
+
+	snprintf(sql, sizeof(sql), "select count(*) from files where id = %"
+		 PRId64 " and subvol = 5 and size = 4096 and mtime = 77 and"
+		 " dedupe_seq = 9 and flags = %d and nr_extents = 3 and"
+		 " digest is not null and path_hash != 0 and filename like"
+		 " '/hb/new%%'", r->id, FILE_SCAN_CHECKED | FILE_INLINED);
+	r->found = (int64_t)dbfile_query_u64(wdb->db, sql);
+	return 0;
+}
+
+/* Whether the file's row is there, every field as written. */
+static bool hb_row_written(struct filescan *fs, int64_t id)
+{
+	static const struct scanw_ops ops = { .work = hb_row_work };
+	struct hb_row r = { .id = id };
+
+	scanw_unit(fs->writer, &ops, &r);
+	return r.found == 1;
+}
+
+/*
+ * A new file's final unit inserts its row, digest, flags, extent count and
+ * generation in one, as the id the listing gave it; a unit that fails takes
+ * the row with it and leaves the others (#274).
+ */
+MU_TEST(test_a_new_files_final_unit_inserts_its_row) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct file_done_unit u;
+	int64_t ids[3];
+
+	hb_init(&fs, &wk, ids, 0, 930700, NULL);
+	ids[0] = hb_next_id(&fs);
+	for (unsigned int i = 0; i < 3; i++) {
+		char name[32];
+
+		ids[i] = ids[0] + 2 * i;	/* gaps: ids the listing gave others */
+		snprintf(name, sizeof(name), "/hb/new%u", i);
+		u = hb_new_unit(&fs, ids[i], name, 930700 + i);
+		done_batch_add(&wk, &u);
+	}
+	scanw_set_fault(fs.writer, &(struct scanw_fault){
+				.step = SCANW_WRITE, .nth = 2 });
+	done_batch_flush(&wk, HASH_FLUSH_END);
+
+	mu_check(!filescan_batch_lost(&fs));
+	mu_check(hb_row_written(&fs, ids[0]));
+	mu_check(!hb_row_written(&fs, ids[1]));
+	mu_check(hb_written(&fs, &ids[1], 1) == 0);	/* nor its digest */
+	mu_check(hb_row_written(&fs, ids[2]));
+}
+
+/*
+ * Which new files their workers insert the rows of: none whose rows are needed
+ * before the final unit. A file that goes alone (HASH_BATCH_BYTES, the
+ * checkpoint interval, lowered by DUPEREMOVE_CHECKPOINT_BYTES), and one whose
+ * block hashes could flush mid-file (#161; DUPEREMOVE_BLOCK_BATCH lowers the
+ * batch), is written by the listing first.
+ */
+MU_TEST(test_which_new_files_their_workers_insert) {
+	struct layout_copy lc = {0};	/* off */
+	struct scan_hash sh = {
+		.cfg = { .layout = &lc, .hash = { .blocksize = 4096,
+						  .block_batch_max = 16 } },
+		.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES,
+	};
+
+	mu_check(scan_hash_inserts_row(&sh, 0));
+	mu_check(scan_hash_inserts_row(&sh, HASH_BATCH_BYTES - 1));
+	mu_check(!scan_hash_inserts_row(&sh, HASH_BATCH_BYTES));
+
+	sh.checkpoint_interval = 64 * 1024;
+	mu_check(scan_hash_inserts_row(&sh, 64 * 1024 - 1));
+	mu_check(!scan_hash_inserts_row(&sh, 64 * 1024));
+	sh.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES;
+
+	/* Without block hashes the batch is no limit. */
+	mu_check(scan_hash_inserts_row(&sh, 16 * 4096 + 1));
+	sh.cfg.hash.block_hashes = true;
+	mu_check(scan_hash_inserts_row(&sh, 16 * 4096 - 1));	/* 16 blocks */
+	mu_check(!scan_hash_inserts_row(&sh, 16 * 4096 + 1));	/* 17 */
+}
+
+static void hb_close_file(struct fm_file *f)
+{
+	if (f->fd >= 0)
+		close(f->fd);
+	if (f->path[0])
+		unlink(f->path);
+}
+
+/*
+ * A new file stopped mid-file writes no checkpoint: it has no row for one to
+ * refer to until its final unit. A file with a hole is read in two passes, and
+ * the stop comes after the first, where an old file checkpoints.
+ */
+MU_TEST(test_a_new_file_stopped_mid_file_writes_no_checkpoint) {
+	_cleanup_(hb_close_file) struct fm_file f = fm_open(__func__, 2, true);
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot = {0};
+	struct file row = { .ino = 930801, .size = 0, .mtime = 1,
+			    .dedupe_seq = 1 };
+	int64_t ids[1];
+	uint64_t takes;
+
+	if (f.fd < 0)
+		return;
+	hb_init(&fs, &wk, ids, 0, 930800, &slot);
+	fs.hash.cfg.checkpoints = true;
+	row.id = hb_next_id(&fs);
+	row.filename = f.path;
+	row.size = f.size;
+	mu_check(scan_hash_inserts_row(&fs.hash, row.size));
+	scan_hash_queue_new(&fs.hash, &row);
+	fs.hash.q.draining = true;
+
+	_cleanup_(hb_unwatch) struct csum_worker *watch = hb_watch(&wk, false);
+	hb_real_open = true;
+	hb_stop_from = 2;	/* past the worker's check and the open */
+	takes = rb_lock_takes();
+	worker_run(&wk);
+
+	mu_assert_int_eq(3, hb_calls);	/* the third: after the first pass */
+	mu_assert_int_eq(0, rb_lock_takes() - takes);
+	mu_assert_int_eq(0, wk.batches.files);
 }

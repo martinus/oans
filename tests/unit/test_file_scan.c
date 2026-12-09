@@ -101,6 +101,11 @@ static void rb_init(struct filescan *fs)
 	scan_seen_init(&fs->seen);
 	g_mutex_init(&fs->hash.q.lock);
 	g_cond_init(&fs->hash.q.cond);
+	/*
+	 * Layout copy off (zeroed). With no checkpoint interval no file is one
+	 * whose worker inserts its row (rb_init_new_rows()).
+	 */
+	fs->hash.cfg.layout = &fs->layout;
 }
 
 /*
@@ -169,7 +174,7 @@ static void rb_add_sized(struct filescan *fs, const char *name, uint64_t ino,
 
 	if (file_set_filename(&f, name))
 		abort();
-	row_batch_add(fs, &f, false);
+	row_batch_add(fs, &f, 0, false);
 	mu_check(f.filename == NULL);	/* the batch owns it */
 }
 
@@ -419,4 +424,105 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 	mu_assert_int_eq(0, filescan_walk_run(&fs, db));
 	mu_assert_int_eq(0, fs.rows.n);
 	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
+}
+
+/*
+ * New files whose workers insert their rows (#401, queue_new_file()). The
+ * fixture's hash side takes them as a scan's does: the checkpoint interval
+ * set, layout copy off. Inodes 910700 and up are these tests'.
+ */
+static void rb_init_new_rows(struct filescan *fs)
+{
+	rb_init(fs);
+	fs->hash.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES;
+}
+
+/* The one file in the queue; NULL when none is or more are. */
+static struct file_to_scan *rb_pop_only(struct filescan *fs)
+{
+	struct file_to_scan *f, *more;
+
+	fs->hash.q.draining = true;
+	f = scan_workq_pop(&fs->hash.q);
+	more = f ? scan_workq_pop(&fs->hash.q) : NULL;
+	fs->hash.q.draining = false;
+	if (more) {
+		free(more->path);
+		free(more);
+		free(f->path);
+		free(f);
+		return NULL;
+	}
+	return f;
+}
+
+/*
+ * A new file its worker can insert the row of is queued at once, with what the
+ * row needs and the id the listing gave it, and the consumer writes nothing:
+ * its row writes were the consumer's critical path. Its inode and id are seen
+ * from then on, so a second link is skipped, and the prune leaves the row its
+ * worker writes alone.
+ */
+MU_TEST(test_a_new_small_file_is_queued_for_its_worker_to_insert_its_row) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_ino = 910701,
+			    .stx_size = 4096, .stx_mtime = { .tv_sec = 7 } };
+	_cleanup_(rb_free) struct filescan fs;
+	_cleanup_(freep) struct file_to_scan *f = NULL;
+	int64_t next = dbfile_max_file_id(db) + 1;
+
+	rb_init_new_rows(&fs);
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/new", db, &st));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/new_link", db, &st));
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_assert_int_eq(0, fs.consumer.rows);
+	mu_assert_int_eq(0, fs.consumer.row_batches);
+	mu_assert_int_eq(1, fs.consumer.worker_rows);
+	mu_check(scan_seen_inode(&fs.seen, 910701, 0));
+	mu_check(scan_seen_file(&fs.seen, next));
+
+	f = rb_pop_only(&fs);
+	mu_check(f != NULL);
+	mu_check(f->insert_row);
+	mu_check(f->fileid == next);
+	mu_check(strcmp(f->path, "/rb/new") == 0);
+	mu_check(f->ino == 910701 && f->subvol == 0);
+	mu_check(f->filesize == 4096);
+	mu_check(f->mtime == 7000000000ULL);
+	mu_check(f->dedupe_seq == fs.seq && f->dedupe_seq != 0);
+	free(f->path);
+}
+
+/*
+ * Ids follow the listing whoever writes the row: a new big file, which the
+ * consumer writes, between two small ones, which their workers will. Their
+ * rows are not written yet when the big one's is, so an id SQLite picked for
+ * it would be the first small file's, and that file's insert would replace
+ * the big file's row while its id is queued.
+ */
+MU_TEST(test_rows_take_their_ids_in_listing_order_whoever_writes_them) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_size = 4096,
+			    .stx_mtime = { .tv_sec = 1 } };
+	_cleanup_(rb_free) struct filescan fs;
+	int64_t next = dbfile_max_file_id(db) + 1, ids[3] = {0};
+
+	rb_init_new_rows(&fs);
+	st.stx_ino = 910711;
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/order1", db, &st));
+	st.stx_ino = 910712;
+	st.stx_size = HASH_BATCH_BYTES;
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/order2", db, &st));
+	st.stx_ino = 910713;
+	st.stx_size = 4096;
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/order3", db, &st));
+	row_batch_flush(&fs);
+	mu_assert_int_eq(1, fs.consumer.rows);
+	mu_assert_int_eq(2, fs.consumer.worker_rows);
+
+	/* Largest bucket first: the big one, then the small ones in order. */
+	mu_assert_int_eq(3, rb_queued(&fs, ids, 3));
+	mu_check(ids[0] == next + 1);
+	mu_check(ids[1] == next);
+	mu_check(ids[2] == next + 2);
 }
