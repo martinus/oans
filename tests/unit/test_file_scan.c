@@ -437,6 +437,7 @@ MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
 
 	b.stx_ino = 910702;
 	b.stx_size = 10000;
+	b.stx_nlink = 2;
 	rb_init(&fs);
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xa", db, &a));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb", db, &b));
@@ -447,4 +448,31 @@ MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
 	mu_check(t.files == 2);
 	mu_check(t.bytes == 14096);
 	mu_check(t.hashed_files == 0);
+}
+
+/*
+ * A rerun: the first link's row is up to date, so the scan writes none and
+ * the seen-inode set never learns the inode; the second link (a rename to
+ * the hashfile) must still not count as scanned again.
+ */
+MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_ino = 910801,
+			    .stx_size = 4096, .stx_nlink = 2,
+			    .stx_mtime = { .tv_sec = 0, .tv_nsec = 1000 } };
+	_cleanup_(rb_free) struct filescan fs;
+	struct scan_totals t;
+	int64_t ids[2] = {0};
+
+	put_file(db, "/rb/up1", 910801, 0);
+	rb_init(&fs);
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/up1", db, &st));
+	mu_assert_int_eq(0, fs.rows.n);		/* up to date: no row */
+	mu_check(!scan_seen_inode(&fs.seen, 910801, 0));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/up1_link", db, &st));
+	row_batch_flush(&fs);
+	rb_queued(&fs, ids, 2);
+	filescan_get_totals(&fs.stats, &t);
+	mu_check(t.files == 1);
+	mu_check(t.bytes == 4096);
 }

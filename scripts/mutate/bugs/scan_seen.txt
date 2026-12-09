@@ -56,3 +56,18 @@
 ===
 	s->files = NULL;
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# Written with the summary's "Files scanned", which counts a hard-linked inode
+# once; not shipped.
+
+# every link is a first link
+# A tree of hard links (rsnapshot) shows many times its size. Caught by
+# test_the_consumer_counts_each_regular_file_it_examines and
+# test_a_link_to_an_up_to_date_file_is_scanned_once.
+<<<
+	if (u128set_find(&s->links, key, NULL))
+		return false;
+===
+>>>

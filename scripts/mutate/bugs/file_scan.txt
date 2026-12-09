@@ -170,30 +170,37 @@
 
 # a second link to an inode counts as scanned again
 # Its size too: a tree of hard links (rsnapshot) shows many times what it
-# holds. Caught by test_the_consumer_counts_each_regular_file_it_examines.
+# holds. Caught by test_the_consumer_counts_each_regular_file_it_examines and
+# test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
-		return 0;
-
-	/*
-	 * The summary's "Files scanned": once per inode, so a tree of hard
-	 * links (rsnapshot) does not show many times its size.
-	 */
-	scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (st->stx_nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->stx_size);
 ===
 	scan_stats_add_examined(&fs->stats, st->stx_size);
-	if (scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
-		return 0;
+>>>
+
+# a link is counted once only if the scan wrote its inode's row
+# Keyed on the seen-inode set, as the first fix had it: on a rerun the first
+# link is up to date and writes no row, so every further link counts again.
+# Caught by test_a_link_to_an_up_to_date_file_is_scanned_once.
+<<<
+	if (st->stx_nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->stx_size);
+===
+	if (row_batch_has_inode(&fs->rows, st->stx_ino, dbfile.subvol))
+		row_batch_flush(fs);
+	if (!scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->stx_size);
 >>>
 
 # no file is counted as examined
 # "Files scanned 0" after a scan of a whole tree. Caught by
 # test_the_consumer_counts_each_regular_file_it_examines.
 <<<
-	 * links (rsnapshot) does not show many times its size.
-	 */
-	scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (st->stx_nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->stx_size);
 ===
-	 * links (rsnapshot) does not show many times its size.
-	 */
 >>>

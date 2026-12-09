@@ -705,6 +705,16 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	}
 
 	/*
+	 * The summary's "Files scanned": once per inode, so a tree of hard
+	 * links (rsnapshot) does not show many times its size. Not by the
+	 * seen-inode set below: an up-to-date file writes no row, so a rerun
+	 * would count each of its links.
+	 */
+	if (st->stx_nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->stx_size);
+
+	/*
 	 * The inode's row still waits in the row batch: write it, which marks
 	 * the inode seen, so the check below skips this link as it would one
 	 * whose row is already written.
@@ -720,12 +730,6 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 */
 	if (scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
 		return 0;
-
-	/*
-	 * The summary's "Files scanned": once per inode, so a tree of hard
-	 * links (rsnapshot) does not show many times its size.
-	 */
-	scan_stats_add_examined(&fs->stats, st->stx_size);
 
 	/*
 	 * Check the database to see if that file need rescan or not.
