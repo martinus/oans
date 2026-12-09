@@ -843,7 +843,8 @@ static void sink_commit(struct dbhandle *db, bool whole_file,
 			const struct dedupe_sink_row *rows, unsigned int n,
 			struct sink_locked_probe *probe)
 {
-	struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
 	uint64_t contended, wait_ns;
 
 	*probe = (struct sink_locked_probe){ .db = db };
@@ -914,7 +915,8 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 
 	/* A member gone: its files row goes, and its extents with it. */
 	{
-		struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
+		struct dedupe_sink_hashfile hs;
+		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
 
 		sink.remove_file(sink.arg, "/sink/c");
 	}

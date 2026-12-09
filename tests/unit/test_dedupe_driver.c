@@ -270,4 +270,54 @@ MU_TEST(test_dedupe_driver_quiet_verbose_report_mode_still_loads) {
 	mu_check(r.indexes == 3);
 	g_free(r.out);
 	g_free(r.err);
+
+/*
+ * DUPEREMOVE_SCAN_STATS' dedupe line counts the write lock's takes between
+ * the phase's begin and end only, times their holds in between and no longer,
+ * and prints the sink's groups and commits. Off, it reads nothing.
+ */
+MU_TEST(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes) {
+	struct dedupe_stats st = {0}, off = {0};
+	struct dedupe_sink_hashfile hs = {
+		.groups = 7, .commits = 3, .commit_ns = 2500000000ULL,
+	};
+	struct dbfile_lock_holds h0, h1;
+	struct capture c;
+	char *out, *err;
+
+	dbfile_lock();			/* before the phase: not its own */
+	dbfile_unlock();
+	dedupe_stats_begin(&st, true);
+	for (int i = 0; i < 4; i++) {
+		dbfile_lock();
+		dbfile_unlock();
+	}
+	dedupe_stats_end(&st, &hs, true);
+	dbfile_get_lock_holds(&h0);
+	dbfile_lock();			/* after: no longer timed */
+	dbfile_unlock();
+	dbfile_get_lock_holds(&h1);
+
+	dedupe_stats_begin(&off, false);
+	dbfile_lock();
+	dbfile_unlock();
+	dedupe_stats_end(&off, &hs, false);
+
+	capture_start(&c);
+	dedupe_stats_print(&st);
+	capture_stop(&c, &out, &err);
+
+	mu_check(st.acquisitions == 4);
+	mu_check(st.contended == 0 && st.wait_ns == 0);
+	mu_check(st.holds.count == 4);
+	mu_check(h1.count == h0.count);
+	mu_check(off.acquisitions == 0 && off.holds.count == 0 &&
+		 off.sink.groups == 0);
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "scan-stats: dedupe wall="));
+	mu_check(strstr(err, "s groups=7 commits=3 (2.500s); write-lock "
+			"acquisitions=4 contended=0 lock-wait=0.000s holds=4 "
+			"held=") != NULL);
+	g_free(out);
+	g_free(err);
 }

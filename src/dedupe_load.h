@@ -46,11 +46,25 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
 			    struct filerec **file);
 
 /*
+ * The hashfile sink's state, owned by the phase's caller (stream_duplicates()):
+ * the run's handle, and what DUPEREMOVE_SCAN_STATS reports. The counters are
+ * written under dbfile_lock(); read them after the phase.
+ */
+struct dedupe_sink_hashfile {
+	struct dbhandle	*db;
+	uint64_t	groups;		/* commit_group() calls */
+	uint64_t	commits;	/* COMMITs it ran */
+	uint64_t	commit_ns;	/* and how long they took */
+};
+
+/*
  * The workers' reports (struct dedupe_sink_ops, dedupe_sink.h) written to `db`,
  * the run's hashfile handle, each under dbfile_lock(): a gone member's files
  * row deleted; a group's rows in one transaction. A failed statement is not
- * reported back: the next scan corrects the row.
+ * reported back: the next scan corrects the row. `s` is set up here and must
+ * outlive the ops.
  */
-struct dedupe_sink_ops dedupe_sink_hashfile(struct dbhandle *db);
+struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
+					    struct dbhandle *db);
 
 #endif	/* __DEDUPE_LOAD_H__ */

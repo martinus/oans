@@ -17,6 +17,7 @@
 #include "dbfile.h"
 #include "dedupe_sink.h"
 #include "dedupe_load.h"
+#include "util.h"
 
 static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 {
@@ -150,16 +151,18 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 
 static void sink_remove_file(void *arg, const char *filename)
 {
-	struct dbhandle *db = arg;
+	struct dedupe_sink_hashfile *s = arg;
 
 	dbfile_lock();
-	dbfile_remove_file(db, filename);
+	dbfile_remove_file(s->db, filename);
 	dbfile_unlock();
 }
 
 static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 {
-	struct dbhandle *db = arg;
+	struct dedupe_sink_hashfile *s = arg;
+	struct dbhandle *db = s->db;
+	uint64_t t0;
 
 	dbfile_lock();
 	g->locked(g->ctx);
@@ -173,15 +176,21 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 			dbfile_update_extent_poff(db, r->fileid, r->loff,
 						  r->poff);
 	}
+	s->groups++;
+	t0 = mono_ns();
 	dbfile_group_commit(db);
+	s->commit_ns += mono_ns() - t0;
+	s->commits++;
 	dbfile_unlock();
 }
 
-struct dedupe_sink_ops dedupe_sink_hashfile(struct dbhandle *db)
+struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
+					    struct dbhandle *db)
 {
+	*s = (struct dedupe_sink_hashfile){ .db = db };
 	return (struct dedupe_sink_ops){
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
-		.arg		= db,
+		.arg		= s,
 	};
 }

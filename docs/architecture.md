@@ -134,7 +134,7 @@ flowchart TD
     subgraph dedupe["dedupe phase: stream_duplicates() in dedupe_driver.c"]
         producer["producer, the main thread<br/>dbfile_load.c rows to dedupe_load.c groups<br/>find_dupes.c in partial mode"] -- "batches of groups, at most 2 in flight" --> workers["dedupe workers<br/>dedupe_queue.c, dedupe_plan.c, dedupe.c"]
         workers -- "FIDEDUPERANGE, FIEMAP<br/>through struct dedupe_io_ops" --> kernel[["kernel"]]
-        workers -- "struct dedupe_sink_ops" --> sink["dedupe_sink_hashfile(db)<br/>dedupe_load.c"]
+        workers -- "struct dedupe_sink_ops" --> sink["dedupe_sink_hashfile(&hs, db)<br/>dedupe_load.c"]
     end
 
     sink --> db
@@ -323,7 +323,7 @@ the C unit tests ([`tests/unit/`](../tests/unit)) pass fakes and recorders.
 | Seam | Declared in | Production | Used by these tests |
 | --- | --- | --- | --- |
 | `struct dedupe_io_ops`: open, close, `fstat`, `fstatfs`, `ioctl` (`FIDEDUPERANGE`, FIEMAP), `pread` | [`dedupe_io.h`](../src/dedupe_io.h) | `dedupe_io_sys`, the real system calls | [`test_run_dedupe.c`](../tests/unit/test_run_dedupe.c): an in-memory filesystem with per-block contents and physical addresses that answers `FIDEDUPERANGE` the way the kernel does, and can fail any call on demand |
-| `struct dedupe_sink_ops`: `remove_file()`, `commit_group()` | [`dedupe_sink.h`](../src/dedupe_sink.h) | `dedupe_sink_hashfile(db)` ([`dedupe_load.c`](../src/dedupe_load.c)), writing to the run's handle | `test_run_dedupe.c` records every call; [`test_dedupe_load.c`](../tests/unit/test_dedupe_load.c) checks the SQL side of the real sink |
+| `struct dedupe_sink_ops`: `remove_file()`, `commit_group()` | [`dedupe_sink.h`](../src/dedupe_sink.h) | `dedupe_sink_hashfile(&hs, db)` ([`dedupe_load.c`](../src/dedupe_load.c)), writing to the run's handle | `test_run_dedupe.c` records every call; [`test_dedupe_load.c`](../tests/unit/test_dedupe_load.c) checks the SQL side of the real sink |
 | `struct hash_source` and `struct hash_sink`: where the bytes come from, where block hashes, progress and checkpoints go | [`hash_core.h`](../src/hash_core.h) | `scan_hash.c`'s `pread()` and scan-writer callbacks | [`test_hash_core.c`](../tests/unit/test_hash_core.c): an in-memory file and a recorder |
 | the log sink, `log_set_sink()` | [`log.h`](../src/log.h) | the progress printer's sink | `test_run_dedupe.c`, [`test_dedupe_report.c`](../tests/unit/test_dedupe_report.c) (the summary byte for byte), [`test_fs_lock.c`](../tests/unit/test_fs_lock.c) capture the output |
 | `struct scan_walk_ops`: `admit()`, `stopped()` | [`scan_walk.h`](../src/scan_walk.h) | `file_scan.c`'s filter | [`test_scan_walk.c`](../tests/unit/test_scan_walk.c) holds walkers mid-tree to stop a walk at a chosen point |

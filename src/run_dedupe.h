@@ -19,7 +19,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *
  * Lifecycle:
  *   struct dedupe_phase ph = {0};
- *   sink = dedupe_sink_hashfile(db);
+ *   sink = dedupe_sink_hashfile(&hs, db);
  *   dedupe_phase_begin(&ph, on_complete, ctx, &dedupe_io_sys, &sink, dedupe_threads);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot(&ph);              // block until an in-flight slot frees

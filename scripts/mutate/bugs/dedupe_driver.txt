@@ -106,3 +106,34 @@
 	if (!finds_duplicates(cfg))
 		return 0;
 >>>
+
+# DUPEREMOVE_SCAN_STATS' dedupe line counts the scan's lock takes too
+# Written with the line, not a shipped bug: the lock counters are
+# process-wide, and without the phase-start figures subtracted the dedupe
+# line repeats the scan's. Caught by
+# test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
+<<<
+	st->acquisitions = total - st->acquisitions;
+===
+	st->acquisitions = total;
+>>>
+
+# the phase's hold timing stays on after it
+# Written with the line, not a shipped bug: every later take of the lock
+# (the run's history, the vacuum) reads the clock twice. Caught by
+# test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
+<<<
+	dbfile_lock_timing(false);
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+===
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+>>>
+
+# the dedupe line prints commits where the groups go
+# Written with the line, not a shipped bug. Caught by
+# test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
+<<<
+		st->wall_ns / 1e9, st->sink.groups, st->sink.commits,
+===
+		st->wall_ns / 1e9, st->sink.commits, st->sink.groups,
+>>>

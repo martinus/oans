@@ -17,6 +17,7 @@
  * Authors: Mark Fasheh <mfasheh@suse.de>
  */
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -399,6 +400,60 @@ static void stream_load_batch(struct dedupe_driver *dd,
 }
 
 /*
+ * DUPEREMOVE_SCAN_STATS for the dedupe phase: where its write lock went. The
+ * lock counters are process-wide, so the phase's share is what they moved
+ * between dedupe_stats_begin() and dedupe_stats_end(); holds are timed only in
+ * between (dbfile_lock_timing()).
+ */
+struct dedupe_stats {
+	uint64_t			wall_ns;
+	uint64_t			acquisitions, contended, wait_ns;
+	struct dbfile_lock_holds	holds;	/* count and total_ns */
+	struct dedupe_sink_hashfile	sink;	/* its groups, commits */
+};
+
+static void dedupe_stats_begin(struct dedupe_stats *st, bool on)
+{
+	if (!on)
+		return;
+	dbfile_get_lock_stats(&st->acquisitions, &st->contended, &st->wait_ns);
+	dbfile_get_lock_holds(&st->holds);
+	dbfile_lock_timing(true);
+	st->wall_ns = mono_ns();
+}
+
+static void dedupe_stats_end(struct dedupe_stats *st,
+			     const struct dedupe_sink_hashfile *hs, bool on)
+{
+	uint64_t total, contended, wait_ns;
+	struct dbfile_lock_holds h;
+
+	if (!on)
+		return;
+	st->wall_ns = mono_ns() - st->wall_ns;
+	dbfile_lock_timing(false);
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+	dbfile_get_lock_holds(&h);
+	st->acquisitions = total - st->acquisitions;
+	st->contended = contended - st->contended;
+	st->wait_ns = wait_ns - st->wait_ns;
+	st->holds.count = h.count - st->holds.count;
+	st->holds.total_ns = h.total_ns - st->holds.total_ns;
+	st->sink = *hs;
+}
+
+static void dedupe_stats_print(const struct dedupe_stats *st)
+{
+	eprintf("scan-stats: dedupe wall=%.3fs groups=%" PRIu64 " commits=%"
+		PRIu64 " (%.3fs); write-lock acquisitions=%" PRIu64
+		" contended=%" PRIu64 " lock-wait=%.3fs holds=%" PRIu64
+		" held=%.3fs\n",
+		st->wall_ns / 1e9, st->sink.groups, st->sink.commits,
+		st->sink.commit_ns / 1e9, st->acquisitions, st->contended,
+		st->wait_ns / 1e9, st->holds.count, st->holds.total_ns / 1e9);
+}
+
+/*
  * Streaming dedupe: one persistent pool for the whole phase; the main thread is
  * a bounded producer that loads batch i+1 while batch i dedupes (at most two
  * batches in flight), so the pool never drains between generations or between
@@ -413,8 +468,10 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	bool inmem = !cfg->hashfile;
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
 	/* The workers' writes go to the run's handle; the phase reads it. */
-	const struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
+	struct dedupe_sink_hashfile hs;
+	const struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
 	struct dedupe_phase phase = {0};
+	struct dedupe_stats stats = {0};
 	unsigned int pass = 0;
 
 	/*
@@ -429,6 +486,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
+	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
@@ -479,7 +537,10 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	*report = dedupe_phase_end(&phase);
+	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, elapsed_seconds());
+	if (cfg->scan_stats)
+		dedupe_stats_print(&stats);
 
 	if (!inmem)
 		dbfile_close_handle(pdb);
