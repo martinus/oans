@@ -490,6 +490,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes);
+	MU_RUN(test_dedupe_driver_partial_mode_commits_each_group);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
 }
 

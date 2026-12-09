@@ -321,3 +321,17 @@ MU_TEST(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes) {
 	g_free(out);
 	g_free(err);
 }
+
+/*
+ * Partial mode commits each group by itself: its search threads open their
+ * handles during the phase, and the open writes the config table, which a
+ * transaction kept open across groups would refuse them.
+ */
+MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
+	struct options partial = { .do_block_hash = true };
+	struct options plain = { .do_block_hash = false };
+
+	mu_assert_int_eq(1, (int)sink_groups_per_commit(&partial));
+	mu_assert_int_eq(DEDUPE_COMMIT_GROUPS,
+			 (int)sink_groups_per_commit(&plain));
+}

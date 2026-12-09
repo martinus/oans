@@ -137,3 +137,14 @@
 ===
 		st->wall_ns / 1e9, st->sink.commits, st->sink.groups,
 >>>
+
+# partial mode batches its commits too
+# Written with the batched commits, caught by ab-compare's partial cases before
+# it shipped: the search threads' handle opens write the config table, which
+# the sink's open transaction refuses ("database is locked"), so they search
+# nothing. Caught by test_dedupe_driver_partial_mode_commits_each_group.
+<<<
+	return cfg->do_block_hash ? 1 : DEDUPE_COMMIT_GROUPS;
+===
+	return DEDUPE_COMMIT_GROUPS;
+>>>

@@ -293,7 +293,10 @@ out:
  * Reaped-batch callback (producer thread): advance the durable dedupe_seq once a
  * batch and all earlier generations are done, never past a window whose load
  * failed. Serialized against worker writes on the shared write handle via
- * dbfile_lock().
+ * dbfile_lock(). The reap committed the batch's rows just before (the sink's
+ * flush); a worker of a later batch may have opened the sink's transaction
+ * again since, and then this write commits with that transaction: later, never
+ * before the rows it covers.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
@@ -454,6 +457,19 @@ static void dedupe_stats_print(const struct dedupe_stats *st)
 }
 
 /*
+ * Groups per hashfile commit. Partial mode's search threads open their own
+ * handles during the phase, and opening one writes the config table
+ * (dbfile_prepare()): behind a transaction the sink keeps open across groups
+ * that write fails (SQLITE_BUSY with a hashfile, SQLITE_LOCKED in memory), the
+ * thread searches nothing, and the run waits out the busy timeout. One group
+ * per commit leaves the database to them between groups, as before batching.
+ */
+static unsigned int sink_groups_per_commit(const struct options *cfg)
+{
+	return cfg->do_block_hash ? 1 : DEDUPE_COMMIT_GROUPS;
+}
+
+/*
  * Streaming dedupe: one persistent pool for the whole phase; the main thread is
  * a bounded producer that loads batch i+1 while batch i dedupes (at most two
  * batches in flight), so the pool never drains between generations or between
@@ -473,6 +489,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
 	unsigned int pass = 0;
+
+	hs.max_groups = sink_groups_per_commit(cfg);
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
