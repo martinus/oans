@@ -14,7 +14,6 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <pthread.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <sqlite3.h>
@@ -745,7 +744,7 @@ static void make_new_hashfile_private(sqlite3 *db)
  */
 #define STMTJRNL_SPILL_BYTES	(120 * 1024)
 
-static void stmtjrnl_spill_config(void)
+void dbfile_sqlite_config(void)
 {
 	sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL, STMTJRNL_SPILL_BYTES);
 }
@@ -757,13 +756,10 @@ static void stmtjrnl_spill_config(void)
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 				     bool readonly, int lookaside)
 {
-	static pthread_once_t spill_once = PTHREAD_ONCE_INIT;
 	int ret;
 	sqlite3 *db;
 
 	bool memdb = !filename;
-
-	pthread_once(&spill_once, stmtjrnl_spill_config);
 
 	if (memdb) {
 		filename = MEMDB_FILENAME;

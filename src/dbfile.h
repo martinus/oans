@@ -89,6 +89,11 @@ int dbfile_layout_matches(struct dbhandle *db, int64_t donor,
 int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
 			     unsigned int flags);
 
+/*
+ * Process-wide SQLite settings: call once, before any thread starts and before
+ * the first open (sqlite3_config(); a later call keeps SQLite's defaults).
+ */
+void dbfile_sqlite_config(void);
 struct dbhandle *dbfile_open_handle(char *filename);
 /* Read-only open for report modes: no writes, safe to run while another oans
  * is deduping the same hashfile. NULL if missing or not an oans hashfile. */
