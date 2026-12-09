@@ -28,12 +28,12 @@ server) and getting out of the way.
 $ sudo oans -dr --hashfile=/var/cache/oans/data.hash /srv/data
 ...
 Summary
-  Files scanned         421,670    14.0 GiB
+  Files scanned         421,631    13.8 GiB
   Files hashed          421,631    13.8 GiB
   Files deduped          20,070
-  Duplicate groups       16,359
+  Duplicate groups       16,406
   Reclaimed                       929.5 MiB
-  Elapsed                            10.1 s
+  Elapsed                            10.0 s
 ```
 
 > [!NOTE]

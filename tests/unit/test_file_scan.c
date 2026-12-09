@@ -437,17 +437,33 @@ MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
 
 	b.stx_ino = 910702;
 	b.stx_size = 10000;
-	b.stx_nlink = 2;
+	b.stx_nlink = 3;	/* rsnapshot: one link per snapshot */
 	rb_init(&fs);
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xa", db, &a));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb", db, &b));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xdir", db, &dir));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb_link", db, &b));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb_link2", db, &b));
 	row_batch_flush(&fs);
 	filescan_get_totals(&fs.stats, &t);
 	mu_check(t.files == 2);
 	mu_check(t.bytes == 14096);
 	mu_check(t.hashed_files == 0);
+}
+
+/*
+ * The link set keys on (ino, subvol): a btrfs snapshot repeats inode numbers,
+ * and a hard-linked file in each snapshot is a separate file to count.
+ */
+MU_TEST(test_the_link_set_counts_an_inode_once_per_subvolume) {
+	struct scan_seen s;
+
+	scan_seen_init(&s);
+	mu_check(scan_seen_first_link(&s, 910901, 256));
+	mu_check(scan_seen_first_link(&s, 910901, 257));
+	mu_check(!scan_seen_first_link(&s, 910901, 256));
+	mu_check(!scan_seen_first_link(&s, 910901, 257));
+	scan_seen_free_inodes(&s);
 }
 
 /*

@@ -110,6 +110,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
+	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);

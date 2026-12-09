@@ -51,7 +51,8 @@ paths:
 # `u128set`
 
 - The seen-inode set (`scan_seen.inodes`) and the layout-copy donor table are each a `u128set` (`src/u128set.c`): open addressing, 128-bit keys inline (16 B/slot, 24 with a value, vs ~50 B per `GHashTable` entry), occupancy in a bitmap so no key is a sentinel (`(0, 0)` and an all-zero digest are members). First value wins; grows at 70%.
-- Not locked: the seen set is consumer-only; the donor table (`struct layout_copy`, the scan's `filescan.layout`) takes its own `lock`.
+- The link set (`scan_seen.links`, `scan_seen_first_link()`) is a third: one key per inode with `stx_nlink > 1`, only for the summary's Files scanned, freed with the seen set at scan end. On an all-hard-link tree (rsnapshot) it doubles the seen set's memory on a first run (~23-46 B per inode) and is the only cost on a rerun.
+- Not locked: the seen and link sets are consumer-only; the donor table (`struct layout_copy`, the scan's `filescan.layout`) takes its own `lock`.
 - Mutation sweep residue: `u128_hash` mixing (correct with any hash) and the grow-OOM branch (needs fault injection).
 
 # Performance

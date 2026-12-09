@@ -286,9 +286,9 @@ smells it instantly. Adjust to each sub's flair/rules.
 > **Title:** I forked duperemove so repeated dedup on a big NAS is actually fast (oans)
 >
 > _(same body, but open with the space-saving angle: "reclaimed 929.5 MiB from
-> 421,670 files (14.0 GiB) in 10 s" — that's the real summary table from the
-> README's sample output (`Files scanned 421,670 14.0 GiB`, `Reclaimed
-> 929.5 MiB`, `Elapsed 10.1 s`), so it's quotable — then lean on the
+> 421,631 files (13.8 GiB) in 10 s" — that's the real summary table from the
+> README's sample output (`Files scanned 421,631 13.8 GiB`, `Reclaimed
+> 929.5 MiB`, `Elapsed 10.0 s`), so it's quotable — then lean on the
 > systemd-timer set-and-forget story, which is what this crowd wants.)_
 >
 > _Two things to promote for **this** audience specifically: (1) the sparse-file

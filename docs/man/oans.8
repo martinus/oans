@@ -605,24 +605,24 @@ A dedupe run ends with a summary such as:
 .IP
 .EX
 Summary
-  Files scanned         421,670    14.0 GiB
+  Files scanned         421,631    13.8 GiB
   Files hashed          421,631    13.8 GiB
   Files deduped          20,070
-  Duplicate groups       16,359
+  Duplicate groups       16,406
   Reclaimed                       929.5 MiB
-  Elapsed                            10.1 s
+  Elapsed                            10.0 s
 .EE
 .PP
 and the run after it, on the same tree, with:
 .IP
 .EX
 Summary
-  Files scanned         421,670    14.0 GiB
+  Files scanned         421,631    13.8 GiB
   Files hashed                0         0 B
   Files deduped               0
   Duplicate groups            0
   Reclaimed                             0 B
-  Elapsed                             1.3 s
+  Elapsed                             1.2 s
 .EE
 .PP
 Rows for destinations left alone follow when there are any:
@@ -651,7 +651,7 @@ with their total size, a file with several hard links once; \f[B]Files
 hashed\f[R] the ones it read and hashed this run (new or changed files),
 with the bytes read.
 The \f[CR]files_scanned\f[R] of \f[B]\-\-json\f[R] and the files of
-\f[B]\-\-history\f[R] are the files hashed, not this row.
+\f[B]\-\-history\f[R] are the files queued for hashing, not this row.
 \f[B]Files deduped\f[R] counts the destinations the kernel deduplicated,
 once for each group a file was deduplicated in, and \f[B]Duplicate
 groups\f[R] the groups deduplicated.
