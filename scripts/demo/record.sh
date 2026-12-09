@@ -14,6 +14,13 @@
 #   OUT=~/oans.gif        record.sh # choose the output path
 #   KEEP=1                record.sh # keep the generated dataset
 #
+# Publishing: never commit the GIF, every re-recording would stay in the git
+# history. Drag it into any GitHub issue or PR comment (GitHub hosts it as a
+# user attachment; there is no API for that upload), post the comment, and put
+# the https://github.com/user-attachments/assets/... URL it shows into the
+# README's <img src>. GitHub rejects AVIF attachments, and an MP4 does not
+# autoplay in a README, so it stays a GIF.
+#
 # Picks VHS if installed (highest quality), else asciinema + agg. The work dir
 # must be on btrfs/xfs so the dedupe is real. No root needed — you dedupe files
 # you own. WARNING: it creates/removes a ./tree and ./demo.hash* here, so run it
@@ -77,3 +84,5 @@ if [ "${KEEP:-0}" != 1 ]; then
 fi
 
 echo "wrote $OUT ($(du -h "$OUT" | cut -f1))"
+echo "to publish: drag it into a GitHub issue or PR comment, post it, and put the"
+echo "user-attachments URL into README.md's <img src> (do not commit the GIF)."

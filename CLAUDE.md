@@ -64,6 +64,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | one rerun of a failing leg; a sanitizer build without `make clean` | `scripts/gates.sh --legs <leg>`; each leg keeps its build in `~/.cache/oans-gates/<worktree>/<leg>` (`asan`, `tsan`, ...) to rerun from |
 | a failed CI job's log (`gh run view --log-failed` prints nothing here) | `scripts/ci-log.sh pr <n> [regex]`, `run <id>`, `job <id>` |
 | how often a flake or race fails, before and after a fix | `scripts/repeat.py -n 300 -j 8 [--match regex] -- <cmd>` (stops starting runs at 480 s) |
+| re-record the README demo GIF | `scripts/demo/record.sh` (recipe in its header and the README comment). The GIF is never committed (history growth): the user drags it into any GitHub issue or PR comment (no API uploads attachments), you read the `user-attachments` URL back with `gh api repos/martinus/oans/issues/<n>/comments` and put it in the README's `<img>`. GitHub rejects AVIF attachments; MP4 does not autoplay |
 
 Write a new helper script into `scripts/` (with a usage docstring) when a step needs one twice; do not leave it in scratch.
 
