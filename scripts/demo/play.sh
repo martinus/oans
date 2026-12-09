@@ -18,20 +18,20 @@ run() {
   sleep "${GAP:-4}"
 }
 
+# Drop the page cache so each run reads cold from disk (passwordless
+# `sudo -n tee /proc/sys/vm/drop_caches`, as in setup.sh; best-effort).
+drop_caches() {
+  sync
+  echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null 2>&1 || true
+}
+
 clear
 
-# 1) First run — hash the tree and deduplicate it. The star of the show:
-#    the live progress bar (rate + ETA) and the honest "Reclaimed" summary.
+# 1) First run: scan, hash and dedupe the tree, live progress, then the summary.
+drop_caches
 run oans -dr --hashfile=demo.hash tree
 
-# 2) Inspect the hashfile: files, hashes, duplication, reclaimable space.
-run oans --stats --hashfile=demo.hash
-
-# 3) The headline feature — a re-run replays the stored config and skips
-#    everything already shared, so it finishes almost instantly.
-run oans --hashfile=demo.hash
-
-# 4) Space reclaimed over time.
-run oans --history --hashfile=demo.hash
-
-sleep 1
+# 2) The same command again, cold cache again: every file is unchanged, so the
+#    run only walks the tree and has nothing to hash or dedupe.
+drop_caches
+GAP=8 run oans -dr --hashfile=demo.hash tree
