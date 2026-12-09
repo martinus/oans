@@ -48,11 +48,16 @@ _ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _NET_CHANGE_RE = re.compile(r"net change in shared extents of:\s*(\d+)")
-# The human summary line, e.g. "  Reclaimed      1.0 MiB across 1 group".
-# The size is human_size()-rendered ("1.0 MiB", "512 B"), so assert on the
-# rendered string; for exact bytes use reclaimed_bytes() below.
-_RECLAIMED_RE = re.compile(r"Reclaimed\s+([\d.]+ [A-Za-z]+)\s+across\s+(\d+)\s+group")
-_ALREADY_SHARED_RE = re.compile(r"Already shared (\d+) file")
+# The -q one-liner, "Reclaimed 1.0 MiB across 1 group in 0.4s", and the
+# Summary table's rows, "  Reclaimed     1.0 MiB" and "  Duplicate groups  1"
+# (counts grouped by thousands: "16,547"). The size is human_size()-rendered
+# ("1.0 MiB", "512 B"), so assert on the rendered string; for exact bytes use
+# reclaimed_bytes() below.
+_RECLAIMED_QUIET_RE = re.compile(
+    r"Reclaimed ([\d.]+ [A-Za-z]+) across (\d+) group")
+_RECLAIMED_ROW_RE = re.compile(r"^ +Reclaimed +([\d.]+ [A-Za-z]+)$", re.M)
+_GROUPS_ROW_RE = re.compile(r"^ +Duplicate groups +([\d,]+)$", re.M)
+_ALREADY_SHARED_RE = re.compile(r"Already shared +([\d,]+) +files? skipped")
 
 # What a sanitizer build prints on a finding. ASAN and UBSAN abort (see
 # SANITIZE_RUN in the Makefile), but ThreadSanitizer runs with
@@ -483,12 +488,19 @@ class DuperemoveTest(unittest.TestCase):
         """`(size_str, groups)` from the human 'Reclaimed' summary line, or None.
 
         size_str is the rendered human figure (e.g. '1.0 MiB') — the honest
-        disk-freed amount, one physical copy kept per group. Matches both the
-        full Summary block and the -q one-liner (#148); returns None when there
-        was nothing to dedupe. For exact byte assertions use reclaimed_bytes().
+        disk-freed amount, one physical copy kept per group. Reads both the
+        -q one-liner (#148) and the full Summary table; returns None when the
+        one-liner said there was nothing to dedupe (the table says '0 B' and
+        0 groups instead). For exact byte assertions use reclaimed_bytes().
         """
-        m = _RECLAIMED_RE.search(self.out)
-        return (m.group(1), int(m.group(2))) if m else None
+        m = _RECLAIMED_QUIET_RE.search(self.out)
+        if m:
+            return (m.group(1), int(m.group(2)))
+        size = _RECLAIMED_ROW_RE.search(self.out)
+        groups = _GROUPS_ROW_RE.search(self.out)
+        if size and groups:
+            return (size.group(1), int(groups.group(1).replace(",", "")))
+        return None
 
     def reclaimed_bytes(self):
         """Exact bytes freed, from the hashfile's --json metrics.
@@ -503,11 +515,18 @@ class DuperemoveTest(unittest.TestCase):
         self.assertEqual((size_str, groups), self.reclaimed_summary(), msg)
 
     def assertReclaimedNothing(self, msg=None):
-        """The last run freed nothing: '0 B', or no Reclaimed line at all."""
+        """The last run freed nothing: the table's '0 B', or -q's 'Nothing to
+        deduplicate (...)' line. No figure at all otherwise fails: a summary
+        that went missing is not a run that freed nothing."""
         summary = self.reclaimed_summary()
-        self.assertTrue(summary is None or summary[0] == "0 B",
-                        (msg or "expected nothing to be reclaimed") +
-                        f", got {summary}")
+        if summary is None:
+            self.assertIn("Nothing to deduplicate (", self.out,
+                          (msg or "expected nothing to be reclaimed") +
+                          ", and the run printed no summary")
+            return
+        self.assertEqual("0 B", summary[0],
+                         (msg or "expected nothing to be reclaimed") +
+                         f", got {summary}")
 
     def already_shared(self):
         """Count from the 'Already shared N files skipped' summary line.
@@ -516,7 +535,7 @@ class DuperemoveTest(unittest.TestCase):
         destination was skipped.
         """
         m = _ALREADY_SHARED_RE.search(self.out)
-        return int(m.group(1)) if m else 0
+        return int(m.group(1).replace(",", "")) if m else 0
 
     # -- hashfile (SQLite) inspection --------------------------------------
 

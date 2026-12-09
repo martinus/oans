@@ -185,3 +185,27 @@
 			env->sink->remove_file(env->sink->arg, file->filename);
 ===
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with the summary's "Files deduped" count, to
+# show its tests can fail; none shipped.
+
+# a destination is counted as deduped however its call ended
+# One that failed in a later 32 MiB round got bytes through, and is counted
+# both deduped and failed. Caught by
+# test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later.
+<<<
+		if (target_status == 0 && target_done)
+===
+		if (target_done)
+>>>
+
+# no destination is counted
+# Caught by test_dedupe_io_splits_a_large_group_by_destinations and
+# test_dedupe_io_counts_each_way_a_destination_is_left_alone.
+<<<
+		if (target_status == 0 && target_done)
+			atomic_fetch_add(&tally->dest_deduped, 1);
+===
+>>>

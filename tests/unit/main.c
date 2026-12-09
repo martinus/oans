@@ -108,6 +108,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_hardlink_to_a_waiting_row_is_skipped);
 	MU_RUN(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk);
 	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
+	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
+	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
+	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
@@ -321,6 +324,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);
+	MU_RUN(test_scan_stats_the_totals_count_examined_and_hashed_files);
 	/* The filesystem lock: each test resets it before and after. */
 	MU_RUN(test_fs_lock_the_first_root_locks_its_filesystem);
 	MU_RUN(test_fs_lock_off_btrfs_the_device_decides);
@@ -345,7 +349,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_a_pop_without_waiting_takes_every_file_and_the_end);
 	MU_RUN(test_walk_after_an_aborted_walk_lists_everything);
 	MU_RUN(test_dedupe_report_quiet_lines);
-	MU_RUN(test_dedupe_report_full_block);
+	MU_RUN(test_dedupe_report_a_run_that_changed_nothing_prints_zeros);
+	MU_RUN(test_dedupe_report_rows_take_their_own_figures_right_aligned);
+	MU_RUN(test_dedupe_report_not_deduped_and_already_shared_are_rows);
+	MU_RUN(test_dedupe_report_net_change_line_follows_the_table);
+	MU_RUN(test_dedupe_report_colours_only_labels_reclaimed_and_the_hint);
 	MU_RUN(test_dedupe_report_lone_groups_under_verbose);
 	MU_RUN(test_dedupe_phase_begin_resets_the_counts);
 	MU_RUN(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order);

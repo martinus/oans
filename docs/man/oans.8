@@ -605,9 +605,31 @@ A dedupe run ends with a summary such as:
 .IP
 .EX
 Summary
-  Reclaimed      133.1 GiB across 164872 groups
-  Elapsed        92.1s
-  Already shared 350708 files skipped (no work needed)
+  Files scanned         421,631    13.8 GiB
+  Files hashed          421,631    13.8 GiB
+  Files deduped          20,070
+  Duplicate groups       16,406
+  Reclaimed                       929.5 MiB
+  Elapsed                            10.0 s
+.EE
+.PP
+and the run after it, on the same tree, with:
+.IP
+.EX
+Summary
+  Files scanned         421,631    13.8 GiB
+  Files hashed                0         0 B
+  Files deduped               0
+  Duplicate groups            0
+  Reclaimed                             0 B
+  Elapsed                             1.2 s
+.EE
+.PP
+Rows for destinations left alone follow when there are any:
+.IP
+.EX
+  Not deduped                 3  1 changed since scan, 2 failed (rerun with \-v for detail)
+  Already shared            412  files skipped (no work needed)
 .EE
 .PP
 A scan over a tree containing snapshots also prints:
@@ -624,6 +646,17 @@ The digests are exactly what reading them would have produced; a layout
 that differs in any way, including the same storage described with
 different extent boundaries, is simply hashed normally.
 .PP
+\f[B]Files scanned\f[R] counts every regular file the scan examined,
+with their total size, a file with several hard links once; \f[B]Files
+hashed\f[R] the ones it read and hashed this run (new or changed files),
+with the bytes read.
+The \f[CR]files_scanned\f[R] of \f[B]\-\-json\f[R] and the files of
+\f[B]\-\-history\f[R] are the files queued for hashing, not this row.
+\f[B]Files deduped\f[R] counts the destinations the kernel deduplicated,
+once for each group a file was deduplicated in, and \f[B]Duplicate
+groups\f[R] the groups deduplicated.
+A run with nothing to do prints the same table with zeros.
+.PP
 \f[B]Reclaimed\f[R] is the disk space actually freed: for a group of
 \f[I]N\f[R] identical copies, \f[CR]oans\f[R] keeps one physical copy
 and frees the other \f[I]N\f[R]−1, so this is the honest bytes\-freed
@@ -635,7 +668,7 @@ remainder, so a run over an already\-deduplicated tree reports
 \f[B]Already shared\f[R] counts files skipped entirely because their
 storage was already shared.
 If some destinations could not be deduped (their data changed since the
-scan, or the kernel refused), a \f[B]Not deduped\f[R] line reports the
+scan, or the kernel refused), a \f[B]Not deduped\f[R] row reports the
 counts; re\-run with \f[B]\-v\f[R] for detail.
 .PP
 When standard output is not a terminal, or under \f[B]\-q\f[R],

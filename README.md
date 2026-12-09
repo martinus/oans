@@ -28,9 +28,12 @@ server) and getting out of the way.
 $ sudo oans -dr --hashfile=/var/cache/oans/data.hash /srv/data
 ...
 Summary
-  Reclaimed      133.1 GiB across 164872 groups
-  Elapsed        92.1s
-  Already shared 350708 files skipped (no work needed)
+  Files scanned         421,631    13.8 GiB
+  Files hashed          421,631    13.8 GiB
+  Files deduped          20,070
+  Duplicate groups       16,406
+  Reclaimed                       929.5 MiB
+  Elapsed                            10.0 s
 ```
 
 > [!NOTE]

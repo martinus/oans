@@ -73,6 +73,8 @@ struct dedupe_report {
 	uint64_t	net_shared;
 	/* net_shared was measured (stdout not a tty), so print it; else 0. */
 	bool		net_shared_measured;
+	/* Destinations the kernel deduped (at least partly), once per group. */
+	uint64_t	dest_deduped;
 	/* Destinations not deduped, by cause, and those already shared. */
 	uint64_t	dest_changed;	/* changed since the scan */
 	uint64_t	dest_differs;	/* kernel byte-compare mismatch */

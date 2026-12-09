@@ -139,3 +139,25 @@
 ===
 			filerec_get(extent->e_file);
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with the summary's "Files deduped" count, to
+# show its tests can fail; none shipped.
+
+# the deduped count is not reset
+# A second phase in one process counts the first one's files as its own, the
+# bug the other dest_* counters had. Caught by
+# test_dedupe_phase_begin_resets_the_counts.
+<<<
+	ph->env.tally.dest_deduped = 0;
+===
+>>>
+
+# the deduped count never reaches the report
+# "Files deduped 0" after a run that deduped. Caught by
+# test_dedupe_phase_begin_resets_the_counts.
+<<<
+	r.dest_deduped = ph->env.tally.dest_deduped;
+===
+>>>

@@ -2,9 +2,24 @@
 is a no-op. Requires a reflink-capable filesystem."""
 
 import os
+import re
 from harness import DuperemoveTest, phys_extents, requires_reflink
 
 MiB = 1 << 20
+
+
+def summary_rows(out):
+    """The Summary table's rows: label -> its figures, e.g. 'Files scanned'
+    -> ['4', '3.0 MiB']. A size or a time keeps its unit."""
+    rows = {}
+    lines = out.splitlines()
+    start = lines.index("Summary") + 1
+    for line in lines[start:]:
+        if not line.startswith("  "):
+            break
+        label, _, rest = line.strip().partition("  ")
+        rows[label] = re.findall(r"[\d.,]+(?: [A-Za-z]+)?", rest)
+    return rows
 
 
 @requires_reflink
@@ -43,6 +58,38 @@ class DedupeTest(DuperemoveTest):
         self.dm("-rd", self.path("tree"), quiet=False)  # full Summary block
         self.assertDmOk()
         self.assertReclaimed("1.0 MiB", 1)
+
+    def test_summary_table_counts_the_scan_and_the_dedupe(self):
+        """The table's figures come from the scan and the dedupe phase, and a
+        rerun that changes nothing prints the same rows with zeros.
+
+        Three files of 1 MiB, two of them copies, and one small single: all
+        four are scanned and hashed, one destination is deduped. The rerun
+        scans the same four and hashes none.
+        """
+        self.mkdup("tree/a", "tree/b", MiB)
+        self.mkrand("tree/c", MiB)
+        self.mkrand("tree/d", 8192)
+        self.sync()
+        self.dm("-rd", self.path("tree"), quiet=False)
+        self.assertDmOk()
+        rows = summary_rows(self.out)
+        self.assertEqual(rows["Files scanned"], ["4", "3.0 MiB"], self.out)
+        self.assertEqual(rows["Files hashed"], ["4", "3.0 MiB"], self.out)
+        self.assertEqual(rows["Files deduped"], ["1"], self.out)
+        self.assertEqual(rows["Duplicate groups"], ["1"], self.out)
+        self.assertEqual(rows["Reclaimed"], ["1.0 MiB"], self.out)
+
+        self.dm("-rd", self.path("tree"), quiet=False)
+        self.assertDmOk()
+        self.assertNotIn("Nothing to deduplicate", self.out)
+        rows = summary_rows(self.out)
+        self.assertEqual(rows["Files scanned"], ["4", "3.0 MiB"], self.out)
+        self.assertEqual(rows["Files hashed"], ["0", "0 B"], self.out)
+        self.assertEqual(rows["Files deduped"], ["0"], self.out)
+        self.assertEqual(rows["Duplicate groups"], ["0"], self.out)
+        self.assertEqual(rows["Reclaimed"], ["0 B"], self.out)
+        self.assertRegex(rows["Elapsed"][0], r"^\d+\.\d s$")
 
     def test_reclaimed_excludes_what_was_already_shared(self):
         """Half the copy already sits on the target's extents: half is freed.

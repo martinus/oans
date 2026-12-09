@@ -15,7 +15,7 @@ dbfile_schema hashfile_rebuilt 1
 dedupe buf 1
 dedupe cached 1
 dedupe_plan _str 3
-dedupe_report _hs 2
+dedupe_report _hs 1
 dedupe_report _str 1
 exclude excludes 1
 filerec allocs_filerec 1

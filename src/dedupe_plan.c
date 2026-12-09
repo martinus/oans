@@ -69,6 +69,15 @@ static void process_dedupe_results(struct dedupe_ctxt *ctxt,
 		 * case. Don't bubble it up so as to avoid user
 		 * confusion.
 		 */
+		/*
+		 * The summary's "Files deduped": a destination whose every
+		 * call succeeded and got bytes through. A request the source
+		 * outgrew comes back 0 with nothing done; a partial DIFFERS
+		 * is a content mismatch, an error a failure.
+		 */
+		if (target_status == 0 && target_done)
+			atomic_fetch_add(&tally->dest_deduped, 1);
+
 		if (target_status == 0 ||
 		    (target_status == -EINVAL && f == ctxt->ioctl_file))
 			continue;

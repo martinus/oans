@@ -420,3 +420,75 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 	mu_assert_int_eq(0, fs.rows.n);
 	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
 }
+
+/*
+ * The summary's "Files scanned": every regular file the consumer is handed,
+ * with its size, whether or not it needs hashing; not a file that stopped
+ * being one, and a second link to an inode not again (an rsnapshot tree
+ * would show many times its size).
+ */
+MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx a = { .stx_mode = S_IFREG | 0644, .stx_ino = 910701,
+			   .stx_size = 4096, .stx_mtime = { .tv_sec = 1 } };
+	struct statx b = a, dir = { .stx_mode = S_IFDIR | 0755 };
+	_cleanup_(rb_free) struct filescan fs;
+	struct scan_totals t;
+
+	b.stx_ino = 910702;
+	b.stx_size = 10000;
+	b.stx_nlink = 3;	/* rsnapshot: one link per snapshot */
+	rb_init(&fs);
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xa", db, &a));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb", db, &b));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xdir", db, &dir));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb_link", db, &b));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb_link2", db, &b));
+	row_batch_flush(&fs);
+	filescan_get_totals(&fs.stats, &t);
+	mu_check(t.files == 2);
+	mu_check(t.bytes == 14096);
+	mu_check(t.hashed_files == 0);
+}
+
+/*
+ * The link set keys on (ino, subvol): a btrfs snapshot repeats inode numbers,
+ * and a hard-linked file in each snapshot is a separate file to count.
+ */
+MU_TEST(test_the_link_set_counts_an_inode_once_per_subvolume) {
+	struct scan_seen s;
+
+	scan_seen_init(&s);
+	mu_check(scan_seen_first_link(&s, 910901, 256));
+	mu_check(scan_seen_first_link(&s, 910901, 257));
+	mu_check(!scan_seen_first_link(&s, 910901, 256));
+	mu_check(!scan_seen_first_link(&s, 910901, 257));
+	scan_seen_free_inodes(&s);
+}
+
+/*
+ * A rerun: the first link's row is up to date, so the scan writes none and
+ * the seen-inode set never learns the inode; the second link (a rename to
+ * the hashfile) must still not count as scanned again.
+ */
+MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_ino = 910801,
+			    .stx_size = 4096, .stx_nlink = 2,
+			    .stx_mtime = { .tv_sec = 0, .tv_nsec = 1000 } };
+	_cleanup_(rb_free) struct filescan fs;
+	struct scan_totals t;
+	int64_t ids[2] = {0};
+
+	put_file(db, "/rb/up1", 910801, 0);
+	rb_init(&fs);
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/up1", db, &st));
+	mu_assert_int_eq(0, fs.rows.n);		/* up to date: no row */
+	mu_check(!scan_seen_inode(&fs.seen, 910801, 0));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/up1_link", db, &st));
+	row_batch_flush(&fs);
+	rb_queued(&fs, ids, 2);
+	filescan_get_totals(&fs.stats, &t);
+	mu_check(t.files == 1);
+	mu_check(t.bytes == 4096);
+}

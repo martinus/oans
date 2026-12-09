@@ -48,11 +48,15 @@ const char *scan_skip_desc(enum scan_skip_bucket b);
  */
 struct scan_stats {
 	_Atomic uint64_t skips[SCAN_SKIP__COUNT];	/* #145 */
+	/* Regular files the consumer examined, once per inode, and sizes. */
+	_Atomic uint64_t examined_files;
+	_Atomic uint64_t examined_bytes;
 	/*
 	 * Per-file overhead vs byte-proportional hash time
 	 * (DUPEREMOVE_SCAN_STATS). Their ratio is the ideal ETA file weight
 	 * B = (overhead/file)/(hash/byte), for checking the fixed weight
-	 * against real storage (see report_scan_stats).
+	 * against real storage (see report_scan_stats). The file and byte
+	 * counts are also the summary's "Files hashed" (scan_totals).
 	 */
 	_Atomic uint64_t overhead_ns;
 	_Atomic uint64_t hash_ns;
@@ -60,9 +64,28 @@ struct scan_stats {
 	_Atomic uint64_t hashed_bytes;
 };
 
+/*
+ * What one scan covered, for the dedupe run's summary (dedupe_report.c):
+ * the files the walk examined (a hard-linked inode once) and their sizes,
+ * and the files hashed this run with the bytes read for them. Latched by
+ * scan_files() into struct dedupe_driver.
+ */
+struct scan_totals {
+	uint64_t	files;
+	uint64_t	bytes;
+	uint64_t	hashed_files;
+	uint64_t	hashed_bytes;
+};
+
 void filescan_count_skip(struct scan_stats *s, enum scan_skip_bucket b);
 /* EACCES/EPERM land in PERMISSION, everything else in UNREADABLE. */
 void filescan_count_errno_skip(struct scan_stats *s, int err);
+
+/* Count one regular file the consumer examined, of `bytes` bytes. */
+void scan_stats_add_examined(struct scan_stats *s, uint64_t bytes);
+
+/* Snapshot what the scan covered: the summary's "Files scanned/hashed". */
+void filescan_get_totals(const struct scan_stats *s, struct scan_totals *out);
 
 /*
  * Snapshot the counters. Like pscan_files_scanned(), this must be read while
@@ -73,9 +96,9 @@ void filescan_get_skips(const struct scan_stats *s,
 			uint64_t out[SCAN_SKIP__COUNT]);
 
 /*
- * Count one file hashed by a csum worker for the ETA calibration below:
- * per-file overhead (setup + finalize + DB write), read+hash time, and the
- * bytes this run read.
+ * Count one file hashed by a csum worker, for the ETA calibration below and
+ * the summary: per-file overhead (setup + finalize + DB write), read+hash
+ * time, and the bytes this run read. Counted in every run.
  */
 void scan_stats_add_hashed(struct scan_stats *s, uint64_t overhead_ns,
 			   uint64_t hash_ns, uint64_t bytes);

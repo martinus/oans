@@ -213,6 +213,7 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 	struct dedupe_report r;
 
 	rd_begin(&q);
+	rd_phase.env.tally.dest_deduped = 2;
 	rd_phase.env.tally.dest_changed = 3;
 	rd_phase.env.tally.dest_differs = 5;
 	rd_phase.env.tally.dest_errors = 7;
@@ -220,6 +221,7 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 	rd_phase.single_groups_skipped = 13;
 	r = rd_end(q);
 	/* Each field from its own counter: distinct values catch a swap. */
+	mu_check(r.dest_deduped == 2);
 	mu_check(r.dest_changed == 3);
 	mu_check(r.dest_differs == 5);
 	mu_check(r.dest_errors == 7);
@@ -229,6 +231,7 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 
 	rd_begin(&q);
 	r = rd_end(q);
+	mu_check(r.dest_deduped == 0);
 	mu_check(r.dest_changed == 0);
 	mu_check(r.dest_differs == 0);
 	mu_check(r.dest_errors == 0);
@@ -866,6 +869,7 @@ MU_TEST(test_dedupe_io_splits_a_large_group_by_destinations) {
 	mu_check(r.groups == 1);
 	mu_check(r.reclaimed == (N - 1) * 2 * FK_BS);
 	mu_check(r.dest_errors == 0);
+	mu_check(r.dest_deduped == N - 1);	/* once each, over 3 calls */
 	for (int i = 1; i < N; i++)
 		mu_check(fk_same_storage(i, 0, 2 * FK_BS));
 	mu_assert_int_eq(3, fk.files[0].opened);	/* once per call */
@@ -988,6 +992,8 @@ MU_TEST(test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later) {
 	mu_check(fk_call_is(1, 0, round, round, idx + 1, 2));
 	mu_check(fk_call_is(2, 0, 2 * round, 5000, idx + 1, 1));
 	mu_check(r.dest_errors == 1);
+	/* File 2 failed, though partly shared: not counted as deduped. */
+	mu_check(r.dest_deduped == 1);
 	/* All of file 1's whole blocks, and file 2's first round. */
 	mu_check(r.reclaimed == (2 * round + FK_BS) + round);
 	mu_check(fk_same_storage(2, 0, round));
@@ -1129,7 +1135,7 @@ MU_TEST(test_dedupe_io_asks_each_fake_for_its_block_size) {
  * Each way a destination is not deduped lands in its own count: already on
  * the target's storage (skipped before the call), a size that changed since
  * the scan (skipped), content the kernel finds different (DIFFERS). Only the
- * good one is freed.
+ * good one is freed, and only it counts as deduped.
  */
 MU_TEST(test_dedupe_io_counts_each_way_a_destination_is_left_alone) {
 	const uint64_t len = 4 * FK_BS;
@@ -1152,6 +1158,7 @@ MU_TEST(test_dedupe_io_counts_each_way_a_destination_is_left_alone) {
 	mu_check(r.dest_changed == 1);
 	mu_check(r.dest_differs == 1);
 	mu_check(r.dest_errors == 0);
+	mu_check(r.dest_deduped == 1);	/* the good one only */
 	mu_check(r.reclaimed == len);
 	mu_check(fk_same_storage(good, t, len));
 	mu_check(!fk_same_storage(differs, t, len));

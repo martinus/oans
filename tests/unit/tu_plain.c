@@ -9,10 +9,10 @@
 #include "test_btrfs_util.c"
 #include "test_dedupe.c"
 
-/* exclude.c, scan_stats.c and scan_seen.c are linked: their public API only. */
+/*
+ * exclude.c and scan_seen.c are linked, scan_stats.c is in tu_scan.c: these
+ * tests use their public API only.
+ */
 #include "test_exclude.c"
 #include "test_scan_stats.c"
 #include "test_scan_seen.c"
-
-/* dedupe_report.c is linked: the front end's summary printer. */
-#include "test_dedupe_report.c"

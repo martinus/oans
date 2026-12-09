@@ -52,11 +52,13 @@
 void scan_seen_init(struct scan_seen *s)
 {
 	abort_on(!u128set_init(&s->inodes, 1024, false));
+	abort_on(!u128set_init(&s->links, 64, false));
 }
 
 void scan_seen_free_inodes(struct scan_seen *s)
 {
 	u128set_free(&s->inodes);
+	u128set_free(&s->links);
 }
 
 bool scan_seen_inode(const struct scan_seen *s, uint64_t ino, uint64_t subvol)
@@ -70,6 +72,21 @@ bool scan_seen_inode(const struct scan_seen *s, uint64_t ino, uint64_t subvol)
 void scan_seen_mark_inode(struct scan_seen *s, uint64_t ino, uint64_t subvol)
 {
 	u128set_add(&s->inodes, (struct u128){ .lo = ino, .hi = subvol }, 0);
+}
+
+/*
+ * The link set: only inodes with more than one link go in, so it stays small
+ * on a tree without hard links. A full set that cannot grow refuses the add,
+ * and the link is counted again: a figure off, nothing lost.
+ */
+bool scan_seen_first_link(struct scan_seen *s, uint64_t ino, uint64_t subvol)
+{
+	struct u128 key = { .lo = ino, .hi = subvol };
+
+	if (u128set_find(&s->links, key, NULL))
+		return false;
+	u128set_add(&s->links, key, 0);
+	return true;
 }
 
 /*
