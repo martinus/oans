@@ -271,3 +271,84 @@ MU_TEST(test_dedupe_driver_quiet_verbose_report_mode_still_loads) {
 	g_free(r.out);
 	g_free(r.err);
 }
+
+/*
+ * DUPEREMOVE_SCAN_STATS' dedupe line counts the write lock's takes between
+ * the phase's begin and end only, times their holds in between and no longer,
+ * and prints the sink's groups and commits. Off, it reads nothing.
+ */
+MU_TEST(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes) {
+	struct dedupe_stats st = {0}, off = {0};
+	struct dedupe_sink_hashfile hs = {
+		.groups = 7, .commits = 3, .commit_ns = 2500000000ULL,
+		.aged = 2,
+	};
+	struct dbfile_lock_holds h0, h1;
+	struct capture c;
+	char *out, *err;
+
+	dbfile_lock();			/* before the phase: not its own */
+	dbfile_unlock();
+	dedupe_stats_begin(&st, true);
+	for (int i = 0; i < 4; i++) {
+		dbfile_lock();
+		dbfile_unlock();
+	}
+	dedupe_stats_end(&st, &hs, true);
+	dbfile_get_lock_holds(&h0);
+	dbfile_lock();			/* after: no longer timed */
+	dbfile_unlock();
+	dbfile_get_lock_holds(&h1);
+
+	dedupe_stats_begin(&off, false);
+	dbfile_lock();
+	dbfile_unlock();
+	dedupe_stats_end(&off, &hs, false);
+
+	capture_start(&c);
+	dedupe_stats_print(&st);
+	capture_stop(&c, &out, &err);
+
+	mu_check(st.acquisitions == 4);
+	mu_check(st.contended == 0 && st.wait_ns == 0);
+	mu_check(st.holds.count == 4);
+	mu_check(h1.count == h0.count);
+	mu_check(off.acquisitions == 0 && off.holds.count == 0 &&
+		 off.groups == 0);
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "scan-stats: dedupe wall="));
+	mu_check(strstr(err, "s groups=7 commits=3 (2.500s, 2 by age); "
+			"write-lock acquisitions=4 contended=0 lock-wait=0.000s "
+			"holds=4 held=") != NULL);
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * The run's sink commits DEDUPE_COMMIT_GROUPS groups at a time, but in
+ * partial mode each group by itself: its search threads open their handles
+ * during the phase, and the open writes the config table, which a transaction
+ * kept open across groups would refuse them.
+ */
+MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
+	struct options partial = { .do_block_hash = true };
+	struct options plain = { .do_block_hash = false };
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops;
+	unsigned int partial_groups, plain_groups;
+	struct dbhandle *db = dbfile_open_handle(NULL);
+
+	if (!db)
+		abort();
+	ops = dedupe_sink_for_run(&hs, db, &partial);
+	partial_groups = hs.max_groups;
+	dedupe_sink_hashfile_end(&hs);
+	ops = dedupe_sink_for_run(&hs, db, &plain);
+	plain_groups = hs.max_groups;
+	mu_check(ops.arg == &hs && ops.commit_group && ops.flush);
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+
+	mu_assert_int_eq(1, (int)partial_groups);
+	mu_assert_int_eq(DEDUPE_COMMIT_GROUPS, (int)plain_groups);
+}

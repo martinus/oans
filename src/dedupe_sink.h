@@ -55,9 +55,19 @@ struct dedupe_sink_ops {
 	/*
 	 * One group, after its dedupe: called with the group's rows, every one
 	 * of them, even none. Takes the write lock, calls g->locked, applies
-	 * the rows in one transaction, unlocks.
+	 * the rows, unlocks. The rows may wait in a transaction shared with
+	 * later groups until flush() (the hashfile sink commits every
+	 * DEDUPE_COMMIT_GROUPS groups, and its timer thread one that is
+	 * DEDUPE_COMMIT_AGE_NS old).
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
+	/*
+	 * Commit whatever commit_group() and remove_file() left waiting. The
+	 * phase calls it as it reaps each batch, before the batch's generations
+	 * may move the watermark: a batch's rows are committed before the
+	 * dedupe_seq that says they are done.
+	 */
+	void	(*flush)(void *arg);
 	void	*arg;
 };
 

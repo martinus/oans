@@ -17,6 +17,7 @@
 #include "dbfile.h"
 #include "dedupe_sink.h"
 #include "dedupe_load.h"
+#include "util.h"
 
 static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 {
@@ -148,22 +149,118 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 				     load_file_row, &l);
 }
 
+/*
+ * A gone member's files row: in the open transaction when there is one, else
+ * committed by itself.
+ */
 static void sink_remove_file(void *arg, const char *filename)
 {
-	struct dbhandle *db = arg;
+	struct dedupe_sink_hashfile *s = arg;
 
 	dbfile_lock();
-	dbfile_remove_file(db, filename);
+	dbfile_remove_file(s->db, filename);
 	dbfile_unlock();
+}
+
+/* The timer hears whether a transaction is open, and since when (0: none). */
+static void sink_tell_timer(struct dedupe_sink_hashfile *s, uint64_t since)
+{
+	g_mutex_lock(&s->mu);
+	s->open_since = since;
+	g_cond_signal(&s->cond);
+	g_mutex_unlock(&s->mu);
+}
+
+/*
+ * Commit the open transaction. The caller holds dbfile_lock(). A COMMIT that
+ * fails may leave it open (SQLITE_BUSY, a deferred constraint): the timer
+ * then tries again an age later, so it still never holds the lock unbounded.
+ */
+static void sink_commit_locked(struct dedupe_sink_hashfile *s)
+{
+	uint64_t t0 = mono_ns();
+
+	dbfile_group_commit(s->db);
+	s->commit_ns += mono_ns() - t0;
+	s->commits++;
+	s->pending = 0;
+	if (dbfile_group_open(s->db)) {
+		s->begun_ns = mono_ns();
+		sink_tell_timer(s, s->begun_ns);
+	} else {
+		sink_tell_timer(s, 0);
+	}
+}
+
+/*
+ * Commit a transaction once it is max_age_ns old, so it never holds the
+ * hashfile's write lock for long while no group comes to commit it (every
+ * worker in a long FIDEDUPERANGE). Sleeps on `cond` while none is open; wakes
+ * at the deadline of the one open, or when told of another or of the end.
+ */
+static gpointer sink_timer(gpointer arg)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	g_mutex_lock(&s->mu);
+	while (!s->stop) {
+		uint64_t since = s->open_since, age;
+
+		if (!since) {
+			g_cond_wait(&s->cond, &s->mu);
+			continue;
+		}
+		age = mono_ns() - since;
+		if (age < s->max_age_ns) {
+			/* At most a second at a time: no overflow at any age. */
+			uint64_t us = MIN((s->max_age_ns - age) / 1000 + 1,
+					  G_USEC_PER_SEC);
+
+			g_cond_wait_until(&s->cond, &s->mu,
+					  g_get_monotonic_time() + (gint64)us);
+			continue;
+		}
+		g_mutex_unlock(&s->mu);
+		dbfile_lock();
+		/* The transaction it timed, if the count did not commit it. */
+		if (s->begun_ns == since) {
+			if (dbfile_group_open(s->db)) {
+				sink_commit_locked(s);
+				s->aged++;
+			} else {
+				/* SQLite rolled it back by itself. */
+				sink_tell_timer(s, 0);
+			}
+		}
+		dbfile_unlock();
+		g_mutex_lock(&s->mu);
+	}
+	g_mutex_unlock(&s->mu);
+	return NULL;
 }
 
 static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 {
-	struct dbhandle *db = arg;
+	struct dedupe_sink_hashfile *s = arg;
+	struct dbhandle *db = s->db;
 
 	dbfile_lock();
 	g->locked(g->ctx);
-	dbfile_group_begin(db);
+	/*
+	 * Asked of SQLite, not of `pending`: a transaction it rolled back by
+	 * itself (SQLITE_FULL, SQLITE_IOERR) is gone with the rows of the
+	 * groups in it, and the next group's rows would otherwise each commit
+	 * on their own until the count ran out.
+	 */
+	if (!dbfile_group_open(db)) {
+		dbfile_group_begin(db);
+		s->pending = 0;
+		s->begun_ns = mono_ns();
+		if (!s->timer)
+			s->timer = g_thread_new("dedupe-commit", sink_timer,
+						s);
+		sink_tell_timer(s, s->begun_ns);
+	}
 	for (unsigned int i = 0; i < g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
 
@@ -173,15 +270,51 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 			dbfile_update_extent_poff(db, r->fileid, r->loff,
 						  r->poff);
 	}
-	dbfile_group_commit(db);
+	s->groups++;
+	if (++s->pending >= s->max_groups)
+		sink_commit_locked(s);
 	dbfile_unlock();
 }
 
-struct dedupe_sink_ops dedupe_sink_hashfile(struct dbhandle *db)
+static void sink_flush(void *arg)
 {
+	struct dedupe_sink_hashfile *s = arg;
+
+	dbfile_lock();
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+	dbfile_unlock();
+}
+
+struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
+					    struct dbhandle *db)
+{
+	*s = (struct dedupe_sink_hashfile){
+		.db		= db,
+		.max_groups	= DEDUPE_COMMIT_GROUPS,
+		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
+	};
+	g_mutex_init(&s->mu);
+	g_cond_init(&s->cond);
 	return (struct dedupe_sink_ops){
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
-		.arg		= db,
+		.flush		= sink_flush,
+		.arg		= s,
 	};
+}
+
+void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s)
+{
+	sink_flush(s);
+	if (s->timer) {
+		g_mutex_lock(&s->mu);
+		s->stop = true;
+		g_cond_signal(&s->cond);
+		g_mutex_unlock(&s->mu);
+		g_thread_join(s->timer);
+		s->timer = NULL;
+	}
+	g_cond_clear(&s->cond);
+	g_mutex_clear(&s->mu);
 }

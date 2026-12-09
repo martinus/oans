@@ -19,7 +19,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *
  * Lifecycle:
  *   struct dedupe_phase ph = {0};
- *   sink = dedupe_sink_hashfile(db);
+ *   sink = dedupe_sink_hashfile(&hs, db);
  *   dedupe_phase_begin(&ph, on_complete, ctx, &dedupe_io_sys, &sink, dedupe_threads);
  *   for each generation window (lo, hi]:
  *       dedupe_await_slot(&ph);              // block until an in-flight slot frees
@@ -30,6 +30,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *       dedupe_push(&ph, batch, false);
  *       dedupe_seal_batch(&ph, batch);       // enqueue + reap completed batches
  *   report = dedupe_phase_end(&ph);          // drain, tear down
+ *   dedupe_sink_hashfile_end(&hs);           // commit, stop the sink's timer
  *   dedupe_report_print(&report, ...);       // the front end prints it
  *
  * on_complete(ctx, seq_hi) is called on the producer thread as each batch is reaped,

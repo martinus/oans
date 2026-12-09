@@ -133,3 +133,65 @@
 	slot->status = thread_committing;
 	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
 >>>
+
+# ---------------------------------------------------------------- commit batching (not shipped)
+
+# the reap does not flush the sink
+# Written with the batched commits, not a shipped bug: the watermark then
+# names generations whose rows the sink still holds in an open transaction,
+# which a crash loses. Caught by
+# test_dedupe_sink_is_flushed_before_the_watermark_moves.
+<<<
+	q->env->sink->flush(q->env->sink->arg);
+
+	/* cut_short was written under producer_mutex before the worker's
+===
+
+	/* cut_short was written under producer_mutex before the worker's
+>>>
+
+# the sink is flushed after the watermark moves
+# Written with the batched commits, not a shipped bug. Caught by
+# test_dedupe_sink_is_flushed_before_the_watermark_moves.
+<<<
+	q->env->sink->flush(q->env->sink->arg);
+
+	/* cut_short was written under producer_mutex before the worker's
+	 * last decrement, which the reap observed under the same lock. */
+	if (b->cut_short)
+		q->watermark_frozen = true;
+	if (q->batch_complete_cb && !q->watermark_frozen)
+		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+===
+	/* cut_short was written under producer_mutex before the worker's
+	 * last decrement, which the reap observed under the same lock. */
+	if (b->cut_short)
+		q->watermark_frozen = true;
+	if (q->batch_complete_cb && !q->watermark_frozen)
+		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+	q->env->sink->flush(q->env->sink->arg);
+>>>
+
+# the sink is flushed only when the watermark moves
+# Written with the batched commits, not a shipped bug: an interrupted run's
+# finished groups then stay in an open transaction. Caught by
+# test_dedupe_sink_is_flushed_before_the_watermark_moves.
+<<<
+	q->env->sink->flush(q->env->sink->arg);
+
+	/* cut_short was written under producer_mutex before the worker's
+	 * last decrement, which the reap observed under the same lock. */
+	if (b->cut_short)
+		q->watermark_frozen = true;
+	if (q->batch_complete_cb && !q->watermark_frozen)
+		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+===
+	/* cut_short was written under producer_mutex before the worker's
+	 * last decrement, which the reap observed under the same lock. */
+	if (b->cut_short)
+		q->watermark_frozen = true;
+	if (!q->watermark_frozen)
+		q->env->sink->flush(q->env->sink->arg);
+	if (q->batch_complete_cb && !q->watermark_frozen)
+		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+>>>

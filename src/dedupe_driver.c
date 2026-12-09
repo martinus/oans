@@ -17,6 +17,7 @@
  * Authors: Mark Fasheh <mfasheh@suse.de>
  */
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -292,7 +293,10 @@ out:
  * Reaped-batch callback (producer thread): advance the durable dedupe_seq once a
  * batch and all earlier generations are done, never past a window whose load
  * failed. Serialized against worker writes on the shared write handle via
- * dbfile_lock().
+ * dbfile_lock(). The reap committed the batch's rows just before (the sink's
+ * flush); a worker of a later batch may have opened the sink's transaction
+ * again since, and then this write commits with that transaction: later, never
+ * before the rows it covers.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
@@ -399,6 +403,85 @@ static void stream_load_batch(struct dedupe_driver *dd,
 }
 
 /*
+ * DUPEREMOVE_SCAN_STATS for the dedupe phase: where its write lock went. The
+ * lock counters are process-wide, so the phase's share is what they moved
+ * between dedupe_stats_begin() and dedupe_stats_end(); holds are timed only in
+ * between (dbfile_lock_timing()).
+ */
+struct dedupe_stats {
+	uint64_t			wall_ns;
+	uint64_t			acquisitions, contended, wait_ns;
+	struct dbfile_lock_holds	holds;	/* count and total_ns */
+	/* The sink's (struct dedupe_sink_hashfile). */
+	uint64_t			groups, commits, commit_ns, aged;
+};
+
+static void dedupe_stats_begin(struct dedupe_stats *st, bool on)
+{
+	if (!on)
+		return;
+	dbfile_get_lock_stats(&st->acquisitions, &st->contended, &st->wait_ns);
+	dbfile_get_lock_holds(&st->holds);
+	dbfile_lock_timing(true);
+	st->wall_ns = mono_ns();
+}
+
+static void dedupe_stats_end(struct dedupe_stats *st,
+			     const struct dedupe_sink_hashfile *hs, bool on)
+{
+	uint64_t total, contended, wait_ns;
+	struct dbfile_lock_holds h;
+
+	if (!on)
+		return;
+	st->wall_ns = mono_ns() - st->wall_ns;
+	dbfile_lock_timing(false);
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+	dbfile_get_lock_holds(&h);
+	st->acquisitions = total - st->acquisitions;
+	st->contended = contended - st->contended;
+	st->wait_ns = wait_ns - st->wait_ns;
+	st->holds.count = h.count - st->holds.count;
+	st->holds.total_ns = h.total_ns - st->holds.total_ns;
+	st->groups = hs->groups;
+	st->commits = hs->commits;
+	st->commit_ns = hs->commit_ns;
+	st->aged = hs->aged;
+}
+
+static void dedupe_stats_print(const struct dedupe_stats *st)
+{
+	eprintf("scan-stats: dedupe wall=%.3fs groups=%" PRIu64 " commits=%"
+		PRIu64 " (%.3fs, %" PRIu64 " by age); write-lock acquisitions=%"
+		PRIu64 " contended=%" PRIu64 " lock-wait=%.3fs holds=%" PRIu64
+		" held=%.3fs\n",
+		st->wall_ns / 1e9, st->groups, st->commits,
+		st->commit_ns / 1e9, st->aged, st->acquisitions, st->contended,
+		st->wait_ns / 1e9, st->holds.count, st->holds.total_ns / 1e9);
+}
+
+/*
+ * The run's hashfile sink, `s`, writing to `db`; end it with
+ * dedupe_sink_hashfile_end(). Partial mode commits each group: its search
+ * threads open their own handles during the phase, and opening one writes the
+ * config table (dbfile_prepare()). Behind a transaction the sink keeps open
+ * across groups that write failed (SQLITE_BUSY with a hashfile, SQLITE_LOCKED
+ * in memory), the thread searched nothing, and the run waited out the busy
+ * timeout. One group per commit leaves the database to them between groups,
+ * as before batching.
+ */
+static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s,
+						  struct dbhandle *db,
+						  const struct options *cfg)
+{
+	struct dedupe_sink_ops ops = dedupe_sink_hashfile(s, db);
+
+	if (cfg->do_block_hash)
+		s->max_groups = 1;
+	return ops;
+}
+
+/*
  * Streaming dedupe: one persistent pool for the whole phase; the main thread is
  * a bounded producer that loads batch i+1 while batch i dedupes (at most two
  * batches in flight), so the pool never drains between generations or between
@@ -412,9 +495,10 @@ static int stream_duplicates(struct dedupe_driver *dd,
 {
 	bool inmem = !cfg->hashfile;
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
-	/* The workers' writes go to the run's handle; the phase reads it. */
-	const struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
+	struct dedupe_stats stats = {0};
 	unsigned int pass = 0;
 
 	/*
@@ -429,6 +513,9 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
+	/* The workers' writes go to the run's handle; the phase reads it. */
+	sink = dedupe_sink_for_run(&hs, db, cfg);
+	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
@@ -479,7 +566,11 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	*report = dedupe_phase_end(&phase);
+	dedupe_sink_hashfile_end(&hs);
+	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, elapsed_seconds());
+	if (cfg->scan_stats)
+		dedupe_stats_print(&stats);
 
 	if (!inmem)
 		dbfile_close_handle(pdb);

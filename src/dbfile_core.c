@@ -279,6 +279,11 @@ int dbfile_group_commit(struct dbhandle *db)
 	return dbfile_commit_trans(db->db);
 }
 
+bool dbfile_group_open(struct dbhandle *db)
+{
+	return !sqlite3_get_autocommit(db->db);
+}
+
 int dbfile_snapshot_begin(struct dbhandle *db)
 {
 	return dbfile_begin_trans(db->db);

@@ -772,10 +772,14 @@ MU_TEST(test_extent_groups_spanning_passes_load_with_their_older_member) {
 
 /*
  * The hashfile sink (dedupe_sink_hashfile): what the dedupe workers report,
- * written to the global handle. A group is one transaction under the write
- * lock, whose holder hears of it (g->locked) before the first write.
+ * written to the run's handle. A group's rows go into a transaction under the
+ * write lock, whose holder hears of it (g->locked) before the first write; the
+ * transaction is shared with later groups and committed every max_groups
+ * groups, by the sink's timer once it is max_age_ns old, or at flush(). The
+ * tests that count commits open the sink with no age limit (sink_open()), so
+ * a slow run (valgrind) does not see the timer's commits.
  */
-static unsigned int sink_commits;
+static _Atomic unsigned int sink_commits;	/* the timer's thread too */
 
 static int sink_count_commit(void *arg [[maybe_unused]])
 {
@@ -839,51 +843,117 @@ static bool sink_lock_is_free(void)
 						sink_trylock_thread, NULL)));
 }
 
-static void sink_commit(struct dbhandle *db, bool whole_file,
+/*
+ * The same after a call on this thread, releasing a lock the call kept: the
+ * test then fails instead of hanging every later test that writes (the
+ * dbfile tests run after these).
+ */
+static bool sink_lock_released(void)
+{
+	if (sink_lock_is_free())
+		return true;
+	dbfile_unlock();
+	return false;
+}
+
+/* One group through `sink`, its g->locked answered by `probe`. */
+static void sink_commit(const struct dedupe_sink_ops *sink,
+			struct dbhandle *db, bool whole_file,
 			const struct dedupe_sink_row *rows, unsigned int n,
 			struct sink_locked_probe *probe)
 {
-	struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
 	uint64_t contended, wait_ns;
 
 	*probe = (struct sink_locked_probe){ .db = db };
 	dbfile_get_lock_stats(&probe->locks_before, &contended, &wait_ns);
-	sink_commits = 0;
-	sink.commit_group(sink.arg,
+	sink->commit_group(sink->arg,
 		&(struct dedupe_sink_group){ .whole_file = whole_file,
 					     .n = n, .rows = rows,
 					     .locked = sink_locked,
 					     .ctx = probe });
 }
 
-MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
-	struct dbhandle *db = memdb();
+/* Three files with two extents each, digests 42 and 43, at 40960/49152. */
+static void sink_fixture(struct dbhandle *db, int64_t id[3])
+{
 	struct extent_csum ext[2] = {
 		{ .loff = 0,    .poff = 40960, .len = 8192 },
 		{ .loff = 8192, .poff = 49152, .len = 8192 },
 	};
-	struct sink_locked_probe probe;
-	int64_t a, b, c;
 
-	a = put_dupe(db, "/sink/a", 4101, 41, 16384, 1, 0, 2);
-	b = put_dupe(db, "/sink/b", 4102, 41, 16384, 1, 0, 2);
-	c = put_dupe(db, "/sink/c", 4103, 41, 16384, 1, 0, 2);
+	id[0] = put_dupe(db, "/sink/a", 4101, 41, 16384, 1, 0, 2);
+	id[1] = put_dupe(db, "/sink/b", 4102, 41, 16384, 1, 0, 2);
+	id[2] = put_dupe(db, "/sink/c", 4103, 41, 16384, 1, 0, 2);
 	digest_of(ext[0].digest, 42);
 	digest_of(ext[1].digest, 43);
-	if (dbfile_store_extent_hashes(db, a, 2, ext) ||
-	    dbfile_store_extent_hashes(db, b, 2, ext) ||
-	    dbfile_store_extent_hashes(db, c, 2, ext))
-		abort();
+	for (int i = 0; i < 3; i++)
+		if (dbfile_store_extent_hashes(db, id[i], 2, ext))
+			abort();
+	sink_commits = 0;
 	sqlite3_commit_hook(db->db, sink_count_commit, NULL);
+}
 
-	/* Extent group: the rows' poffs, nothing else; one commit for two.
-	 * The array holds a third, real row past n, which must not apply. */
-	sink_commit(db, false, (struct dedupe_sink_row[]){
+/*
+ * The sink the tests use, with a commit-age limit (UINT64_MAX: none, so only
+ * the count and flush() commit; 0: the default). Static, and ended by the
+ * next sink_start(): a test that fails early (mu_check returns) leaves its
+ * timer no stack to read, nor its transaction open in the shared in-memory
+ * database for the tests after it. The last sink test ends it itself.
+ */
+static struct dedupe_sink_hashfile sink_hs;
+static bool sink_hs_live;
+
+static void sink_stop(void)
+{
+	if (sink_hs_live)
+		dedupe_sink_hashfile_end(&sink_hs);
+	sink_hs_live = false;
+}
+
+static struct dedupe_sink_ops sink_start(struct dbhandle *db,
+					 uint64_t max_age_ns)
+{
+	struct dedupe_sink_ops ops;
+
+	sink_stop();
+	ops = dedupe_sink_hashfile(&sink_hs, db);
+	if (max_age_ns)
+		sink_hs.max_age_ns = max_age_ns;
+	sink_hs_live = true;
+	return ops;
+}
+
+static void sink_fixture_end(struct dbhandle *db)
+{
+	sqlite3_commit_hook(db->db, NULL, NULL);
+	exec(db, "delete from files where filename like '/sink/%'");
+	dbfile_close_handle(db);
+}
+
+MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
+	struct dbhandle *db = memdb();
+	struct dedupe_sink_hashfile *hs = &sink_hs;
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	int64_t id[3], a, b, c;
+	unsigned int commits_open;
+
+	sink_fixture(db, id);
+	a = id[0], b = id[1], c = id[2];
+
+	/* Extent group: the rows' poffs, nothing else, in a transaction the
+	 * flush commits once. The array holds a third, real row past n, which
+	 * must not apply. */
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
 			{ .fileid = a, .loff = 8192, .poff = 999424 },
 			{ .fileid = b, .loff = 0,    .poff = 777216 },
 			{ .fileid = c, .loff = 0,    .poff = 333824 },
 		    }, 2, &probe);
 	mu_check(sink_lock_is_free());
+	commits_open = sink_commits;
+	sink.flush(sink.arg);
+	mu_check(sink_lock_is_free());
+	mu_assert_int_eq(0, commits_open);
 	mu_assert_int_eq(1, sink_commits);
 	mu_assert_int_eq(1, probe.calls);
 	mu_check(probe.lock_taken);
@@ -898,10 +968,13 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 
 	/* Whole-file group: the rows' files lose their extent rows, in one
 	 * commit; the files rows stay, and so does the third file, past n. */
-	sink_commit(db, true, (struct dedupe_sink_row[]){
+	sink_commits = 0;
+	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
 			{ .fileid = a }, { .fileid = b }, { .fileid = c },
 		    }, 2, &probe);
-	mu_check(sink_lock_is_free());
+	commits_open = sink_commits;
+	sink.flush(sink.arg);
+	mu_assert_int_eq(0, commits_open);
 	mu_assert_int_eq(1, sink_commits);
 	mu_assert_int_eq(1, probe.calls);
 	mu_check(probe.lock_taken);
@@ -911,21 +984,249 @@ MU_TEST(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction) {
 	mu_check(sink_extents_of(db, c) == 2);
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename like '/sink/%'") == 3);
+	mu_check(hs->groups == 2 && hs->commits == 2);
 
-	/* A member gone: its files row goes, and its extents with it. */
-	{
-		struct dedupe_sink_ops sink = dedupe_sink_hashfile(db);
-
-		sink.remove_file(sink.arg, "/sink/c");
-	}
-	mu_check(sink_lock_is_free());
+	/* A member gone, no transaction open: its files row goes, and its
+	 * extents with it, committed by itself. */
+	sink_commits = 0;
+	sink.remove_file(sink.arg, "/sink/c");
+	mu_check(sink_lock_released());
+	mu_assert_int_eq(1, sink_commits);
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename like '/sink/%'") == 2);
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename = '/sink/c'") == 0);
 	mu_check(sink_extents_of(db, c) == 0);
 
-	sqlite3_commit_hook(db->db, NULL, NULL);
-	exec(db, "delete from files where filename like '/sink/%'");
-	dbfile_close_handle(db);
+	/* With a group's transaction open, the removal joins it. (a has no
+	 * extent rows left to update: the group's statement changes nothing.) */
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = a, .loff = 0, .poff = 1048576 },
+		    }, 1, &probe);
+	sink.remove_file(sink.arg, "/sink/b");
+	mu_check(sink_lock_released());
+	commits_open = sink_commits;
+	sink.flush(sink.arg);
+	mu_assert_int_eq(1, commits_open);
+	mu_assert_int_eq(2, sink_commits);
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/b'") == 0);
+
+	sink_stop();
+	sink_fixture_end(db);
+}
+
+/*
+ * Groups share a transaction: it is committed by the group that fills it to
+ * max_groups and by flush(); a flush with nothing open commits nothing. (A
+ * gone member's removal, which joins it, is the test above's.)
+ */
+MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
+	struct dbhandle *db = memdb();
+	struct dedupe_sink_hashfile *hs = &sink_hs;
+	struct dedupe_sink_ops sink = sink_start(db, 0);
+	struct sink_locked_probe probe;
+	unsigned int after[7], at_flush, after_flush;
+	int64_t id[3];
+
+	mu_assert_int_eq(DEDUPE_COMMIT_GROUPS, hs->max_groups);
+	mu_check(hs->max_age_ns == DEDUPE_COMMIT_AGE_NS);
+	sink_fixture(db, id);
+	hs->max_groups = 3;
+	hs->max_age_ns = UINT64_MAX;
+	for (unsigned int i = 0; i < 7; i++) {
+		sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+				{ .fileid = id[i % 3], .loff = 0,
+				  .poff = 1048576 + 4096 * i },
+			    }, 1, &probe);
+		after[i] = sink_commits;
+	}
+	at_flush = sink_commits;
+	sink.flush(sink.arg);
+	after_flush = sink_commits;
+	sink.flush(sink.arg);			/* nothing open */
+	mu_check(sink_lock_is_free());
+
+	mu_assert_int_eq(0, after[0]);
+	mu_assert_int_eq(0, after[1]);
+	mu_assert_int_eq(1, after[2]);
+	mu_assert_int_eq(1, after[4]);
+	mu_assert_int_eq(2, after[5]);
+	mu_assert_int_eq(2, at_flush);
+	mu_assert_int_eq(3, after_flush);
+	mu_assert_int_eq(3, sink_commits);
+	mu_check(hs->groups == 7 && hs->commits == 3 && hs->pending == 0);
+	mu_check(sink_poff(db, id[0], 0) == 1048576 + 4096 * 6);
+	mu_check(sink_poff(db, id[1], 0) == 1048576 + 4096 * 4);
+	mu_check(sink_poff(db, id[2], 0) == 1048576 + 4096 * 5);
+
+	sink_stop();
+	sink_fixture_end(db);
+}
+
+/*
+ * A transaction SQLite rolled back by itself (SQLITE_FULL, SQLITE_IOERR) takes
+ * the rows of the groups in it, and only those: the next group opens a new
+ * transaction rather than committing each row alone, and the flush commits it.
+ */
+MU_TEST(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction) {
+	struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	unsigned int before_flush;
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[0], .loff = 0, .poff = 1048576 },
+		    }, 1, &probe);
+	exec(db, "rollback");		/* as SQLite does on SQLITE_FULL */
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[1], .loff = 0,    .poff = 2097152 },
+			{ .fileid = id[1], .loff = 8192, .poff = 2105344 },
+		    }, 2, &probe);
+	before_flush = sink_commits;
+	sink.flush(sink.arg);
+
+	mu_check(probe.no_trans);
+	mu_assert_int_eq(0, before_flush);
+	mu_assert_int_eq(1, sink_commits);
+	mu_check(sink_poff(db, id[0], 0) == 40960);	/* lost */
+	mu_check(sink_poff(db, id[1], 0) == 2097152);
+	mu_check(sink_poff(db, id[1], 8192) == 2105344);
+	sink_stop();
+	sink_fixture_end(db);
+}
+
+/* The sink's counters, read under the lock its timer writes them under. */
+static void sink_counts(const struct dedupe_sink_hashfile *hs,
+			uint64_t *commits, uint64_t *aged, bool *open)
+{
+	dbfile_lock();
+	*commits = hs->commits;
+	*aged = hs->aged;
+	*open = dbfile_group_open(hs->db);
+	dbfile_unlock();
+}
+
+/* Wait up to `ms` for the timer to commit the open transaction. */
+static void sink_await_commit(const struct dedupe_sink_hashfile *hs,
+			      unsigned int ms, uint64_t *commits,
+			      uint64_t *aged, bool *open)
+{
+	gint64 deadline = g_get_monotonic_time() + (gint64)ms * 1000;
+
+	do {
+		g_usleep(5 * 1000);
+		sink_counts(hs, commits, aged, open);
+	} while (*open && g_get_monotonic_time() < deadline);
+}
+
+/* How often the write lock is taken in the next `ms` ms: a loop takes it
+ * thousands of times. */
+static uint64_t sink_lock_takes_during(unsigned int ms)
+{
+	uint64_t takes0, takes1, contended, wait_ns;
+
+	dbfile_get_lock_stats(&takes0, &contended, &wait_ns);
+	g_usleep(ms * 1000);
+	dbfile_get_lock_stats(&takes1, &contended, &wait_ns);
+	return takes1 - takes0;
+}
+
+/*
+ * A transaction no group comes to commit - every worker in a long
+ * FIDEDUPERANGE - is committed by the sink's timer once it is max_age_ns old:
+ * open, it holds the hashfile's write lock against every other process, whose
+ * open writes the config table. Not before: a younger one stays open for the
+ * groups after it. Every transaction, not only the first: the timer must hear
+ * of the next one (a lost wakeup left all but the first unbounded). Nor does
+ * a COMMIT that failed and left the transaction open (a deferred foreign key
+ * here, SQLITE_BUSY in a run) end the timer's watch. And it sleeps while none
+ * is open, rather than looping on the lock.
+ */
+MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
+	struct dbhandle *db = memdb();
+	struct dedupe_sink_hashfile *hs = &sink_hs;
+	struct dedupe_sink_ops sink;
+	struct sink_locked_probe probe;
+	uint64_t commits, aged, young_commits, young_aged;
+	uint64_t again_aged, failed_aged, idle_takes, rolled_takes;
+	bool open, young_open, again_open, failed_open, failed_kept_open;
+	bool timer_joined;
+	int64_t id[3];
+
+	sink_fixture(db, id);
+
+	/* Young: a minute's limit, and 50 ms later it is still open. */
+	sink = sink_start(db, 60ULL * 1000 * 1000 * 1000);
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[0], .loff = 0, .poff = 1048576 },
+		    }, 1, &probe);
+	g_usleep(50 * 1000);
+	sink_counts(hs, &young_commits, &young_aged, &young_open);
+	sink_stop();
+
+	/* Old: 20 ms, and no group after it. */
+	sink = sink_start(db, 20ULL * 1000 * 1000);
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[1], .loff = 0, .poff = 2097152 },
+		    }, 1, &probe);
+	sink_await_commit(hs, 5000, &commits, &aged, &open);
+	/* Then nothing open: the timer sleeps. */
+	idle_takes = sink_lock_takes_during(100);
+	/* Again, on the same sink: the timer hears of the second one too. */
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[1], .loff = 8192, .poff = 2105344 },
+		    }, 1, &probe);
+	sink_await_commit(hs, 2000, &commits, &again_aged, &again_open);
+	sink_stop();
+	timer_joined = !sink_hs.timer;
+
+	/* Rolled back by SQLite before it aged: the timer lets it go. */
+	sink = sink_start(db, 20ULL * 1000 * 1000);
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[2], .loff = 0, .poff = 3145728 },
+		    }, 1, &probe);
+	/* As SQLite does on SQLITE_FULL; unless the timer was first (a slow
+	 * run), which leaves nothing to roll back. */
+	dbfile_lock();
+	sqlite3_exec(db->db, "rollback", NULL, NULL, NULL);
+	dbfile_unlock();
+	g_usleep(50 * 1000);	/* past the limit: the timer wakes once */
+	rolled_takes = sink_lock_takes_during(100);
+	sink_stop();
+
+	/* A COMMIT that fails and leaves it open: the timer tries again. */
+	exec(db, "create temp table sink_fk_parent(id integer primary key);"
+		 "create temp table sink_fk_child(p integer references"
+		 " sink_fk_parent(id) deferrable initially deferred)");
+	sink = sink_start(db, 20ULL * 1000 * 1000);
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[0], .loff = 8192, .poff = 1056768 },
+		    }, 1, &probe);
+	dbfile_lock();
+	exec(db, "insert into sink_fk_child values (7)");
+	dbfile_unlock();
+	sink.flush(sink.arg);	/* fails: the child has no parent */
+	dbfile_lock();
+	failed_kept_open = dbfile_group_open(db);
+	exec(db, "delete from sink_fk_child");
+	dbfile_unlock();
+	sink_await_commit(hs, 2000, &commits, &failed_aged, &failed_open);
+	sink_stop();
+	exec(db, "drop table sink_fk_child; drop table sink_fk_parent");
+
+	mu_check(young_commits == 0 && young_aged == 0 && young_open);
+	mu_check(aged == 1);
+	mu_check(idle_takes < 20);	/* not a loop on the lock */
+	mu_check(!again_open && again_aged == 2);
+	mu_check(timer_joined);
+	mu_check(rolled_takes < 20);
+	mu_check(failed_kept_open);
+	mu_check(!failed_open && failed_aged >= 1);
+	mu_check(sink_poff(db, id[1], 0) == 2097152);
+	mu_check(sink_poff(db, id[1], 8192) == 2105344);
+	mu_check(sink_poff(db, id[0], 8192) == 1056768);
+	sink_fixture_end(db);
 }

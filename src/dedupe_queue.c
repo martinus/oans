@@ -122,9 +122,10 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	}
 
 	/* "wait lock" until the sink holds it (slot_committing()). The sink
-	 * writes the whole group in one transaction: otherwise every row is
-	 * its own implicit one, a WAL commit per extent, which dominates the
-	 * phase for groups with many duplicates. */
+	 * writes the group in a transaction shared with the groups around it:
+	 * otherwise every row is its own implicit one, a WAL commit per
+	 * extent, and even one commit per group was most of the phase's time
+	 * under the write lock (DEDUPE_COMMIT_GROUPS, dedupe_load.h). */
 	slot->status = thread_waiting_lock;
 	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
 		.whole_file	= whole_file_dedup,
@@ -267,8 +268,9 @@ struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
 	return b;
 }
 
-/* Reap a completed batch (producer thread): advance the durable watermark, then
- * free its results trees and drop its filerec refs. */
+/* Reap a completed batch (producer thread): commit its rows (the sink's flush),
+ * advance the durable watermark, then free its results trees and drop its
+ * filerec refs. */
 static void free_batch(struct dedupe_batch *b)
 {
 	struct dedupe_queue *q = b->queue;
@@ -300,6 +302,16 @@ static void free_batch(struct dedupe_batch *b)
 		   "L2: no batch is reaped while one is loading (#227)");
 	ownership_check(b->state == BATCH_SEALED,
 			"a batch is reaped once, after its seal");
+
+	/*
+	 * Every group of the batch has returned from commit_group() (its
+	 * worker's decrement, which the reap observed, came after), but the
+	 * sink may still hold their rows in an open transaction: commit them
+	 * before the watermark can name the batch's generations. Also when the
+	 * watermark is frozen: an interrupted run keeps the rows of the groups
+	 * it finished.
+	 */
+	q->env->sink->flush(q->env->sink->arg);
 
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
