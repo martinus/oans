@@ -166,3 +166,47 @@
 	pscan_files_done(wk->slot, b->n);
 ===
 >>>
+
+# A small file's fadvise calls (#396). None of these shipped: they were written
+# with the change that dropped them, to show its test can fail.
+
+# A file one read takes whole is advised to read ahead
+# Not a shipped bug: one call per small file for readahead no read follows.
+# Caught by test_only_a_file_larger_than_one_read_gets_fadvise.
+<<<
+	if (!one_read) {
+		t0 = phase_now(ph);
+		posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+===
+	{
+		t0 = phase_now(ph);
+		posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+>>>
+
+# A file one read takes whole has its pages dropped
+# Not a shipped bug: one call per small file to drop one buffer of clean
+# cache. Caught by test_only_a_file_larger_than_one_read_gets_fadvise.
+<<<
+	if (!cfg->keep_cached && !one_read) {
+===
+	if (!cfg->keep_cached) {
+>>>
+
+# A file of exactly one buffer counts as larger
+# Not a shipped bug: the boundary off by one. Caught by
+# test_only_a_file_larger_than_one_read_gets_fadvise.
+<<<
+	return file->filesize <= READ_BUF_LEN;
+===
+	return file->filesize < READ_BUF_LEN;
+>>>
+
+# A file larger than one read gets no advice either
+# Not a shipped bug: a large file loses its readahead, and a scan with no
+# dedupe to follow leaves every large file it read in the page cache. Caught by
+# test_only_a_file_larger_than_one_read_gets_fadvise.
+<<<
+	return file->filesize <= READ_BUF_LEN;
+===
+	return true;
+>>>

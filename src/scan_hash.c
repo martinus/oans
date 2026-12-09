@@ -1065,6 +1065,19 @@ static void done_batch_add(struct csum_worker *wk,
 		done_batch_flush(wk, HASH_FLUSH_FULL);
 }
 
+/*
+ * A file one read of the buffer takes whole (by its listed size) gets no
+ * fadvise: two of a small file's ten system calls bought nothing (#396).
+ * Readahead has no second read to prepare, and dropping the pages afterwards
+ * frees at most READ_BUF_LEN of clean cache per file, which the kernel reclaims
+ * as it would any reader's: a tree of small files stays cached until then. A
+ * file that grew since the listing is still read in full, only unadvised.
+ */
+static bool fits_one_read(const struct file_to_scan *file)
+{
+	return file->filesize <= READ_BUF_LEN;
+}
+
 static void close_job_fd(struct hash_job *job)
 {
 	if (job->fd >= 0)
@@ -1086,7 +1099,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	struct csum_phases *ph = wk->ph;
 	uint64_t t0, read0, lock0;
 	int ret = 0;
-	bool not_regular;
+	bool not_regular, one_read;
 	enum hash_result res;
 
 	/* Prevent close on fd 0 if, somehow, an error occurs before we open */
@@ -1187,10 +1200,16 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		return;
 	}
 
-	/* We read each file once, front to back: ask for aggressive readahead. */
-	t0 = phase_now(ph);
-	posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-	phase_add(ph, CSUM_READ, t0);
+	/*
+	 * We read each file once, front to back: ask for aggressive readahead.
+	 * Not for a file one read takes whole (one_read: see its definition).
+	 */
+	one_read = fits_one_read(file);
+	if (!one_read) {
+		t0 = phase_now(ph);
+		posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+		phase_add(ph, CSUM_READ, t0);
+	}
 
 	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
@@ -1310,8 +1329,9 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	 * byte-compare the very data we just hashed; evicting it here forces a
 	 * cold re-read from disk in the dedupe phase (btrfs' in-kernel dedupe
 	 * read path is slow cold: ~30x slower on large files). So keep it warm.
+	 * A file one read took whole is left to the kernel's reclaim.
 	 */
-	if (!cfg->keep_cached) {
+	if (!cfg->keep_cached && !one_read) {
 		t0 = phase_now(ph);
 		posix_fadvise(job.fd, 0, 0, POSIX_FADV_DONTNEED);
 		phase_add(ph, CSUM_READ, t0);

@@ -17,11 +17,14 @@
  */
 bool scan_hash_test_interrupted(void);
 int scan_hash_test_open(const char *path, bool *not_regular);
+int scan_hash_test_fadvise(int fd, off_t off, off_t len, int advice);
 #define interrupted scan_hash_test_interrupted
 #define open_listed_file scan_hash_test_open
+#define posix_fadvise scan_hash_test_fadvise
 #include "scan_hash.c"
 #undef interrupted
 #undef open_listed_file
+#undef posix_fadvise
 #include "progress.c"
 #include "progress_tty.c"
 #include "progress_json.c"

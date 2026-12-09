@@ -211,6 +211,82 @@ static void hb_unwatch(struct csum_worker **wk)
 }
 
 /*
+ * The advice csum_whole_file() gives while hb_advice_on: the fadvise
+ * stand-in's record (tu_scan.c's seam). The real call is made either way.
+ */
+static bool hb_advice_on;
+static unsigned int hb_advice_n;
+static int hb_advice[4];
+
+int scan_hash_test_fadvise(int fd, off_t off, off_t len, int advice)
+{
+	if (hb_advice_on && hb_advice_n < ARRAY_SIZE(hb_advice))
+		hb_advice[hb_advice_n++] = advice;
+	return posix_fadvise(fd, off, len, advice);
+}
+
+static bool hb_readonly_subvol(const void *ctx, int fd)
+{
+	(void)ctx;
+	(void)fd;
+	return false;
+}
+
+/*
+ * Hash one real file of @size bytes, written into @dir, on this thread:
+ * hb_init()'s scan with its row and the worker's loop. Returns the files the
+ * worker wrote; the advice it gave is in hb_advice.
+ */
+static unsigned int hb_hash_real_file(const char *dir, size_t size,
+				      uint64_t ino)
+{
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	struct csum_worker wk;
+	char path[PATH_MAX];
+	int64_t ignored;
+
+	scratch_file(dir, "f", size, 0x5a, path);
+	hb_init(&fs, &wk, &ignored, 0, ino, &slot);
+	fs.hash.cfg.layout = &fs.layout;
+	fs.hash.cfg.readonly_subvol = hb_readonly_subvol;
+	rb_add_sized(&fs, path, ino, size);
+	row_batch_flush(&fs);
+	fs.hash.q.draining = true;
+	hb_advice_on = true;
+	hb_advice_n = 0;
+	worker_run(&wk);
+	hb_advice_on = false;
+	free(wk.buffer.buf);
+	unlink(path);
+	return wk.batches.files;
+}
+
+/*
+ * A file one read takes whole gets no fadvise (#396): readahead has no second
+ * read to prepare, and dropping its pages freed at most one buffer's worth of
+ * clean cache, for two of its ten system calls. A larger file still gets both:
+ * readahead for its later reads, and its pages dropped after a scan with no
+ * dedupe to follow.
+ */
+MU_TEST(test_only_a_file_larger_than_one_read_gets_fadvise) {
+	char dir[PATH_MAX];
+
+	scratch_make(dir, "advice");
+	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930700));
+	mu_assert_int_eq(0, hb_advice_n);
+	mu_assert_int_eq(1, hb_hash_real_file(dir, READ_BUF_LEN, 930701));
+	mu_assert_int_eq(0, hb_advice_n);
+
+	mu_assert_int_eq(1, hb_hash_real_file(dir, READ_BUF_LEN + 4096,
+					      930702));
+	mu_assert_int_eq(2, hb_advice_n);
+	mu_assert_int_eq(POSIX_FADV_SEQUENTIAL, hb_advice[0]);
+	mu_assert_int_eq(POSIX_FADV_DONTNEED, hb_advice[1]);
+	scratch_remove(dir);
+}
+
+/*
  * Finished files wait in the batch, unwritten, until it holds HASH_BATCH_MAX:
  * the one that fills it has them all written under one take of the lock.
  */
