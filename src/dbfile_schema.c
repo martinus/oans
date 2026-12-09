@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <sqlite3.h>
@@ -727,16 +728,42 @@ static void make_new_hashfile_private(sqlite3 *db)
 }
 
 /*
+ * A scan unit's SAVEPOINT keeps the original of each page it changes in a
+ * sub-journal, in memory up to SQLITE_CONFIG_STMTJRNL_SPILL bytes (64 KiB by
+ * default). One unit past that makes it a temp file for the rest of the
+ * transaction, and every later unit then writes through the file system under
+ * the write lock (.claude/rules/hashfile-sqlite.md). A new small file's final
+ * unit, its row insert plus its extents (#401), spilled 64 KiB in every run:
+ * the lock was held 12.8 s instead of 2.2 s for 250k files. 120 KiB never
+ * spilled. It stays below 128 KiB: the unix VFS writes at most 0x1ffff bytes
+ * per call (seekAndWriteFd()), and a sub-journal spilling a larger chunk
+ * failed with SQLITE_FULL.
+ *
+ * sqlite3_config() works only before SQLite initialises, which the first open
+ * does; called later it fails with SQLITE_MISUSE and the default stays
+ * (slower, not wrong), so its result is not checked.
+ */
+#define STMTJRNL_SPILL_BYTES	(120 * 1024)
+
+static void stmtjrnl_spill_config(void)
+{
+	sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL, STMTJRNL_SPILL_BYTES);
+}
+
+/*
  * @lookaside: slots of LOOKASIDE_SLOT_SIZE bytes for the connection's
  * lookaside allocator (see dbfile_open_scan_writer()); 0 keeps SQLite's.
  */
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 				     bool readonly, int lookaside)
 {
+	static pthread_once_t spill_once = PTHREAD_ONCE_INIT;
 	int ret;
 	sqlite3 *db;
 
 	bool memdb = !filename;
+
+	pthread_once(&spill_once, stmtjrnl_spill_config);
 
 	if (memdb) {
 		filename = MEMDB_FILENAME;
