@@ -103,6 +103,20 @@ static void rb_init(struct filescan *fs)
 	g_cond_init(&fs->hash.q.cond);
 }
 
+/*
+ * Pop from the csum queue's largest non-empty bucket, or NULL once drained,
+ * blocking on an empty queue: workq_pop() as a worker's blocking pop calls it.
+ * The suite's (test_scan_hash.c, test_progress.c too); the workers go through
+ * worker_next().
+ */
+static struct file_to_scan *scan_workq_pop(struct scan_workq *q)
+{
+	struct file_to_scan *file;
+
+	workq_pop(q, NULL, WORKQ_FOREVER, false, &file);
+	return file;
+}
+
 /* The files the consumer queued, in queue order; they all share a bucket. */
 static unsigned int rb_queued(struct filescan *fs, int64_t *ids,
 			      unsigned int max)

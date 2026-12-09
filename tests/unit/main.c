@@ -149,6 +149,15 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap);
 	MU_RUN(test_scan_bucket);
 	MU_RUN(test_scan_workq_priority);
+	MU_RUN(test_a_full_hash_batch_is_written_under_one_lock);
+	MU_RUN(test_a_hash_batch_of_the_byte_cap_is_written_at_once);
+	MU_RUN(test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait);
+	MU_RUN(test_work_that_comes_within_the_wait_keeps_the_batch);
+	MU_RUN(test_a_drain_during_the_wait_writes_the_batch_at_once);
+	MU_RUN(test_a_worker_writes_its_batch_when_it_exits);
+	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
+	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
+	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_scan_eta);

@@ -9,10 +9,11 @@
  *
  * The listing consumer (file_scan.c) decides what to hash and queues it with
  * scan_hash_queue(); everything a worker writes goes through the scan's
- * batched writer, handed over in scan_hash_start(). Nothing here calls back
- * into file_scan.c: what the workers need from it is in scan_hash_cfg. The
- * queue, the workers and their settings are a struct scan_hash the scan owns
- * (struct filescan's `hash`).
+ * batched writer, handed over in scan_hash_start(); a worker writes several
+ * small files' final units under one take of its lock (struct done_batch).
+ * Nothing here calls back into file_scan.c: what the workers need from it is
+ * in scan_hash_cfg. The queue, the workers and their settings are a struct
+ * scan_hash the scan owns (struct filescan's `hash`).
  */
 
 #include <stdatomic.h>
@@ -114,7 +115,12 @@ struct scan_hash_cfg {
  */
 struct scan_workq {
 	GMutex lock;
-	GCond cond;			/* signalled on push and on drain */
+	GCond cond;			/* signalled on push, broadcast on drain */
+	/*
+	 * Workers waiting on cond: a push signals only when one is, after
+	 * unlocking, so the consumer pays no wake-up per file on a busy pool.
+	 */
+	unsigned int waiters;
 	struct file_to_scan *head[SCAN_NBUCKETS];	/* per-bucket FIFO */
 	struct file_to_scan *tail[SCAN_NBUCKETS];
 	uint64_t occupied;		/* bit b set iff bucket b is non-empty */
@@ -124,11 +130,12 @@ struct scan_workq {
 	/*
 	 * Diagnostic counters (DUPEREMOVE_SCAN_STATS). pops counts every file
 	 * a worker dequeued; empty_waits counts the pops that found the queue
-	 * empty and had to block for the single __scan_file() consumer to feed
-	 * them. A high empty_waits:pops ratio means the workers are starved by
-	 * the serial producer (batching their commits would not help); a low
-	 * one means they are kept busy and any stalls are elsewhere (e.g. the
-	 * write lock).
+	 * empty and had to wait for the single __scan_file() consumer to feed
+	 * them (a worker holding finished files writes them if none comes within
+	 * its wait, and that pop still counts once). A high
+	 * empty_waits:pops ratio means the workers are starved by the serial
+	 * producer; a low one means they are kept busy and any stalls are
+	 * elsewhere (e.g. the write lock).
 	 */
 	_Atomic uint64_t pops;
 	_Atomic uint64_t empty_waits;
@@ -159,6 +166,24 @@ struct csum_phases {
 };
 
 /*
+ * Why a csum worker wrote the finished files it held (scan_hash.c's batch):
+ * DUPEREMOVE_SCAN_STATS counts each write of a non-empty batch by its reason.
+ * The flush points: .claude/rules/scan-walk.md.
+ */
+enum hash_flush {
+	HASH_FLUSH_FULL,	/* count or bytes */
+	HASH_FLUSH_ALONE,	/* around a lone file */
+	HASH_FLUSH_WAIT,	/* no work in time */
+	HASH_FLUSH_END,		/* stop or exit */
+	HASH_FLUSHES
+};
+
+struct hash_batch_stats {
+	uint64_t	files;			/* finished files written */
+	uint64_t	flushes[HASH_FLUSHES];	/* takes of the write lock */
+};
+
+/*
  * One scan's hashing side, owned by the scan (struct filescan's `hash`) and
  * set up by scan_hash_start(). Only the functions below touch the fields.
  * Everything but the queue and the counters is written before any worker
@@ -172,6 +197,12 @@ struct scan_hash {
 	/* Test hooks: DUPEREMOVE_CHECKPOINT_STOP and _PAUSE (scan_hash.c). */
 	unsigned int		checkpoint_stop_after;
 	unsigned int		checkpoint_pause_at;
+	/*
+	 * How long a worker that holds finished files waits on an empty queue
+	 * for more work before it writes them (HASH_BATCH_WAIT_US; 0 writes at
+	 * once). A unit test's seam, not a knob.
+	 */
+	gint64			batch_wait_us;
 	/* Set once the consumer is done listing. */
 	atomic_bool		walk_listed;
 	/* The last file's place in the queue; consumer thread only. */
@@ -184,6 +215,8 @@ struct scan_hash {
 	struct csum_phases	phases;
 	uint64_t		start_ns;
 	uint64_t		wall_ns;
+	/* The workers' batches, added under q.lock as each exits. */
+	struct hash_batch_stats	batches;
 };
 
 /*
@@ -235,5 +268,9 @@ void scan_hash_get_workq_stats(const struct scan_hash *sh,
  */
 void scan_hash_get_phases(const struct scan_hash *sh, struct csum_phases *out,
 			  uint64_t *wall_ns);
+
+/* How the workers wrote their finished files, after scan_hash_drain(). */
+void scan_hash_get_batch_stats(const struct scan_hash *sh,
+			       struct hash_batch_stats *out);
 
 #endif	/* __SCAN_HASH_H__ */

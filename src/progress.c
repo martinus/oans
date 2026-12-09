@@ -295,12 +295,20 @@ void pscan_reset_thread(struct pscan_thread **progress)
  */
 void pscan_finish_file(struct pscan_thread **progress)
 {
-	uint64_t scanned, total;
-
 	if (!progress || !*progress)
 		return;
-	scanned = (*progress)->file_scanned_bytes;
-	total = (*progress)->file_total_bytes;
+	pscan_finish_file_bytes(*progress);
+	pscan_files_done(*progress, 1);
+}
+
+void pscan_finish_file_bytes(struct pscan_thread *slot)
+{
+	uint64_t scanned, total;
+
+	if (!slot)
+		return;
+	scanned = slot->file_scanned_bytes;
+	total = slot->file_total_bytes;
 
 	/*
 	 * The file may have shrunk between the statx and the end of the scan;
@@ -308,11 +316,15 @@ void pscan_finish_file(struct pscan_thread **progress)
 	 * It may also have grown, so trim the overshoot.
 	 */
 	if (scanned < total)
-		(*progress)->total_scanned_bytes += total - scanned;
+		slot->total_scanned_bytes += total - scanned;
 	if (scanned > total)
-		(*progress)->total_scanned_bytes -= scanned - total;
+		slot->total_scanned_bytes -= scanned - total;
+}
 
-	(*progress)->total_scanned_files++;
+void pscan_files_done(struct pscan_thread *slot, unsigned int n)
+{
+	if (slot)
+		slot->total_scanned_files += n;
 }
 
 /*
@@ -352,11 +364,13 @@ void pscan_slot_idle(struct pscan_thread *slot)
 }
 
 /* See progress.h: the worker publishes the wait, reads_idle() judges it. */
-void pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
+gint64 pscan_slot_waiting(struct pscan_thread *slot, bool waiting)
 {
-	if (!slot)
-		return;
-	slot->waiting_since = waiting ? g_get_monotonic_time() : 0;
+	gint64 now = waiting ? g_get_monotonic_time() : 0;
+
+	if (slot)
+		slot->waiting_since = now;
+	return now;
 }
 
 /*

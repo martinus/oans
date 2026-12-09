@@ -11,7 +11,7 @@ import os
 import re
 import subprocess
 
-from harness import DUPEREMOVE, DuperemoveTest
+from harness import DUPEREMOVE, DuperemoveTest, skip_without_hooks
 
 
 class CliEdgeCaseTest(DuperemoveTest):
@@ -185,6 +185,11 @@ class CliEdgeCaseTest(DuperemoveTest):
         + r" other=(?P<other>-?[\d.]+)s; sum=(?P<sum>[\d.]+)s of"
           r" (?P<workers2>\d+)x(?P<wall2>[\d.]+)s=(?P<cap>[\d.]+)s$")
 
+    BATCHES = re.compile(
+        r"^scan-stats: csum-batches files=(?P<files>\d+)"
+        r" batches=(?P<batches>\d+) \(full (?P<full>\d+),"
+        r" alone (?P<alone>\d+), wait (?P<wait>\d+), end (?P<end>\d+)\)$")
+
     @staticmethod
     def _one(regex, lines):
         got = [m for m in map(regex.match, lines) if m]
@@ -218,10 +223,11 @@ class CliEdgeCaseTest(DuperemoveTest):
                          self.path("tree"), env=env)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         err = proc.stderr.splitlines()
-        p, h, w = (self._one(r, err)
-                   for r in (self.PHASES, self.HOLDS, self.WRITER))
+        p, h, w, b = (self._one(r, err)
+                      for r in (self.PHASES, self.HOLDS, self.WRITER,
+                                self.BATCHES))
         totals = [m for m in map(self.TOTALS.match, err) if m]
-        for got in (p, h, w):
+        for got in (p, h, w, b):
             self.assertIsNotNone(got, proc.stderr)
         self.assertEqual(1, len(totals), proc.stderr)
         acquisitions = int(totals[0].group(1))
@@ -256,6 +262,38 @@ class CliEdgeCaseTest(DuperemoveTest):
         slow = [ln for ln in err
                 if ln.startswith("scan-stats: write lock held ")]
         self.assertEqual(w["slow"], len(slow), proc.stderr)
+
+        # Each file of 2 MiB goes alone and fills a batch on its own
+        # (HASH_BATCH_BYTES), so the write after it finds nothing left.
+        b = {k: int(v) for k, v in b.items()}
+        self.assertEqual(len(names), b["files"], b)
+        self.assertEqual(len(names), b["full"], b)
+        self.assertEqual(len(names), b["batches"], b)
+
+    def test_a_small_file_that_goes_alone_is_written_right_after_it(self):
+        """A file that may checkpoint goes alone (file_goes_alone()), and
+        its worker writes it right after hashing it, though it is far below
+        the batch's caps: its final unit keeps its own commit. A lowered
+        checkpoint interval makes such files of 512 KiB; one hashing thread
+        holds them in turn."""
+        names = [f"f{i}" for i in range(3)]
+        for name in names:
+            self.mkrand("tree/" + name, 512 * 1024)
+        self.sync()
+        hooks = {"DUPEREMOVE_CHECKPOINT_BYTES": str(256 * 1024)}
+        skip_without_hooks(hooks)
+        env = dict(os.environ, DUPEREMOVE_SCAN_STATS="1", **hooks)
+        proc = self._run("-rq", "--hash-threads=1", "--hashfile", self.hf,
+                         self.path("tree"), env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        b = self._one(self.BATCHES, proc.stderr.splitlines())
+        self.assertIsNotNone(b, proc.stderr)
+        b = {k: int(v) for k, v in b.items()}
+        # Held instead, each would go out before the next file (still
+        # `alone`) and the last at the worker's exit (`end`).
+        self.assertEqual(
+            {"files": 3, "batches": 3, "full": 0, "alone": 3, "wait": 0,
+             "end": 0}, b)
 
     def test_new_file_rows_are_written_in_batches(self):
         """File rows go out ROW_BATCH_MAX (16) at a time. Files named on the

@@ -84,6 +84,7 @@ struct scan_consumer_stats {
  * cost 4% wall, the workers waiting longer behind the bigger batches. A build
  * may pick another (CPPFLAGS=-DROW_BATCH_MAX=N) to measure.
  */
+/* Tuned apart from the csum workers' batch (HASH_BATCH_MAX, scan_hash.c). */
 #ifndef ROW_BATCH_MAX
 #define ROW_BATCH_MAX	16
 #endif
@@ -247,6 +248,10 @@ void filescan_get_workq_stats(const struct filescan *fs, unsigned int *workers,
 const struct scanw_stats *filescan_writer_stats(const struct filescan *fs);
 void filescan_get_csum_phases(const struct filescan *fs,
 			      struct csum_phases *out, uint64_t *wall_ns);
+
+/* How the csum workers wrote their finished files, after the scan. */
+void filescan_get_csum_batches(const struct filescan *fs,
+			       struct hash_batch_stats *out);
 
 /* How many walker threads the scan ran, after the scan. */
 unsigned int filescan_walk_threads(const struct filescan *fs);

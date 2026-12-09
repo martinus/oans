@@ -244,7 +244,12 @@ hashes, a checkpoint) in a savepoint, so one failed write loses that unit
 only. The consumer writes its file rows up to 16 (or 1 MiB of files) at a time
 under one take of that lock (`scanw_units()`), each row still its own unit, so it does not queue
 behind the csum workers once per file; it writes them before it waits on the
-walk, and a file is queued for hashing only once its row is written.
+walk, and a file is queued for hashing only once its row is written. Each csum
+worker does the same with the final writes of the small files it finished (up
+to 16, or 1 MiB of files; when it writes them: `.claude/rules/scan-walk.md`).
+On an empty queue it waits up to 10 ms for more work before it writes them,
+which keeps the batches full when the consumer only just keeps up: a worker
+that wrote on every empty queue wrote about 2 files at a time.
 
 ### Dedupe phase
 

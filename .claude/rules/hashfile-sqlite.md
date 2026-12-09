@@ -37,6 +37,7 @@ paths:
 
 - Use the scan writer only through `scanw_unit()` (`dbfile_scan.c`); no caller writes a begin/end pair. It takes the write lock, runs the optional `ops->locked` (may decline), opens the unit, runs `ops->work`, keeps or rolls back by its return, commits when due (`ops->commit`: now), unlocks. Hand pairing at nine sites was review-only (the file row's rename failure once left a unit open).
 - `scanw_units()` runs several units under one take of the lock: the consumer's file rows, `ROW_BATCH_MAX` (16) at a time (`row_batch_flush()`, `file_scan.c`), since one take per file queued it behind 32 csum workers (`scan-walk.md`). Each row stays its own savepoint; once the batch is lost the rest return -1 and the consumer queues none of that batch's ids.
+  - The csum workers write their files' final units (`file-done`) the same way, `HASH_BATCH_MAX` (16) or `HASH_BATCH_BYTES` (1 MiB) at a time per worker (`done_batch_flush()`, `scan_hash.c`; flush points in `scan-walk.md`). Each unit sets its own `kept` in its work: what follows a write (layout donor, ETA calibration, interrupt hook) goes by `kept && !lost`, never by `scanw_units()`'s return, which is the first failure of any unit.
 - A failed write drops one unit, never the batch: each unit (row, block flush, checkpoint, final digest) is a `SAVEPOINT` under the write lock. A whole-batch rollback lost queued row ids and reused `files.id` (`INTEGER PRIMARY KEY`): one file's digest on another's row, exit 0.
 - If SQLite drops the transaction itself (failed `COMMIT`, `SQLITE_FULL`/`SQLITE_IOERR`; `sqlite3_get_autocommit()`), `batch_lost()` stops walk, listing and csum workers; exit 1, the next run rehashes.
 - Unit statements are prepared once per writer (`sp_exec()`; `sqlite3_exec()` of `SAVEPOINT`/`RELEASE` text cost 8% wall). Finalize them before closing the writer, or the close fails as busy.
@@ -60,7 +61,7 @@ The WAL restarts only after a checkpoint copies all of it, and nothing newer tha
 - End it when the consumer waits > `COMMIT_INTERVAL_SEC` in `walk_fileq_wait()` (under `walk_fileq_pop()`); refreshes happen only when a file arrives.
 - Commit the write batch between old and new snapshot (`scan_read_tick()`).
 - The first rule is pinned by `test_wal_checkpoint.py` with `DUPEREMOVE_CHECKPOINT_PAUSE=N` (SIGSTOP at the Nth hash checkpoint); the hook first waits for the walk to end, or CI flakes.
-- Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).
+- Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66), and so did a missing `g_cond_wait_until()` (the csum workers' wait for work: every pop after a timed wait raced the push). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).
 
 # Query shape (#260, #265, #270)
 

@@ -1,13 +1,14 @@
 # file: src/scan_hash.c
 #
 # The csum work queue: largest-first dispatch and its DUPEREMOVE_SCAN_STATS
-# counters, which live in the scan's struct scan_hash (#373).
+# counters, which live in the scan's struct scan_hash (#373); and the csum
+# workers' batches of finished files.
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_hash.txt
 #
-# Neither block is a shipped bug: both were written for #373, to show the
-# queue's tests can fail; each says so. The tests are in
-# tests/unit/test_scan_hash.c.
+# No block is a shipped bug: the first two were written for #373, to show the
+# queue's tests can fail, the rest with the batch; each says so. The tests are
+# in tests/unit/test_scan_hash.c.
 
 # The smallest bucket goes first
 # Not a shipped bug: the dispatch read from the wrong end. A huge file found
@@ -25,5 +26,143 @@
 # the workers' starvation against a pop count that does not move. Caught by test_scan_workq_priority.
 <<<
 	atomic_fetch_add_explicit(&q->pops, 1, memory_order_relaxed);
+===
+>>>
+
+# A csum worker's batch of finished files (struct done_batch). None of these
+# shipped: they were written with the batch, to show each of its flush points
+# and the per-unit outcome has a test that fails without it. The tests are in
+# tests/unit/test_scan_hash.c.
+
+# A full batch is not written
+# Not a shipped bug: without the count cap, the batch fills past its array.
+# Caught by test_a_full_hash_batch_is_written_under_one_lock.
+<<<
+	if (b->n == HASH_BATCH_MAX || b->bytes >= HASH_BATCH_BYTES)
+===
+	if (b->bytes >= HASH_BATCH_BYTES)
+>>>
+
+# The byte cap is not checked
+# Not a shipped bug: files of a megabyte and more wait for fifteen others.
+# Caught by test_a_hash_batch_of_the_byte_cap_is_written_at_once.
+<<<
+	if (b->n == HASH_BATCH_MAX || b->bytes >= HASH_BATCH_BYTES)
+===
+	if (b->n == HASH_BATCH_MAX)
+>>>
+
+# The batch is held across a wait for work without a limit
+# Not a shipped bug: on a quiet queue (a slow walk) finished files stay
+# unwritten and uncounted until the scan drains. Caught by
+# test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
+<<<
+		phase_add(wk->ph, CSUM_QUEUE, t0);
+		done_batch_flush(wk, HASH_FLUSH_WAIT);
+===
+		phase_add(wk->ph, CSUM_QUEUE, t0);
+>>>
+
+# A starved pop writes the batch at once
+# Not a shipped bug, but the code before the wait for work: on the NAS half
+# the pops found the queue empty, so batches held about 2 files, not 16.
+# Caught by test_work_that_comes_within_the_wait_keeps_the_batch and
+# test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
+<<<
+		       wk->batch.n ? sh->batch_wait_us : WORKQ_FOREVER, false,
+===
+		       wk->batch.n ? 0 : WORKQ_FOREVER, false,
+>>>
+
+# The wait for work has no deadline
+# Not a shipped bug: a worker holding files waits for work as long as the
+# queue stays empty, which is the quiet queue the block above is about.
+# Caught by test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
+<<<
+			else if (!g_cond_wait_until(&q->cond, &q->lock, until))
+				break;	/* past the deadline */
+===
+			else
+				g_cond_wait(&q->cond, &q->lock);
+>>>
+
+# A drain ending the wait for work is read as its timeout
+# Not a shipped bug: the worker writes its batch as if no work came, then
+# exits; the files are written, but counted under the wrong reason. Caught by
+# test_a_drain_during_the_wait_writes_the_batch_at_once.
+<<<
+		       &file)) {
+===
+		       &file) || !file) {
+>>>
+
+# A push wakes no waiting worker
+# Not a shipped bug: a worker waiting for work sleeps on while the queue
+# fills, until its deadline or the drain. Caught by
+# test_work_that_comes_within_the_wait_keeps_the_batch.
+<<<
+	if (wake)
+		g_cond_signal(&q->cond);
+===
+	(void)wake;
+>>>
+
+# A waiting worker is not counted
+# Not a shipped bug: the push sees no waiter and signals nobody. Caught by
+# test_work_that_comes_within_the_wait_keeps_the_batch.
+<<<
+		q->waiters++;
+===
+>>>
+
+# The last batch is not written when the worker exits
+# Not a shipped bug: the files a worker finished after its last wait lose
+# their digests. Caught by test_a_worker_writes_its_batch_when_it_exits.
+<<<
+	done_batch_flush(wk, HASH_FLUSH_END);
+}
+===
+}
+>>>
+
+# An interrupted worker drops the queue with its batch unwritten
+# Not a shipped bug: Ctrl+C must put what is done into the batch the close
+# commits (interrupt.md). Caught by
+# test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue.
+<<<
+			done_batch_flush(wk, HASH_FLUSH_END);
+			free_file_to_scan(&file);
+===
+			free_file_to_scan(&file);
+>>>
+
+# A file that goes alone is hashed with the batch held
+# Not a shipped bug: small files wait while a huge one is read, and a
+# checkpoint's commit goes ahead of files finished before it. Caught by
+# test_the_batch_is_written_before_a_file_that_goes_alone.
+<<<
+		if (alone)
+			done_batch_flush(wk, HASH_FLUSH_ALONE);
+		if (!wk->slot)
+===
+		if (!wk->slot)
+>>>
+
+# A failed unit's file counts as written
+# Not a shipped bug: the flush trusts the batch, not each unit, so a file
+# whose write failed is offered as a layout-copy donor and counted as hashed.
+# Caught by test_a_failed_unit_in_a_hash_batch_keeps_the_others.
+<<<
+		if (u->kept && !lost) {
+===
+		if (!lost) {
+>>>
+
+# A written batch's files are not counted
+# Not a shipped bug: the progress block's file count stops short by every
+# file that went through a batch. Caught by
+# test_the_batch_is_written_before_a_file_that_goes_alone.
+<<<
+	pscan_files_done(wk->slot, b->n);
 ===
 >>>
