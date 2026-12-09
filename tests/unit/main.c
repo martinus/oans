@@ -160,6 +160,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
+	MU_RUN(test_printer_stop_ends_the_pause);
 	MU_RUN(test_scan_eta);
 	MU_RUN(test_group_u64);
 	MU_RUN(test_parse_size);

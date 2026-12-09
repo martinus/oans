@@ -1,5 +1,6 @@
 /*
- * The scan pipeline: the walk, the live progress block, and the extent search.
+ * The scan pipeline: the walk, the live progress block (its state, renderers
+ * and printer thread), and the extent search.
  *
  * These three share a translation unit because their tests reach into each
  * other's statics - a progress test drives file_scan's work queue, and the
@@ -25,6 +26,7 @@ int scan_hash_test_open(const char *path, bool *not_regular);
 #include "progress.c"
 #include "progress_tty.c"
 #include "progress_json.c"
+#include "progress_printer.c"
 #include "find_dupes.c"
 
 /*

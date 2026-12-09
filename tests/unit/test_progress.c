@@ -161,6 +161,30 @@ MU_TEST(test_claim_for_points_the_slot_at_its_work) {
 	pscan_free_threads(&pstate);
 }
 
+/*
+ * Stopping the printer ends its pause between frames: into a file it draws
+ * once per REDRAW_LOG_MS, and a stop that waited out the pause kept a piped
+ * run's main thread in the join for most of a second (591 ms measured).
+ */
+MU_TEST(test_printer_stop_ends_the_pause) {
+	struct capture c;
+	char *out, *err;
+	gint64 t0, waited_ms;
+
+	capture_start(&c);	/* stdout is a file: one frame per REDRAW_LOG_MS */
+	pscan_run();
+	g_usleep(50 * 1000);	/* the first frame is drawn, the pause begun */
+	t0 = g_get_monotonic_time();
+	pscan_join(false);
+	waited_ms = (g_get_monotonic_time() - t0) / 1000;
+	capture_stop(&c, &out, &err);
+
+	mu_check(pstate.printer.thread == NULL);
+	mu_assert(waited_ms < REDRAW_LOG_MS / 2, "the stop waited out the pause");
+	g_free(out);
+	g_free(err);
+}
+
 /* Within eps of expected. */
 MU_TEST(test_scan_eta) {
 	const uint64_t GiB = 1ull << 30, W = 1ull << 30;   /* 1 GiB per-file weight */

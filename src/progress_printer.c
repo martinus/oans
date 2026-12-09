@@ -36,9 +36,29 @@ static void printer_stop(struct progress_state *ps)
 {
 	if (!ps->printer.thread)
 		return;
+	g_mutex_lock(&ps->printer.mutex);
 	ps->printer.running = false;
+	g_cond_signal(&ps->printer.cond);
+	g_mutex_unlock(&ps->printer.mutex);
 	g_thread_join(ps->printer.thread);
 	ps->printer.thread = NULL;
+}
+
+/*
+ * The printer thread's pause between frames: `ms`, or until printer_stop().
+ * A usleep() here held every stop for the rest of the pause: 591 ms of the
+ * main thread in g_thread_join() at the end of a piped -r run.
+ */
+static void printer_wait(struct progress_state *ps, unsigned int ms)
+{
+	gint64 end = g_get_monotonic_time() + (gint64)ms * G_TIME_SPAN_MILLISECOND;
+
+	g_mutex_lock(&ps->printer.mutex);
+	/* A wake that is not the stop (spurious) waits on to the same end. */
+	while (ps->printer.running &&
+	       g_cond_wait_until(&ps->printer.cond, &ps->printer.mutex, end))
+		;
+	g_mutex_unlock(&ps->printer.mutex);
 }
 
 static void *pscan_progress_thread(void *p)
@@ -68,7 +88,7 @@ static void *pscan_progress_thread(void *p)
 				json_last = now;
 				json_last_phase = phase;
 			}
-			usleep(REDRAW_MS * 1000);
+			printer_wait(ps, REDRAW_MS);
 			continue;
 		}
 
@@ -81,7 +101,7 @@ static void *pscan_progress_thread(void *p)
 		ps->term.spin_frame++;	/* advance every spinner + the indeterminate bar */
 
 		/* Do not waste too much cpu */
-		usleep(1000 * (ps->term.tty ? REDRAW_MS : REDRAW_LOG_MS));
+		printer_wait(ps, ps->term.tty ? REDRAW_MS : REDRAW_LOG_MS);
 	} while (ps->printer.running);
 
 	return NULL;
@@ -394,7 +414,7 @@ static void *psearch_progress_thread(void *p)
 		}
 
 		/* Do not waste too much cpu */
-		usleep(100 * 1000);
+		printer_wait(ps, 100);
 	} while (ps->printer.running);
 	printf("\n");
 	return NULL;

@@ -471,11 +471,12 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	/*
 	 * Hold the workers back for this one call, so the idleness assertion
 	 * below is a claim rather than a race the fixture wins by default.
-	 * It has to exceed psearch_join()'s latency, not just the workers':
-	 * with the wait deleted, find_additional_dedupe() still blocks in
-	 * psearch_join() -> printer_stop() for the remainder of the progress
-	 * thread's 100ms sleep, which masks any shorter delay. Measured: at
-	 * 2ms the deletion survives, at 300ms it is caught.
+	 * It had to exceed psearch_join()'s latency, not just the workers':
+	 * with the wait deleted, find_additional_dedupe() blocked in
+	 * psearch_join() -> printer_stop() for the rest of the progress
+	 * thread's 100ms sleep (on a terminal), which masked any shorter delay.
+	 * Measured then: at 2ms the deletion survives, at 300ms it is caught.
+	 * The stop no longer waits out the pause (printer_wait()).
 	 *
 	 * Set directly rather than via DUPEREMOVE_SEARCH_DELAY_MS because
 	 * tests.c #includes find_dupes.c and extents_search_init() reads the

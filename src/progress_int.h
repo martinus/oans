@@ -163,14 +163,21 @@ struct progress_term {
  * Every render loop exits on `running` and nothing else. A loop must never
  * infer that it is finished by comparing counters (say, scanned == total): a
  * single item counted into a total but not credited back leaves them unequal
- * forever, the loop spins in usleep, and the join blocks for good with all the
+ * forever, the loop keeps drawing, and the join blocks for good with all the
  * real work already done. Only the producer knows when the work is over.
  * printer_stop() clears the flag and joins in one step so no caller can do one
  * without the other.
+ *
+ * Between frames the thread waits on `cond` until its redraw time, not in
+ * usleep(): printer_stop() clears `running` under `mutex` and signals, so the
+ * join returns at once instead of waiting out the sleep (up to REDRAW_LOG_MS
+ * into a pipe). Both zero-initialised, as GLib allows for static storage.
  */
 struct progress_printer {
 	GThread			*thread;
 	_Atomic bool		running;
+	GMutex			mutex;
+	GCond			cond;
 	/* The standalone search bar's last drawn position; -1 draws afresh. */
 	int			search_last_pos;
 };

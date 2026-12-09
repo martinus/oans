@@ -1,0 +1,38 @@
+# file: src/progress_printer.c
+#
+# The printer thread, the phase starts and ends that run it, and the log sink
+# (live-block.md).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/progress_printer.txt
+#
+# The tests are in tests/unit/test_progress.c.
+
+# ---------------------------------------------------------------- the stop and the pause
+
+# the printer pauses in usleep()
+# Shipped until printer_wait(): a stop waited out the rest of the pause
+# between frames, up to REDRAW_LOG_MS into a pipe; the main thread of a piped
+# -r run sat 591 ms in g_thread_join(). Caught by
+# test_printer_stop_ends_the_pause.
+<<<
+	g_mutex_lock(&ps->printer.mutex);
+	/* A wake that is not the stop (spurious) waits on to the same end. */
+	while (ps->printer.running &&
+	       g_cond_wait_until(&ps->printer.cond, &ps->printer.mutex, end))
+		;
+	g_mutex_unlock(&ps->printer.mutex);
+===
+	(void)end;
+	usleep(ms * 1000);
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# the stop clears the flag but wakes no one
+# Not a shipped bug: written with printer_wait(), to show its test sees the
+# wake and not only the flag. The thread then sleeps to the end of its pause
+# as it did in usleep(). Caught by test_printer_stop_ends_the_pause.
+<<<
+	g_cond_signal(&ps->printer.cond);
+===
+>>>
