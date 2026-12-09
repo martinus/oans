@@ -86,7 +86,8 @@ else
 	smoke ./oans -rd --hashfile="$hf" "$scratch"
 	# A smoke that dedupes nothing runs none of the dedupe path it is here to
 	# check, and still exits 0.
-	if ! grep -Eq 'Reclaimed +[0-9.]*[1-9][0-9.]* [KMGTPE]?i?B across [1-9]' <<<"$out"; then
+	if ! grep -Eq '^ +Reclaimed +[0-9.]*[1-9][0-9.]* [KMGTPE]?i?B$' <<<"$out" ||
+	   ! grep -Eq '^ +Duplicate groups +[1-9]' <<<"$out"; then
 		echo "$out" >&2
 		echo "verify: the valgrind smoke deduplicated nothing" >&2
 		exit 1

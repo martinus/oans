@@ -1,0 +1,92 @@
+# file: src/dedupe_report.c
+#
+# The end-of-dedupe summary: -q's one line and the full run's table.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_report.txt
+#
+# The tests are in tests/unit/test_dedupe_report.c.
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with the summary table (files scanned, hashed
+# and deduped beside the groups and Reclaimed), to show each of its tests can
+# fail; none shipped.
+
+# a run that changed nothing prints a line instead of the table
+# What the table replaced: "Nothing to deduplicate." and no scan figures, so a
+# rerun did not say what it looked at. Caught by
+# test_dedupe_report_a_run_that_changed_nothing_prints_zeros.
+<<<
+	} else {
+		/* One cause: its name, since the count column has the number. */
+		print_summary_table(r, scan, elapsed, not_deduped,
+				    sole ? sole : causes->str);
+	}
+===
+	} else if (r->groups) {
+		print_summary_table(r, scan, elapsed, not_deduped,
+				    sole ? sole : causes->str);
+	} else {
+		log_printf(stdout, "%sNothing to deduplicate.%s\n", col_dim,
+			   col_reset);
+	}
+>>>
+
+# the counts are left-aligned
+# Counts of different widths no longer line up on their last digit. Caught by
+# test_dedupe_report_rows_take_their_own_figures_right_aligned.
+<<<
+		g_string_append_printf(line, "%s%s%s%*s  %*s", col_dim,
+===
+		g_string_append_printf(line, "%s%s%s%*s  %-*s", col_dim,
+>>>
+
+# the size column is sized by the counts
+# Sizes wider than every count push past their column; Reclaimed and Elapsed
+# no longer end where the sizes above them do. Caught by
+# test_dedupe_report_a_run_that_changed_nothing_prints_zeros.
+<<<
+		size_w = summary_max(size_w, t->rows[i].size);
+===
+		size_w = summary_max(size_w, t->rows[i].count);
+>>>
+
+# Files hashed shows the files scanned
+# The row reads the walk's count, so a rerun that hashed nothing claims to
+# have hashed everything. Caught by
+# test_dedupe_report_a_run_that_changed_nothing_prints_zeros.
+<<<
+	summary_count(row, scan->hashed_files);
+===
+	summary_count(row, scan->files);
+>>>
+
+# Files deduped shows the groups
+# A pair group dedupes one file, a group of N copies N-1: the group count
+# understates every group larger than a pair. Caught by
+# test_dedupe_report_rows_take_their_own_figures_right_aligned.
+<<<
+	summary_count(row, r->dest_deduped);
+===
+	summary_count(row, r->groups);
+>>>
+
+# every size is green
+# Only Reclaimed is coloured; green scan sizes and Elapsed read as freed
+# space. Caught by test_dedupe_report_colours_only_labels_reclaimed_and_the_hint.
+<<<
+	*row = (struct summary_row){ .label = label, .size_color = "" };
+===
+	*row = (struct summary_row){ .label = label, .size_color = col_green };
+>>>
+
+# a lone cause repeats its count
+# "4  4 content mismatch": the count column already holds it. Caught by
+# test_dedupe_report_not_deduped_and_already_shared_are_rows.
+<<<
+				    sole ? sole : causes->str);
+	}
+===
+				    causes->str);
+	}
+>>>

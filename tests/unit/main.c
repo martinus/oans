@@ -347,7 +347,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_a_pop_without_waiting_takes_every_file_and_the_end);
 	MU_RUN(test_walk_after_an_aborted_walk_lists_everything);
 	MU_RUN(test_dedupe_report_quiet_lines);
-	MU_RUN(test_dedupe_report_full_block);
+	MU_RUN(test_dedupe_report_a_run_that_changed_nothing_prints_zeros);
+	MU_RUN(test_dedupe_report_rows_take_their_own_figures_right_aligned);
+	MU_RUN(test_dedupe_report_not_deduped_and_already_shared_are_rows);
+	MU_RUN(test_dedupe_report_net_change_line_follows_the_table);
+	MU_RUN(test_dedupe_report_colours_only_labels_reclaimed_and_the_hint);
 	MU_RUN(test_dedupe_report_lone_groups_under_verbose);
 	MU_RUN(test_dedupe_phase_begin_resets_the_counts);
 	MU_RUN(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order);

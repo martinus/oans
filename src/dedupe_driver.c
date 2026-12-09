@@ -203,6 +203,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 */
 	if (skips)
 		filescan_get_skips(filescan_stats(fs), skips);
+	/* What the dedupe summary's first rows say the scan covered. */
+	filescan_get_totals(filescan_stats(fs), &dd->scanned);
 
 	report_scan_stats(fs, cfg->scan_stats);
 
@@ -568,7 +570,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	*report = dedupe_phase_end(&phase);
 	dedupe_sink_hashfile_end(&hs);
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
-	dedupe_report_print(report, elapsed_seconds());
+	dedupe_report_print(report, &dd->scanned, elapsed_seconds());
 	if (cfg->scan_stats)
 		dedupe_stats_print(&stats);
 

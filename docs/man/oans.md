@@ -510,9 +510,19 @@ A dedupe run ends with a summary such as:
 
 ```
 Summary
-  Reclaimed      133.1 GiB across 164872 groups
-  Elapsed        92.1s
-  Already shared 350708 files skipped (no work needed)
+  Files scanned     422,390   15.0 GiB
+  Files hashed      422,331   14.9 GiB
+  Files deduped      33,094
+  Duplicate groups   16,547
+  Reclaimed                  929.5 MiB
+  Elapsed                       10.2 s
+```
+
+Rows for destinations left alone follow when there are any:
+
+```
+  Not deduped             3  1 changed since scan, 2 failed (rerun with -v for detail)
+  Already shared        412  files skipped (no work needed)
 ```
 
 A scan over a tree containing snapshots also prints:
@@ -528,6 +538,13 @@ digests are exactly what reading them would have produced; a layout that differs
 in any way, including the same storage described with different extent
 boundaries, is simply hashed normally.
 
+**Files scanned** counts every regular file the scan examined, with their
+total size; **Files hashed** the ones it read and hashed this run (new or
+changed files), with the bytes read. **Files deduped** counts the destinations
+the kernel deduplicated, once for each group a file was deduplicated in, and
+**Duplicate groups** the groups deduplicated. A run with nothing to do prints
+the same table with zeros.
+
 **Reclaimed** is the disk space actually freed: for a group of *N* identical
 copies, `oans` keeps one physical copy and frees the other *N*−1, so this is the
 honest bytes-freed figure, not an inflated count. Only data that was still
@@ -536,7 +553,7 @@ storage contributes just the remainder, so a run over an already-deduplicated
 tree reports `0 B` rather than the volume it re-examined. **Already shared**
 counts files skipped entirely because their storage was already shared. If some
 destinations could not be deduped (their data changed since the scan, or the
-kernel refused), a **Not deduped** line reports the counts; re-run with **-v**
+kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
 for detail.
 
 When standard output is not a terminal, or under **-q**, `oans` also prints a

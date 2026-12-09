@@ -16,6 +16,3 @@
 #include "test_exclude.c"
 #include "test_scan_stats.c"
 #include "test_scan_seen.c"
-
-/* dedupe_report.c is linked: the front end's summary printer. */
-#include "test_dedupe_report.c"
