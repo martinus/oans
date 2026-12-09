@@ -48,7 +48,7 @@ const char *scan_skip_desc(enum scan_skip_bucket b);
  */
 struct scan_stats {
 	_Atomic uint64_t skips[SCAN_SKIP__COUNT];	/* #145 */
-	/* Every regular file the walk handed the consumer, and their sizes. */
+	/* Regular files the consumer examined, once per inode, and sizes. */
 	_Atomic uint64_t examined_files;
 	_Atomic uint64_t examined_bytes;
 	/*
@@ -66,9 +66,9 @@ struct scan_stats {
 
 /*
  * What one scan covered, for the dedupe run's summary (dedupe_report.c):
- * the files the walk examined and their sizes, and the files hashed this run
- * with the bytes read for them. Latched by scan_files() into struct
- * dedupe_driver.
+ * the files the walk examined (a hard-linked inode once) and their sizes,
+ * and the files hashed this run with the bytes read for them. Latched by
+ * scan_files() into struct dedupe_driver.
  */
 struct scan_totals {
 	uint64_t	files;

@@ -424,7 +424,8 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 /*
  * The summary's "Files scanned": every regular file the consumer is handed,
  * with its size, whether or not it needs hashing; not a file that stopped
- * being one.
+ * being one, and a second link to an inode not again (an rsnapshot tree
+ * would show many times its size).
  */
 MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
@@ -440,6 +441,7 @@ MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xa", db, &a));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb", db, &b));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xdir", db, &dir));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb_link", db, &b));
 	row_batch_flush(&fs);
 	filescan_get_totals(&fs.stats, &t);
 	mu_check(t.files == 2);

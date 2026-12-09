@@ -662,7 +662,6 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	}
 
 	pscan_examined();	/* count every file the listing walk visits */
-	scan_stats_add_examined(&fs->stats, st->stx_size);
 	scan_read_tick(fs, db);
 
 	if (fs_lock_get(&fs->lock)->is_btrfs &&
@@ -721,6 +720,12 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 */
 	if (scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
 		return 0;
+
+	/*
+	 * The summary's "Files scanned": once per inode, so a tree of hard
+	 * links (rsnapshot) does not show many times its size.
+	 */
+	scan_stats_add_examined(&fs->stats, st->stx_size);
 
 	/*
 	 * Check the database to see if that file need rescan or not.
