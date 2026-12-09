@@ -409,7 +409,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_drops_every_whole_file_members_hashes);
 	MU_RUN(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member);
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
+	MU_RUN(test_dedupe_sink_is_flushed_before_the_watermark_moves);
 	MU_RUN(test_dedupe_sink_hashfile_writes_each_group_in_one_transaction);
+	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
+	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);

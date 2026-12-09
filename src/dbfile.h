@@ -403,11 +403,15 @@ int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
 				unsigned char *digest, unsigned int flags,
 				unsigned int nr_extents);
 /*
- * One transaction around a dedupe group's row updates, so they cost one commit
+ * One transaction around dedupe groups' row updates, so they cost one commit
  * instead of one implicit transaction each. The caller holds dbfile_lock().
+ * dbfile_group_open() says whether a transaction is open on the handle: false
+ * after a commit, and after SQLite rolled one back by itself (SQLITE_FULL,
+ * SQLITE_IOERR).
  */
 int dbfile_group_begin(struct dbhandle *db);
 int dbfile_group_commit(struct dbhandle *db);
+bool dbfile_group_open(struct dbhandle *db);
 /*
  * One read snapshot across many lookups, instead of one implicit transaction
  * (and its file locking) each. A long one pins the WAL (#261).

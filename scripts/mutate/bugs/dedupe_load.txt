@@ -12,28 +12,18 @@
 # What the group transaction replaced: an implicit transaction per statement,
 # a WAL commit per extent, which dominated the dedupe phase for groups with
 # many duplicates. Caught by
-# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction (two commits).
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction (two commits
+# before the flush).
 <<<
-	dbfile_group_begin(db);
-	for (unsigned int i = 0; i < g->n; i++) {
-		const struct dedupe_sink_row *r = &g->rows[i];
-
-		if (g->whole_file)
-			dbfile_remove_extent_hashes(db, r->fileid);
-		else
-			dbfile_update_extent_poff(db, r->fileid, r->loff,
-						  r->poff);
+	if (!dbfile_group_open(db)) {
+		dbfile_group_begin(db);
+		s->pending = 0;
+		s->begun_ns = mono_ns();
 	}
-	dbfile_group_commit(db);
 ===
-	for (unsigned int i = 0; i < g->n; i++) {
-		const struct dedupe_sink_row *r = &g->rows[i];
-
-		if (g->whole_file)
-			dbfile_remove_extent_hashes(db, r->fileid);
-		else
-			dbfile_update_extent_poff(db, r->fileid, r->loff,
-						  r->poff);
+	if (!dbfile_group_open(db)) {
+		s->pending = 0;
+		s->begun_ns = mono_ns();
 	}
 >>>
 
@@ -65,7 +55,7 @@
 # Caught by test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
 <<<
 	dbfile_lock();
-	dbfile_remove_file(db, filename);
+	dbfile_remove_file(s->db, filename);
 	dbfile_unlock();
 ===
 	dbfile_lock();
@@ -76,12 +66,13 @@
 # The next writer - the next group's commit, the producer's watermark -
 # blocks forever: the run hangs on its first vanished file. Caught by
 # test_dedupe_sink_hashfile_writes_each_group_in_one_transaction, which asks
-# from a second thread whether the lock is free after each call.
+# from a second thread whether the lock is free after each removal, and frees
+# it if not, so the dbfile tests after it do not hang instead.
 <<<
-	dbfile_remove_file(db, filename);
+	dbfile_remove_file(s->db, filename);
 	dbfile_unlock();
 ===
-	dbfile_remove_file(db, filename);
+	dbfile_remove_file(s->db, filename);
 >>>
 
 # the group's loop reads one row past n
@@ -92,4 +83,78 @@
 	for (unsigned int i = 0; i < g->n; i++) {
 ===
 	for (unsigned int i = 0; i <= g->n; i++) {
+>>>
+
+# ---------------------------------------------------------------- commit batching (not shipped)
+#
+# Written with the batched commits; none shipped.
+
+# one commit per group again
+# Correct, but the cost the batching removed: per group, the COMMIT was 6.0 of
+# the 8.2 s the phase held the write lock (92.7k groups). Caught by
+# test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush.
+<<<
+	if (++s->pending >= s->max_groups ||
+===
+	if (++s->pending >= 1 ||
+>>>
+
+# the transaction holds one group more than max_groups
+# Caught by test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush.
+<<<
+	if (++s->pending >= s->max_groups ||
+===
+	if (++s->pending > s->max_groups ||
+>>>
+
+# no time bound: a slow trickle of groups waits for the count or the reap
+# Caught by test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush.
+<<<
+	if (++s->pending >= s->max_groups ||
+	    mono_ns() - s->begun_ns >= s->max_age_ns)
+===
+	if (++s->pending >= s->max_groups)
+>>>
+
+# the count is not reset by a commit
+# Every group after the first max_groups commits by itself. Caught by
+# test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush.
+<<<
+	s->commits++;
+	s->pending = 0;
+===
+	s->commits++;
+>>>
+
+# the sink's own count decides whether a transaction is open
+# After SQLite rolled one back by itself, every row of the next groups then
+# commits on its own until the count runs out. Caught by
+# test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction.
+<<<
+	if (!dbfile_group_open(db)) {
+===
+	if (!s->pending) {
+>>>
+
+# the flush commits nothing
+# The rows wait for the next group's commit, which after the phase's last
+# group never comes: the run ends with them uncommitted. Caught by
+# test_dedupe_sink_hashfile_writes_each_group_in_one_transaction.
+<<<
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+===
+	if (dbfile_group_open(s->db))
+		s->pending = 0;
+>>>
+
+# the flush commits with no transaction open
+# SQLite refuses it ("no transaction is active"), printed as an error after
+# every batch whose rows the count had committed. Caught by
+# test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush.
+<<<
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+===
+	sink_commit_locked(s);
 >>>

@@ -13,12 +13,18 @@
 /* The phase every test runs: one at a time, reused across tests. */
 static struct dedupe_phase rd_phase;
 static unsigned int rd_seqs[RD_MAX_SEQS];
+/* Groups the sink had not flushed as the watermark moved to rd_seqs[i]. */
+static unsigned int rd_unflushed[RD_MAX_SEQS];
 static unsigned int rd_nseqs;
+
+static unsigned int rs_unflushed(void);
 
 static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 {
-	if (rd_nseqs < RD_MAX_SEQS)
+	if (rd_nseqs < RD_MAX_SEQS) {
 		rd_seqs[rd_nseqs] = seq_hi;
+		rd_unflushed[rd_nseqs] = rs_unflushed();
+	}
 	rd_nseqs++;
 }
 
@@ -49,6 +55,8 @@ static struct {
 	struct rs_group	groups[RS_MAX_GROUPS];
 	unsigned int	ngone;
 	char		gone[RS_MAX_GONE][16];
+	unsigned int	flushes;
+	unsigned int	flushed;	/* ngroups at the last flush */
 } rs;
 
 static unsigned int fk_fiemaps(void);
@@ -56,7 +64,7 @@ static unsigned int fk_fiemaps(void);
 static void rs_reset(void)
 {
 	g_mutex_lock(&rs.lock);
-	rs.ngroups = rs.ngone = 0;
+	rs.ngroups = rs.ngone = rs.flushes = rs.flushed = 0;
 	memset(rs.groups, 0, sizeof(rs.groups));
 	memset(rs.gone, 0, sizeof(rs.gone));
 	g_mutex_unlock(&rs.lock);
@@ -96,9 +104,29 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 	g_mutex_unlock(&rs.lock);
 }
 
+static void rs_flush(void *arg [[maybe_unused]])
+{
+	g_mutex_lock(&rs.lock);
+	rs.flushes++;
+	rs.flushed = rs.ngroups;
+	g_mutex_unlock(&rs.lock);
+}
+
+/* Groups committed since the last flush. */
+static unsigned int rs_unflushed(void)
+{
+	unsigned int n;
+
+	g_mutex_lock(&rs.lock);
+	n = rs.ngroups - rs.flushed;
+	g_mutex_unlock(&rs.lock);
+	return n;
+}
+
 static const struct dedupe_sink_ops rs_sink = {
 	.remove_file	= rs_remove_file,
 	.commit_group	= rs_commit_group,
+	.flush		= rs_flush,
 };
 
 /* Group `k` has row `i` for the fake's file `f` at `loff` and `poff`. */
@@ -2125,6 +2153,51 @@ MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	mu_assert_int_eq(2, rs.groups[0].n);
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
 	mu_check(rs_row_is(0, 1, idx[3], tgt_phys));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * The sink is flushed as each batch is reaped, before the watermark moves
+ * past it, so dedupe_seq never names a generation whose rows the sink still
+ * holds uncommitted; and also when a signal froze the watermark, so an
+ * interrupted run keeps the rows of the groups it finished.
+ */
+MU_TEST(test_dedupe_sink_is_flushed_before_the_watermark_moves) {
+	struct fk_run run;
+	struct dedupe_batch *b;
+	int idx[6];
+	unsigned int frozen_flushes, frozen_unflushed;
+
+	fk_copies(idx, 6, 2 * FK_BS);
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	fk_group(b, true, 1, idx, 2, 2 * FK_BS);
+	fk_push_seal(b);
+	b = dedupe_begin_batch(&rd_phase, 2);
+	fk_group(b, true, 2, idx + 2, 2, 2 * FK_BS);
+	fk_push_seal(b);
+	fk_end(&run);
+
+	mu_assert_int_eq(2, rs.ngroups);
+	mu_assert_int_eq(2, rd_nseqs);
+	mu_assert_int_eq(0, rd_unflushed[0]);
+	mu_assert_int_eq(0, rd_unflushed[1]);
+	mu_check(rs.flushes >= 2);
+
+	/* A batch cut short: no watermark, but its finished group's rows. */
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 3);
+	fk_group(b, true, 3, idx + 4, 2, 2 * FK_BS);
+	b->cut_short = true;	/* as a worker skipping a group on SIGINT */
+	fk_push_seal(b);
+	fk_end(&run);
+	frozen_flushes = rs.flushes;
+	frozen_unflushed = rs_unflushed();
+
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_assert_int_eq(0, rd_nseqs);
+	mu_check(frozen_flushes >= 1);
+	mu_assert_int_eq(0, frozen_unflushed);
 	mu_check(fk_all_closed());
 }
 

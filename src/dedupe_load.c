@@ -149,6 +149,10 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 				     load_file_row, &l);
 }
 
+/*
+ * A gone member's files row: in the open transaction when there is one, else
+ * committed by itself.
+ */
 static void sink_remove_file(void *arg, const char *filename)
 {
 	struct dedupe_sink_hashfile *s = arg;
@@ -158,15 +162,35 @@ static void sink_remove_file(void *arg, const char *filename)
 	dbfile_unlock();
 }
 
+/* Commit the open transaction. The caller holds dbfile_lock(). */
+static void sink_commit_locked(struct dedupe_sink_hashfile *s)
+{
+	uint64_t t0 = mono_ns();
+
+	dbfile_group_commit(s->db);
+	s->commit_ns += mono_ns() - t0;
+	s->commits++;
+	s->pending = 0;
+}
+
 static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 {
 	struct dedupe_sink_hashfile *s = arg;
 	struct dbhandle *db = s->db;
-	uint64_t t0;
 
 	dbfile_lock();
 	g->locked(g->ctx);
-	dbfile_group_begin(db);
+	/*
+	 * Asked of SQLite, not of `pending`: a transaction it rolled back by
+	 * itself (SQLITE_FULL, SQLITE_IOERR) is gone with the rows of the
+	 * groups in it, and the next group's rows would otherwise each commit
+	 * on their own until the count ran out.
+	 */
+	if (!dbfile_group_open(db)) {
+		dbfile_group_begin(db);
+		s->pending = 0;
+		s->begun_ns = mono_ns();
+	}
 	for (unsigned int i = 0; i < g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
 
@@ -177,20 +201,34 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 						  r->poff);
 	}
 	s->groups++;
-	t0 = mono_ns();
-	dbfile_group_commit(db);
-	s->commit_ns += mono_ns() - t0;
-	s->commits++;
+	if (++s->pending >= s->max_groups ||
+	    mono_ns() - s->begun_ns >= s->max_age_ns)
+		sink_commit_locked(s);
+	dbfile_unlock();
+}
+
+static void sink_flush(void *arg)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	dbfile_lock();
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
 	dbfile_unlock();
 }
 
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db)
 {
-	*s = (struct dedupe_sink_hashfile){ .db = db };
+	*s = (struct dedupe_sink_hashfile){
+		.db		= db,
+		.max_groups	= DEDUPE_COMMIT_GROUPS,
+		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
+	};
 	return (struct dedupe_sink_ops){
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
+		.flush		= sink_flush,
 		.arg		= s,
 	};
 }

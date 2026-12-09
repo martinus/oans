@@ -46,12 +46,35 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
 			    struct filerec **file);
 
 /*
+ * The hashfile sink commits a transaction of groups, not one per group. A
+ * COMMIT appends the pages it dirtied to the WAL (two pwrites each, through
+ * the filesystem) and, every 1000 frames, checkpoints them, all under the
+ * write lock the workers queue on. Two copies of a 313k-file tree (92.7k
+ * groups, 8 workers): a commit per group held the lock 8.0 s of a 9.3 s
+ * phase (commits 6.4 s), 16 groups per commit 5.8 s of 8.2 s (4.7 s), 256
+ * per commit 4.1 s of 7.1 s (3.2 s). A group's rows sit on pages far from
+ * the next group's, so a commit costs about its groups' pages: batching saves
+ * the per-commit part and what pages the groups share.
+ *
+ * Commit every DEDUPE_COMMIT_GROUPS groups, or once the open transaction is
+ * DEDUPE_COMMIT_AGE_NS old at the next group, so a slow trickle of groups
+ * commits too; and at each batch's reap (flush()).
+ */
+#define	DEDUPE_COMMIT_GROUPS	256
+#define	DEDUPE_COMMIT_AGE_NS	(100ULL * 1000 * 1000)
+
+/*
  * The hashfile sink's state, owned by the phase's caller (stream_duplicates()):
- * the run's handle, and what DUPEREMOVE_SCAN_STATS reports. The counters are
- * written under dbfile_lock(); read them after the phase.
+ * the run's handle, the open transaction, and what DUPEREMOVE_SCAN_STATS
+ * reports. Every field past the limits is written under dbfile_lock(); read
+ * the counters after the phase.
  */
 struct dedupe_sink_hashfile {
 	struct dbhandle	*db;
+	unsigned int	max_groups;	/* DEDUPE_COMMIT_GROUPS; tests lower it */
+	uint64_t	max_age_ns;	/* DEDUPE_COMMIT_AGE_NS */
+	unsigned int	pending;	/* groups in the open transaction */
+	uint64_t	begun_ns;	/* when it began */
 	uint64_t	groups;		/* commit_group() calls */
 	uint64_t	commits;	/* COMMITs it ran */
 	uint64_t	commit_ns;	/* and how long they took */
@@ -60,9 +83,12 @@ struct dedupe_sink_hashfile {
 /*
  * The workers' reports (struct dedupe_sink_ops, dedupe_sink.h) written to `db`,
  * the run's hashfile handle, each under dbfile_lock(): a gone member's files
- * row deleted; a group's rows in one transaction. A failed statement is not
- * reported back: the next scan corrects the row. `s` is set up here and must
- * outlive the ops.
+ * row deleted; a group's rows in the open transaction, committed with the
+ * groups around it (above). A failed statement is not reported back: the next
+ * scan corrects the row. A transaction SQLite rolls back (disk full, I/O
+ * error) or whose COMMIT fails loses the rows of every group in it, at most
+ * DEDUPE_COMMIT_GROUPS; the next group begins a new one. `s` is set up here
+ * and must outlive the ops.
  */
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db);
