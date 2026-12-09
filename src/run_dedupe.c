@@ -299,6 +299,7 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 	ph->env.curr_dedupe_pass = 0;
 	ph->env.total_dedupe_passes = 0;
 	ph->env.leading_spaces = 0;
+	ph->env.tally.dest_deduped = 0;
 	ph->env.tally.dest_changed = 0;
 	ph->env.tally.dest_differs = 0;
 	ph->env.tally.dest_errors = 0;
@@ -329,6 +330,7 @@ struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)
 	pdedupe_end();
 	pdedupe_counters(&r.groups, &r.reclaimed, &r.net_shared);
 	/* Read after the pool joined: every worker's increments are in. */
+	r.dest_deduped = ph->env.tally.dest_deduped;
 	r.dest_changed = ph->env.tally.dest_changed;
 	r.dest_differs = ph->env.tally.dest_differs;
 	r.dest_errors = ph->env.tally.dest_errors;

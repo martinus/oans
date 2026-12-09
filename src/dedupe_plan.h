@@ -37,6 +37,8 @@ struct dedupe_sink_ops;
  * the summary can name the right one.
  */
 struct dedupe_tally {
+	/* Destinations the kernel shared some bytes of, with no error. */
+	_Atomic uint64_t	dest_deduped;
 	_Atomic uint64_t	dest_changed;
 	_Atomic uint64_t	dest_differs;
 	_Atomic uint64_t	dest_errors;

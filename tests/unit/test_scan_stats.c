@@ -48,3 +48,21 @@ MU_TEST(test_scan_stats_the_eta_calibration_sums_per_file) {
 	mu_check(o == 15 && h == 300);
 	mu_check(f == 2 && b == 4097);
 }
+
+/*
+ * The summary's totals, each from its own counter: what the consumer
+ * examined, and what the csum workers hashed (the calibration's counts).
+ */
+MU_TEST(test_scan_stats_the_totals_count_examined_and_hashed_files) {
+	struct scan_stats s = {0};
+	struct scan_totals t;
+
+	scan_stats_add_examined(&s, 100);
+	scan_stats_add_examined(&s, 20);
+	scan_stats_add_examined(&s, 3);
+	scan_stats_add_hashed(&s, 10, 200, 4096);
+	scan_stats_add_hashed(&s, 5, 100, 7);
+	filescan_get_totals(&s, &t);
+	mu_check(t.files == 3 && t.bytes == 123);
+	mu_check(t.hashed_files == 2 && t.hashed_bytes == 4103);
+}

@@ -662,6 +662,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	}
 
 	pscan_examined();	/* count every file the listing walk visits */
+	scan_stats_add_examined(&fs->stats, st->stx_size);
 	scan_read_tick(fs, db);
 
 	if (fs_lock_get(&fs->lock)->is_btrfs &&

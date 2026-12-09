@@ -1,0 +1,39 @@
+# file: src/scan_stats.c
+#
+# The scan's counters: skips per cause (#145), the summary's totals, the ETA
+# calibration.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_stats.txt
+#
+# The tests are in tests/unit/test_scan_stats.c and test_file_scan.c.
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with the summary table's scan totals, to show
+# their tests can fail; none shipped.
+
+# the examined bytes count files
+# "Files scanned 3  3 B". Caught by
+# test_scan_stats_the_totals_count_examined_and_hashed_files.
+<<<
+	atomic_fetch_add_explicit(&s->examined_bytes, bytes,
+				  memory_order_relaxed);
+===
+	atomic_fetch_add_explicit(&s->examined_bytes, 1,
+				  memory_order_relaxed);
+>>>
+
+# the hashed totals read the examined counters
+# A rerun that read nothing shows every file as hashed. Caught by
+# test_scan_stats_the_totals_count_examined_and_hashed_files.
+<<<
+	out->hashed_files = atomic_load_explicit(&s->hashed_files,
+						 memory_order_relaxed);
+	out->hashed_bytes = atomic_load_explicit(&s->hashed_bytes,
+						 memory_order_relaxed);
+===
+	out->hashed_files = atomic_load_explicit(&s->examined_files,
+						 memory_order_relaxed);
+	out->hashed_bytes = atomic_load_explicit(&s->examined_bytes,
+						 memory_order_relaxed);
+>>>

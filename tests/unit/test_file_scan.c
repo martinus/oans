@@ -420,3 +420,29 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 	mu_assert_int_eq(0, fs.rows.n);
 	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
 }
+
+/*
+ * The summary's "Files scanned": every regular file the consumer is handed,
+ * with its size, whether or not it needs hashing; not a file that stopped
+ * being one.
+ */
+MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct statx a = { .stx_mode = S_IFREG | 0644, .stx_ino = 910701,
+			   .stx_size = 4096, .stx_mtime = { .tv_sec = 1 } };
+	struct statx b = a, dir = { .stx_mode = S_IFDIR | 0755 };
+	_cleanup_(rb_free) struct filescan fs;
+	struct scan_totals t;
+
+	b.stx_ino = 910702;
+	b.stx_size = 10000;
+	rb_init(&fs);
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xa", db, &a));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb", db, &b));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xdir", db, &dir));
+	row_batch_flush(&fs);
+	filescan_get_totals(&fs.stats, &t);
+	mu_check(t.files == 2);
+	mu_check(t.bytes == 14096);
+	mu_check(t.hashed_files == 0);
+}

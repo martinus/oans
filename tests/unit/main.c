@@ -108,6 +108,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_hardlink_to_a_waiting_row_is_skipped);
 	MU_RUN(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk);
 	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
+	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
@@ -321,6 +322,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);
+	MU_RUN(test_scan_stats_the_totals_count_examined_and_hashed_files);
 	/* The filesystem lock: each test resets it before and after. */
 	MU_RUN(test_fs_lock_the_first_root_locks_its_filesystem);
 	MU_RUN(test_fs_lock_off_btrfs_the_device_decides);

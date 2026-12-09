@@ -165,3 +165,36 @@
 		if (b->rows[i].f.ino == ino
 >>>
 
+
+# The summary's "Files scanned" (written with it, not shipped).
+
+# the examined count is taken before the regular-file check
+# A file that became a directory since the walk counts as scanned. Caught by
+# test_the_consumer_counts_each_regular_file_it_examines.
+<<<
+	if (!S_ISREG(st->stx_mode)) {
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
+		return 0;
+	}
+
+	pscan_examined();	/* count every file the listing walk visits */
+	scan_stats_add_examined(&fs->stats, st->stx_size);
+===
+	scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (!S_ISREG(st->stx_mode)) {
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
+		return 0;
+	}
+
+	pscan_examined();	/* count every file the listing walk visits */
+>>>
+
+# no file is counted as examined
+# "Files scanned 0" after a scan of a whole tree. Caught by
+# test_the_consumer_counts_each_regular_file_it_examines.
+<<<
+	pscan_examined();	/* count every file the listing walk visits */
+	scan_stats_add_examined(&fs->stats, st->stx_size);
+===
+	pscan_examined();	/* count every file the listing walk visits */
+>>>
