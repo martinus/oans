@@ -149,11 +149,13 @@ void scan_walk_finish(struct scan_walk *w);
 /*
  * Open a file the walk listed as regular, for reading: never blocks on a FIFO
  * swapped in since, never follows a symlink (#278), refuses what is no longer
- * a regular file (*not_regular, no errno). The descriptor, or -1. Use it, never
- * a bare open(), on every listed name: the consumer, the probe and the csum
- * workers. open_listed() takes the access mode, for the probe's O_RDWR.
+ * a regular file (*not_regular, no errno). The descriptor, or -1; its fstat in
+ * *st unless NULL. Use it, never a bare open(), on every listed name: the
+ * consumer, the probe and the csum workers. open_listed() takes the access
+ * mode, for the probe's O_RDWR.
  */
-int open_listed(const char *path, int mode, bool *not_regular);
-int open_listed_file(const char *path, bool *not_regular);
+int open_listed(const char *path, int mode, bool *not_regular,
+		struct stat *st);
+int open_listed_file(const char *path, bool *not_regular, struct stat *st);
 
 #endif	/* __SCAN_WALK_H__ */

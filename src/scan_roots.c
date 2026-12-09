@@ -75,17 +75,13 @@ static const char *path_under_a_root(const struct scan_rootset *r,
 	return NULL;
 }
 
-bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd)
+bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd,
+				dev_t dev)
 {
-	struct stat st;
-
 	if (!fs_lock_get(r->lock)->is_btrfs)
 		return false;
 
-	if (fstat(fd, &st))
-		return false;
-
-	return ro_subvol_lookup(r->subvols, fd, st.st_dev, NULL);
+	return ro_subvol_lookup(r->subvols, fd, dev, NULL);
 }
 
 /*

@@ -380,25 +380,31 @@ void scan_walk_finish(struct scan_walk *w)
  *
  * Returns the descriptor, back in blocking mode, or -1 with errno set. A name
  * that is no longer a regular file sets *not_regular instead of errno; the
- * caller counts it as SCAN_SKIP_NOT_REGULAR, as __scan_file() does.
+ * caller counts it as SCAN_SKIP_NOT_REGULAR, as __scan_file() does. The fstat
+ * that tells goes to *st unless it is NULL, for a caller that needs the
+ * descriptor's device or size: asking again costs a system call (#396).
  *
  * open_listed() takes the access mode, for the probe, which asks for O_RDWR.
  */
-int open_listed(const char *path, int mode, bool *not_regular)
+int open_listed(const char *path, int mode, bool *not_regular,
+		struct stat *st)
 {
 	const int flags = mode | O_NOFOLLOW | O_NONBLOCK;
 	int fd = longpath_open(path, flags | O_NOATIME);
-	struct stat st;
+	struct stat own;
 	int fl;
+
+	if (!st)
+		st = &own;
 
 	*not_regular = false;
 	if (fd == -1 && errno == EPERM)
 		fd = longpath_open(path, flags);
 	if (fd == -1)
 		return -1;
-	if (fstat(fd, &st) == -1)
+	if (fstat(fd, st) == -1)
 		goto fail;
-	if (!S_ISREG(st.st_mode)) {
+	if (!S_ISREG(st->st_mode)) {
 		*not_regular = true;
 		close(fd);
 		return -1;
@@ -415,7 +421,7 @@ fail:
 	return -1;
 }
 
-int open_listed_file(const char *path, bool *not_regular)
+int open_listed_file(const char *path, bool *not_regular, struct stat *st)
 {
-	return open_listed(path, O_RDONLY, not_regular);
+	return open_listed(path, O_RDONLY, not_regular, st);
 }

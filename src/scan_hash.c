@@ -1101,6 +1101,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	int ret = 0;
 	bool not_regular, one_read;
 	enum hash_result res;
+	struct stat st;		/* the open's: its device for the subvolume check */
 
 	/* Prevent close on fd 0 if, somehow, an error occurs before we open */
 	_cleanup_(close_job_fd) struct hash_job job = {
@@ -1184,7 +1185,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 
 	/* Whatever is at the name now, a FIFO above all (see the helper). */
 	t0 = phase_now(ph);
-	job.fd = open_listed_file(file->path, &not_regular);
+	job.fd = open_listed_file(file->path, &not_regular, &st);
 	phase_add(ph, CSUM_OPEN, t0);
 	if (job.fd == -1 && not_regular) {
 		filescan_count_skip(cfg->stats, SCAN_SKIP_NOT_REGULAR);
@@ -1246,6 +1247,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 				.filesize = hc.filesize,
 				.fileid = file->fileid,
 				.fd = job.fd,
+				.dev = st.st_dev,
 				.readonly_subvol = cfg->readonly_subvol,
 				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
 				.tprogress = tprogress,
@@ -1348,7 +1350,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	 * probe is cached per device, so this is a hash lookup per file.
 	 */
 	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,
-						  job.fd);
+						  job.fd, st.st_dev);
 
 	struct file_done_unit u = {
 		.writer = cfg->writer,

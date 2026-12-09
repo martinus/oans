@@ -20,6 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #include <glib.h>
 
@@ -100,9 +101,10 @@ struct scan_hash_cfg {
 	bool			keep_cached;
 	/*
 	 * Whether an open file is in a read-only btrfs subvolume (#197), asked
-	 * with readonly_subvol_ctx.
+	 * with readonly_subvol_ctx and the st_dev of the open's own fstat.
 	 */
-	bool			(*readonly_subvol)(const void *ctx, int fd);
+	bool			(*readonly_subvol)(const void *ctx, int fd,
+						   dev_t dev);
 	const void		*readonly_subvol_ctx;
 };
 

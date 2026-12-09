@@ -210,3 +210,26 @@
 ===
 	return true;
 >>>
+
+# The device of the open's own fstat, handed on (#396). Neither shipped: they
+# were written with the change that stopped asking for it again.
+
+# The subvolume check gets no device
+# Not a shipped bug: every file is looked up under device 0, so the first
+# file's answer decides every subvolume's. Caught by
+# test_the_subvolume_check_gets_the_device_the_open_saw.
+<<<
+	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,
+						  job.fd, st.st_dev);
+===
+	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,
+						  job.fd, 0);
+>>>
+
+# A layout copy's subvolume check gets no device
+# Not a shipped bug: as above, for a file whose hashes are copied. Caught by
+# test_a_layout_copy_gets_the_device_the_open_saw.
+<<<
+				.dev = st.st_dev,
+===
+>>>

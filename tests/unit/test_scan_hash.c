@@ -181,10 +181,10 @@ bool scan_hash_test_interrupted(void)
 }
 
 /* Refuses every file it is asked to open, as a FIFO at the name would be. */
-int scan_hash_test_open(const char *path, bool *not_regular)
+int scan_hash_test_open(const char *path, bool *not_regular, struct stat *st)
 {
 	if (!hb_watched)
-		return open_listed_file(path, not_regular);
+		return open_listed_file(path, not_regular, st);
 	hb_record();
 	*not_regular = true;
 	errno = EINVAL;
@@ -225,41 +225,77 @@ int scan_hash_test_fadvise(int fd, off_t off, off_t len, int advice)
 	return posix_fadvise(fd, off, len, advice);
 }
 
-static bool hb_readonly_subvol(const void *ctx, int fd)
+/* The device the read-only subvolume check was asked about, or 0. */
+static dev_t hb_ro_dev;
+
+static bool hb_readonly_subvol(const void *ctx, int fd, dev_t dev)
 {
 	(void)ctx;
 	(void)fd;
+	hb_ro_dev = dev;
 	return false;
 }
 
 /*
- * Hash one real file of @size bytes, written into @dir, on this thread:
- * hb_init()'s scan with its row and the worker's loop. Returns the files the
- * worker wrote; the advice it gave is in hb_advice.
+ * hb_init()'s scan set up to hash real files on this thread: their rows, the
+ * worker's loop over them (hb_real_run()), and a layout-copy donor table when
+ * asked for.
+ */
+struct hb_real {
+	struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot;
+};
+
+static void hb_real_init(struct hb_real *r, uint64_t ino, bool layout_copy)
+{
+	int64_t ignored;
+
+	memset(r, 0, sizeof(*r));
+	hb_init(&r->fs, &r->wk, &ignored, 0, ino, &r->slot);
+	layout_copy_init(&r->fs.layout, layout_copy);
+	r->fs.hash.cfg.layout = &r->fs.layout;
+	r->fs.hash.cfg.readonly_subvol = hb_readonly_subvol;
+	/* A layout copy re-checks the donor's extent rows. */
+	r->fs.hash.cfg.hash.extent_hashes = true;
+}
+
+static void hb_real_free(struct hb_real *r)
+{
+	free(r->wk.buffer.buf);
+	r->wk.buffer.buf = NULL;
+	layout_copy_free(&r->fs.layout);
+	rb_free(&r->fs);
+}
+
+/* Hash the files added; the advice given is in hb_advice. */
+static void hb_real_run(struct hb_real *r)
+{
+	row_batch_flush(&r->fs);
+	r->fs.hash.q.draining = true;
+	hb_advice_on = true;
+	hb_advice_n = 0;
+	hb_ro_dev = 0;
+	worker_run(&r->wk);
+	hb_advice_on = false;
+}
+
+/*
+ * Hash one real file of @size bytes, written into @dir. Returns the files the
+ * worker wrote.
  */
 static unsigned int hb_hash_real_file(const char *dir, size_t size,
 				      uint64_t ino)
 {
-	_cleanup_(rb_free) struct filescan fs;
-	struct pscan_thread slot = {0};
-	struct csum_worker wk;
+	_cleanup_(hb_real_free) struct hb_real r;
 	char path[PATH_MAX];
-	int64_t ignored;
 
 	scratch_file(dir, "f", size, 0x5a, path);
-	hb_init(&fs, &wk, &ignored, 0, ino, &slot);
-	fs.hash.cfg.layout = &fs.layout;
-	fs.hash.cfg.readonly_subvol = hb_readonly_subvol;
-	rb_add_sized(&fs, path, ino, size);
-	row_batch_flush(&fs);
-	fs.hash.q.draining = true;
-	hb_advice_on = true;
-	hb_advice_n = 0;
-	worker_run(&wk);
-	hb_advice_on = false;
-	free(wk.buffer.buf);
+	hb_real_init(&r, ino, false);
+	rb_add_sized(&r.fs, path, ino, size);
+	hb_real_run(&r);
 	unlink(path);
-	return wk.batches.files;
+	return r.wk.batches.files;
 }
 
 /*
@@ -284,6 +320,78 @@ MU_TEST(test_only_a_file_larger_than_one_read_gets_fadvise) {
 	mu_assert_int_eq(POSIX_FADV_SEQUENTIAL, hb_advice[0]);
 	mu_assert_int_eq(POSIX_FADV_DONTNEED, hb_advice[1]);
 	scratch_remove(dir);
+}
+
+/*
+ * The read-only subvolume check gets the device of the open's own fstat, which
+ * it asked for again with a second fstat per file before #396.
+ */
+MU_TEST(test_the_subvolume_check_gets_the_device_the_open_saw) {
+	char dir[PATH_MAX];
+	struct stat st;
+
+	scratch_make(dir, "dev");
+	if (stat(dir, &st))
+		abort();
+	mu_assert_int_eq(1, hb_hash_real_file(dir, 4096, 930710));
+	mu_check(hb_ro_dev == st.st_dev);
+	scratch_remove(dir);
+}
+
+/*
+ * A file whose hashes are copied from a donor of the same extents (#206) gets
+ * the device of its own open too: layout_copy_try() asks the subvolume check
+ * for it before the copy. Its clone, hashed second, is the check's last call.
+ * Random bytes, so a compressing filesystem stores them plain: a compressed
+ * (ENCODED) extent never gets a layout key.
+ */
+MU_TEST(test_a_layout_copy_gets_the_device_the_open_saw) {
+	_cleanup_(hb_real_free) struct hb_real r;
+	const size_t size = READ_BUF_LEN + 4096;	/* LAYOUT_COPY_MIN_SIZE */
+	char dir[PATH_MAX], donor[PATH_MAX], clone[PATH_MAX];
+	_cleanup_(freep) uint64_t *buf = malloc(size);
+	uint64_t seed = 0x9e3779b97f4a7c15ULL;
+	struct stat st;
+	int fd, cfd;
+
+	hb_real_init(&r, 930720, true);
+	if (!buf)
+		abort();
+	for (size_t w = 0; w < size / sizeof(*buf); w++) {
+		seed ^= seed << 13;
+		seed ^= seed >> 7;
+		seed ^= seed << 17;
+		buf[w] = seed;
+	}
+	scratch_make(dir, "copy");
+	if ((size_t)snprintf(donor, sizeof(donor), "%s/donor", dir) >=
+	    sizeof(donor) ||
+	    (size_t)snprintf(clone, sizeof(clone), "%s/clone", dir) >=
+	    sizeof(clone))
+		abort();
+	fd = open(donor, O_CREAT | O_RDWR, 0644);
+	cfd = open(clone, O_CREAT | O_WRONLY, 0644);
+	if (fd < 0 || cfd < 0 || pwrite(fd, buf, size, 0) != (ssize_t)size ||
+	    fsync(fd) || fstat(fd, &st))
+		abort();
+	if (ioctl(cfd, FICLONE, fd) < 0) {
+		printf("\n[scan_hash] skipping %s: no FICLONE in %s\n",
+		       __func__, dir);
+		close(fd);
+		close(cfd);
+		scratch_remove(dir);
+		return;
+	}
+	close(fd);
+	close(cfd);
+
+	rb_add_sized(&r.fs, donor, 930720, size);
+	rb_add_sized(&r.fs, clone, 930721, size);
+	hb_real_run(&r);
+	scratch_remove(dir);
+
+	mu_assert_int_eq(1, atomic_load(&r.fs.layout.copied_files));
+	mu_check(hb_ro_dev == st.st_dev);
 }
 
 /*
