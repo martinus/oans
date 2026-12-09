@@ -515,11 +515,18 @@ class DuperemoveTest(unittest.TestCase):
         self.assertEqual((size_str, groups), self.reclaimed_summary(), msg)
 
     def assertReclaimedNothing(self, msg=None):
-        """The last run freed nothing: '0 B', or no Reclaimed line at all."""
+        """The last run freed nothing: the table's '0 B', or -q's 'Nothing to
+        deduplicate (...)' line. No figure at all otherwise fails: a summary
+        that went missing is not a run that freed nothing."""
         summary = self.reclaimed_summary()
-        self.assertTrue(summary is None or summary[0] == "0 B",
-                        (msg or "expected nothing to be reclaimed") +
-                        f", got {summary}")
+        if summary is None:
+            self.assertIn("Nothing to deduplicate (", self.out,
+                          (msg or "expected nothing to be reclaimed") +
+                          ", and the run printed no summary")
+            return
+        self.assertEqual("0 B", summary[0],
+                         (msg or "expected nothing to be reclaimed") +
+                         f", got {summary}")
 
     def already_shared(self):
         """Count from the 'Already shared N files skipped' summary line.

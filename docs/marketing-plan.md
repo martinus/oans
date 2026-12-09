@@ -285,10 +285,11 @@ smells it instantly. Adjust to each sub's flair/rules.
 
 > **Title:** I forked duperemove so repeated dedup on a big NAS is actually fast (oans)
 >
-> _(same body, but open with the space-saving angle: "reclaimed 133 GiB across a
-> media tree in 92 s on a re-run" — that's the real `Reclaimed 133.1 GiB across
-> 164872 groups` line from the README's sample output, so it's quotable — then
-> lean on the systemd-timer set-and-forget story, which is what this crowd wants.)_
+> _(same body, but open with the space-saving angle: "reclaimed 929.5 MiB from
+> 421,670 files (14.0 GiB) in 10 s" — that's the real summary table from the
+> README's sample output (`Files scanned 421,670 14.0 GiB`, `Reclaimed
+> 929.5 MiB`, `Elapsed 10.1 s`), so it's quotable — then lean on the
+> systemd-timer set-and-forget story, which is what this crowd wants.)_
 >
 > _Two things to promote for **this** audience specifically: (1) the sparse-file
 > fix — VM images and preallocated media were being skipped entirely, and this

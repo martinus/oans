@@ -510,19 +510,31 @@ A dedupe run ends with a summary such as:
 
 ```
 Summary
-  Files scanned     422,390   15.0 GiB
-  Files hashed      422,331   14.9 GiB
-  Files deduped      33,094
-  Duplicate groups   16,547
-  Reclaimed                  929.5 MiB
-  Elapsed                       10.2 s
+  Files scanned         421,670    14.0 GiB
+  Files hashed          421,631    13.8 GiB
+  Files deduped          20,070
+  Duplicate groups       16,359
+  Reclaimed                       929.5 MiB
+  Elapsed                            10.1 s
+```
+
+and the run after it, on the same tree, with:
+
+```
+Summary
+  Files scanned         421,670    14.0 GiB
+  Files hashed                0         0 B
+  Files deduped               0
+  Duplicate groups            0
+  Reclaimed                             0 B
+  Elapsed                             1.3 s
 ```
 
 Rows for destinations left alone follow when there are any:
 
 ```
-  Not deduped             3  1 changed since scan, 2 failed (rerun with -v for detail)
-  Already shared        412  files skipped (no work needed)
+  Not deduped                 3  1 changed since scan, 2 failed (rerun with -v for detail)
+  Already shared            412  files skipped (no work needed)
 ```
 
 A scan over a tree containing snapshots also prints:
@@ -539,11 +551,13 @@ in any way, including the same storage described with different extent
 boundaries, is simply hashed normally.
 
 **Files scanned** counts every regular file the scan examined, with their
-total size; **Files hashed** the ones it read and hashed this run (new or
-changed files), with the bytes read. **Files deduped** counts the destinations
-the kernel deduplicated, once for each group a file was deduplicated in, and
-**Duplicate groups** the groups deduplicated. A run with nothing to do prints
-the same table with zeros.
+total size, a file with several hard links once; **Files hashed** the ones it
+read and hashed this run (new or changed files), with the bytes read. The
+`files_scanned` of **\--json** and the files of **\--history** are the files
+hashed, not this row. **Files deduped** counts the destinations the kernel
+deduplicated, once for each group a file was deduplicated in, and **Duplicate
+groups** the groups deduplicated. A run with nothing to do prints the same
+table with zeros.
 
 **Reclaimed** is the disk space actually freed: for a group of *N* identical
 copies, `oans` keeps one physical copy and frees the other *N*−1, so this is the

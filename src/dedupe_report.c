@@ -73,6 +73,13 @@ struct summary_row {
 };
 
 #define SUMMARY_ROWS_MAX	8
+/*
+ * The least width of the count column ("999,999,999") and of the size column
+ * (human_size()'s widest, "1023.9 MiB"): the tables of two runs, one above the
+ * other, line up. A wider value still widens its column.
+ */
+#define SUMMARY_COUNT_W		11
+#define SUMMARY_SIZE_W		10
 
 struct summary_table {
 	struct summary_row	rows[SUMMARY_ROWS_MAX];
@@ -114,7 +121,7 @@ static int summary_max(int w, const char *s)
  */
 static void summary_print(const struct summary_table *t)
 {
-	int label_w = 0, count_w = 0, size_w = 0;
+	int label_w = 0, count_w = SUMMARY_COUNT_W, size_w = SUMMARY_SIZE_W;
 
 	for (unsigned int i = 0; i < t->n; i++) {
 		label_w = summary_max(label_w, t->rows[i].label);
@@ -134,8 +141,8 @@ static void summary_print(const struct summary_table *t)
 		if (row->size[0])
 			g_string_append_printf(line, "  %s%*s%s",
 					       row->size_color, size_w,
-					       row->size,
-					       *row->size_color ? col_reset : "");
+					       row->size, *row->size_color ?
+					       col_reset : "");
 		else if (row->note)
 			g_string_append_printf(line, "  %s", row->note);
 		if (row->note_dim)
@@ -225,7 +232,7 @@ void dedupe_report_print(const struct dedupe_report *r,
 			log_printf(stdout, "Not deduped: %s (rerun with -v "
 				   "for detail)\n", causes->str);
 	} else {
-		/* One cause: its name, since the count column has the number. */
+		/* One cause: its name; the count column has the number. */
 		print_summary_table(r, scan, elapsed, not_deduped,
 				    sole ? sole : causes->str);
 	}

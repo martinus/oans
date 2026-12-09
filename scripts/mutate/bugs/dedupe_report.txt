@@ -18,7 +18,7 @@
 # test_dedupe_report_a_run_that_changed_nothing_prints_zeros.
 <<<
 	} else {
-		/* One cause: its name, since the count column has the number. */
+		/* One cause: its name; the count column has the number. */
 		print_summary_table(r, scan, elapsed, not_deduped,
 				    sole ? sole : causes->str);
 	}
@@ -41,14 +41,23 @@
 		g_string_append_printf(line, "%s%s%s%*s  %-*s", col_dim,
 >>>
 
-# the size column is sized by the counts
-# Sizes wider than every count push past their column; Reclaimed and Elapsed
-# no longer end where the sizes above them do. Caught by
+# the size column is as wide as its widest value
+# Two tables one above the other (a run and its rerun) end their sizes at
+# different columns. Caught by
 # test_dedupe_report_a_run_that_changed_nothing_prints_zeros.
 <<<
-		size_w = summary_max(size_w, t->rows[i].size);
+	int label_w = 0, count_w = SUMMARY_COUNT_W, size_w = SUMMARY_SIZE_W;
 ===
-		size_w = summary_max(size_w, t->rows[i].count);
+	int label_w = 0, count_w = SUMMARY_COUNT_W, size_w = 0;
+>>>
+
+# a count wider than its column breaks the alignment
+# The fixed widths are a least width: a count past "999,999,999" or a wide
+# size still fits. Caught by
+# test_dedupe_report_rows_take_their_own_figures_right_aligned.
+<<<
+		count_w = summary_max(count_w, t->rows[i].count);
+===
 >>>
 
 # Files hashed shows the files scanned
@@ -73,7 +82,8 @@
 
 # every size is green
 # Only Reclaimed is coloured; green scan sizes and Elapsed read as freed
-# space. Caught by test_dedupe_report_colours_only_labels_reclaimed_and_the_hint.
+# space. Caught by
+# test_dedupe_report_colours_only_labels_reclaimed_and_the_hint.
 <<<
 	*row = (struct summary_row){ .label = label, .size_color = "" };
 ===

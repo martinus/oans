@@ -72,7 +72,8 @@ int dedupe_driver_load_config(struct dedupe_driver *dd, struct dbhandle *db);
  * with `fs` as the scan's state; what it keeps for the prune stays there for
  * process_duplicates() (filescan_release() frees it). *files_scanned and
  * skips[SCAN_SKIP__COUNT] are latched from the scan's counters before they are
- * reused; either may be NULL. dd->scanned gets the scan's totals. Answers 0 or nonzero.
+ * reused; either may be NULL. dd->scanned gets the scan's totals. Answers 0
+ * or nonzero.
  */
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
