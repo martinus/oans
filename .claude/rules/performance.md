@@ -3,6 +3,7 @@ paths:
   - "scripts/bench*.py"
   - "scripts/perf-profile.sh"
   - "scripts/ab-compare.py"
+  - "scripts/perf-scanw.py"
   - "docs/benchmarks.md"
 ---
 
@@ -15,6 +16,8 @@ scripts/bench.py -p mixed --bin base=build:origin/main --bin new=./oans  # A/B
 scripts/bench.py -p git --walk-threads 4,8,16,32           # thread sweep
 scripts/bench.py -p many --walk-threads 8 --hash-threads 8,16,32  # csum pool
 scripts/bench.py -p git --variant a: --variant b:DUPEREMOVE_FOO=1  # env
+# the scan writer's write-lock hold, by function and SQLite internals
+DEBUGINFOD_URLS=https://debuginfod.fedoraproject.org/ scripts/perf-scanw.py scanw.data
 # canonical dedupe A/B
 scripts/bench-dedupe.py --baseline build:897a222 --source ~/git/linux \
     --cap 4G --rounds 10 --verify
@@ -43,6 +46,7 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 ## Method
 
 - Never trust `strace -c` (showed `statx` 66%, really ~7%). Use `perf record -g --call-graph dwarf` for where time goes, `perf stat -e task-clock` for A/B wall clock.
+- SQLite internals: Fedora's `libsqlite3` is stripped and LTO-inlined; `perf` resolves it with `DEBUGINFOD_URLS` set. Build oans with `OPT="-O2 -fno-omit-frame-pointer"` (a separate tree) so `-g` stacks reach the oans caller; `scripts/perf-scanw.py`'s docstring has the run.
 - A/B distinctly named binaries, confirm they differ (a stale object once hid a ~24% win), interleave runs.
 - A lone result contradicting prior profiling is probably a measurement bug; reconcile before acting.
 - A slow job (CI, a replay, a gate): timestamp each phase before redesigning, and remove fixed per-call cost before adding parallelism. Mutation CI's ~35 s per bug file (lanes built from nothing, idle lanes at each file's tail) first got 6-way sharding; one queue over every file (`scripts/mutate/replay.py`, #379) then replaced it, 20 → 2.5 minutes.

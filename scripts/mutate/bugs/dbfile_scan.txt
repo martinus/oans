@@ -150,6 +150,17 @@
 	if (!w->trans_open) {
 >>>
 
+# the writer keeps SQLite's default lookaside
+# Not a shipped bug: written with dbfile_open_scan_writer(). The default
+# lookaside is all taken by the prepared statements, so every write's cursors
+# and registers go to malloc() under SQLite's memory mutex, under the write
+# lock. Caught by test_scanw_units_run_in_the_writers_lookaside.
+<<<
+	w->db = dbfile_open_scan_writer(filename);
+===
+	w->db = dbfile_open_handle(filename);
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # Not shipped: written with DUPEREMOVE_SCAN_STATS' timing of the writer's

@@ -345,13 +345,14 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
 		return -1;
 	}
 
-	if (dbfile->mtime != 0 || dbfile->size != 0) {
-		/*
-		 * The file was scanned in a previous run.
-		 * We will rescan it, so let's remove old hashes
-		 */
+	/*
+	 * The file has a row from a previous run, which we rescan: drop its old
+	 * hashes. A new file has no row (id 0) and so no hashes; the two deletes
+	 * were a fifth of the consumer's time under the write lock on a first
+	 * scan (.claude/rules/hashfile-sqlite.md).
+	 */
+	if (dbfile->id)
 		dbfile_remove_hashes(wdb, dbfile->id);
-	}
 
 	/* Upsert the file record */
 	r->fileid = dbfile_store_file_info(wdb, dbfile);

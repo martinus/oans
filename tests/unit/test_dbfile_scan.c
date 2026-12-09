@@ -353,6 +353,34 @@ MU_TEST(test_scanw_units_write_nothing_once_the_batch_is_lost)
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/b"));
 	mu_assert_int_eq(0, scanw_has(db, "/scanw/c"));
 }
+/*
+ * The writer's cursors and registers come from its lookaside, not malloc():
+ * SQLite's default lookaside is all taken by the prepared statements, so every
+ * statement of every unit went to malloc() under the global memory mutex
+ * (dbfile_open_scan_writer()). A batch of rows misses it not once.
+ */
+MU_TEST(test_scanw_units_run_in_the_writers_lookaside)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
+	static const char *const names[] = {
+		"/scanw/la0", "/scanw/la1", "/scanw/la2", "/scanw/la3",
+	};
+	struct scanw_row rows[4];
+	int cur = 0, full = -1;
+
+	for (unsigned int i = 0; i < 4; i++)
+		rows[i] = (struct scanw_row){ .name = names[i],
+					      .ino = 900300 + i };
+	mu_assert_int_eq(0, scanw_units(w, &scanw_put, rows, sizeof(rows[0]),
+					4));
+	sqlite3_db_status(w->db->db, SQLITE_DBSTATUS_LOOKASIDE_MISS_FULL, &cur,
+			  &full, 0);
+	mu_assert_int_eq(0, full);
+	mu_check(!scanw_close_now(&w));
+	mu_assert_int_eq(1, scanw_has(db, "/scanw/la3"));
+}
+
 MU_TEST(test_scanw_timing_add_counts_sums_and_keeps_the_max)
 {
 	struct scanw_timing t = {0};
