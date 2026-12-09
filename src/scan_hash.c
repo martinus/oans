@@ -1067,11 +1067,12 @@ static void done_batch_add(struct csum_worker *wk,
 
 /*
  * A file one read of the buffer takes whole (by its listed size) gets no
- * fadvise: two of a small file's ten system calls bought nothing (#396).
- * Readahead has no second read to prepare, and dropping the pages afterwards
- * frees at most READ_BUF_LEN of clean cache per file, which the kernel reclaims
- * as it would any reader's: a tree of small files stays cached until then. A
- * file that grew since the listing is still read in full, only unadvised.
+ * fadvise: two of the 11 system calls a csum worker made per small file bought
+ * nothing (#396). Readahead has no second read to prepare, and dropping the
+ * pages afterwards frees at most READ_BUF_LEN of clean cache per file, which
+ * the kernel reclaims as it would any reader's: a tree of small files stays
+ * cached until then. A file that grew since the listing is still read in
+ * full, only unadvised.
  */
 static bool fits_one_read(const struct file_to_scan *file)
 {

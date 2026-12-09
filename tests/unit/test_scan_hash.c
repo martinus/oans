@@ -301,9 +301,9 @@ static unsigned int hb_hash_real_file(const char *dir, size_t size,
 /*
  * A file one read takes whole gets no fadvise (#396): readahead has no second
  * read to prepare, and dropping its pages freed at most one buffer's worth of
- * clean cache, for two of its ten system calls. A larger file still gets both:
- * readahead for its later reads, and its pages dropped after a scan with no
- * dedupe to follow.
+ * clean cache, for two of a worker's 11 calls per file. A larger file still
+ * gets both: readahead for its later reads, and its pages dropped after a scan
+ * with no dedupe to follow.
  */
 MU_TEST(test_only_a_file_larger_than_one_read_gets_fadvise) {
 	char dir[PATH_MAX];
