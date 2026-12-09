@@ -569,12 +569,13 @@ static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 	 * and a read-only open of one waits for a writer, holding up the walk.
 	 */
 	bool owned_fallback = false, not_regular;
-	_cleanup_(closefd) int fd = open_listed(path, O_RDWR, &not_regular);
+	_cleanup_(closefd) int fd = open_listed(path, O_RDWR, &not_regular,
+						 NULL);
 	enum dedupe_support support;
 
 	if (fd == -1 && !not_regular && errno != EROFS &&
 	    st->stx_uid == geteuid()) {
-		fd = open_listed(path, O_RDONLY, &not_regular);
+		fd = open_listed(path, O_RDONLY, &not_regular, NULL);
 		owned_fallback = true;
 	}
 	/*
@@ -634,7 +635,8 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 			uint64_t size, unsigned int flags)
 {
 	bool not_regular;
-	_cleanup_(closefd) int fd = open_listed_file(path, &not_regular);
+	_cleanup_(closefd) int fd = open_listed_file(path, &not_regular,
+						      NULL);
 	_cleanup_(freep) struct fiemap *fiemap = NULL;
 
 	if (fd == -1)
@@ -717,7 +719,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 		_cleanup_(closefd) int fd;
 		bool not_regular;
 
-		fd = open_listed_file(path, &not_regular);
+		fd = open_listed_file(path, &not_regular, NULL);
 		if (fd == -1 && not_regular) {
 			filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 			return 0;
@@ -869,17 +871,18 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 }
 
 /* Under --skip-readonly-subvols the walk lets no such file in (scan_roots.c). */
-static bool no_readonly_subvol(const void *ctx, int fd)
+static bool no_readonly_subvol(const void *ctx, int fd, dev_t dev)
 {
 	(void)ctx;
 	(void)fd;
+	(void)dev;
 	return false;
 }
 
 /* The csum workers' check, on the scan's roots (`ctx`): lock and cache. */
-static bool fd_in_readonly_subvol(const void *ctx, int fd)
+static bool fd_in_readonly_subvol(const void *ctx, int fd, dev_t dev)
 {
-	return scan_fd_is_readonly_subvol(ctx, fd);
+	return scan_fd_is_readonly_subvol(ctx, fd, dev);
 }
 
 void filescan_init(struct filescan *fs, const struct filescan_params *p,
@@ -949,8 +952,8 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 		.checkpoints = fs->params.hashfile != NULL,
 		.keep_cached = fs->params.keep_cached,
 		/*
-		 * Bail before the fstat on the default path, so the common
-		 * case pays nothing for a feature only
+		 * Bail before the cache lookup on the default path, so the
+		 * common case pays nothing for a feature only
 		 * --no-skip-readonly-subvols can reach.
 		 */
 		.readonly_subvol = fs->params.skip_readonly_subvols ?

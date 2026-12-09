@@ -87,8 +87,10 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
  * The csum workers ask, to flag a row FILE_RO_SUBVOL (file_flags.h), which the
  * dedupe phase prefers as a group's source. Under --skip-readonly-subvols the
  * walk keeps such files out of the hashfile, so filescan_init() hands the
- * workers a check that answers false without an fstat().
+ * workers a check that answers false without asking. `dev` is the open
+ * file's st_dev, from the fstat open_listed_file() made.
  */
-bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd);
+bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd,
+				dev_t dev);
 
 #endif	/* __SCAN_ROOTS_H__ */

@@ -1146,6 +1146,19 @@ static void done_batch_add(struct csum_worker *wk,
 		done_batch_flush(wk, HASH_FLUSH_FULL);
 }
 
+/*
+ * A file one read of the buffer takes whole (by its listed size): it gets no
+ * POSIX_FADV_SEQUENTIAL, one of the 11 system calls a csum worker made per
+ * small file (#396), since readahead has no second read to prepare. A file
+ * that grew since the listing is still read in full, only unadvised. Its pages
+ * are still dropped after a scan-only run: that is for the whole tree, and
+ * 200 GiB of small files would otherwise evict the user's working set.
+ */
+static bool fits_one_read(const struct file_to_scan *file)
+{
+	return file->filesize <= READ_BUF_LEN;
+}
+
 static void close_job_fd(struct hash_job *job)
 {
 	if (job->fd >= 0)
@@ -1169,6 +1182,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	int ret = 0;
 	bool not_regular;
 	enum hash_result res;
+	struct stat st;		/* the open's: its device for the subvolume check */
 
 	/* Prevent close on fd 0 if, somehow, an error occurs before we open */
 	_cleanup_(close_job_fd) struct hash_job job = {
@@ -1253,7 +1267,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 
 	/* Whatever is at the name now, a FIFO above all (see the helper). */
 	t0 = phase_now(ph);
-	job.fd = open_listed_file(file->path, &not_regular);
+	job.fd = open_listed_file(file->path, &not_regular, &st);
 	phase_add(ph, CSUM_OPEN, t0);
 	if (job.fd == -1 && not_regular) {
 		filescan_count_skip(cfg->stats, SCAN_SKIP_NOT_REGULAR);
@@ -1269,10 +1283,15 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		return;
 	}
 
-	/* We read each file once, front to back: ask for aggressive readahead. */
-	t0 = phase_now(ph);
-	posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-	phase_add(ph, CSUM_READ, t0);
+	/*
+	 * We read each file once, front to back: ask for aggressive readahead.
+	 * Not for a file one read takes whole (see fits_one_read()).
+	 */
+	if (!fits_one_read(file)) {
+		t0 = phase_now(ph);
+		posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+		phase_add(ph, CSUM_READ, t0);
+	}
 
 	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
@@ -1309,6 +1328,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 				.filesize = hc.filesize,
 				.fileid = file->fileid,
 				.fd = job.fd,
+				.dev = st.st_dev,
 				.readonly_subvol = cfg->readonly_subvol,
 				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
 				.tprogress = tprogress,
@@ -1410,7 +1430,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	 * probe is cached per device, so this is a hash lookup per file.
 	 */
 	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,
-						  job.fd);
+						  job.fd, st.st_dev);
 
 	struct file_done_unit u = {
 		.writer = cfg->writer,

@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #include <glib.h>
 
@@ -69,8 +70,10 @@ struct layout_copy_file {
 	uint64_t		filesize;
 	int64_t			fileid;
 	int			fd;
+	dev_t			dev;	/* fd's st_dev */
 	/* Whether `fd` is in a read-only subvolume, asked only on a hit. */
-	bool			(*readonly_subvol)(const void *ctx, int fd);
+	bool			(*readonly_subvol)(const void *ctx, int fd,
+						   dev_t dev);
 	const void		*readonly_subvol_ctx;
 	struct pscan_thread	*tprogress;
 };

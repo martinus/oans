@@ -159,3 +159,90 @@
 ===
 		count = fiemap_count_extents(fd, start, length);
 >>>
+
+# ---------------------------------------------------------------- #396
+# A whole file's map in one ioctl. None of these shipped: they were written
+# with that change, to show its tests can fail.
+
+# a full first try is trusted to hold the whole file
+# Not a shipped bug: a file of more than FIEMAP_INLINE_EXTENTS extents is
+# handed back with only the records that fit; readers take the rest for a
+# hole, and the layout key and the hole rules see a different file. Caught by
+# test_fiemap_maps_more_extents_than_one_ioctl_holds.
+<<<
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+	    !test_hook(HOOK_FIEMAP_UNSTABLE))
+===
+	if (!test_hook(HOOK_FIEMAP_UNSTABLE))
+>>>
+
+# the single call does not flush the file first
+# Not a shipped bug: on XFS, data still in writeback over an UNWRITTEN extent
+# is faked as zeroes and the file stores a digest of bytes it never held.
+# Caught by test_fiemap_maps_a_small_file_in_one_ioctl.
+<<<
+	fm->fm_flags = FIEMAP_FLAG_SYNC;
+===
+>>>
+
+# every file goes through the count-then-map pair
+# Not a shipped bug: the two ioctls per file the single call replaced. Caught
+# by test_fiemap_maps_a_small_file_in_one_ioctl.
+<<<
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+	    !test_hook(HOOK_FIEMAP_UNSTABLE))
+		return fm;
+===
+	if (fm->fm_mapped_extents > FIEMAP_INLINE_EXTENTS)
+		return fm;
+>>>
+
+# the fallback's count does not flush the file
+# Not a shipped bug: the pair's count lost FIEMAP_FLAG_SYNC, which a file
+# written since the first try needs. Caught by
+# test_fiemap_maps_more_extents_than_one_ioctl_holds.
+<<<
+			  count_extents(io, fd, 0, ~0ULL, FIEMAP_FLAG_SYNC));
+===
+			  count_extents(io, fd, 0, ~0ULL, 0));
+>>>
+
+# a test's unstable map is ignored by the single call
+# Not a shipped bug: DUPEREMOVE_FIEMAP_UNSTABLE stops reaching any file of a
+# few extents, so the skip it exists to test is never taken. Caught by
+# test_an_unstable_map_hook_reaches_a_small_file (and test_scan_skips.py).
+<<<
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+	    !test_hook(HOOK_FIEMAP_UNSTABLE))
+===
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL))
+>>>
+
+# a failed first try is taken for an empty map
+# Not a shipped bug: the file reads as one hole, and its digest is of zeroes
+# it never held. Caught by test_a_failed_fiemap_maps_nothing.
+<<<
+	if (io->ioctl(fd, FS_IOC_FIEMAP, fm) < 0) {
+		eprintf("fiemap: %s\n", strerror(errno));
+		free(fm);
+		return NULL;
+	}
+===
+	if (io->ioctl(fd, FS_IOC_FIEMAP, fm) < 0)
+		eprintf("fiemap: %s\n", strerror(errno));
+>>>
+
+# a failed first try falls back to the pair
+# Not a shipped bug: an error is asked twice more, and the pair's count of 0
+# then decides. Caught by test_a_failed_fiemap_maps_nothing.
+<<<
+		free(fm);
+		return NULL;
+	}
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+===
+		free(fm);
+		return fiemap_count_and_map(io, fd);
+	}
+	if (fiemap_map_complete(fm, FIEMAP_INLINE_EXTENTS, 0, ~0ULL) &&
+>>>
