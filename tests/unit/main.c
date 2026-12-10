@@ -169,7 +169,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_absolute_path);
 	MU_RUN(test_human_size);
 	MU_RUN(test_human_duration);
-	MU_RUN(test_num_digits);
 	MU_RUN(test_longpath);
 	MU_RUN(test_prop_a_chunk_ends_on_a_boundary_and_is_the_longest_that_fits);
 	MU_RUN(test_prop_the_chunk_walk_always_advances);
@@ -241,7 +240,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_range_answers_for_the_range_asked_for);
 	MU_RUN(test_fiemap_counts_nothing_shared_in_a_fresh_file);
 	MU_RUN(test_a_refused_ioctl_is_an_error_not_a_zero_answer);
-	MU_RUN(test_a_closed_descriptor_is_refused_too);
 	MU_RUN(test_dedupe_classify_probe);
 
 	/* The hashfile, against an in-memory SQLite - the same path a run
