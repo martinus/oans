@@ -93,12 +93,6 @@ struct fm_rec { uint64_t log, phys, len; uint32_t flags; };
 }
 
 /*
- * Row count for the tables no shipped API reports. `files`, `blocks` and
- * `extents` deliberately go through dbfile_get_stats() instead - that is what
- * `--stats` and `--json` print, so asserting through it covers the production
- * counters as well as the tables.
- */
-/*
  * A statement whose only job is to set the fixture up. It aborts rather than
  * mu_check()s: a mistyped column name makes sqlite3_exec() a no-op, and a
  * fixture that quietly did nothing is a test that quietly proves nothing -
@@ -169,6 +163,12 @@ static int abort_query_cb(void *unused [[maybe_unused]])
 	sqlite3_progress_handler(db->db, 0, NULL, NULL);
 }
 
+/*
+ * Row count for the tables no shipped API reports. `files`, `blocks` and
+ * `extents` deliberately go through dbfile_get_stats() instead - that is what
+ * `--stats` and `--json` print, so asserting through it covers the production
+ * counters as well as the tables.
+ */
 [[maybe_unused]] static uint64_t rows(struct dbhandle *db, const char *table)
 {
 	char sql[64];
@@ -177,7 +177,6 @@ static int abort_query_cb(void *unused [[maybe_unused]])
 	return dbfile_query_u64(db->db, sql);
 }
 
-/* The three counts oans itself reports. */
 [[maybe_unused]] static void digest_of(unsigned char *out, unsigned int n)
 {
 	for (unsigned int i = 0; i < DIGEST_LEN; i++)

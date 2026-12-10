@@ -26,6 +26,7 @@ Per-subject findings: `dedupe-model-tests.md`, `dbfile-tests.md`, `find-dupes.md
   - `parse_size` is a `switch` fallthrough ladder: one missing `mult *= 1024` makes `--max-filesize=10G` mean 10 MB. The integration suite passes only `1K`/`1M`.
 - Prove equivalent mutants one at a time: three in `src/util.c` that looked equivalent were not, one wrote past a buffer. Proven: `memcpy(buf, "\\t", 3)` (third byte never read); `u < ARRAY_SIZE(units) - 1` vs `<=` (`v >= 1024.0` fails first, UINT64_MAX is 16 EiB).
 - Then stop. Triage, don't fix, residue in an ioctl, a `perror_sqlite` + `goto out` pair, an `exit()` path, or `setrlimit`/`sysconf`/`clock_gettime`/`backtrace` code: it needs a fault-injection seam, not a bigger fixture. (`parse_size` returns an error since #284, so its former `exit()` paths are tested.)
+- A block's `caught_by` list stops at the first test whose failure takes the run down: a `mu_check` return skips `test_find_dupes.c`'s `fd_end()`, and the next `fd_begin()` aborts on the L4 ownership check. So a block names only the first of its catching tests, and removing that test moves the name to the next, not to nothing; replay before and after removing one.
 - A `caught` count is a lower bound on what a test guards: no operator generates a design change, so what a bug file guards is invisible to a sweep (the `src/glob.c` properties moved 0 mutants, the hashfile ones 1, the storage property 0 while catching its bug block).
 
 ## `scripts/mutate/mutate.py`

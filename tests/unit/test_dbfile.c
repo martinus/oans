@@ -4,6 +4,8 @@
  * Compiled as part of tu_dbfile.c, which is where the sources these tests reach
  * into are #included.
  */
+
+/* The three counts oans itself reports. */
 static struct dbfile_stats stats_of(struct dbhandle *db)
 {
 	struct dbfile_stats st = {0};
