@@ -19,41 +19,6 @@
 #include <ftw.h>
 #include <sched.h>
 
-/*
- * A healthy walk here takes milliseconds, even under a sanitizer or valgrind.
- * Below the mutation tool's own timeout (20 s at least), so a hung mutant is
- * scored as a failed test that names itself, not as `hang`. And short: every
- * hung mutant waits it out, and at 10 s the bug file's hangs were the longest
- * jobs of a whole mutation replay.
- */
-#define WT_ALARM_SECONDS	3
-
-static const char *wt_running;
-
-static void wt_hung(int sig)
-{
-	(void)sig;
-	/* "<test> failed:" on its own line is what the mutation harness reads. */
-	if (write(STDOUT_FILENO, "\n", 1) < 0 ||
-	    write(STDOUT_FILENO, wt_running, strlen(wt_running)) < 0 ||
-	    write(STDOUT_FILENO, " failed:\n\tthe walk did not end\n", 31) < 0)
-		_exit(3);
-	_exit(1);
-}
-
-static void wt_guard(const char *test)
-{
-	wt_running = test;
-	signal(SIGALRM, wt_hung);
-	alarm(WT_ALARM_SECONDS);
-}
-
-static void wt_unguard(void)
-{
-	alarm(0);
-	signal(SIGALRM, SIG_DFL);
-}
-
 /* --------------------------------------------------------------- the tree */
 
 static void wt_touch(const char *dir, const char *name)
@@ -134,6 +99,10 @@ static struct scan_stats wt_stats;
 static struct scan_walk wt_w;
 static _Atomic bool wt_gate_open;
 static _Atomic bool wt_stop_flag;
+/* wt_admit_held(): the regular files admitted, which one to hold, and when. */
+static _Atomic unsigned int wt_files_admitted;
+static _Atomic unsigned int wt_hold_at;
+static _Atomic bool wt_holding;
 
 /* True for a path in a subdirectory of the root, not in the root itself. */
 static bool wt_below_root(const char *path)
@@ -165,6 +134,24 @@ static bool wt_admit_gated(const char *path, const struct statx *st,
 	return wt_admit(path, st, ctx);
 }
 
+/*
+ * Holds the walker at the wt_hold_at-th regular file it admits, before the
+ * file joins its chain, until the test opens the gate; wt_holding says the
+ * walker got there.
+ */
+static bool wt_admit_held(const char *path, const struct statx *st,
+			  void *ctx)
+{
+	if (S_ISREG(st->stx_mode) &&
+	    atomic_fetch_add(&wt_files_admitted, 1) + 1 ==
+	    atomic_load(&wt_hold_at)) {
+		atomic_store(&wt_holding, true);
+		while (!atomic_load(&wt_gate_open))
+			sched_yield();
+	}
+	return wt_admit(path, st, ctx);
+}
+
 static bool wt_stopped(void *ctx)
 {
 	(void)ctx;
@@ -176,6 +163,7 @@ static const struct scan_walk_ops wt_gated_ops = {
 	.admit = wt_admit_gated,
 	.stopped = wt_stopped,
 };
+static const struct scan_walk_ops wt_held_ops = { .admit = wt_admit_held };
 
 static void wt_reset(const char *root)
 {
@@ -183,6 +171,23 @@ static void wt_reset(const char *root)
 	atomic_store(&wt_admitted_dirs, 0);
 	atomic_store(&wt_gate_open, false);
 	atomic_store(&wt_stop_flag, false);
+	atomic_store(&wt_files_admitted, 0);
+	atomic_store(&wt_hold_at, 0);
+	atomic_store(&wt_holding, false);
+}
+
+/* Wait until every file of the walk is queued, its end behind them. */
+static void wt_wait_for_the_end(void)
+{
+	bool ended = false;
+
+	while (!ended) {
+		g_mutex_lock(&wt_w.fileq.lock);
+		ended = wt_w.fileq.ended;
+		g_mutex_unlock(&wt_w.fileq.lock);
+		if (!ended)
+			g_thread_yield();
+	}
 }
 
 /* What the consumer saw. */
@@ -247,12 +252,12 @@ MU_TEST(test_walk_lists_every_file_once)
 	struct wt_seen seen[3];
 	unsigned int dirs[3];
 
-	wt_guard(__func__);
+	hang_guard(__func__);
 	for (unsigned int i = 0; i < 3; i++) {
 		seen[i] = wt_walk(root, threads[i], true);
 		dirs[i] = atomic_load(&wt_admitted_dirs);
 	}
-	wt_unguard();
+	hang_unguard();
 	wt_rmroot(root);
 
 	mu_check(want == 30);
@@ -276,10 +281,10 @@ MU_TEST(test_walk_without_recurse_lists_only_the_root)
 	unsigned int dirs;
 
 	wt_fill(root, 2, 1, 3);
-	wt_guard(__func__);
+	hang_guard(__func__);
 	seen = wt_walk(root, 4, false);
 	dirs = atomic_load(&wt_admitted_dirs);
-	wt_unguard();
+	hang_unguard();
 	wt_rmroot(root);
 
 	mu_assert(seen.files == 3, "a subdirectory was walked without --recurse");
@@ -302,7 +307,7 @@ MU_TEST(test_walk_of_nothing_ends)
 	unsigned int dirs;
 
 	wt_fill(dirs_only, 2, 3, 0);
-	wt_guard(__func__);
+	hang_guard(__func__);
 	a = wt_walk(empty, 4, true);
 	b = wt_walk(dirs_only, 4, true);
 	dirs = atomic_load(&wt_admitted_dirs);
@@ -320,7 +325,7 @@ MU_TEST(test_walk_of_nothing_ends)
 	d = scan_walk_next(&wt_w);
 	scan_walk_finish(&wt_w);
 	filescan_get_skips(&wt_stats, after);
-	wt_unguard();
+	hang_unguard();
 	wt_rmroot(empty);
 	wt_rmroot(dirs_only);
 
@@ -338,9 +343,12 @@ MU_TEST(test_walk_of_nothing_ends)
  * Files seeded before the walkers start come out first, in the order they
  * were queued - a resumed checkpoint is hashed before anything the walk finds
  * (#159) - and a directory's files follow in readdir() order: which of two
- * hardlinks the consumer meets first decides which name is kept.
+ * hardlinks the consumer meets first decides which name is kept. Enough files
+ * for several of a walker's chains, all queued before the consumer takes
+ * any: else a queue that put each chain in front of the last would hand them
+ * over in order as long as the consumer kept up.
  */
-#define WT_ORDER_FILES	8
+#define WT_ORDER_FILES	(2 * WALK_CHAIN_MAX + 5)
 
 MU_TEST(test_walk_hands_files_over_in_order)
 {
@@ -364,12 +372,13 @@ MU_TEST(test_walk_hands_files_over_in_order)
 	closedir(dir);
 
 	wt_reset(root);
-	wt_guard(__func__);
+	hang_guard(__func__);
 	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, 1, true);
 	for (unsigned int i = 0; i < 3; i++)
 		scan_walk_push_file(&wt_w, seeds[i], &st);
 	scan_walk_push_dir(&wt_w, strdup(root));
 	scan_walk_start(&wt_w);
+	wt_wait_for_the_end();
 	while ((it = scan_walk_next(&wt_w))) {
 		if (n < G_N_ELEMENTS(got))
 			got[n] = g_strdup(it->path);
@@ -377,7 +386,7 @@ MU_TEST(test_walk_hands_files_over_in_order)
 		free(it);
 	}
 	scan_walk_finish(&wt_w);
-	wt_unguard();
+	hang_unguard();
 	wt_rmroot(root);
 
 	bool in_order = nwant == WT_ORDER_FILES && n == 3 + nwant;
@@ -391,6 +400,96 @@ MU_TEST(test_walk_hands_files_over_in_order)
 	for (unsigned int i = 0; i < nwant; i++)
 		g_free(want[i]);
 	mu_assert(in_order, "the walk reordered the files it handed over");
+}
+
+/*
+ * One walker over `root` (files only, no subdirectories), held at the
+ * `hold_at`-th file it admits: how many files the consumer can take while it
+ * is held. Then the walk runs to its end.
+ */
+static unsigned int wt_queued_while_held(const char *root,
+					 unsigned int hold_at)
+{
+	struct scan_item *it;
+	unsigned int n = 0;
+
+	wt_reset(root);
+	atomic_store(&wt_hold_at, hold_at);
+	scan_walk_begin(&wt_w, &wt_held_ops, &wt_admitted_dirs, &wt_stats, 1,
+			true);
+	scan_walk_push_dir(&wt_w, strdup(root));
+	scan_walk_start(&wt_w);
+	while (!atomic_load(&wt_holding))
+		sched_yield();
+	while (scan_walk_try_next(&wt_w, &it) && it) {
+		n++;
+		free(it);
+	}
+	atomic_store(&wt_gate_open, true);
+	while ((it = scan_walk_next(&wt_w)))
+		free(it);
+	scan_walk_finish(&wt_w);
+	return n;
+}
+
+/*
+ * A walker queues the files it finds in chains of WALK_CHAIN_MAX, the rest
+ * of a directory's when it is listed: one take of the file queue's lock per
+ * chain, not per file. So a directory's first files are not handed over
+ * while the walker still lists it, and a full chain is, before the directory
+ * is done: a large directory does not wait for its last file.
+ */
+MU_TEST(test_walk_queues_files_in_chains)
+{
+	char *root = wt_mkroot();
+	unsigned int few, full;
+
+	wt_fill(root, 0, 0, WALK_CHAIN_MAX + 2);
+	hang_guard(__func__);
+	few = wt_queued_while_held(root, MIN(3, WALK_CHAIN_MAX));
+	full = wt_queued_while_held(root, WALK_CHAIN_MAX + 1);
+	hang_unguard();
+	wt_rmroot(root);
+
+	mu_assert_int_eq(0, few);
+	mu_assert_int_eq(WALK_CHAIN_MAX, full);
+}
+
+/*
+ * The consumer takes everything queued under one take of the lock and hands
+ * it out from its own list, in queue order: per file, it took the lock
+ * against every walker pushing. The end still comes after the last file.
+ */
+MU_TEST(test_walk_the_consumer_takes_everything_queued_at_once)
+{
+	static const char *const paths[] = { "/q/1", "/q/2", "/q/3" };
+	struct statx st = { .stx_mode = S_IFREG | 0644 };
+	struct scan_item *got[4];
+	bool drained, in_order = true;
+
+	wt_reset(NULL);
+	hang_guard(__func__);
+	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, 1, true);
+	for (unsigned int i = 0; i < 3; i++)
+		scan_walk_push_file(&wt_w, paths[i], &st);
+	got[0] = scan_walk_next(&wt_w);
+	g_mutex_lock(&wt_w.fileq.lock);
+	drained = wt_w.fileq.head == NULL;
+	g_mutex_unlock(&wt_w.fileq.lock);
+	scan_walk_start(&wt_w);			/* no directory: the end */
+	for (unsigned int i = 1; i < 4; i++)
+		got[i] = scan_walk_next(&wt_w);
+	scan_walk_finish(&wt_w);
+	hang_unguard();
+
+	for (unsigned int i = 0; i < 3; i++) {
+		in_order = in_order && got[i] &&
+			   strcmp(got[i]->path, paths[i]) == 0;
+		free(got[i]);
+	}
+	mu_assert(drained, "a pop left files in the shared queue");
+	mu_assert(in_order, "the consumer handed out files out of order");
+	mu_check(got[3] == NULL);
 }
 
 enum wt_stop { WT_ABORT, WT_INTERRUPT, WT_STOPPED };
@@ -470,9 +569,9 @@ MU_TEST(test_walk_abort_stops_the_walkers)
 	struct wt_seen seen;
 	bool first_ok;
 
-	wt_guard(__func__);
+	hang_guard(__func__);
 	wt_stop_mid_walk(WT_ABORT, 4, &seen, &first_ok);
-	wt_unguard();
+	hang_unguard();
 
 	mu_check(first_ok);
 	mu_assert(seen.files <= 4 * WT_SUBFILES,
@@ -487,9 +586,9 @@ MU_TEST(test_walk_interrupt_stops_the_walkers)
 	struct wt_seen seen;
 	bool first_ok;
 
-	wt_guard(__func__);
+	hang_guard(__func__);
 	wt_stop_mid_walk(WT_INTERRUPT, 4, &seen, &first_ok);
-	wt_unguard();
+	hang_unguard();
 
 	mu_check(first_ok);
 	mu_check(!interrupted());		/* put back for what follows */
@@ -504,9 +603,9 @@ MU_TEST(test_walk_the_callers_stop_stops_the_walkers)
 	struct wt_seen seen;
 	bool first_ok;
 
-	wt_guard(__func__);
+	hang_guard(__func__);
 	wt_stop_mid_walk(WT_STOPPED, 1, &seen, &first_ok);
-	wt_unguard();
+	hang_unguard();
 
 	mu_check(first_ok);
 	mu_assert(seen.files <= WT_SUBFILES,
@@ -537,7 +636,7 @@ MU_TEST(test_walk_a_timed_wait_is_not_the_end)
 	}
 
 	wt_reset(root);
-	wt_guard(__func__);
+	hang_guard(__func__);
 	scan_walk_begin(&wt_w, &wt_gated_ops, &wt_admitted_dirs, &wt_stats, 2,
 			true);
 	scan_walk_push_dir(&wt_w, strdup(root));
@@ -554,7 +653,7 @@ MU_TEST(test_walk_a_timed_wait_is_not_the_end)
 		came = scan_walk_next_within(&wt_w, G_USEC_PER_SEC, &it);
 	}
 	scan_walk_finish(&wt_w);
-	wt_unguard();
+	hang_unguard();
 	g_hash_table_destroy(paths);
 	wt_rmroot(root);
 
@@ -588,7 +687,7 @@ MU_TEST(test_walk_a_pop_without_waiting_takes_every_file_and_the_end)
 	}
 
 	wt_reset(root);
-	wt_guard(__func__);
+	hang_guard(__func__);
 	scan_walk_begin(&wt_w, &wt_gated_ops, &wt_admitted_dirs, &wt_stats, 2,
 			true);
 	scan_walk_push_dir(&wt_w, strdup(root));
@@ -609,7 +708,7 @@ MU_TEST(test_walk_a_pop_without_waiting_takes_every_file_and_the_end)
 			ended = true;
 	}
 	scan_walk_finish(&wt_w);
-	wt_unguard();
+	hang_unguard();
 	g_hash_table_destroy(paths);
 	wt_rmroot(root);
 
@@ -631,7 +730,7 @@ MU_TEST(test_walk_after_an_aborted_walk_lists_everything)
 	struct wt_seen again;
 
 	wt_reset(root);
-	wt_guard(__func__);
+	hang_guard(__func__);
 	scan_walk_begin(&wt_w, &wt_gated_ops, &wt_admitted_dirs, &wt_stats, 4,
 			true);
 	scan_walk_push_dir(&wt_w, strdup(root));
@@ -641,7 +740,7 @@ MU_TEST(test_walk_after_an_aborted_walk_lists_everything)
 	scan_walk_finish(&wt_w);			/* nothing taken */
 
 	again = wt_walk(root, 4, true);
-	wt_unguard();
+	hang_unguard();
 	wt_rmroot(root);
 
 	mu_assert(again.files == want,

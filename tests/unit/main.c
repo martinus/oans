@@ -344,6 +344,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_without_recurse_lists_only_the_root);
 	MU_RUN(test_walk_of_nothing_ends);
 	MU_RUN(test_walk_hands_files_over_in_order);
+	MU_RUN(test_walk_queues_files_in_chains);
+	MU_RUN(test_walk_the_consumer_takes_everything_queued_at_once);
 	MU_RUN(test_walk_abort_stops_the_walkers);
 	MU_RUN(test_walk_interrupt_stops_the_walkers);
 	MU_RUN(test_walk_the_callers_stop_stops_the_walkers);

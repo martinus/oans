@@ -642,4 +642,42 @@ struct capture {
 	g_free(buf);
 }
 
+/*
+ * A test that starts threads which could wait on each other forever (walkers,
+ * a consumer) runs under an alarm: a healthy one takes milliseconds, even
+ * under a sanitizer or valgrind. Below the mutation tool's own timeout (20 s at
+ * least), so a hung mutant is scored as a failed test that names itself, not
+ * as `hang`. And short: every hung mutant waits it out, and at 10 s the walk's
+ * bug file's hangs were the longest jobs of a whole mutation replay.
+ */
+#define HANG_ALARM_SECONDS	3
+
+static const char *hang_running;
+
+[[maybe_unused]] static void hang_hung(int sig)
+{
+	static const char msg[] = " failed:\n\tit did not finish within the alarm\n";
+
+	(void)sig;
+	/* "<test> failed:" on its own line is what the mutation harness reads. */
+	if (write(STDOUT_FILENO, "\n", 1) < 0 ||
+	    write(STDOUT_FILENO, hang_running, strlen(hang_running)) < 0 ||
+	    write(STDOUT_FILENO, msg, sizeof(msg) - 1) < 0)
+		_exit(3);
+	_exit(1);
+}
+
+[[maybe_unused]] static void hang_guard(const char *test)
+{
+	hang_running = test;
+	signal(SIGALRM, hang_hung);
+	alarm(HANG_ALARM_SECONDS);
+}
+
+[[maybe_unused]] static void hang_unguard(void)
+{
+	alarm(0);
+	signal(SIGALRM, SIG_DFL);
+}
+
 #endif /* OANS_TEST_FIXTURES_H */

@@ -15,7 +15,7 @@ SIGINT/SIGTERM flush the batch (#201):
 - The handler only sets a flag (`src/interrupt.{c,h}`), because SQLite and GLib are not async-signal-safe. Loops poll it and unwind normally; `filescan_free()` -> `scan_writer_close()` commits the batch.
 - The flag is a lock-free `_Atomic int`, not `volatile sig_atomic_t` (cross-thread readers; TSan): `static_assert` on `ATOMIC_INT_LOCK_FREE`, relaxed ordering. `sigaction` with `SA_RESTART` (no EINTR handling) and `SA_RESETHAND` (a second Ctrl-C kills).
 - Four checkpoints:
-  - walkers (`scan_walk.c`) still call `dirq_finished()` per skipped directory, else `dir_pending` never reaches zero, `WALK_STOP` is never pushed and the consumer hangs (`test_walk_interrupt_stops_the_walkers`);
+  - walkers (`scan_walk.c`) still call `dirq_finished()` per skipped directory, else `dir_pending` never reaches zero, the file queue never `ended` and the consumer hangs (`test_walk_interrupt_stops_the_walkers`);
   - the consumer stops calling `__scan_file`;
   - csum workers write the finished files they hold, then drop queued files (`HASH_FLUSH_END`). A worker waiting for work with files held writes them at most one wait (`HASH_BATCH_WAIT_US`) late; the drain's broadcast ends the wait at once (`scan-walk.md`);
   - `csum_whole_file` abandons its file after an off-interval checkpoint. Check `interrupted()` on every pass, not below the checkpoint-interval test (#281; that was once per GiB, never without a hashfile, and the off-interval checkpoint dead since #212). A lost batch (#274) stops the file the same way.
