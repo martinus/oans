@@ -87,7 +87,7 @@
 # Two destinations already sharing one extent are both credited in full, twice
 # what releasing that extent frees. The accounted-for set has to grow with each
 # destination; re-seeding it from the target is the old tgt_phys array. Caught
-# by test_dedupe_io_credits_storage_two_destinations_share_once and
+# by test_dedupe_io_culls_against_the_target_not_pairwise and
 # test_plan_member_measures_against_what_the_group_accounted_for.
 <<<
 		if (!plan->seen_built) {

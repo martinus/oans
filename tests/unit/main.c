@@ -392,13 +392,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_counts_a_member_that_cannot_be_opened);
 	MU_RUN(test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later);
 	MU_RUN(test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails);
-	MU_RUN(test_dedupe_io_aligns_only_the_request_that_got_einval);
 	MU_RUN(test_dedupe_io_does_not_retry_einval_on_whole_blocks);
 	MU_RUN(test_dedupe_io_takes_a_shortened_request_as_done);
 	MU_RUN(test_dedupe_io_asks_each_fake_for_its_block_size);
 	MU_RUN(test_dedupe_io_counts_each_way_a_destination_is_left_alone);
 	MU_RUN(test_dedupe_io_culls_against_the_target_not_pairwise);
-	MU_RUN(test_dedupe_io_credits_storage_two_destinations_share_once);
 	MU_RUN(test_dedupe_push_reads_no_group_after_pushing_it);
 	MU_RUN(test_dedupe_io_elects_the_first_usable_member_as_target);
 	MU_RUN(test_plan_cull_by_poff_drops_only_what_shares_the_target);

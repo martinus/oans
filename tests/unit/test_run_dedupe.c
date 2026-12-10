@@ -1023,41 +1023,6 @@ MU_TEST(test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails) {
 	mu_check(fk_all_closed());
 }
 
-/*
- * #280: after an EINVAL on its first destination a request is retried in
- * whole blocks (older kernels refuse an unaligned length instead of
- * shortening it) - that request only. A process-wide flag made one NODATASUM
- * mismatch trim every later request, and so leave every later file's tail
- * block unshared for good.
- */
-MU_TEST(test_dedupe_io_aligns_only_the_request_that_got_einval) {
-	const uint64_t len = 2 * FK_BS + 1808;	/* 10000 */
-	int a[2], b[2];
-	struct dedupe_report r;
-
-	fk_reset();
-	a[0] = fk_add(len, 1);
-	a[1] = fk_add(len, 1);
-	b[0] = fk_add(len, 2);
-	b[1] = fk_add(len, 2);
-	fk.files[a[1]].nodatasum = true;
-
-	r = fk_dedupe_group(true, a, 2, len);
-	mu_assert_int_eq(2, fk.ncalls);
-	mu_check(fk_call_is(0, a[0], 0, len, a + 1, 1));
-	mu_check(fk_call_is(1, a[0], 0, 2 * FK_BS, a + 1, 1));
-	mu_check(r.dest_errors == 1);
-	mu_check(r.reclaimed == 0);
-
-	r = fk_dedupe_group(true, b, 2, len);
-	mu_assert_int_eq(3, fk.ncalls);
-	mu_check(fk_call_is(2, b[0], 0, len, b + 1, 1));
-	mu_check(fk_same_storage(b[1], b[0], len));	/* the tail block too */
-	mu_check(r.dest_errors == 0);
-	mu_check(r.reclaimed == 2 * FK_BS);
-	mu_check(fk_all_closed());
-}
-
 /* #280: an EINVAL on a request that already is whole blocks is about
  * something else; asking again would only get it again. */
 MU_TEST(test_dedupe_io_does_not_retry_einval_on_whole_blocks) {
@@ -1096,6 +1061,12 @@ MU_TEST(test_dedupe_io_takes_a_shortened_request_as_done) {
 }
 
 /*
+ * #280: after an EINVAL on its first destination a request is retried in
+ * whole blocks (older kernels refuse an unaligned length instead of
+ * shortening it) - that request only. A process-wide flag made one NODATASUM
+ * mismatch trim every later request, and so leave every later file's tail
+ * block unshared for good.
+ *
  * The block size is each filesystem's own: the real one is cached once per
  * process, a fake's is asked every time. A cache shared with the 4 KiB phase
  * before would size the 16 KiB one's retry and claim in 4 KiB blocks.
@@ -1122,11 +1093,13 @@ MU_TEST(test_dedupe_io_asks_each_fake_for_its_block_size) {
 	mu_check(fk_call_is(0, a[0], 0, len, a + 1, 1));
 	mu_check(fk_call_is(1, a[0], 0, 2 * bs, a + 1, 1));
 	mu_check(r.dest_errors == 1);
+	mu_check(r.reclaimed == 0);
 
 	r = fk_dedupe_group(true, b, 2, len);
 	mu_assert_int_eq(3, fk.ncalls);
 	mu_check(fk_call_is(2, b[0], 0, len, b + 1, 1));
-	mu_check(fk_same_storage(b[1], b[0], len));
+	mu_check(fk_same_storage(b[1], b[0], len));	/* the tail block too */
+	mu_check(r.dest_errors == 0);
 	mu_check(r.reclaimed == 2 * bs);
 	mu_check(fk_all_closed());
 }
@@ -1184,6 +1157,10 @@ static void fk_two_classes(int *idx, uint64_t len)
  * dropped though it is not on the target: only one copy moved per run, the
  * old extent was never freed, and the group never converged. A second run
  * then finds every member on the target and asks nothing.
+ *
+ * #191: the two destinations already sharing one extent free it once. Each
+ * was measured against the target's storage only, so both were credited in
+ * full: twice what releasing that extent frees.
  */
 MU_TEST(test_dedupe_io_culls_against_the_target_not_pairwise) {
 	const uint64_t len = 16 * FK_BS;
@@ -1196,27 +1173,11 @@ MU_TEST(test_dedupe_io_culls_against_the_target_not_pairwise) {
 	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 2));
 	mu_check(fk_same_storage(idx[1], idx[0], len));
 	mu_check(fk_same_storage(idx[2], idx[0], len));
+	mu_check(r.reclaimed == len);
 
 	r = fk_dedupe_group(false, idx, 3, len);	/* poffs now all equal */
 	mu_assert_int_eq(1, fk.ncalls);
 	mu_check(r.reclaimed == 0);
-	mu_check(fk_all_closed());
-}
-
-/*
- * #191: two destinations already sharing one extent free it once. Each was
- * measured against the target's storage only, so both were credited in full:
- * twice what releasing that extent frees.
- */
-MU_TEST(test_dedupe_io_credits_storage_two_destinations_share_once) {
-	const uint64_t len = 16 * FK_BS;
-	int idx[3];
-	struct dedupe_report r;
-
-	fk_two_classes(idx, len);
-	r = fk_dedupe_group(false, idx, 3, len);
-	mu_check(fk_same_storage(idx[2], idx[0], len));
-	mu_check(r.reclaimed == len);
 	mu_check(fk_all_closed());
 }
 
