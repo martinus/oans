@@ -30,8 +30,8 @@ paths:
 
 # Connections
 
-- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. Unexplored: per-handle cache and the seen-inode set (16 B/slot, `scan-walk.md`) memory.
-- One batched read transaction, refreshed ~10 s, not one per file (`F_SETLK` ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader and writer are separate connections (`db` vs `wdb`/`scan_writer`).
+- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`, each walker's lookup connection `WALK_LOOKUP_CACHE_KB`, `scan-walk.md`) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. Unexplored: per-handle cache and the seen-inode set (16 B/slot, `scan-walk.md`) memory.
+- One batched read transaction, refreshed ~10 s, not one per file (`F_SETLK` ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader and writer are separate connections (`db` vs `wdb`/`scan_writer`). Each walker holds one snapshot across its lookups the same way (`scan_lookup.c`).
 
 # Scan writer units (#274)
 
@@ -61,6 +61,7 @@ The WAL restarts only after a checkpoint copies all of it, and nothing newer tha
 - End it when the walk ends, not when hashing does.
 - End it when the consumer waits > `COMMIT_INTERVAL_SEC` in `walk_fileq_wait()` (under `walk_fileq_pop()`); refreshes happen only when a file arrives.
 - Commit the write batch between old and new snapshot (`scan_read_tick()`).
+- The walkers' snapshots (`scan_lookup.c`) follow the same rules through a gate the consumer closes before its commit and checkpoint every `COMMIT_INTERVAL_SEC` (`scan_read_flush()`) and reopens after. A walker counts itself in (`held`, seq_cst) before it reads `closed`, so either it sees the gate closed or the consumer sees it holding; it lets go at its next lookup once the gate is closed, when it waits for a directory (`walker_idle`), at walker end and when its snapshot is `COMMIT_INTERVAL_SEC` old; the last to let go wakes the consumer, which waits at most `WALK_SNAPSHOT_WAIT_US` (100 ms) and commits anyway (`late` in `scan-stats: lookups`). The consumer flushes after joining the walkers, so the last commit's checkpoint copies the whole WAL. Pinned by `test_a_closed_gate_lets_a_checkpoint_copy_the_whole_wal` and `bugs/scan_lookup.txt`.
 - The first rule is pinned by `test_wal_checkpoint.py` with `DUPEREMOVE_CHECKPOINT_PAUSE=N` (SIGSTOP at the Nth hash checkpoint); the hook first waits for the walk to end, or CI flakes.
 - Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66), and so did a missing `g_cond_wait_until()` (the csum workers' wait for work: every pop after a timed wait raced the push). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).
 

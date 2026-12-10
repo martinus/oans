@@ -220,8 +220,10 @@ flowchart TD
     roots(["roots"]) --> dirq[/"directory queue"/]
     dirq --> walkers["walker threads<br/>--walk-threads of them"]
     walkers -- "subdirectories" --> dirq
-    walkers --> fileq[/"file queue"/]
+    walkers -- "row lookups, own read connection each" --> lookdb[("hashfile")]
+    walkers -- "files with their rows, 32 per push" --> fileq[/"file queue"/]
     fileq --> consumer["consumer: main thread<br/>owns struct filescan"]
+    consumer -. "flush every 10 s: close the gate,<br/>commit, checkpoint" .-> walkers
     consumer --> workq[/"work queue, largest size class first"/]
     workq --> csum["csum workers<br/>--hash-threads of them"]
     consumer -- "scanw_units(): file rows, 16 per lock" --> writer[("scan writer<br/>one write lock")]
@@ -230,16 +232,24 @@ flowchart TD
 
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
-| walker ([`scan_walk.c`](../src/scan_walk.c)) | `--walk-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit` | nothing of its own. It reads the filter fields of `struct filescan`, fixed before it started, and writes to three members that are safe to share: the skip counters (atomics, [`scan_stats.c`](../src/scan_stats.c)), the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)) and the filesystem lock's verified-device set ([`fs_lock.c`](../src/fs_lock.c)), each under its own mutex |
-| consumer, the main thread ([`file_scan.c`](../src/file_scan.c)) | 1 | compares each file with its hashfile row, stores the new or changed rows in batches, queues hashing | `struct filescan` ([`file_scan.h`](../src/file_scan.h)): the read transaction, the generation counter, the seen-inode and seen-file sets ([`scan_seen.c`](../src/scan_seen.c)), the subvolume-id cache ([`subvol_cache.c`](../src/subvol_cache.c)), and the walk, the hashing pool, the layout-copy table, the filesystem lock and the skip counters as members the other threads reach through pointers |
+| walker ([`scan_walk.c`](../src/scan_walk.c), lookups in [`scan_lookup.c`](../src/scan_lookup.c)) | `--walk-threads` (at least 1) | `opendir`, `readdir`, `statx`; applies `--exclude` and the filesystem checks through `scan_walk_ops.admit`; with a `--hashfile`, looks each regular file's subvolume and row up and hands them over with the file (`scan_walk_ops.describe`, a `struct walk_note`) | its `struct walk_lookup`: a read-only hashfile connection, the read snapshot it holds across its lookups, and its own subvolume-id cache; the chain of files it has not queued yet. It reads the filter fields of `struct filescan`, fixed before it started, and writes to three members that are safe to share: the skip counters (atomics, [`scan_stats.c`](../src/scan_stats.c)), the read-only-subvolume cache ([`subvol_cache.c`](../src/subvol_cache.c)) and the filesystem lock's verified-device set ([`fs_lock.c`](../src/fs_lock.c)), each under its own mutex |
+| consumer, the main thread ([`file_scan.c`](../src/file_scan.c)) | 1 | decides from the row a walker looked up (or looks it up itself: no `--hashfile`, a regular-file root, a failed walker lookup) whether a file changed, stores the new or changed rows in batches, queues hashing, and every 10 s commits and checkpoints between closing and reopening the walkers' snapshot gate (`struct scan_lookups`) | `struct filescan` ([`file_scan.h`](../src/file_scan.h)): its own read transaction for the lookups it makes, the generation counter, the seen-inode and seen-file sets ([`scan_seen.c`](../src/scan_seen.c)), the subvolume-id cache ([`subvol_cache.c`](../src/subvol_cache.c)), and the walk, the hashing pool, the layout-copy table, the filesystem lock and the skip counters as members the other threads reach through pointers |
 | csum worker ([`scan_hash.c`](../src/scan_hash.c)) | `--hash-threads` (else `--io-threads`, else 32 on an SSD: `storage_recommend_hash_threads()`) | reads and hashes one file at a time through [`hash_core.c`](../src/hash_core.c), takes checkpoints in very large files, copies hashes from a snapshot's twin ([`layout_copy.c`](../src/layout_copy.c), whose donor table has its own lock) | the file it is hashing; it reaches the scan's `struct scan_hash` (the work queue and its settings) as its thread argument |
 | progress printer | 1 | draws the display | its own state |
 
 The queues between walkers and consumer are unbounded, so a walker never waits
-for the consumer. The work queue sorts files into size classes and hands out
-the largest class first, so a huge file found last does not hash alone at the
-end. Only the consumer touches the per-file database state, which is why
-none of it needs a lock; the writer
+for the consumer; a walker queues its files in chains of up to 32, and the rest
+of a directory's at its end. The work queue sorts files into size classes and
+hands out the largest class first, so a huge file found last does not hash
+alone at the end. The walkers only read the hashfile, each on its own
+connection; whatever is written, and the decision what to write, stays with the
+consumer, which is why none of that state needs a lock. Its seen-inode check
+still comes before a walker's row is trusted, because a walker may have read
+the row before this run wrote it. A walker holds one read snapshot across its
+lookups, and a snapshot keeps the WAL from being checkpointed, so the consumer
+closes a gate before its commit every 10 s: each walker lets its snapshot go at
+its next lookup, or when it waits for work, and takes a new one once the gate
+reopens. The writer
 has its own lock and wraps each unit of work (a file row, a batch of block
 hashes, a checkpoint) in a savepoint, so one failed write loses that unit
 only. The consumer writes its file rows up to 16 (or 1 MiB of files) at a time
