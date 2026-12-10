@@ -36,7 +36,8 @@
  * number of cores. A first scan is bound by the csum pool, flat from 4 to 32
  * walkers; a rerun with an up-to-date hashfile is bound by the walk, whose
  * walkers mostly wait on cold metadata reads. 8 -> 16 cut cold reruns of real
- * trees by 10-54% (most on 4 cores), 32 bought little more. The numbers are
+ * trees by 10-38%, and the old default (min(nproc, 8)) -> 16 by up to 54% on 4
+ * cores; 32 bought little more. The numbers are
  * in .claude/rules/scan-walk.md.
  */
 #define WALK_THREADS_CAP	16
@@ -76,8 +77,7 @@ int storage_detect(const char *path, struct storage_profile *p);
  * Recommend the dedupe pool size (--dedupe-threads), and the walkers' and
  * hashers' off known non-rotational storage, for this profile and CPU count.
  * Pure, so it is unit-tested directly (tests/unit/test_storage.c). The
- * SSD/unknown path (min(nproc,8)) is the measured one; the HDD and pool
- * constants are conservative estimates, not measured -- see
+ * HDD and pool constants are conservative estimates, not measured -- see
  * .claude/rules/io-threads.md before changing them.
  */
 unsigned int storage_recommend_io_threads(const struct storage_profile *p,

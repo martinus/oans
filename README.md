@@ -165,7 +165,7 @@ commands and comparison binary are documented in the
 | Streaming dedupe pipeline + page-cache prefetch | Larger-than-RAM dedupe **179.7 s → 13.8 s (~13×)** at **~2× lower peak RSS**, doing byte-for-byte identical work — [details](docs/benchmarks.md#larger-than-ram-dedupe) |
 | No cross-generation reprocessing of duplicate groups | Dedupe phase **~294 s → ~188 s (~36 %)**, kernel dedupe traffic halved, accurate accounting |
 | Batched SQLite transactions (~10 s cadence) | **~24 % faster rescans**; hundreds of thousands of file-lock syscalls collapsed to a few hundred |
-| Parallel directory walk (`--walk-threads`) | Faster listing on large trees, capped where btrfs metadata contention plateaus |
+| Parallel directory walk (`--walk-threads`) | 16 walkers on an SSD: **10–38 % faster** cold reruns of real trees than 8 |
 | Compact 64-bit path-hash index | Smaller hashfile (**39.7 vs 70.9 MiB** on the larger-than-RAM tree), faster path lookups |
 | Skip post-dedupe extent measurement on interactive runs | An open + 2 `FIEMAP` ioctls saved per group member |
 
@@ -228,7 +228,8 @@ commands and comparison binary are documented in the
   a few hundred (~24 % faster rescans).
 - **Parallel directory walk** (`--walk-threads`), 16 walkers on an SSD: a
   rerun with an up-to-date hashfile is bound by the walk, and cold reruns of
-  real trees take 10–54 % less time than with 8.
+  real trees take 10–38 % less time than with 8 (up to 54 % against the old
+  default of 4 on a 4-core machine).
 - **Compact 64-bit path-hash index** instead of the full-path index.
 - **Largest-files-first (LPT) hashing** to shorten the idle tail.
 - **fiemap streamlining:** ranged queries in the dedupe phase, one shared core,

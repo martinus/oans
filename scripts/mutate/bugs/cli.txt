@@ -396,7 +396,7 @@
 	o->hash_threads = pool_threads(o->hash_threads, 0,
 >>>
 
-# the auto path gives the csum pool the walker count
+# the auto path gives the csum pool the io-threads count
 # The split is the whole change: hashers are read-latency bound and want more
 # threads than the io-threads cap of 8. Caught by
 # test_config_each_pool_takes_its_option_then_io_threads_then_auto.
