@@ -41,7 +41,22 @@
 /* A regular file the walk found, for the consumer. free() it. */
 struct scan_item {
 	struct statx	st;
+	struct scan_item *next;		/* scan_walk.c's: the file queue's link */
 	char		path[];		/* NUL-terminated */
+};
+
+/*
+ * The file queue from the walkers to the consumer: a list of scan_items in the
+ * order they were queued, linked through `next`. A walker appends a chain of
+ * files under one take of `lock`; the consumer takes the whole list under one
+ * (scan_walk.c).
+ */
+struct walk_fileq {
+	GMutex		lock;
+	GCond		cond;		/* signalled when the consumer waits */
+	struct scan_item *head, *tail;	/* under `lock` */
+	bool		ended;		/* under `lock`: every file is queued */
+	bool		waiting;	/* under `lock`: the consumer waits */
 };
 
 struct scan_stats;
@@ -69,12 +84,18 @@ struct scan_walk_ops {
  */
 struct scan_walk {
 	GAsyncQueue	*dirq;		/* char* directories to visit */
-	GAsyncQueue	*fileq;		/* struct scan_item* for the consumer */
+	struct walk_fileq fileq;
+	/*
+	 * The consumer's own: what it took from `fileq` and has not handed out
+	 * yet, in queue order. Only the consumer touches it.
+	 */
+	struct scan_item *taken;
 	/*
 	 * Outstanding directories, plus a +1 "seeding" token held until
 	 * scan_walk_start() releases it, so the count can't hit zero while
-	 * roots are still being queued. process_dir() enqueues a directory's
-	 * files before dirq_finished() decrements, so when this reaches zero
+	 * roots are still being queued. A walker queues the rest of a
+	 * directory's files (its chain) before dirq_finished() decrements, so
+	 * when this reaches zero
 	 * every file has been queued: we then stop the walkers and tell the
 	 * consumer no more are coming.
 	 */
@@ -119,7 +140,12 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 /* Spawn the walkers. Call once, after seeding. */
 void scan_walk_start(struct scan_walk *w);
 
-/* The next file the walk found, waiting for it; NULL once the walk is over. */
+/*
+ * The next file the walk found, waiting for it; NULL once the walk is over.
+ * The consumer takes everything queued at once and hands it out from
+ * `taken`, in queue order, so these take the queue's lock only when that runs
+ * out. One consumer thread.
+ */
 struct scan_item *scan_walk_next(struct scan_walk *w);
 
 /*

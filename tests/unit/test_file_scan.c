@@ -146,7 +146,7 @@ static void rb_free(struct filescan *fs)
 {
 	int64_t ignored;
 
-	if (fs->walk.fileq)
+	if (fs->walk.dirq)
 		scan_walk_finish(&fs->walk);
 	for (unsigned int i = 0; i < fs->rows.n; i++)
 		file_cleanup(&fs->rows.rows[i].f);

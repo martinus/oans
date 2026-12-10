@@ -43,7 +43,76 @@
  * seen-inode set and the batched read stay single-threaded (file_scan.c).
  */
 
-#define WALK_STOP	((void *)1)	/* queue sentinel */
+#define WALK_STOP	((void *)1)	/* directory queue sentinel */
+
+/*
+ * A walker queues the files it finds in chains of up to this many, and the
+ * rest of a directory's once it is listed (struct walk_chain). One push per
+ * file took the file queue's lock once per file, against every other walker
+ * and the consumer, and woke a waiting consumer once per file. Measured in
+ * .claude/rules/scan-walk.md. A build may pick another
+ * (CPPFLAGS=-DWALK_CHAIN_MAX=N) to measure.
+ */
+#ifndef WALK_CHAIN_MAX
+#define WALK_CHAIN_MAX	32
+#endif
+
+/* The files a walker has found and not queued yet, in the order found. */
+struct walk_chain {
+	struct scan_item *head, *tail;
+	unsigned int n;
+};
+
+/*
+ * Append the chain head..tail to the file queue, and with `end` mark the walk
+ * over: under the same take of the lock, so the consumer never sees the end
+ * before files queued ahead of it. Wakes the consumer only if it waits, and
+ * after unlocking, as scan_workq_push() does: it re-checks the queue under
+ * the lock before it waits, so no wake is lost.
+ */
+static void fileq_append(struct scan_walk *w, struct scan_item *head,
+			 struct scan_item *tail, bool end)
+{
+	struct walk_fileq *q = &w->fileq;
+	bool wake;
+
+	g_mutex_lock(&q->lock);
+	if (head) {
+		/* The consumer may already have taken the end: lost files. */
+		abort_on(q->ended);
+		if (q->tail)
+			q->tail->next = head;
+		else
+			q->head = head;
+		q->tail = tail;
+	}
+	if (end)
+		q->ended = true;
+	wake = q->waiting;
+	g_mutex_unlock(&q->lock);
+	if (wake)
+		g_cond_signal(&q->cond);
+}
+
+static void chain_flush(struct scan_walk *w, struct walk_chain *c)
+{
+	if (!c->head)
+		return;
+	fileq_append(w, c->head, c->tail, false);
+	*c = (struct walk_chain){0};
+}
+
+static void chain_add(struct scan_walk *w, struct walk_chain *c,
+		      struct scan_item *it)
+{
+	if (c->tail)
+		c->tail->next = it;
+	else
+		c->head = it;
+	c->tail = it;
+	if (++c->n == WALK_CHAIN_MAX)
+		chain_flush(w, c);
+}
 
 static bool walk_aborted(struct scan_walk *w)
 {
@@ -77,7 +146,7 @@ static void dirq_stop_walkers(struct scan_walk *w)
 
 	for (i = 0; i < w->nthreads; i++)
 		g_async_queue_push(w->dirq, WALK_STOP);
-	g_async_queue_push(w->fileq, WALK_STOP);
+	fileq_append(w, NULL, NULL, true);
 }
 
 void scan_walk_push_dir(struct scan_walk *w, char *path)
@@ -103,8 +172,7 @@ static void dirq_finished(struct scan_walk *w)
 		dirq_stop_walkers(w);
 }
 
-void scan_walk_push_file(struct scan_walk *w, const char *path,
-			 const struct statx *st)
+static struct scan_item *item_new(const char *path, const struct statx *st)
 {
 	size_t n = strlen(path) + 1;
 	struct scan_item *it = malloc(sizeof(*it) + n);
@@ -113,16 +181,31 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 		declare_display_path(disp, path);
 
 		eprintf("scan: out of memory queuing %s\n", disp);
-		return;
+		return NULL;
 	}
 	it->st = *st;
+	it->next = NULL;
 	memcpy(it->path, path, n);
-	g_async_queue_push(w->fileq, it);
+	return it;
 }
 
-/* Read one directory: queue subdirs, hand regular files to the consumer. */
-static void process_dir(struct scan_walk *w, const char *path)
+void scan_walk_push_file(struct scan_walk *w, const char *path,
+			 const struct statx *st)
 {
+	struct scan_item *it = item_new(path, st);
+
+	if (it)
+		fileq_append(w, it, it, false);
+}
+
+/*
+ * Read one directory: queue subdirs, add regular files to the walker's chain
+ * `c` for the consumer.
+ */
+static void process_dir(struct scan_walk *w, struct walk_chain *c,
+			const char *path)
+{
+	struct scan_item *it;
 	struct dirent *entry;
 	struct statx st;
 	_cleanup_(closedirectory) DIR *dirp = longpath_opendir(path);
@@ -250,9 +333,11 @@ static void process_dir(struct scan_walk *w, const char *path)
 		if (!w->ops->admit(child, &st, w->ctx))
 			continue;
 
-		if (S_ISREG(st.stx_mode))
-			scan_walk_push_file(w, child, &st);
-		else if (w->recurse)
+		if (S_ISREG(st.stx_mode)) {
+			it = item_new(child, &st);
+			if (it)
+				chain_add(w, c, it);
+		} else if (w->recurse)
 			scan_walk_push_dir(w, strdup(child));
 	}
 }
@@ -260,6 +345,7 @@ static void process_dir(struct scan_walk *w, const char *path)
 static gpointer walk_thread(gpointer arg)
 {
 	struct scan_walk *w = arg;
+	struct walk_chain c = {0};
 
 	for (;;) {
 		char *path = g_async_queue_pop(w->dirq);
@@ -275,8 +361,10 @@ static gpointer walk_thread(gpointer arg)
 		 * on an empty queue forever - the counter still has to unwind.
 		 */
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, &c, path);
 		free(path);
+		/* Its files before its end: the end of the walk follows them. */
+		chain_flush(w, &c);
 		dirq_finished(w);
 	}
 
@@ -295,7 +383,10 @@ void scan_walk_begin(struct scan_walk *w, const struct scan_walk_ops *ops,
 	w->threads = NULL;
 	atomic_store_explicit(&w->abort, false, memory_order_relaxed);
 	w->dirq = g_async_queue_new();
-	w->fileq = g_async_queue_new();
+	w->fileq = (struct walk_fileq){0};
+	g_mutex_init(&w->fileq.lock);
+	g_cond_init(&w->fileq.cond);
+	w->taken = NULL;
 	w->dir_pending = 1;	/* seeding token; released by scan_walk_start() */
 }
 
@@ -317,36 +408,92 @@ void scan_walk_start(struct scan_walk *w)
 	dirq_finished(w);
 }
 
-struct scan_item *scan_walk_next(struct scan_walk *w)
+/* The next file the consumer took and has not handed out, if any. */
+static bool hand_out(struct scan_walk *w, struct scan_item **it)
 {
-	struct scan_item *it = g_async_queue_pop(w->fileq);
+	struct scan_item *got = w->taken;
 
-	return it == WALK_STOP ? NULL : it;
-}
-
-/* What a pop that may come back empty (`got` NULL) hands the consumer. */
-static bool walk_took(struct scan_item *got, struct scan_item **it)
-{
 	if (!got)
 		return false;
-	*it = got == WALK_STOP ? NULL : got;
+	w->taken = got->next;
+	got->next = NULL;
+	*it = got;
 	return true;
+}
+
+/*
+ * The consumer's pop. Hands out what it took before; only once that is gone
+ * does it take the file queue's lock, and then it takes everything queued, so
+ * a walk ahead of the consumer costs one take of the lock per drain, not one
+ * per file. With `wait`, an empty queue is waited on until `end_time`
+ * (g_get_monotonic_time(); -1 for no limit), with one last look when the wait
+ * runs out. False if nothing came; true with `*it` set otherwise, NULL once
+ * the walk is over and every file handed out.
+ */
+static bool walk_pop(struct scan_walk *w, bool wait, gint64 end_time,
+		     struct scan_item **it)
+{
+	struct walk_fileq *q = &w->fileq;
+	bool ended;
+
+	if (hand_out(w, it))
+		return true;
+	g_mutex_lock(&q->lock);
+	while (wait && !q->head && !q->ended) {
+		bool woken = true;
+
+		q->waiting = true;
+		if (end_time < 0)
+			g_cond_wait(&q->cond, &q->lock);
+		else
+			woken = g_cond_wait_until(&q->cond, &q->lock, end_time);
+		q->waiting = false;
+		if (!woken)
+			break;
+	}
+	w->taken = q->head;
+	q->head = q->tail = NULL;
+	ended = q->ended;
+	g_mutex_unlock(&q->lock);
+	if (hand_out(w, it))
+		return true;
+	if (!ended)
+		return false;
+	*it = NULL;
+	return true;
+}
+
+struct scan_item *scan_walk_next(struct scan_walk *w)
+{
+	struct scan_item *it;
+
+	walk_pop(w, true, -1, &it);
+	return it;
 }
 
 bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
 			   struct scan_item **it)
 {
-	return walk_took(g_async_queue_timeout_pop(w->fileq, usec), it);
+	return walk_pop(w, true, g_get_monotonic_time() + (gint64)usec, it);
 }
 
 bool scan_walk_try_next(struct scan_walk *w, struct scan_item **it)
 {
-	return walk_took(g_async_queue_try_pop(w->fileq), it);
+	return walk_pop(w, false, 0, it);
+}
+
+static void items_free(struct scan_item *it)
+{
+	while (it) {
+		struct scan_item *next = it->next;
+
+		free(it);
+		it = next;
+	}
 }
 
 void scan_walk_finish(struct scan_walk *w)
 {
-	void *left;
 	unsigned int i;
 
 	/* No threads when scan_walk_start() never ran. */
@@ -355,13 +502,14 @@ void scan_walk_finish(struct scan_walk *w)
 	free(w->threads);
 	w->threads = NULL;
 
-	/* Whatever a consumer that left early did not take. */
-	while ((left = g_async_queue_try_pop(w->fileq)))
-		if (left != WALK_STOP)
-			free(left);
+	/* Whatever a consumer that left early did not take or hand out. */
+	items_free(w->taken);
+	items_free(w->fileq.head);
+	w->taken = w->fileq.head = w->fileq.tail = NULL;
+	g_mutex_clear(&w->fileq.lock);
+	g_cond_clear(&w->fileq.cond);
 	g_async_queue_unref(w->dirq);
-	g_async_queue_unref(w->fileq);
-	w->dirq = w->fileq = NULL;
+	w->dirq = NULL;
 }
 
 /*

@@ -134,6 +134,10 @@ static struct scan_stats wt_stats;
 static struct scan_walk wt_w;
 static _Atomic bool wt_gate_open;
 static _Atomic bool wt_stop_flag;
+/* wt_admit_held(): the regular files admitted, which one to hold, and when. */
+static _Atomic unsigned int wt_files_admitted;
+static _Atomic unsigned int wt_hold_at;
+static _Atomic bool wt_holding;
 
 /* True for a path in a subdirectory of the root, not in the root itself. */
 static bool wt_below_root(const char *path)
@@ -165,6 +169,24 @@ static bool wt_admit_gated(const char *path, const struct statx *st,
 	return wt_admit(path, st, ctx);
 }
 
+/*
+ * Holds the walker at the wt_hold_at-th regular file it admits, before the
+ * file joins its chain, until the test opens the gate; wt_holding says the
+ * walker got there.
+ */
+static bool wt_admit_held(const char *path, const struct statx *st,
+			  void *ctx)
+{
+	if (S_ISREG(st->stx_mode) &&
+	    atomic_fetch_add(&wt_files_admitted, 1) + 1 ==
+	    atomic_load(&wt_hold_at)) {
+		atomic_store(&wt_holding, true);
+		while (!atomic_load(&wt_gate_open))
+			sched_yield();
+	}
+	return wt_admit(path, st, ctx);
+}
+
 static bool wt_stopped(void *ctx)
 {
 	(void)ctx;
@@ -176,6 +198,7 @@ static const struct scan_walk_ops wt_gated_ops = {
 	.admit = wt_admit_gated,
 	.stopped = wt_stopped,
 };
+static const struct scan_walk_ops wt_held_ops = { .admit = wt_admit_held };
 
 static void wt_reset(const char *root)
 {
@@ -183,6 +206,23 @@ static void wt_reset(const char *root)
 	atomic_store(&wt_admitted_dirs, 0);
 	atomic_store(&wt_gate_open, false);
 	atomic_store(&wt_stop_flag, false);
+	atomic_store(&wt_files_admitted, 0);
+	atomic_store(&wt_hold_at, 0);
+	atomic_store(&wt_holding, false);
+}
+
+/* Wait until every file of the walk is queued, its end behind them. */
+static void wt_wait_for_the_end(void)
+{
+	bool ended = false;
+
+	while (!ended) {
+		g_mutex_lock(&wt_w.fileq.lock);
+		ended = wt_w.fileq.ended;
+		g_mutex_unlock(&wt_w.fileq.lock);
+		if (!ended)
+			g_thread_yield();
+	}
 }
 
 /* What the consumer saw. */
@@ -338,9 +378,12 @@ MU_TEST(test_walk_of_nothing_ends)
  * Files seeded before the walkers start come out first, in the order they
  * were queued - a resumed checkpoint is hashed before anything the walk finds
  * (#159) - and a directory's files follow in readdir() order: which of two
- * hardlinks the consumer meets first decides which name is kept.
+ * hardlinks the consumer meets first decides which name is kept. Enough files
+ * for several of a walker's chains, all queued before the consumer takes
+ * any: else a queue that put each chain in front of the last would hand them
+ * over in order as long as the consumer kept up.
  */
-#define WT_ORDER_FILES	8
+#define WT_ORDER_FILES	(2 * WALK_CHAIN_MAX + 5)
 
 MU_TEST(test_walk_hands_files_over_in_order)
 {
@@ -370,6 +413,7 @@ MU_TEST(test_walk_hands_files_over_in_order)
 		scan_walk_push_file(&wt_w, seeds[i], &st);
 	scan_walk_push_dir(&wt_w, strdup(root));
 	scan_walk_start(&wt_w);
+	wt_wait_for_the_end();
 	while ((it = scan_walk_next(&wt_w))) {
 		if (n < G_N_ELEMENTS(got))
 			got[n] = g_strdup(it->path);
@@ -391,6 +435,96 @@ MU_TEST(test_walk_hands_files_over_in_order)
 	for (unsigned int i = 0; i < nwant; i++)
 		g_free(want[i]);
 	mu_assert(in_order, "the walk reordered the files it handed over");
+}
+
+/*
+ * One walker over `root` (files only, no subdirectories), held at the
+ * `hold_at`-th file it admits: how many files the consumer can take while it
+ * is held. Then the walk runs to its end.
+ */
+static unsigned int wt_queued_while_held(const char *root,
+					 unsigned int hold_at)
+{
+	struct scan_item *it;
+	unsigned int n = 0;
+
+	wt_reset(root);
+	atomic_store(&wt_hold_at, hold_at);
+	scan_walk_begin(&wt_w, &wt_held_ops, &wt_admitted_dirs, &wt_stats, 1,
+			true);
+	scan_walk_push_dir(&wt_w, strdup(root));
+	scan_walk_start(&wt_w);
+	while (!atomic_load(&wt_holding))
+		sched_yield();
+	while (scan_walk_try_next(&wt_w, &it) && it) {
+		n++;
+		free(it);
+	}
+	atomic_store(&wt_gate_open, true);
+	while ((it = scan_walk_next(&wt_w)))
+		free(it);
+	scan_walk_finish(&wt_w);
+	return n;
+}
+
+/*
+ * A walker queues the files it finds in chains of WALK_CHAIN_MAX, the rest
+ * of a directory's when it is listed: one take of the file queue's lock per
+ * chain, not per file. So a directory's first files are not handed over
+ * while the walker still lists it, and a full chain is, before the directory
+ * is done: a large directory does not wait for its last file.
+ */
+MU_TEST(test_walk_queues_files_in_chains)
+{
+	char *root = wt_mkroot();
+	unsigned int few, full;
+
+	wt_fill(root, 0, 0, WALK_CHAIN_MAX + 2);
+	wt_guard(__func__);
+	few = wt_queued_while_held(root, 3);
+	full = wt_queued_while_held(root, WALK_CHAIN_MAX + 1);
+	wt_unguard();
+	wt_rmroot(root);
+
+	mu_assert_int_eq(0, few);
+	mu_assert_int_eq(WALK_CHAIN_MAX, full);
+}
+
+/*
+ * The consumer takes everything queued under one take of the lock and hands
+ * it out from its own list, in queue order: per file, it took the lock
+ * against every walker pushing. The end still comes after the last file.
+ */
+MU_TEST(test_walk_the_consumer_takes_everything_queued_at_once)
+{
+	static const char *const paths[] = { "/q/1", "/q/2", "/q/3" };
+	struct statx st = { .stx_mode = S_IFREG | 0644 };
+	struct scan_item *got[4];
+	bool drained, in_order = true;
+
+	wt_reset(NULL);
+	wt_guard(__func__);
+	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, 1, true);
+	for (unsigned int i = 0; i < 3; i++)
+		scan_walk_push_file(&wt_w, paths[i], &st);
+	got[0] = scan_walk_next(&wt_w);
+	g_mutex_lock(&wt_w.fileq.lock);
+	drained = wt_w.fileq.head == NULL;
+	g_mutex_unlock(&wt_w.fileq.lock);
+	scan_walk_start(&wt_w);			/* no directory: the end */
+	for (unsigned int i = 1; i < 4; i++)
+		got[i] = scan_walk_next(&wt_w);
+	scan_walk_finish(&wt_w);
+	wt_unguard();
+
+	for (unsigned int i = 0; i < 3; i++) {
+		in_order = in_order && got[i] &&
+			   strcmp(got[i]->path, paths[i]) == 0;
+		free(got[i]);
+	}
+	mu_assert(drained, "a pop left files in the shared queue");
+	mu_assert(in_order, "the consumer handed out files out of order");
+	mu_check(got[3] == NULL);
 }
 
 enum wt_stop { WT_ABORT, WT_INTERRUPT, WT_STOPPED };

@@ -39,17 +39,15 @@
 # for files no walker will ever send.
 <<<
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, &c, path);
 		free(path);
-		dirq_finished(w);
 ===
 		if (interrupted() || walk_aborted(w)) {
 			free(path);
 			continue;
 		}
-		process_dir(w, path);
+		process_dir(w, &c, path);
 		free(path);
-		dirq_finished(w);
 >>>
 
 # one walker is never told to stop
@@ -73,30 +71,25 @@
 
 # a directory is counted done before its files are queued
 # The stop then overtakes them in the file queue, and the consumer ends the
-# walk with files still behind it.
+# walk with files still behind it. With the walkers' chains the window is
+# between the two calls: fileq_append() aborts on a file queued after the end.
 <<<
-		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
-		free(path);
+		chain_flush(w, &c);
 		dirq_finished(w);
 ===
 		dirq_finished(w);
-		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
-		free(path);
+		chain_flush(w, &c);
 >>>
 
 # a timed wait that runs out reads as the end of the walk
 # The consumer ends the listing read transaction after a quiet spell (#261),
 # then waits again; told "over" instead, it drops every file still to come.
 <<<
-	if (!got)
+	if (!ended)
 		return false;
+	*it = NULL;
 ===
-	if (!got) {
-		*it = NULL;
-		return true;
-	}
+	*it = NULL;
 >>>
 
 # ---------------------------------------------------------------- stopping
@@ -106,20 +99,20 @@
 # readdir/statx the whole tree after the error is on screen (#224).
 <<<
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, &c, path);
 ===
 		if (!interrupted())
-			process_dir(w, path);
+			process_dir(w, &c, path);
 >>>
 
 # the walkers ignore Ctrl-C (#201)
 # The run winds down only once the whole tree has been listed.
 <<<
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, &c, path);
 ===
 		if (!walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, &c, path);
 >>>
 
 # the walkers ignore the caller's stop
@@ -146,9 +139,17 @@
 # A resumed checkpoint is no longer hashed before what the walk finds (#159),
 # and which of two hardlinks the consumer meets first changes.
 <<<
-	g_async_queue_push(w->fileq, it);
+		if (q->tail)
+			q->tail->next = head;
+		else
+			q->head = head;
+		q->tail = tail;
 ===
-	g_async_queue_push_front(w->fileq, it);
+		if (q->head)
+			tail->next = q->head;
+		else
+			q->tail = tail;
+		q->head = head;
 >>>
 
 # without --recurse a subdirectory is still checked
@@ -167,4 +168,98 @@
 <<<
 	w->ctx = ctx;
 ===
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# The blocks below were written with the walkers' chains and the consumer's
+# drain of the file queue (#414), to show each of their tests can fail; none
+# shipped.
+
+# a walker keeps a directory's last files to itself
+# Its chain goes to the consumer only when WALK_CHAIN_MAX files fill it, so a
+# directory's last files wait for the next directory, and the walk can end
+# without them. Caught by test_walk_lists_every_file_once.
+<<<
+		chain_flush(w, &c);
+		dirq_finished(w);
+===
+		dirq_finished(w);
+>>>
+
+# a full chain waits for the end of its directory
+# A large directory's files reach the consumer only once it is listed.
+# Caught by test_walk_queues_files_in_chains.
+<<<
+	if (++c->n == WALK_CHAIN_MAX)
+		chain_flush(w, c);
+===
+	++c->n;
+>>>
+
+# a walker queues each file on its own
+# One take of the file queue's lock per file again, against every walker and
+# the consumer. Caught by test_walk_queues_files_in_chains.
+<<<
+	if (++c->n == WALK_CHAIN_MAX)
+===
+	if (++c->n >= 1)
+>>>
+
+# the consumer takes one file per take of the lock
+# Correct, and the per-file lock and wakeups the drain was for.
+# Caught by test_walk_the_consumer_takes_everything_queued_at_once.
+<<<
+	w->taken = q->head;
+	q->head = q->tail = NULL;
+===
+	w->taken = q->head;
+	if (q->head) {
+		q->head = q->head->next;
+		w->taken->next = NULL;
+		if (!q->head)
+			q->tail = NULL;
+	}
+>>>
+
+# the end is handed out ahead of the files taken with it
+# The last files of a walk, taken in the same drain as its end, are dropped.
+# Caught by test_walk_hands_files_over_in_order.
+<<<
+	ended = q->ended;
+	g_mutex_unlock(&q->lock);
+	if (hand_out(w, it))
+		return true;
+===
+	ended = q->ended;
+	g_mutex_unlock(&q->lock);
+	if (ended) {
+		*it = NULL;
+		return true;
+	}
+	if (hand_out(w, it))
+		return true;
+>>>
+
+# a timed wait ignores its deadline
+# The consumer waits on until a file comes, holding the listing read
+# transaction across a slow walk (#261). Caught by
+# test_walk_a_timed_wait_is_not_the_end.
+<<<
+		q->waiting = false;
+		if (!woken)
+			break;
+===
+		q->waiting = false;
+		(void)woken;
+>>>
+
+# a walker never wakes the waiting consumer
+# The consumer sleeps through the files queued after it began to wait. Scores
+# `hang`: test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk
+# (test_file_scan.c, no alarm) runs first and waits for good.
+<<<
+	wake = q->waiting;
+===
+	wake = false;
 >>>
