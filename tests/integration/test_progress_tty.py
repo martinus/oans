@@ -24,6 +24,7 @@ import shutil
 import signal
 import unittest
 
+import vtscreen
 from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
                      sanitizer_findings, skip_without_hooks)
 
@@ -44,7 +45,6 @@ def _block_row(line):
     """A row of the block's threads section: a worker row or the header."""
     return WORKER_ROW.match(line) or HEADER_ROW.match(line)
 
-_CSI = re.compile(rb"\x1b\[([0-9;?]*)([A-Za-z])")
 _ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -131,74 +131,9 @@ def _worker_rows(data, name, status="hash"):
 
 
 def _render(data, cols=COLS, rows=ROWS):
-    """Replay an ANSI stream and return every line the user saw, scrollback first.
-
-    Handles exactly what oans emits: CR, LF, cursor-up (``ESC[nA``),
-    erase-below (``ESC[J``), erase-in-line (``ESC[K``) and line wrapping. Cursor
-    show/hide and SGR colors are matched and ignored, as is any other CSI.
-    """
-    COLS, ROWS = cols, rows
-    grid = [[" "] * COLS for _ in range(ROWS)]
-    scrollback = []
-    cy = cx = 0
-
-    def newline():
-        nonlocal cy
-        cy += 1
-        if cy >= ROWS:
-            scrollback.append("".join(grid[0]).rstrip())
-            grid.pop(0)
-            grid.append([" "] * COLS)
-            cy = ROWS - 1
-
-    i, n = 0, len(data)
-    while i < n:
-        if data[i:i + 1] == b"\x1b":
-            m = _CSI.match(data, i)
-            if not m:
-                i += 1
-                continue
-            params, cmd = m.group(1), m.group(2)
-            arg = int(params) if params.isdigit() else 0
-            if cmd == b"A":
-                cy = max(0, cy - max(arg, 1))
-            elif cmd in (b"J", b"K") and arg == 0:
-                grid[cy][cx:] = [" "] * (COLS - cx)
-                if cmd == b"J":
-                    for y in range(cy + 1, ROWS):
-                        grid[y] = [" "] * COLS
-            i = m.end()
-            continue
-
-        ch = data[i:i + 1]
-        if ch == b"\r":
-            cx = 0
-            i += 1
-            continue
-        if ch == b"\n":
-            cx = 0
-            newline()
-            i += 1
-            continue
-
-        # One UTF-8 character (the block draws braille bar cells and ticks).
-        b0 = data[i]
-        width = 1 if b0 < 0x80 else 2 if b0 < 0xE0 else 3 if b0 < 0xF0 else 4
-        try:
-            char = data[i:i + width].decode()
-        except UnicodeDecodeError:
-            char = "?"
-        # Wrap on write, not on reaching the edge: a line of exactly COLS
-        # characters followed by a newline occupies one row, as on a real
-        # terminal (the long routed error messages depend on this).
-        if cx >= COLS:
-            cx = 0
-            newline()
-        grid[cy][cx] = char
-        cx += 1
-        i += width
-
-    return scrollback + ["".join(row).rstrip() for row in grid]
+    """Replay an ANSI stream and return every line the user saw, scrollback
+    first (`vtscreen.py`, shared with `scripts/live-block-capture.py`)."""
+    return vtscreen.render(data, cols, rows)
 
 
 @requires_reflink
