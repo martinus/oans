@@ -58,7 +58,7 @@ class IntegrityTest(DuperemoveTest):
 
     def test_second_run_stable(self):
         t = self.path("tree")
-        self.mkdup("tree/a", "tree/b", MiB)
+        a, b = self.mkdup("tree/a", "tree/b", MiB)
         self.mkrand("tree/c", MiB)
         self.sync()
 
@@ -68,3 +68,4 @@ class IntegrityTest(DuperemoveTest):
         self.dedupe(t); self.assertDmOk(); self.sync()
         self.assertEqual(after_first, self.tree_digest(t), "second full run preserves data")
         self.assertNoNewSharing()
+        self.assertShared(a, b, "still shared after the second run")

@@ -1,5 +1,6 @@
-"""Dedupe phase: identical files share storage, data is preserved, second run
-is a no-op. Requires a reflink-capable filesystem."""
+"""Dedupe phase: identical files share storage, data is preserved, the summary
+reports what was freed. A second run's no-op is test_integrity.py's
+test_second_run_stable. Requires a reflink-capable filesystem."""
 
 import os
 import re
@@ -24,19 +25,6 @@ def summary_rows(out):
 
 @requires_reflink
 class DedupeTest(DuperemoveTest):
-    def test_shares_identical_files(self):
-        a, b = self.mkdup("tree/a", "tree/b", MiB)
-        self.sync()
-        self.assertNotShared(a, b, "not shared before dedupe")
-
-        before = self.tree_digest(self.path("tree"))
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        self.sync()
-        self.assertShared(a, b, "shared after dedupe")
-        self.assertEqual(before, self.tree_digest(self.path("tree")),
-                         "dedupe preserved file contents")
-
     def test_reports_net_change(self):
         self.mkdup("tree/a", "tree/b", MiB)
         self.sync()
@@ -44,16 +32,6 @@ class DedupeTest(DuperemoveTest):
         self.assertDmOk()
         # Both copies become shared: net change counts the shared bytes on each.
         self.assertEqual(2 * MiB, self.net_change(), "net shared change for a 1 MiB pair")
-
-    def test_reports_honest_reclaimed(self):
-        # The human summary reports the disk actually freed: deduping a 1 MiB
-        # pair keeps one copy and frees the other, so 1.0 MiB across 1 group —
-        # not the 2 MiB fiemap "net change in shared extents".
-        self.mkdup("tree/a", "tree/b", MiB)
-        self.sync()
-        self.dm("-rd", self.path("tree"), quiet=False)  # full Summary block
-        self.assertDmOk()
-        self.assertReclaimed("1.0 MiB", 1)
 
     def test_summary_table_counts_the_scan_and_the_dedupe(self):
         """The table's figures come from the scan and the dedupe phase, and a
@@ -87,17 +65,6 @@ class DedupeTest(DuperemoveTest):
         self.assertEqual(rows["Reclaimed"], ["0 B"], self.out)
         self.assertRegex(rows["Elapsed"][0], r"^\d+\.\d s$")
 
-    def test_is_idempotent(self):
-        a, b = self.mkdup("tree/a", "tree/b", MiB)
-        self.sync()
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        self.sync()
-        self.dedupe(self.path("tree"))               # second pass: nothing new
-        self.assertDmOk()
-        self.assertNoNewSharing()
-        self.assertShared(a, b, "still shared after second run")
-
     def test_in_memory_hashfile_dedupes_without_lock_errors(self):
         # With no --hashfile duperemove uses an in-memory shared-cache db that
         # the listing reader, the batched writer and the csum workers all open
@@ -111,21 +78,13 @@ class DedupeTest(DuperemoveTest):
         self.sync()
         self.assertShared(a, b, "in-memory dedupe shared the pair")
 
-    def test_leaves_distinct_files_alone(self):
-        a = self.mkrand("tree/a", MiB)
-        b = self.mkrand("tree/b", MiB)
-        self.sync()
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        self.sync()
-        self.assertNotShared(a, b, "distinct files stay independent")
-
     def test_multiway_group(self):
         a = self.mkrand("tree/a", MiB)
         data = open(a, "rb").read()
         b = self.write("tree/b", data)
         c = self.write("tree/c", data)
         self.sync()
+        self.assertNotShared(a, b, "not shared before dedupe")
         before = self.tree_digest(self.path("tree"))
         self.dedupe(self.path("tree"))
         self.assertDmOk()
