@@ -895,10 +895,8 @@ static void sink_fixture(struct dbhandle *db, int64_t id[3])
 
 /*
  * The sink the tests use, with a commit-age limit (UINT64_MAX: none, so only
- * the count and flush() commit; 0: the default). Static, and ended by the
- * next sink_start(): a test that fails early (mu_check returns) leaves its
- * timer no stack to read, nor its transaction open in the shared in-memory
- * database for the tests after it. The last sink test ends it itself.
+ * the count and flush() commit; 0: the default). Static, so its timer never
+ * reads a returned test's stack; sink_fixture_end() stops it.
  */
 static struct dedupe_sink_hashfile sink_hs;
 static bool sink_hs_live;
@@ -923,15 +921,24 @@ static struct dedupe_sink_ops sink_start(struct dbhandle *db,
 	return ops;
 }
 
-static void sink_fixture_end(struct dbhandle *db)
+/*
+ * The cleanup handler every sink test declares its handle with,
+ * `_cleanup_(sink_fixture_end) struct dbhandle *db = memdb()`: stops the sink,
+ * then takes the rows away and closes the handle. A failed check returns from
+ * the test, and a sink left running kept its transaction open in the shared
+ * in-memory database: the next test to write it aborted the run on "database
+ * table is locked".
+ */
+static void sink_fixture_end(struct dbhandle **db)
 {
-	sqlite3_commit_hook(db->db, NULL, NULL);
-	exec(db, "delete from files where filename like '/sink/%'");
-	dbfile_close_handle(db);
+	sink_stop();
+	sqlite3_commit_hook((*db)->db, NULL, NULL);
+	exec(*db, "delete from files where filename like '/sink/%'");
+	dbfile_close_handle(*db);
 }
 
 MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_hashfile *hs = &sink_hs;
 	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
 	struct sink_locked_probe probe;
@@ -1012,8 +1019,6 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename = '/sink/b'") == 0);
 
-	sink_stop();
-	sink_fixture_end(db);
 }
 
 /*
@@ -1022,7 +1027,7 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
  * gone member's removal, which joins it, is the test above's.)
  */
 MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_hashfile *hs = &sink_hs;
 	struct dedupe_sink_ops sink = sink_start(db, 0);
 	struct sink_locked_probe probe;
@@ -1060,8 +1065,6 @@ MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
 	mu_check(sink_poff(db, id[1], 0) == 1048576 + 4096 * 4);
 	mu_check(sink_poff(db, id[2], 0) == 1048576 + 4096 * 5);
 
-	sink_stop();
-	sink_fixture_end(db);
 }
 
 /*
@@ -1070,7 +1073,7 @@ MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
  * transaction rather than committing each row alone, and the flush commits it.
  */
 MU_TEST(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
 	struct sink_locked_probe probe;
 	unsigned int before_flush;
@@ -1094,8 +1097,6 @@ MU_TEST(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction) 
 	mu_check(sink_poff(db, id[0], 0) == 40960);	/* lost */
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
-	sink_stop();
-	sink_fixture_end(db);
 }
 
 /* The sink's counters, read under the lock its timer writes them under. */
@@ -1146,7 +1147,7 @@ static uint64_t sink_lock_takes_during(unsigned int ms)
  * is open, rather than looping on the lock.
  */
 MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_hashfile *hs = &sink_hs;
 	struct dedupe_sink_ops sink;
 	struct sink_locked_probe probe;
@@ -1228,5 +1229,4 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
 	mu_check(sink_poff(db, id[0], 8192) == 1056768);
-	sink_fixture_end(db);
 }
