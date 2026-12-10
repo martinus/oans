@@ -25,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 _spec = importlib.util.spec_from_file_location("bench", HERE / "bench.py")
 bench = importlib.util.module_from_spec(_spec)
+# dataclasses looks its module up in sys.modules (Python 3.14 failed without it).
+sys.modules["bench"] = bench
 _spec.loader.exec_module(bench)
 
 # One run's stderr, cold `many` (250k files), trimmed to one line per kind.
