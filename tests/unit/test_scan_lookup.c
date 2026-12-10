@@ -128,13 +128,14 @@ MU_TEST(test_a_walker_lets_its_snapshot_go_when_it_idles) {
 /*
  * Behind a closed gate a walker takes no snapshot (one taken there would pin
  * the commit the consumer is about to checkpoint) but still describes the
- * file; once the gate opens it takes one again.
+ * file; once the gate opens it takes one again, and lets it go when it
+ * ends.
  */
 MU_TEST(test_a_closed_gate_takes_no_snapshot) {
 	struct sl_fixture f;
 	struct walk_lookup *wl;
 	struct walk_note n;
-	bool ok, held_closed, held_open;
+	bool ok, held_closed, held_open, held_ended;
 
 	sl_init(&f);
 	put_file(f.db, "/sl/c", 920201, 0);
@@ -146,11 +147,13 @@ MU_TEST(test_a_closed_gate_takes_no_snapshot) {
 	sl_describe(&f, wl, "/sl/c", 920201, &n);
 	held_open = scan_lookups_held(&f.l);
 	scan_lookup_end(&f.l, wl);
+	held_ended = scan_lookups_held(&f.l);
 	sl_free(&f);
 
 	mu_check(ok && n.id != 0);
 	mu_check(!held_closed);
 	mu_check(held_open);
+	mu_check(!held_ended);
 	mu_check(atomic_load(&f.l.stats.snapshots) == 1);
 }
 
@@ -206,13 +209,15 @@ static gpointer sl_walker_run(gpointer arg)
  * keeps a checkpoint from copying that commit's frames, and the WAL restarts
  * only after a checkpoint copied all of it. Closing the gate makes the
  * walker let go at its next lookup, so the checkpoint after the close copies
- * every frame, while the walker keeps looking up.
+ * every frame, while the walker keeps looking up. The walker that lets go
+ * wakes the consumer: the close does not wait out its 2 s.
  */
 MU_TEST(test_a_closed_gate_lets_a_checkpoint_copy_the_whole_wal) {
 	struct sl_fixture f;
 	struct sl_walker w = { .f = &f };
 	GThread *t;
 	int log = -1, copied = -2, rc;
+	gint64 t0, waited;
 	bool all;
 	unsigned int r;
 
@@ -225,7 +230,9 @@ MU_TEST(test_a_closed_gate_lets_a_checkpoint_copy_the_whole_wal) {
 		sched_yield();
 	put_file(f.db, "/sl/w2", 920402, 0);	/* after the snapshot */
 
+	t0 = g_get_monotonic_time();
 	all = scan_lookups_close(&f.l);
+	waited = g_get_monotonic_time() - t0;
 	rc = sqlite3_wal_checkpoint_v2(f.db->db, "main",
 				       SQLITE_CHECKPOINT_PASSIVE, &log, &copied);
 	scan_lookups_open(&f.l);
@@ -237,6 +244,7 @@ MU_TEST(test_a_closed_gate_lets_a_checkpoint_copy_the_whole_wal) {
 	sl_free(&f);
 
 	mu_check(all);
+	mu_check(waited < G_USEC_PER_SEC);
 	mu_assert_int_eq(SQLITE_OK, rc);
 	mu_check(log > 0);
 	mu_assert_int_eq(log, copied);

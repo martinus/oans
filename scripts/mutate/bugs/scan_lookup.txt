@@ -1,0 +1,98 @@
+# file: src/scan_lookup.c
+#
+# The walkers' hashfile lookups and the gate on their read snapshots, broken
+# on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_lookup.txt
+#
+# A walker's read snapshot keeps a WAL checkpoint from copying anything
+# committed after it, and the WAL restarts only once a checkpoint copied all
+# of it (#261). Every way of holding a snapshot past the consumer's commit
+# lets the WAL grow for as long as the walk runs; none of them shows in what
+# the scan writes. The tests (test_scan_lookup.c) watch the snapshot count
+# and the checkpoint's frames.
+
+# ---------------------------------------------------------------- not shipped
+
+# a walker ignores the closed gate
+# Not shipped: written with the walker lookups.
+# The consumer closes the gate before its commit; a walker that keeps its
+# snapshot until the snapshot is 10 s old keeps the checkpoint after that
+# commit from copying it, every time.
+<<<
+	if (wl->snap && (atomic_load(&l->closed) ||
+			 now - wl->snap_start >= COMMIT_INTERVAL_SEC))
+===
+	if (wl->snap && now - wl->snap_start >= COMMIT_INTERVAL_SEC)
+>>>
+
+# a walker takes a snapshot behind a closed gate
+# Not shipped: written with the walker lookups.
+# Counted in, it makes the consumer wait out its 100 ms; and it pins the
+# commit the consumer is about to checkpoint.
+<<<
+	if (atomic_load(&l->closed) || dbfile_snapshot_begin(wl->db)) {
+===
+	if (dbfile_snapshot_begin(wl->db)) {
+>>>
+
+# a snapshot is never renewed
+# Not shipped: written with the walker lookups.
+# A walker whose consumer is held up elsewhere (a long hash queue, a slow
+# commit) keeps one snapshot for the whole walk, the #261 WAL.
+<<<
+	if (wl->snap && (atomic_load(&l->closed) ||
+			 now - wl->snap_start >= COMMIT_INTERVAL_SEC))
+===
+	if (wl->snap && atomic_load(&l->closed))
+>>>
+
+# the last walker to let go does not wake the consumer
+# Not shipped: written with the walker lookups.
+# The consumer then waits out its whole WALK_SNAPSHOT_WAIT_US at every flush.
+<<<
+		g_cond_broadcast(&l->released);
+===
+>>>
+
+# a waiting walker keeps its snapshot
+# Not shipped: written with the walker lookups.
+# A walker blocked on an empty directory queue never reaches its next lookup:
+# every flush runs late and cannot copy the WAL.
+<<<
+	if (wl)
+		snap_end(l, wl);
+}
+===
+	(void)wl;
+}
+>>>
+
+# a walker that ends keeps its count
+# Not shipped: written with the walker lookups.
+# The gate never sees it leave: every later flush waits out its 100 ms.
+<<<
+	snap_end(l, wl);
+	atomic_fetch_add(&l->stats.lookups, wl->lookups);
+===
+	atomic_fetch_add(&l->stats.lookups, wl->lookups);
+>>>
+
+# the consumer does not wait for the walkers
+# Not shipped: written with the walker lookups.
+# It commits and checkpoints while walkers still hold their snapshots.
+<<<
+	while (atomic_load(&l->held) &&
+	       g_cond_wait_until(&l->released, &l->lock, deadline))
+		;
+===
+>>>
+
+# a renamed file is not reported
+# Not shipped: written with the walker lookups.
+# A file whose stored path is gone keeps the old path in its row.
+<<<
+		n->renamed = scan_file_renamed(f.filename, path);
+===
+		n->renamed = false;
+>>>

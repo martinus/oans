@@ -204,3 +204,46 @@
 		scan_stats_add_examined(&fs->stats, st->stx_size);
 ===
 >>>
+
+# a walker's row is trusted before the seen-inode check
+# Not shipped: written with the walker lookups.
+# A walker may read a row before this run writes it: a second link to an
+# inode written this run then looks changed, and its second row replaces the
+# first while the first's id is queued for hashing.
+<<<
+	if (scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
+		return 0;
+===
+	if (!note && scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
+		return 0;
+>>>
+
+# the walker's subvolume is dropped
+# Not shipped: written with the walker lookups.
+# Every row of a file found by a walker is keyed to subvolume 0, so two
+# snapshots of one file share a key and replace each other's rows.
+<<<
+	if (note)
+		dbfile.subvol = note->subvol;
+===
+	if (note)
+		dbfile.subvol = 0;
+>>>
+
+# the walker's row id is dropped
+# Not shipped: written with the walker lookups.
+# A changed file gets a new row instead of its old one, and its old hashes
+# stay behind under the old id.
+<<<
+		dbfile.id = note->id;
+===
+>>>
+
+# the walker's renamed flag is dropped
+# Not shipped: written with the walker lookups.
+# An up-to-date file found under a new name keeps the old name in its row.
+<<<
+		file_renamed = note->renamed;
+===
+		file_renamed = false;
+>>>
