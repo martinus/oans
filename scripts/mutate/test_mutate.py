@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Hermetic tests for mutate.py's skip check. No compiler, no build, no run.
+"""Hermetic tests for mutate.py's skip check and lane make arguments. No
+compiler, no build, no run.
 
     python3 scripts/mutate/test_mutate.py
 
@@ -191,6 +192,25 @@ class Wiring(Patched):
         self.assertEqual(mutate.exit_status(0), 1)
         self.assertEqual(mutate.exit_status(None), 1)
         self.assertEqual(mutate.exit_status(2), 2)
+
+
+class LaneMakeArgs(unittest.TestCase):
+    """CI exports WERROR=1 and lanes copy the environment: a mutant leaving a
+    variable unused scored `compiler` with no test run (33 blocks, #416)."""
+
+    def werror(self, argv):
+        return [a for a in mutate.lane_make_args(argv)
+                if a.startswith("WERROR=")]
+
+    def test_lanes_clear_werror(self):
+        self.assertEqual(self.werror([]), ["WERROR="])
+
+    def test_a_caller_cflags_still_clears_werror(self):
+        self.assertEqual(self.werror(["--make-arg", "CFLAGS=-O1"]), ["WERROR="])
+
+    def test_a_caller_werror_comes_later_and_wins(self):
+        self.assertEqual(self.werror(["--make-arg=WERROR=1"]),
+                         ["WERROR=", "WERROR=1"])
 
 
 if __name__ == "__main__":

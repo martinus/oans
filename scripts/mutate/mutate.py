@@ -103,7 +103,13 @@ class OansMake(mutate_core.MakeBackend):
     """
 
     def setup_args(self, args):
-        supplied = super().setup_args(args)
+        # WERROR= in every case: CI exports WERROR=1 and lanes copy the
+        # environment, so a mutant leaving a variable, function or label unused
+        # failed to build and scored `compiler` without the suite running (33
+        # blocks, #416). A command-line variable beats the environment, and the
+        # `-fsyntax-only` pre-filter's `make --dry-run` takes this same list.
+        # `--make-arg WERROR=1` still wins: it comes later.
+        supplied = ["WERROR="] + super().setup_args(args)
         if any(a.startswith("CFLAGS=") for a in supplied):
             return supplied
         # OPT and HARDENING too: the makefile appends `$(OPT) $(HARDENING)`
