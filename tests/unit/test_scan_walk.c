@@ -199,18 +199,17 @@ struct wt_seen {
 };
 
 static void wt_take(struct wt_seen *seen, GHashTable *paths,
-		    struct scan_item *it, const char *root)
+		    const struct scan_item *it, const char *root)
 {
 	seen->files++;
 	if (!g_hash_table_add(paths, g_strdup(it->path)))
 		seen->dups++;
-	if (!S_ISREG(it->st.stx_mode) ||
+	if (!S_ISREG(it->st.mode) ||
 	    strncmp(it->path, root, wt_rootlen) != 0 ||
 	    it->path[wt_rootlen] != '/')
 		seen->bad++;
 	else if (wt_below_root(it->path))
 		seen->below++;
-	free(it);
 }
 
 /* Walk `root` to the end with `nthreads` walkers and count what comes out. */
@@ -220,7 +219,7 @@ static struct wt_seen wt_walk(const char *root, unsigned int nthreads,
 	GHashTable *paths = g_hash_table_new_full(g_str_hash, g_str_equal,
 						  g_free, NULL);
 	struct wt_seen seen = {0};
-	struct scan_item *it;
+	const struct scan_item *it;
 
 	wt_reset(root);
 	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, nthreads,
@@ -303,7 +302,7 @@ MU_TEST(test_walk_of_nothing_ends)
 	char *empty = wt_mkroot(), *dirs_only = wt_mkroot();
 	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
 	struct wt_seen a, b;
-	struct scan_item *c, *d;
+	const struct scan_item *c, *d;
 	unsigned int dirs;
 
 	wt_fill(dirs_only, 2, 3, 0);
@@ -356,7 +355,7 @@ MU_TEST(test_walk_hands_files_over_in_order)
 	char *want[WT_ORDER_FILES], *got[3 + WT_ORDER_FILES + 1] = {0};
 	struct statx st = { .stx_mode = S_IFREG | 0644 };
 	static const char *const seeds[] = { "/seed/1", "/seed/2", "/seed/3" };
-	struct scan_item *it;
+	const struct scan_item *it;
 	unsigned int n = 0, nwant = 0;
 	struct dirent *e;
 	DIR *dir;
@@ -383,7 +382,6 @@ MU_TEST(test_walk_hands_files_over_in_order)
 		if (n < G_N_ELEMENTS(got))
 			got[n] = g_strdup(it->path);
 		n++;
-		free(it);
 	}
 	scan_walk_finish(&wt_w);
 	hang_unguard();
@@ -410,7 +408,7 @@ MU_TEST(test_walk_hands_files_over_in_order)
 static unsigned int wt_queued_while_held(const char *root,
 					 unsigned int hold_at)
 {
-	struct scan_item *it;
+	const struct scan_item *it;
 	unsigned int n = 0;
 
 	wt_reset(root);
@@ -421,13 +419,11 @@ static unsigned int wt_queued_while_held(const char *root,
 	scan_walk_start(&wt_w);
 	while (!atomic_load(&wt_holding))
 		sched_yield();
-	while (scan_walk_try_next(&wt_w, &it) && it) {
+	while (scan_walk_try_next(&wt_w, &it) && it)
 		n++;
-		free(it);
-	}
 	atomic_store(&wt_gate_open, true);
-	while ((it = scan_walk_next(&wt_w)))
-		free(it);
+	while (scan_walk_next(&wt_w))
+		;
 	scan_walk_finish(&wt_w);
 	return n;
 }
@@ -464,7 +460,8 @@ MU_TEST(test_walk_the_consumer_takes_everything_queued_at_once)
 {
 	static const char *const paths[] = { "/q/1", "/q/2", "/q/3" };
 	struct statx st = { .stx_mode = S_IFREG | 0644 };
-	struct scan_item *got[4];
+	char *got[4] = {0};
+	const struct scan_item *it;
 	bool drained, in_order = true;
 
 	wt_reset(NULL);
@@ -472,24 +469,204 @@ MU_TEST(test_walk_the_consumer_takes_everything_queued_at_once)
 	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, 1, true);
 	for (unsigned int i = 0; i < 3; i++)
 		scan_walk_push_file(&wt_w, paths[i], &st);
-	got[0] = scan_walk_next(&wt_w);
+	it = scan_walk_next(&wt_w);
+	got[0] = it ? g_strdup(it->path) : NULL;
 	g_mutex_lock(&wt_w.fileq.lock);
 	drained = wt_w.fileq.head == NULL;
 	g_mutex_unlock(&wt_w.fileq.lock);
 	scan_walk_start(&wt_w);			/* no directory: the end */
-	for (unsigned int i = 1; i < 4; i++)
-		got[i] = scan_walk_next(&wt_w);
+	for (unsigned int i = 1; i < 4; i++) {
+		it = scan_walk_next(&wt_w);
+		got[i] = it ? g_strdup(it->path) : NULL;
+	}
 	scan_walk_finish(&wt_w);
 	hang_unguard();
 
 	for (unsigned int i = 0; i < 3; i++) {
 		in_order = in_order && got[i] &&
-			   strcmp(got[i]->path, paths[i]) == 0;
-		free(got[i]);
+			   strcmp(got[i], paths[i]) == 0;
+		g_free(got[i]);
 	}
 	mu_assert(drained, "a pop left files in the shared queue");
 	mu_assert(in_order, "the consumer handed out files out of order");
 	mu_check(got[3] == NULL);
+}
+
+/* A file the walk should hand over: its path and what its stat says. */
+struct wt_want {
+	char		*path;
+	uint64_t	ino, size;
+};
+
+/*
+ * `n` files in a new directory `name` under `root`, of sizes 0..n-1 and names
+ * of differing lengths, appended to `want` in readdir() order.
+ */
+static void wt_fill_dir(const char *root, const char *name, unsigned int n,
+			GArray *want)
+{
+	char *dir = g_strdup_printf("%s/%s", root, name);
+	struct dirent *e;
+	DIR *d;
+
+	if (mkdir(dir, 0755))
+		abort();
+	for (unsigned int i = 0; i < n; i++) {
+		char *path = g_strdup_printf("%s/f%u%.*s", dir, i, (int)(i % 13),
+					     "xxxxxxxxxxxxx");
+		int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+
+		if (fd < 0 || ftruncate(fd, i))
+			abort();
+		close(fd);
+		g_free(path);
+	}
+	d = opendir(dir);
+	if (!d)
+		abort();
+	while ((e = readdir(d))) {
+		struct wt_want w;
+		struct stat st;
+
+		if (e->d_name[0] == '.')
+			continue;
+		w.path = g_strdup_printf("%s/%s", dir, e->d_name);
+		if (stat(w.path, &st))
+			abort();
+		w.ino = st.st_ino;
+		w.size = st.st_size;
+		g_array_append_val(want, w);
+	}
+	closedir(d);
+	g_free(dir);
+}
+
+/*
+ * A walker queues a directory's files in blocks of WALK_CHAIN_MAX, packed:
+ * the directory once, then each file's stat and name. Directories of one file
+ * past a block, two full blocks, and one past those, all queued before the
+ * consumer takes any, so it reads across every seam between blocks, of one
+ * directory and of two: each file comes out once, in its directory's
+ * readdir() order, with its own path, inode and size.
+ */
+MU_TEST(test_walk_hands_over_directories_across_block_boundaries)
+{
+	static const unsigned int counts[] = {
+		WALK_CHAIN_MAX + 1, 2 * WALK_CHAIN_MAX, 2 * WALK_CHAIN_MAX + 1,
+	};
+	GArray *want[G_N_ELEMENTS(counts)];
+	GArray *got = g_array_new(false, false, sizeof(struct wt_want));
+	char *root = wt_mkroot();
+	const struct scan_item *it;
+	unsigned int total = 0, matched = 0;
+	bool in_order = true;
+
+	for (unsigned int i = 0; i < G_N_ELEMENTS(counts); i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "d%u", counts[i]);
+		want[i] = g_array_new(false, false, sizeof(struct wt_want));
+		wt_fill_dir(root, name, counts[i], want[i]);
+		total += counts[i];
+	}
+
+	wt_reset(root);
+	hang_guard(__func__);
+	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, 1, true);
+	scan_walk_push_dir(&wt_w, strdup(root));
+	scan_walk_start(&wt_w);
+	wt_wait_for_the_end();
+	while ((it = scan_walk_next(&wt_w))) {
+		struct wt_want g = { g_strdup(it->path), it->st.ino,
+				     it->st.size };
+
+		g_array_append_val(got, g);
+	}
+	scan_walk_finish(&wt_w);
+	hang_unguard();
+
+	/* Each directory's files, picked out of the whole in the order they
+	 * came, against its listing. */
+	for (unsigned int i = 0; i < G_N_ELEMENTS(counts); i++) {
+		const struct wt_want *w0 = &g_array_index(want[i], struct wt_want, 0);
+		size_t dirlen = strrchr(w0->path, '/') - w0->path + 1;
+		unsigned int k = 0;
+
+		for (unsigned int j = 0; j < got->len; j++) {
+			const struct wt_want *g = &g_array_index(got,
+							struct wt_want, j);
+			const struct wt_want *w;
+
+			if (strncmp(g->path, w0->path, dirlen) ||
+			    strchr(g->path + dirlen, '/'))
+				continue;
+			w = k < want[i]->len ?
+			    &g_array_index(want[i], struct wt_want, k) : NULL;
+			in_order = in_order && w && !strcmp(g->path, w->path) &&
+				   g->ino == w->ino && g->size == w->size;
+			k++;
+		}
+		in_order = in_order && k == want[i]->len;
+		matched += k;
+	}
+	for (unsigned int i = 0; i < G_N_ELEMENTS(counts); i++) {
+		for (unsigned int j = 0; j < want[i]->len; j++)
+			g_free(g_array_index(want[i], struct wt_want, j).path);
+		g_array_free(want[i], true);
+	}
+	unsigned int ngot = got->len;
+
+	for (unsigned int j = 0; j < got->len; j++)
+		g_free(g_array_index(got, struct wt_want, j).path);
+	g_array_free(got, true);
+	wt_rmroot(root);
+
+	mu_assert_int_eq(total, ngot);
+	mu_assert_int_eq(total, matched);
+	mu_assert(in_order, "a file came out of its directory's order, or "
+		  "with another file's path or stat");
+}
+
+/*
+ * A seeded file's whole path is its name in its block, and a walker's path
+ * may outgrow PATH_MAX (#117): a path three times that long comes through
+ * whole, with its stat, and so does the short one queued after it.
+ */
+MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
+{
+	size_t len = 3 * PATH_MAX;
+	char *path = malloc(len + 1);
+	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_size = 7,
+			    .stx_ino = 42 };
+	const struct scan_item *it;
+	bool long_ok, short_ok, ended;
+
+	if (!path)
+		abort();
+	for (size_t i = 0; i < len; i++)
+		path[i] = i % 64 ? 'a' + i % 26 : '/';
+	path[len] = '\0';
+
+	wt_reset(NULL);
+	hang_guard(__func__);
+	scan_walk_begin(&wt_w, &wt_ops, &wt_admitted_dirs, &wt_stats, 1, true);
+	scan_walk_push_file(&wt_w, path, &st);
+	st.stx_size = 8;
+	scan_walk_push_file(&wt_w, "/short", &st);
+	scan_walk_start(&wt_w);			/* no directory: the end */
+	it = scan_walk_next(&wt_w);
+	long_ok = it && !strcmp(it->path, path) && it->st.size == 7 &&
+		  it->st.ino == 42 && S_ISREG(it->st.mode);
+	it = scan_walk_next(&wt_w);
+	short_ok = it && !strcmp(it->path, "/short") && it->st.size == 8;
+	ended = !scan_walk_next(&wt_w);
+	scan_walk_finish(&wt_w);
+	hang_unguard();
+	free(path);
+
+	mu_assert(long_ok, "a path longer than PATH_MAX did not come through");
+	mu_check(short_ok);
+	mu_check(ended);
 }
 
 enum wt_stop { WT_ABORT, WT_INTERRUPT, WT_STOPPED };
@@ -513,7 +690,7 @@ static void wt_stop_mid_walk(enum wt_stop how, unsigned int nthreads,
 						  g_free, NULL);
 	char *root = wt_mkroot();
 	char sub[PATH_MAX];
-	struct scan_item *it;
+	const struct scan_item *it;
 
 	wt_touch(root, "a");
 	for (unsigned int i = 0; i < WT_SUBDIRS; i++) {
@@ -531,7 +708,6 @@ static void wt_stop_mid_walk(enum wt_stop how, unsigned int nthreads,
 
 	it = scan_walk_next(&wt_w);
 	*first_was_root_file = it && !wt_below_root(it->path);
-	free(it);
 
 	switch (how) {
 	case WT_ABORT:
@@ -624,7 +800,7 @@ MU_TEST(test_walk_a_timed_wait_is_not_the_end)
 	GHashTable *paths = g_hash_table_new_full(g_str_hash, g_str_equal,
 						  g_free, NULL);
 	struct wt_seen seen = {0};
-	struct scan_item *it = NULL;
+	const struct scan_item *it = NULL;
 	bool came, timed_out_first;
 
 	wt_fill(root, 2, 1, 0);			/* nothing in the root */
@@ -675,7 +851,7 @@ MU_TEST(test_walk_a_pop_without_waiting_takes_every_file_and_the_end)
 	GHashTable *paths = g_hash_table_new_full(g_str_hash, g_str_equal,
 						  g_free, NULL);
 	struct wt_seen seen = {0};
-	struct scan_item *it = (struct scan_item *)&seen;
+	const struct scan_item *it = (const struct scan_item *)&seen;
 	bool empty_first, ended = false;
 
 	wt_fill(root, 2, 1, 0);			/* nothing in the root */
@@ -695,7 +871,7 @@ MU_TEST(test_walk_a_pop_without_waiting_takes_every_file_and_the_end)
 	/* Every file is behind the gate: nothing is queued yet, and an empty
 	 * pop leaves `it` alone. */
 	empty_first = !scan_walk_try_next(&wt_w, &it) &&
-		      it == (struct scan_item *)&seen;
+		      it == (const struct scan_item *)&seen;
 	atomic_store(&wt_gate_open, true);
 	while (!ended) {			/* the guard's alarm bounds it */
 		if (!scan_walk_try_next(&wt_w, &it)) {

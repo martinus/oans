@@ -14,12 +14,12 @@
 # The walk queued a regular file; by the time the consumer gets it, it is a
 # directory. Aborting loses the open write batch - up to ten seconds of hashes.
 <<<
-	if (!S_ISREG(st->stx_mode)) {
+	if (!S_ISREG(st->mode)) {
 		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 		return 0;
 	}
 ===
-	abort_on(!S_ISREG(st->stx_mode));
+	abort_on(!S_ISREG(st->mode));
 >>>
 
 # ---------------------------------------------------------------- not shipped
@@ -104,7 +104,7 @@
 # while the first's id is queued for hashing. Caught by
 # test_a_hardlink_to_a_waiting_row_is_skipped.
 <<<
-	if (row_batch_has_inode(&fs->rows, st->stx_ino, dbfile.subvol))
+	if (row_batch_has_inode(&fs->rows, st->ino, dbfile.subvol))
 		row_batch_flush(fs);
 ===
 >>>
@@ -160,11 +160,11 @@
 # holds. Caught by test_the_consumer_counts_each_regular_file_it_examines and
 # test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (st->stx_nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (st->nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->size);
 ===
-	scan_stats_add_examined(&fs->stats, st->stx_size);
+	scan_stats_add_examined(&fs->stats, st->size);
 >>>
 
 # a link is counted once only if the scan wrote its inode's row
@@ -172,22 +172,23 @@
 # link is up to date and writes no row, so every further link counts again.
 # Caught by test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (st->stx_nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (st->nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->size);
 ===
-	if (row_batch_has_inode(&fs->rows, st->stx_ino, dbfile.subvol))
+	if (row_batch_has_inode(&fs->rows, st->ino, dbfile.subvol))
 		row_batch_flush(fs);
-	if (!scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (!scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->size);
 >>>
 
 # no file is counted as examined
 # "Files scanned 0" after a scan of a whole tree. Caught by
 # test_the_consumer_counts_each_regular_file_it_examines.
 <<<
-	if (st->stx_nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (st->nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->size);
 ===
 >>>
+

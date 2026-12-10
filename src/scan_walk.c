@@ -16,11 +16,13 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -46,7 +48,7 @@
 #define WALK_STOP	((void *)1)	/* directory queue sentinel */
 
 /*
- * A walker queues the files it finds in chains of up to this many, and the
+ * A walker queues the files it finds in blocks of up to this many, and the
  * rest of a directory's once it is listed (struct walk_chain). One push per
  * file took the file queue's lock once per file, against every other walker
  * and the consumer, and woke a waiting consumer once per file. Measured in
@@ -57,21 +59,60 @@
 #define WALK_CHAIN_MAX	32
 #endif
 
-/* The files a walker has found and not queued yet, in the order found. */
-struct walk_chain {
-	struct scan_item *head, *tail;
-	unsigned int n;
+/*
+ * Up to WALK_CHAIN_MAX files of one directory, in one allocation: the
+ * directory's path (with its trailing '/', not NUL-terminated), then a record
+ * per file in the order found: its struct walk_stat, then its name,
+ * NUL-terminated. A file's path is the directory and the name. A file seeded
+ * on its own has an empty directory and its whole path as its name. Records
+ * are read in order only, by memcpy(), so nothing in `data` is aligned.
+ *
+ * One file queued this way costs its record, ~70 bytes, where a struct
+ * statx, its whole path and a malloc() of its own cost ~377 (#413).
+ */
+struct walk_block {
+	struct walk_block *next;	/* the file queue's link */
+	uint32_t	n;		/* records */
+	uint32_t	dirlen;		/* bytes of the directory */
+	char		data[];
 };
 
 /*
- * Append the chain head..tail to the file queue, and with `end` mark the walk
- * over: under the same take of the lock, so the consumer never sees the end
- * before files queued ahead of it. Wakes the consumer only if it waits, and
- * after unlocking, as scan_workq_push() does: it re-checks the queue under
- * the lock before it waits, so no wake is lost.
+ * The block a walker fills, in a buffer of its own it reuses for every
+ * block: queuing one costs one malloc() of exactly its size.
  */
-static void fileq_append(struct scan_walk *w, struct scan_item *head,
-			 struct scan_item *tail, bool end)
+struct walk_chain {
+	struct walk_block *b;		/* `cap` bytes, `used` of them filled */
+	size_t		used, cap;
+};
+
+/* `need` bytes in `c`'s buffer; false if they could not be had. */
+static bool chain_reserve(struct walk_chain *c, size_t need)
+{
+	size_t cap = c->cap ? c->cap : 4096;
+	struct walk_block *b;
+
+	if (need <= c->cap)
+		return true;
+	while (cap < need)
+		cap *= 2;
+	b = realloc(c->b, cap);
+	if (!b)
+		return false;
+	c->b = b;
+	c->cap = cap;
+	return true;
+}
+
+/*
+ * Append the blocks head..tail to the file queue, and with `end` mark the
+ * walk over: under the same take of the lock, so the consumer never sees the
+ * end before files queued ahead of it. Wakes the consumer only if it waits,
+ * and after unlocking, as scan_workq_push() does: it re-checks the queue
+ * under the lock before it waits, so no wake is lost.
+ */
+static void fileq_append(struct scan_walk *w, struct walk_block *head,
+			 struct walk_block *tail, bool end)
 {
 	struct walk_fileq *q = &w->fileq;
 	bool wake;
@@ -94,24 +135,69 @@ static void fileq_append(struct scan_walk *w, struct scan_item *head,
 		g_cond_signal(&q->cond);
 }
 
+/* Queue the files `c` holds, as a block of their own. */
 static void chain_flush(struct scan_walk *w, struct walk_chain *c)
 {
-	if (!c->head)
+	struct walk_block *b;
+
+	if (!c->used)
 		return;
-	fileq_append(w, c->head, c->tail, false);
-	*c = (struct walk_chain){0};
+	b = malloc(c->used);
+	if (b) {
+		memcpy(b, c->b, c->used);
+		b->next = NULL;
+		fileq_append(w, b, b, false);
+	} else {
+		eprintf("scan: out of memory queuing %u files\n", c->b->n);
+	}
+	c->used = 0;
 }
 
+/*
+ * Add a file to the block `c` fills: `path`, whose first `dirlen` bytes are
+ * its directory, the same for every file of the block, and the `namelen`
+ * bytes after them its name. A full block is queued.
+ */
 static void chain_add(struct scan_walk *w, struct walk_chain *c,
-		      struct scan_item *it)
+		      const char *path, size_t dirlen, size_t namelen,
+		      const struct statx *st)
 {
-	if (c->tail)
-		c->tail->next = it;
-	else
-		c->head = it;
-	c->tail = it;
-	if (++c->n == WALK_CHAIN_MAX)
+	size_t head = offsetof(struct walk_block, data) + dirlen;
+	size_t rec = sizeof(struct walk_stat) + namelen + 1;
+	struct walk_stat ws;
+
+	if (!chain_reserve(c, (c->used ? c->used : head) + rec)) {
+		declare_display_path(disp, path);
+
+		eprintf("scan: out of memory queuing %s\n", disp);
+		return;
+	}
+	if (!c->used) {
+		c->b->n = 0;
+		c->b->dirlen = dirlen;
+		memcpy(c->b->data, path, dirlen);
+		c->used = head;
+	}
+	walk_stat_of(&ws, st);
+	memcpy((char *)c->b + c->used, &ws, sizeof(ws));
+	memcpy((char *)c->b + c->used + sizeof(ws), path + dirlen, namelen + 1);
+	c->used += rec;
+	if (++c->b->n == WALK_CHAIN_MAX)
 		chain_flush(w, c);
+}
+
+void walk_stat_of(struct walk_stat *ws, const struct statx *st)
+{
+	*ws = (struct walk_stat){
+		.ino = st->stx_ino,
+		.size = st->stx_size,
+		.mtime = st->stx_mtime.tv_sec * 1000000000 +
+			 st->stx_mtime.tv_nsec,
+		.dev = makedev(st->stx_dev_major, st->stx_dev_minor),
+		.nlink = st->stx_nlink,
+		.uid = st->stx_uid,
+		.mode = st->stx_mode,
+	};
 }
 
 static bool walk_aborted(struct scan_walk *w)
@@ -172,30 +258,14 @@ static void dirq_finished(struct scan_walk *w)
 		dirq_stop_walkers(w);
 }
 
-static struct scan_item *item_new(const char *path, const struct statx *st)
-{
-	size_t n = strlen(path) + 1;
-	struct scan_item *it = malloc(sizeof(*it) + n);
-
-	if (!it) {
-		declare_display_path(disp, path);
-
-		eprintf("scan: out of memory queuing %s\n", disp);
-		return NULL;
-	}
-	it->st = *st;
-	it->next = NULL;
-	memcpy(it->path, path, n);
-	return it;
-}
-
 void scan_walk_push_file(struct scan_walk *w, const char *path,
 			 const struct statx *st)
 {
-	struct scan_item *it = item_new(path, st);
+	struct walk_chain c = {0};
 
-	if (it)
-		fileq_append(w, it, it, false);
+	chain_add(w, &c, path, 0, strlen(path), st);
+	chain_flush(w, &c);
+	free(c.b);
 }
 
 /*
@@ -205,7 +275,6 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 static void process_dir(struct scan_walk *w, struct walk_chain *c,
 			const char *path)
 {
-	struct scan_item *it;
 	struct dirent *entry;
 	struct statx st;
 	_cleanup_(closedirectory) DIR *dirp = longpath_opendir(path);
@@ -333,11 +402,9 @@ static void process_dir(struct scan_walk *w, struct walk_chain *c,
 		if (!w->ops->admit(child, &st, w->ctx))
 			continue;
 
-		if (S_ISREG(st.stx_mode)) {
-			it = item_new(child, &st);
-			if (it)
-				chain_add(w, c, it);
-		} else if (w->recurse)
+		if (S_ISREG(st.stx_mode))
+			chain_add(w, c, child, dirlen, namelen, &st);
+		else if (w->recurse)
 			scan_walk_push_dir(w, strdup(child));
 	}
 }
@@ -367,7 +434,7 @@ static gpointer walk_thread(gpointer arg)
 		chain_flush(w, &c);
 		dirq_finished(w);
 	}
-
+	free(c.b);
 	return NULL;
 }
 
@@ -387,6 +454,9 @@ void scan_walk_begin(struct scan_walk *w, const struct scan_walk_ops *ops,
 	g_mutex_init(&w->fileq.lock);
 	g_cond_init(&w->fileq.cond);
 	w->taken = NULL;
+	w->taken_left = 0;
+	w->path = NULL;
+	w->path_cap = 0;
 	w->dir_pending = 1;	/* seeding token; released by scan_walk_start() */
 }
 
@@ -408,16 +478,62 @@ void scan_walk_start(struct scan_walk *w)
 	dirq_finished(w);
 }
 
-/* The next file the consumer took and has not handed out, if any. */
-static bool hand_out(struct scan_walk *w, struct scan_item **it)
+/* Room for `need` bytes of path in the consumer's buffer, keeping its start. */
+static void path_reserve(struct scan_walk *w, size_t need)
 {
-	struct scan_item *got = w->taken;
+	size_t cap = w->path_cap ? w->path_cap : PATH_MAX;
 
-	if (!got)
+	if (need <= w->path_cap)
+		return;
+	while (cap < need)
+		cap *= 2;
+	w->path = realloc(w->path, cap);
+	abort_on(!w->path);
+	w->path_cap = cap;
+}
+
+/* Start handing out the first block taken: its directory leads every path. */
+static void taken_begin(struct scan_walk *w)
+{
+	struct walk_block *b = w->taken;
+
+	if (!b)
+		return;
+	w->taken_off = b->dirlen;
+	w->taken_left = b->n;
+	path_reserve(w, b->dirlen + NAME_MAX + 1);
+	memcpy(w->path, b->data, b->dirlen);
+}
+
+/*
+ * The next file the consumer took and has not handed out, if any. A block is
+ * freed at the pop after its last file's, whose path still begins with its
+ * directory until then.
+ */
+static bool hand_out(struct scan_walk *w, const struct scan_item **it)
+{
+	struct walk_block *b = w->taken;
+	const char *rec, *name;
+	size_t namelen;
+
+	if (b && !w->taken_left) {
+		w->taken = b->next;
+		free(b);
+		taken_begin(w);
+		b = w->taken;
+	}
+	if (!b)
 		return false;
-	w->taken = got->next;
-	got->next = NULL;
-	*it = got;
+	rec = b->data + w->taken_off;
+	name = rec + sizeof(struct walk_stat);
+	namelen = strlen(name);
+	memcpy(&w->item.st, rec, sizeof(w->item.st));
+	path_reserve(w, b->dirlen + namelen + 1);
+	memcpy(w->path + b->dirlen, name, namelen + 1);
+	w->item.path = w->path;
+	w->taken_off += sizeof(struct walk_stat) + namelen + 1;
+	w->taken_left--;
+	*it = &w->item;
 	return true;
 }
 
@@ -431,7 +547,7 @@ static bool hand_out(struct scan_walk *w, struct scan_item **it)
  * the walk is over and every file handed out.
  */
 static bool walk_pop(struct scan_walk *w, bool wait, gint64 end_time,
-		     struct scan_item **it)
+		     const struct scan_item **it)
 {
 	struct walk_fileq *q = &w->fileq;
 	bool ended;
@@ -455,6 +571,7 @@ static bool walk_pop(struct scan_walk *w, bool wait, gint64 end_time,
 	q->head = q->tail = NULL;
 	ended = q->ended;
 	g_mutex_unlock(&q->lock);
+	taken_begin(w);
 	if (hand_out(w, it))
 		return true;
 	if (!ended)
@@ -463,9 +580,9 @@ static bool walk_pop(struct scan_walk *w, bool wait, gint64 end_time,
 	return true;
 }
 
-struct scan_item *scan_walk_next(struct scan_walk *w)
+const struct scan_item *scan_walk_next(struct scan_walk *w)
 {
-	struct scan_item *it = NULL;
+	const struct scan_item *it = NULL;
 
 	/* Never false without a deadline, but gcc cannot see that. */
 	walk_pop(w, true, -1, &it);
@@ -473,23 +590,23 @@ struct scan_item *scan_walk_next(struct scan_walk *w)
 }
 
 bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
-			   struct scan_item **it)
+			   const struct scan_item **it)
 {
 	return walk_pop(w, true, g_get_monotonic_time() + (gint64)usec, it);
 }
 
-bool scan_walk_try_next(struct scan_walk *w, struct scan_item **it)
+bool scan_walk_try_next(struct scan_walk *w, const struct scan_item **it)
 {
 	return walk_pop(w, false, 0, it);
 }
 
-static void items_free(struct scan_item *it)
+static void blocks_free(struct walk_block *b)
 {
-	while (it) {
-		struct scan_item *next = it->next;
+	while (b) {
+		struct walk_block *next = b->next;
 
-		free(it);
-		it = next;
+		free(b);
+		b = next;
 	}
 }
 
@@ -504,9 +621,13 @@ void scan_walk_finish(struct scan_walk *w)
 	w->threads = NULL;
 
 	/* Whatever a consumer that left early did not take or hand out. */
-	items_free(w->taken);
-	items_free(w->fileq.head);
+	blocks_free(w->taken);
+	blocks_free(w->fileq.head);
 	w->taken = w->fileq.head = w->fileq.tail = NULL;
+	w->taken_left = 0;
+	free(w->path);
+	w->path = NULL;
+	w->path_cap = 0;
 	g_mutex_clear(&w->fileq.lock);
 	g_cond_clear(&w->fileq.cond);
 	g_async_queue_unref(w->dirq);

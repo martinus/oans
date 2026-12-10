@@ -64,12 +64,12 @@
 #include "hash_core.h"
 #include "layout_copy.h"
 
-static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
-		       struct statx *st);
+static int __scan_file(struct filescan *fs, const char *path,
+		       struct dbhandle *db, const struct walk_stat *st);
 static void row_batch_flush(struct filescan *fs);
 static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 				    struct scan_walk *walk, const char *path,
-				    const struct statx *st);
+				    const struct walk_stat *st);
 
 bool filescan_batch_lost(const struct filescan *fs)
 {
@@ -128,11 +128,6 @@ static void scan_writer_close(struct filescan *fs)
 		return;
 	fs->batch_lost = scanw_close(fs->writer);
 	fs->writer = NULL;
-}
-
-static inline uint64_t timestamp_to_nano(struct statx_timestamp t)
-{
-	return t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
 /*
@@ -210,11 +205,11 @@ static void consumer_lock_add(const struct filescan *fs,
  * then end it and wait as long as it takes: a consumer idle on a slow walk must
  * not pin the WAL (#261).
  */
-static struct scan_item *walk_fileq_wait(struct filescan *fs)
+static const struct scan_item *walk_fileq_wait(struct filescan *fs)
 {
 	if (fs->read_open) {
 		double left = MAX(scan_read_left(fs, elapsed_seconds()), 0);
-		struct scan_item *it;
+		const struct scan_item *it;
 
 		if (scan_walk_next_within(&fs->walk,
 					  (uint64_t)(left * G_USEC_PER_SEC),
@@ -234,9 +229,9 @@ static struct scan_item *walk_fileq_wait(struct filescan *fs)
  * held across the wait: their files would sit unhashed while the walk is slow,
  * and the csum workers idle.
  */
-static struct scan_item *walk_fileq_pop(struct filescan *fs)
+static const struct scan_item *walk_fileq_pop(struct filescan *fs)
 {
-	struct scan_item *it;
+	const struct scan_item *it;
 	uint64_t t0;
 
 	if (fs->params.stats || fs->rows.n) {
@@ -259,7 +254,7 @@ static struct scan_item *walk_fileq_pop(struct filescan *fs)
  */
 int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 {
-	struct scan_item *it;
+	const struct scan_item *it;
 	struct dbfile_lock_stats lock0;
 	uint64_t loop0;
 	int ret = 0;
@@ -298,7 +293,6 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 		} else {
 			interrupt_report();
 		}
-		free(it);
 	}
 	/*
 	 * The walk can end without an empty pop: the last rows go now. So do
@@ -319,7 +313,7 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	return ret;
 }
 
-static inline bool is_file_renamed(char *path_in_db, char *path)
+static inline bool is_file_renamed(const char *path_in_db, const char *path)
 {
 	struct stat st;
 
@@ -500,7 +494,7 @@ static bool fs_probe_not_asked(struct fs_lock *lock, struct scan_walk *walk,
  */
 static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 				    struct scan_walk *walk, const char *path,
-				    const struct statx *st)
+				    const struct walk_stat *st)
 {
 	/*
 	 * The ioctl's destination must be writable or the caller's own, so
@@ -525,7 +519,7 @@ static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 	enum dedupe_support support;
 
 	if (fd == -1 && !not_regular && errno != EROFS &&
-	    st->stx_uid == geteuid()) {
+	    st->uid == geteuid()) {
 		fd = open_listed(path, O_RDONLY, &not_regular);
 		owned_fallback = true;
 	}
@@ -538,11 +532,11 @@ static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 	if (fd == -1 && errno != EROFS)
 		return fs_probe_not_asked(lock, walk, path,
 					  "it cannot be opened for it");
-	if (fd != -1 && !dedupe_probe_len(fd, st->stx_size))
+	if (fd != -1 && !dedupe_probe_len(fd, st->size))
 		return fs_probe_not_asked(lock, walk, path, "it is too small");
 
 	support = fd == -1 ? DEDUPE_SUPPORT_UNKNOWN
-			   : dedupe_probe_fd(fd, st->stx_size);
+			   : dedupe_probe_fd(fd, st->size);
 	/*
 	 * Through a read-only fd, a kernel that predates owner dedupe answers
 	 * EINVAL for the file, not the filesystem.
@@ -641,8 +635,8 @@ static const struct scanw_ops seq_ops = { .work = seq_work,
  * The roots' filter must have taken path first (scan_roots_add() for a root,
  * scan_roots_admit() below one), and it must be a regular file when listed.
  */
-static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
-		       struct statx *st)
+static int __scan_file(struct filescan *fs, const char *path,
+		       struct dbhandle *db, const struct walk_stat *st)
 {
 	int ret;
 	_cleanup_(file_cleanup) struct file dbfile = {0,};
@@ -656,7 +650,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * so this is a file that stopped being one; skip it rather than abort
 	 * the run and lose the open batch (#278).
 	 */
-	if (!S_ISREG(st->stx_mode)) {
+	if (!S_ISREG(st->mode)) {
 		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
 		return 0;
 	}
@@ -665,7 +659,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	scan_read_tick(fs, db);
 
 	if (fs_lock_get(&fs->lock)->is_btrfs &&
-	    !subvol_cache_get(&fs->subvols, stx_to_dev(st), &dbfile.subvol)) {
+	    !subvol_cache_get(&fs->subvols, st->dev, &dbfile.subvol)) {
 		_cleanup_(closefd) int fd;
 		bool not_regular;
 
@@ -701,7 +695,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 			return 0;
 		}
 
-		subvol_cache_put(&fs->subvols, stx_to_dev(st), dbfile.subvol);
+		subvol_cache_put(&fs->subvols, st->dev, dbfile.subvol);
 	}
 
 	/*
@@ -710,16 +704,16 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * seen-inode set below: an up-to-date file writes no row, so a rerun
 	 * would count each of its links.
 	 */
-	if (st->stx_nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->stx_ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->stx_size);
+	if (st->nlink < 2 ||
+	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->size);
 
 	/*
 	 * The inode's row still waits in the row batch: write it, which marks
 	 * the inode seen, so the check below skips this link as it would one
 	 * whose row is already written.
 	 */
-	if (row_batch_has_inode(&fs->rows, st->stx_ino, dbfile.subvol))
+	if (row_batch_has_inode(&fs->rows, st->ino, dbfile.subvol))
 		row_batch_flush(fs);
 
 	/*
@@ -728,14 +722,14 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * connection below, so re-storing it would corrupt the batch (see
 	 * scan_seen.c). One filerec per inode is enough, so skip it.
 	 */
-	if (scan_seen_inode(&fs->seen, st->stx_ino, dbfile.subvol))
+	if (scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
 		return 0;
 
 	/*
 	 * Check the database to see if that file need rescan or not.
 	 */
 	t0 = consumer_now(fs);
-	ret = dbfile_describe_file(db, st->stx_ino, dbfile.subvol, &dbfile);
+	ret = dbfile_describe_file(db, st->ino, dbfile.subvol, &dbfile);
 	fs->consumer.describe_ns += consumer_now(fs) - t0;
 	if (ret) {
 		vprintf("dbfile_describe_file failed\n");
@@ -743,8 +737,8 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	}
 
 	file_renamed = is_file_renamed(dbfile.filename, path);
-	unchanged = dbfile.mtime == timestamp_to_nano(st->stx_mtime)
-		    && dbfile.size == st->stx_size;
+	unchanged = dbfile.mtime == st->mtime
+		    && dbfile.size == st->size;
 
 	/* Database is up-to-date, nothing more to do */
 	if (unchanged && dbfile.digest_valid && !file_renamed &&
@@ -757,8 +751,8 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 
 	unsigned int seq = scan_next_seq(fs);
 
-	dbfile.ino = st->stx_ino;
-	dbfile.size = st->stx_size;
+	dbfile.ino = st->ino;
+	dbfile.size = st->size;
 	if (file_set_filename(&dbfile, path)) {
 		declare_display_path(disp, path);
 
@@ -767,7 +761,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 		filescan_count_skip(&fs->stats, SCAN_SKIP_UNREADABLE);
 		return 0;
 	}
-	dbfile.mtime = timestamp_to_nano(st->stx_mtime);
+	dbfile.mtime = st->mtime;
 	dbfile.dedupe_seq = seq;
 
 	/*
@@ -815,7 +809,7 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	scan_seen_mark_inode(&fs->seen, dbfile.ino, dbfile.subvol);
 
 	t0 = consumer_now(fs);
-	scan_hash_queue(&fs->hash, path, dbfile.id, st->stx_size, dbfile.mtime,
+	scan_hash_queue(&fs->hash, path, dbfile.id, st->size, dbfile.mtime,
 			&resume);
 	fs->consumer.handoff_ns += consumer_now(fs) - t0;
 	return 0;

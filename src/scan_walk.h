@@ -38,23 +38,47 @@
  * than once.
  */
 
-/* A regular file the walk found, for the consumer. free() it. */
+/*
+ * What the scan reads of a listed file's statx, and all the file queue
+ * carries of it: a queued file holds these 48 bytes, not the 256 of a
+ * struct statx (#413).
+ */
+struct walk_stat {
+	uint64_t	ino;
+	uint64_t	size;
+	uint64_t	mtime;		/* ns since the epoch */
+	dev_t		dev;		/* makedev(stx_dev_major, stx_dev_minor) */
+	uint32_t	nlink;
+	uint32_t	uid;
+	uint32_t	mode;
+};
+
+void walk_stat_of(struct walk_stat *ws, const struct statx *st);
+
+/*
+ * A regular file the walk found, for the consumer. The walk owns it: it stays
+ * valid until the next scan_walk_next*() or scan_walk_finish().
+ */
 struct scan_item {
-	struct statx	st;
-	struct scan_item *next;		/* scan_walk.c's: the file queue's link */
-	char		path[];		/* NUL-terminated */
+	struct walk_stat st;
+	const char	*path;		/* NUL-terminated */
 };
 
 /*
- * The file queue from the walkers to the consumer: a list of scan_items in the
- * order they were queued, linked through `next`. A walker appends a chain of
- * files under one take of `lock`; the consumer takes the whole list under one
- * (scan_walk.c).
+ * The files a walker queues at once, in one allocation (scan_walk.c); `next`
+ * links the file queue.
+ */
+struct walk_block;
+
+/*
+ * The file queue from the walkers to the consumer: a list of blocks in the
+ * order they were queued. A walker appends a block under one take of `lock`;
+ * the consumer takes the whole list under one (scan_walk.c).
  */
 struct walk_fileq {
 	GMutex		lock;
 	GCond		cond;		/* signalled when the consumer waits */
-	struct scan_item *head, *tail;	/* under `lock` */
+	struct walk_block *head, *tail;	/* under `lock` */
 	bool		ended;		/* under `lock`: every file is queued */
 	bool		waiting;	/* under `lock`: the consumer waits */
 };
@@ -86,10 +110,18 @@ struct scan_walk {
 	GAsyncQueue	*dirq;		/* char* directories to visit */
 	struct walk_fileq fileq;
 	/*
-	 * The consumer's own: what it took from `fileq` and has not handed out
-	 * yet, in queue order. Only the consumer touches it.
+	 * The consumer's own, touched by nothing else: the blocks it took from
+	 * `fileq` and has not handed out yet, in queue order; in the first,
+	 * where the next file's record starts and how many are left. `item`
+	 * is the file handed out last, its path built in `path` (`path_cap`
+	 * bytes) from the block's directory and the file's name.
 	 */
-	struct scan_item *taken;
+	struct walk_block *taken;
+	size_t		taken_off;
+	uint32_t	taken_left;
+	struct scan_item item;
+	char		*path;
+	size_t		path_cap;
 	/*
 	 * Outstanding directories, plus a +1 "seeding" token held until
 	 * scan_walk_start() releases it, so the count can't hit zero while
@@ -144,19 +176,20 @@ void scan_walk_start(struct scan_walk *w);
  * The next file the walk found, waiting for it; NULL once the walk is over.
  * The consumer takes everything queued at once and hands it out from
  * `taken`, in queue order, so these take the queue's lock only when that runs
- * out. One consumer thread.
+ * out. One consumer thread. The item is the walk's, valid until the next call
+ * of any of these or scan_walk_finish().
  */
-struct scan_item *scan_walk_next(struct scan_walk *w);
+const struct scan_item *scan_walk_next(struct scan_walk *w);
 
 /*
  * Like scan_walk_next(), but wait at most `usec`: false if nothing came in
  * time, true with `*it` set otherwise (NULL once the walk is over).
  */
 bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
-			   struct scan_item **it);
+			   const struct scan_item **it);
 
 /* Like scan_walk_next_within() with no wait: false if the queue is empty. */
-bool scan_walk_try_next(struct scan_walk *w, struct scan_item **it);
+bool scan_walk_try_next(struct scan_walk *w, const struct scan_item **it);
 
 /*
  * Stop the walk: the walkers finish the directories they are listing and pass
