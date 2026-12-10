@@ -636,8 +636,8 @@ bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 	}
 
 	/* One shot rather than the streaming API: this runs per file, and
-	 * start_running_checksum() would mean two allocations and a 576-byte
-	 * clear of an XXH3 state to hash the 48 bytes a one-extent file has. */
+	 * running_checksum_init() would mean a 576-byte clear and reset of an
+	 * XXH3 state to hash the 48 bytes a one-extent file has. */
 	checksum_block((char *)rec, (int)bytes, key);
 	return true;
 }

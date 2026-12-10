@@ -199,7 +199,7 @@ static inline uint64_t prop_seed(void)
  * object name, so valgrind's own generated suppression is `Memcheck:Cond` over
  * `obj:*` - which would hide every uninitialised-value error in the process.
  * That check is not decoration here; it is what caught the missing memset in
- * start_running_checksum(). Losing three properties under one tool is the far
+ * running_checksum_init(). Losing three properties under one tool is the far
  * smaller loss, and the suite says out loud when it has done so.
  */
 static inline bool prop_skip_jit(const char *name)

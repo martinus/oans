@@ -121,7 +121,7 @@ MU_TEST(test_fiemap_layout_key) {
 	 * catches it. A stride *narrower* feeds the unwritten tail of the
 	 * buffer to checksum_block(), which a plain run cannot see - that one
 	 * belongs to the valgrind and ASAN legs, the same shape as the missing
-	 * memset in start_running_checksum().
+	 * memset in running_checksum_init().
 	 */
 	{
 		struct fm_rec many[40];

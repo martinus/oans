@@ -16,7 +16,7 @@
 # sparse layouts apart, now that the hole's zeroes are never read.
 <<<
 			uint64_t desc[2] = { hc->off, hole_length };
-			add_to_running_checksum(hc->file_csum,
+			add_to_running_checksum(&hc->file_csum,
 						(unsigned char *)desc, sizeof(desc));
 ===
 			uint64_t desc[2] = { hc->off, hole_length };
@@ -146,7 +146,7 @@
 # The resumed run then starts that extent's digest at the checkpoint, and the
 # stored row describes only its tail.
 <<<
-	if (hc->extent_csum) {
+	if (hc->extent_open) {
 		struct fiemap_extent *e = get_extent(hc->fiemap, hc->off,
 ===
 	if (0) {
@@ -160,11 +160,11 @@
 # of the extents there is not an error. Taken for one, the file stops short of
 # its size and is skipped as changed on every run (the #152 shape).
 <<<
-			hc->extent_csum = NULL;
+			hc->extent_open = false;
 			return 0;
 		}
 ===
-			hc->extent_csum = NULL;
+			hc->extent_open = false;
 			return 1;
 		}
 >>>
@@ -206,4 +206,35 @@
 	size_t want = buffer->size - buffer->dl_len;
 ===
 	size_t want = buffer->size + buffer->dl_len;
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# Not shipped: written with the core's own checksum states (#413), which it
+# reuses from extent to extent instead of allocating one per extent.
+
+# the extent state is reset once per file, not per extent
+# Every extent after the first gets the digest of its bytes appended to all the
+# earlier extents' bytes, and matches nothing. (Never reset at all, the zeroed
+# state loops inside xxhash: a hang, not a wrong digest.)
+<<<
+			if (!hc->extent_open) {
+				running_checksum_init(&hc->extent_csum);
+				hc->extent_open = true;
+			}
+===
+			if (!hc->extent_open) {
+				if (hc->rows.extents_index == 0)
+					running_checksum_init(&hc->extent_csum);
+				hc->extent_open = true;
+			}
+>>>
+
+# a resume drops the extent digest in flight
+# The extent the checkpoint stopped in starts over at the offset, and its row
+# describes only the tail of it.
+<<<
+	hc->extent_open = ext_csum != NULL;
+===
+	hc->extent_open = false;
 >>>

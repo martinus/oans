@@ -179,8 +179,7 @@ static void hc_setup(struct hash_core *hc, struct hash_buffer *buf,
 		       &(struct hash_sink){ .blocks = rec_blocks,
 					    .progress = rec_progress,
 					    .pass = rec_pass, .arg = o });
-	if (!hash_core_start(hc))
-		abort();
+	hash_core_start(hc);
 	hc->fiemap = mkmap(recs, n);
 	if (!hash_core_alloc_rows(hc))
 		abort();
@@ -999,7 +998,8 @@ MU_TEST(test_hash_core_saves_no_extent_state_between_extents) {
 	struct hash_extent_state ext = { .loff = 7, .len = 9, .saved = true };
 	struct hash_core hc = { .p = hc_params(), .filesize = HC_B };
 
-	mu_check(fs && es && hash_core_start(&hc));
+	mu_check(fs && es);
+	hash_core_start(&hc);
 	hc.fiemap = mkmap(one, 1);
 	mu_check(hash_core_save(&hc, fs, es, len, &ext) == 0);
 	mu_check(!ext.saved && ext.loff == 0 && ext.len == 0);
@@ -1092,9 +1092,7 @@ static void extents_of(const struct fm_rec *recs, unsigned int n,
 
 	if (process_extents(&hc, len))
 		abort();
-	*csum_left = hc.extent_csum != NULL;
-	if (hc.extent_csum)
-		finish_running_checksum(hc.extent_csum, NULL);
+	*csum_left = hc.extent_open;
 	free(hc.fiemap);
 	*rows = hc.rows;
 }

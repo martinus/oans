@@ -45,10 +45,9 @@ void hash_core_init(struct hash_core *hc, const struct hash_params *p,
 	buffer->dl_len = 0;
 }
 
-bool hash_core_start(struct hash_core *hc)
+void hash_core_start(struct hash_core *hc)
 {
-	hc->file_csum = start_running_checksum();
-	return hc->file_csum != NULL;
+	running_checksum_init(&hc->file_csum);
 }
 
 bool hash_core_alloc_rows(struct hash_core *hc)
@@ -103,11 +102,6 @@ bool hash_core_alloc_rows(struct hash_core *hc)
 
 void hash_core_free(struct hash_core *hc)
 {
-	if (hc->file_csum)
-		finish_running_checksum(hc->file_csum, NULL);
-	if (hc->extent_csum)
-		finish_running_checksum(hc->extent_csum, NULL);
-	hc->file_csum = hc->extent_csum = NULL;
 	hash_rows_free(&hc->rows);
 }
 
@@ -130,17 +124,19 @@ struct hash_rows hash_core_take_rows(struct hash_core *hc)
 void hash_core_resume(struct hash_core *hc, struct running_checksum *file_csum,
 		      struct running_checksum *ext_csum, uint64_t off)
 {
-	if (hc->file_csum)
-		finish_running_checksum(hc->file_csum, NULL);
-	hc->file_csum = file_csum;
-	hc->extent_csum = ext_csum;
+	hc->file_csum = *file_csum;
+	finish_running_checksum(file_csum, NULL);
+	hc->extent_open = ext_csum != NULL;
+	if (ext_csum) {
+		hc->extent_csum = *ext_csum;
+		finish_running_checksum(ext_csum, NULL);
+	}
 	hc->off = off;
 }
 
 void hash_core_finish(struct hash_core *hc, unsigned char *digest)
 {
-	finish_running_checksum(hc->file_csum, digest);
-	hc->file_csum = NULL;
+	running_checksum_digest(&hc->file_csum, digest);
 }
 
 bool hash_core_inlined(const struct hash_core *hc)
@@ -430,8 +426,8 @@ static int store_extent(struct hash_core *hc, struct fiemap_extent *extent)
 		rows->extents[rows->extents_index].loff = extent->fe_logical;
 		rows->extents[rows->extents_index].poff = extent->fe_physical;
 		rows->extents[rows->extents_index].len  = extent->fe_length;
-		finish_running_checksum(hc->extent_csum, rows->extents[rows->extents_index].digest);
-		hc->extent_csum = NULL;
+		running_checksum_digest(&hc->extent_csum, rows->extents[rows->extents_index].digest);
+		hc->extent_open = false;
 	}
 	rows->extents_index++;
 
@@ -461,9 +457,7 @@ static int process_extents(struct hash_core *hc, size_t bytes)
 			 * was already stored below - so stop cleanly instead of
 			 * aborting the whole file's scan.
 			 */
-			if (hc->extent_csum)
-				finish_running_checksum(hc->extent_csum, NULL);
-			hc->extent_csum = NULL;
+			hc->extent_open = false;
 			return 0;
 		}
 
@@ -495,11 +489,12 @@ static int process_extents(struct hash_core *hc, size_t bytes)
 			to_add = ext_end_off - file_off;
 
 		if (!(extent->fe_flags & FIEMAP_SKIP_FLAGS)) {
-			if (hc->extent_csum == NULL) {
-				hc->extent_csum = start_running_checksum();
+			if (!hc->extent_open) {
+				running_checksum_init(&hc->extent_csum);
+				hc->extent_open = true;
 			}
 
-			add_to_running_checksum(hc->extent_csum, (unsigned char*)hc->buffer->buf + buf_off, to_add);
+			add_to_running_checksum(&hc->extent_csum, (unsigned char*)hc->buffer->buf + buf_off, to_add);
 		}
 
 		assert(file_off + to_add <= hc->off + bytes);
@@ -659,7 +654,7 @@ enum hash_result hash_core_run(struct hash_core *hc)
 		size_t hole_length = hole_run_length(hc);
 		if (hole_length) {
 			uint64_t desc[2] = { hc->off, hole_length };
-			add_to_running_checksum(hc->file_csum,
+			add_to_running_checksum(&hc->file_csum,
 						(unsigned char *)desc, sizeof(desc));
 			hc->off += hole_length;
 			if (hc->sink.progress)
@@ -692,7 +687,7 @@ enum hash_result hash_core_run(struct hash_core *hc)
 			bytes_processed += buffer->dl_len - bytes_processed;
 		}
 
-		add_to_running_checksum(hc->file_csum, (unsigned char*)(buffer->buf), bytes_processed);
+		add_to_running_checksum(&hc->file_csum, (unsigned char*)(buffer->buf), bytes_processed);
 
 		if (hc->p.extent_hashes) {
 			if (process_extents(hc, bytes_processed))
@@ -721,17 +716,17 @@ int hash_core_save(struct hash_core *hc, void *file_state, void *ext_state,
 	int ret;
 
 	*ext = (struct hash_extent_state){0};
-	ret = running_checksum_save(hc->file_csum, file_state, len);
+	ret = running_checksum_save(&hc->file_csum, file_state, len);
 	if (ret)
 		return ret;
 
-	if (hc->extent_csum) {
+	if (hc->extent_open) {
 		struct fiemap_extent *e = get_extent(hc->fiemap, hc->off,
 						     &hc->extent_cursor);
 
 		if (!e)
 			return -EINVAL;
-		ret = running_checksum_save(hc->extent_csum, ext_state, len);
+		ret = running_checksum_save(&hc->extent_csum, ext_state, len);
 		if (ret)
 			return ret;
 		ext->loff = e->fe_logical;
