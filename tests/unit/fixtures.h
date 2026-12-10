@@ -70,6 +70,19 @@ struct fm_rec { uint64_t log, phys, len; uint32_t flags; };
 	return e < eps && e > -eps;
 }
 
+/*
+ * A fresh in-memory hashfile: `dbfile_open_handle(NULL)`, the path a run
+ * without `--hashfile` takes, so it is no test-only seam.
+ *
+ * Nothing is cleared, because there is nothing to clear: a shared-cache
+ * in-memory database exists only while a connection is open, so the moment the
+ * last handle closes SQLite frees it, tables and all. Callers take the handle
+ * with `_cleanup_(dbfile_close_cleanup)`, which keeps that true when an
+ * assertion fails partway: `mu_check()` expands to a bare `return`, so a
+ * hand-written close is skipped exactly when a test goes red. A shared handle
+ * with a `delete from` list would go stale the first time the schema grows a
+ * table.
+ */
 [[maybe_unused]] static struct dbhandle *memdb(void)
 {
 	struct dbhandle *db = dbfile_open_handle(NULL);

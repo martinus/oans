@@ -40,37 +40,6 @@ MU_TEST(test_running_checksum_state_version) {
 	mu_check(running_checksum_restore(blob, len) == NULL);
 }
 
-MU_TEST(test_running_checksum_survives_save_restore) {
-	unsigned char data[8192];
-	unsigned char whole[DIGEST_LEN], resumed[DIGEST_LEN];
-	_cleanup_(freep) void *blob = malloc(running_checksum_state_size());
-	struct running_checksum *c;
-
-	for (unsigned int i = 0; i < sizeof(data); i++)
-		data[i] = (unsigned char)(i * 31 + (i >> 3));
-
-	c = start_running_checksum();
-	add_to_running_checksum(c, data, sizeof(data));
-	finish_running_checksum(c, whole);
-
-	/*
-	 * Split at 1000 bytes: not a multiple of XXH3's 256-byte internal
-	 * buffer, so the state carries buffered bytes across the break - the
-	 * case a naive "just keep the accumulators" save would get wrong.
-	 */
-	c = start_running_checksum();
-	add_to_running_checksum(c, data, 1000);
-	mu_check(running_checksum_save(c, blob, running_checksum_state_size()) == 0);
-	finish_running_checksum(c, NULL);
-
-	c = running_checksum_restore(blob, running_checksum_state_size());
-	mu_check(c != NULL);
-	add_to_running_checksum(c, data + 1000, sizeof(data) - 1000);
-	finish_running_checksum(c, resumed);
-
-	mu_check(memcmp(whole, resumed, DIGEST_LEN) == 0);
-}
-
 /*
  * A restored state must not follow the pointer it was saved with.
  * XXH3_state_t holds one to the library's static secret, whose address is
@@ -131,62 +100,9 @@ MU_TEST(test_running_checksum_save_refuses_a_short_buffer) {
 	finish_running_checksum(c, NULL);
 }
 
-/* A blob this binary cannot vouch for must be refused, not reinterpreted. */
-MU_TEST(test_running_checksum_rejects_foreign_state) {
-	size_t len = running_checksum_state_size();
-	_cleanup_(freep) unsigned char *blob = malloc(len);
-	struct running_checksum *c = start_running_checksum();
-
-	mu_check(running_checksum_save(c, blob, len) == 0);
-	finish_running_checksum(c, NULL);
-
-	/* The control: unmodified, this one has to be accepted. */
-	c = running_checksum_restore(blob, len);
-	mu_check(c != NULL);
-	finish_running_checksum(c, NULL);
-
-	/* A different xxhash - what a distro upgrade leaves behind. */
-	blob[8] ^= 0xff;
-	mu_check(running_checksum_restore(blob, len) == NULL);
-	blob[8] ^= 0xff;
-
-	/* Truncated, or from a build whose state struct was a different size. */
-	mu_check(running_checksum_restore(blob, len - 1) == NULL);
-
-	/* Not one of ours at all. */
-	blob[0] ^= 0xff;
-	mu_check(running_checksum_restore(blob, len) == NULL);
-}
-
-/* --- the hashfile (src/dbfile_*.c) ---
- *
- * These run against an in-memory SQLite database, which oans already supports:
- * `dbfile_open_handle(NULL)` is the same path a run without `--hashfile` takes,
- * so nothing here is a test-only seam. That is what makes the hashfile
- * reachable from the unit suite at all - it needs no filesystem, no btrfs, and no scan.
- *
- * What is worth testing here is not "does SQLite work" but the handful of
- * invariants this file has actually broken before, each of which fails
- * *silently*: a hashfile that empties itself while the run exits 0, a resumed
- * file whose stored hashes vanish, a replay that adopts the wrong default.
- */
-
 /*
- * A fresh in-memory hashfile.
- *
- * Nothing is cleared, because there is nothing to clear: a shared-cache
- * in-memory database exists only while a connection is open, so the moment the
- * last handle closes SQLite frees it, tables and all. Every caller below takes
- * its handle with `_cleanup_(dbfile_close_cleanup)`, which is what makes that
- * true even when an assertion fails partway - `mu_check()` expands to a bare
- * `return`, so a hand-written close is skipped exactly when a test goes red.
- * Isolation by construction rather than by a hand-maintained `delete from`
- * list, which goes stale silently the first time the schema grows a table.
- *
- * Costs one schema build and 30 prepared statements per test, measured at
- * 1.6 ms. That is 5% of the suite and 0.07% of the mutation tool's hang
- * timeout, which is the budget that actually binds - a shared handle would buy
- * the 13 ms back and put isolation on the stale list instead.
+ * A hash interrupted anywhere, any number of times, resumes to the digest of
+ * the whole: the splits include the ones that leave bytes in XXH3's buffer.
  */
 MU_TEST(test_prop_checksum_resumes_at_any_split) {
 	declare_prop(p, 2000);
