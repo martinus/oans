@@ -178,3 +178,14 @@ checks, merge); otherwise `gh` with `--repo martinus/oans`.
 Nothing open, `main` green. Report which issues closed in which PR, what you
 filed, what you chose not to do, and what still waits on the reader. A release
 is not part of the loop: `scripts/release.sh` runs only when the reader asks.
+
+Then look at where the agents' time went, since most of a loop's time is
+theirs and their reports do not show it:
+
+- `scripts/agent-timing.py <session-id>`: wall, tool, idle and model time
+  per agent, tool time by kind (gates, bench, mutation, tests, wait), the
+  slowest calls, failed calls and repeated commands.
+- For each large or avoidable cost (a gate rerun on an unchanged tree, a
+  foreground poll, a replay of every bug file for a test-only change), fix the
+  brief, the agent file or this skill so the next loop skips it, and say what
+  you changed in the report.
