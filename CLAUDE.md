@@ -36,7 +36,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | `build-flags.md` | `WERROR=1` and `-O2`, clang + FORTIFY |
 | `architecture.md` | layer map, `make lint-arch` ratchet |
 | `test-hooks.md` | adding a `DUPEREMOVE_*` test hook |
-| `integration-tests.md` | extent layouts in integration tests (#242) |
+| `integration-tests.md` | extent layouts in integration tests (#242), the per-test timeout |
 | `unit-suite-layout.md` | C unit suite translation units |
 | `mutation-testing.md` | `mutate.py`, `report.py`, bug files, survivors |
 | `proptest.md` | property tests, soaking |
@@ -56,7 +56,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 
 | Need | Command |
 | --- | --- |
-| every pre-PR gate (gcc, clang, PIE, DEBUG, ASAN+UBSAN, TSAN, valgrind unit, affected mutation replay, verify.sh), about 2 min | `scripts/gates.sh` |
+| every pre-PR gate (gcc, clang, PIE, DEBUG, ASAN+UBSAN, TSAN, valgrind unit, affected mutation replay, verify.sh), about 1 to 2 min, never past its 540 s budget | `scripts/gates.sh` |
 | did this exact tree already pass? | `scripts/gates.sh --status` |
 | refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
 | performance A/B against a git ref; its scan-stats counters, any tree, a saved hashfile's rerun, the NAS | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf`; `--stats`, `--tree`, `--hashfile`, `--host` (`performance.md`) |
@@ -76,9 +76,9 @@ Write a new helper script into `scripts/` (with a usage docstring) when a step n
 - Delegate a scoped change to the `implementer` agent and its review to the `reviewer` agent (`.claude/agents/`). The brief holds only the change, the worktree, the branch and the rule files; the agent file holds the rest.
 - Create agent worktrees with `scripts/wt.sh new` and pass the path. `isolation: "worktree"` agents could not run `source`, `git -C` or scratch-path commands (about 25 refused calls in one session).
 - Run implementers and reviewers in the background (Claude Code's default; a host that forbids a background `Agent` has its own background delegate tool), and act on each completion as it arrives: review a finished implementer, open its PR, merge a green one. Two foreground agents launched together block until the slower returns; that cost 162 minutes in one session, with finished work waiting 89 minutes for review and green PRs 67 for a merge.
-- Only one agent at a time may load the machine on purpose (stress-ng, `make -j` loops, a 20-run self-compare): one such agent pushed its neighbour's `scripts/gates.sh` from 2 to 9.5 minutes. Say so in the briefs of agents that run beside it. A fix round reruns a repeated acceptance check at 5 repetitions, not the full count.
+- Only one agent at a time may load the machine on purpose (stress-ng, `make -j` loops, a 20-run self-compare): one such agent pushed its neighbour's `scripts/gates.sh` from 2 to 9.5 minutes (now legs that TIMEOUT at the budget). Say so in the briefs of agents that run beside it. A fix round reruns a repeated acceptance check at 5 repetitions, not the full count.
 - A change across more than about 8 modules goes to several implementers in sequence: one agent doing 12 per-module commits ran out of context. Hand reading a file over 1,000 lines (`mutate_core.py` is 2,831) to an agent and keep its conclusion.
-- Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run gates in the foreground with `timeout: 600000`. A subagent cannot be woken by a background job, so it must not poll with `until` loops, nor end its turn to wait. A completion without the agent file's report ("ending the turn until the job notifies me") is an unfinished agent: resume it with `SendMessage` at once, and do not tell the user it is still running. Time one run before a repeat loop and keep the loop under 8 minutes (`scripts/repeat.py --budget`).
+- Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run gates in the foreground with `timeout: 600000`. `scripts/gates.sh` ends within its budget (540 s; 590 with `--full-mutation` or `--perf`; limits in its header), so a hung leg is a TIMEOUT row with its log, and a hung integration test a FAIL naming it (`tests/run.py --timeout`, `integration-tests.md`), not a call the limit cuts off: one such call cost 24 minutes with the FAIL already in the log. A subagent cannot be woken by a background job, so it must not poll with `until` loops, nor end its turn to wait. A completion without the agent file's report ("ending the turn until the job notifies me") is an unfinished agent: resume it with `SendMessage` at once, and do not tell the user it is still running. Time one run before a repeat loop and keep the loop under 8 minutes (`scripts/repeat.py --budget`).
 - Stop a process by its saved PID. `pkill -f <pattern>` also matches the shell running it when the pattern is in that command line (exit 144, three times in one session).
 - Do not rerun gates an implementer ran: `scripts/gates.sh --status` reads its stamp.
 - A brief never tells an agent to wait for a background job or a notice: two briefs did, against the agent file, and one agent ended unreported while the machine sat idle an hour.
