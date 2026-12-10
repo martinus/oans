@@ -23,7 +23,7 @@
 # EINVAL - a NODATASUM mismatch, a chattr +C copy - trimmed every later request
 # on every thread, leaving each later file's partial tail block unshared, and
 # the already-shared check then called those files done for good. Caught by
-# test_dedupe_io_aligns_only_the_request_that_got_einval.
+# test_dedupe_io_asks_each_fake_for_its_block_size.
 <<<
 	if (ctxt->aligned)
 		same->src_length = dedupe_shareable_len(ctxt->io,

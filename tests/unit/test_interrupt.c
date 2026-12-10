@@ -223,53 +223,40 @@ MU_TEST(test_a_worker_past_the_limit_waits_for_the_raise) {
  * itself; eprintf() reaches stderr, which is capturable.
  */
 MU_TEST(test_the_wind_down_notice_is_said_once) {
-	char path[] = "/tmp/oans-intr-XXXXXX";
-	int fd = mkstemp(path);
-	int saved = dup(STDERR_FILENO);
-	char buf[4096] = {0};
+	struct capture cap;
+	char *before, *after, *out;
 	unsigned int seen = 0;
-	off_t quiet_before;
-	ssize_t n;
-
-	if (fd < 0 || saved < 0)
-		abort();
+	bool quiet_before, names_it;
 
 	intr_reset();
-	dup2(fd, STDERR_FILENO);
 
-	/* Nothing has happened yet, so there is nothing to announce. The
-	 * offset is read here and judged after stderr is back, so no assertion
-	 * fires while the capture is up. */
+	/* Nothing has happened yet, so there is nothing to announce. */
+	capture_start(&cap);
 	interrupt_report();
-	fflush(stderr);
-	quiet_before = lseek(fd, 0, SEEK_END);
+	capture_stop(&cap, &out, &before);
+	g_free(out);
 
 	/* Now there is - and saying it twice would be the bug. */
 	atomic_store(&caught_signal, SIGINT);
+	capture_start(&cap);
 	interrupt_report();
 	interrupt_report();
-	fflush(stderr);
-
-	dup2(saved, STDERR_FILENO);
-	close(saved);
-
-	mu_assert(quiet_before == 0,
-		  "the notice was printed before any signal arrived");
-
-	n = pread(fd, buf, sizeof(buf) - 1, 0);
-	close(fd);
-	unlink(path);
-	if (n < 0)
-		abort();
-	buf[n] = '\0';
-
-	for (const char *p = buf; (p = strstr(p, "Interrupted by")); p++)
-		seen++;
-	mu_assert(seen == 1, "the wind-down notice was not said exactly once");
-	/* And it names the signal, since SIGTERM is the scheduled-stop case. */
-	mu_check(strstr(buf, "SIGINT") != NULL);
-
+	capture_stop(&cap, &out, &after);
+	g_free(out);
 	intr_reset();
+
+	for (const char *p = after; (p = strstr(p, "Interrupted by")); p++)
+		seen++;
+	quiet_before = before[0] == '\0';
+	/* And it names the signal, since SIGTERM is the scheduled-stop case. */
+	names_it = strstr(after, "SIGINT") != NULL;
+	g_free(before);
+	g_free(after);
+
+	mu_assert(quiet_before,
+		  "the notice was printed before any signal arrived");
+	mu_assert(seen == 1, "the wind-down notice was not said exactly once");
+	mu_check(names_it);
 }
 
 /*

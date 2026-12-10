@@ -58,17 +58,3 @@ MU_TEST(test_a_refused_ioctl_is_an_error_not_a_zero_answer) {
 
 	close(fd);
 }
-
-MU_TEST(test_a_closed_descriptor_is_refused_too) {
-	int fd = not_a_subvol();
-	uint64_t subvol;
-
-	close(fd);
-	/*
-	 * EBADF rather than ENOTTY, so this is a different errno down the same
-	 * branch - which is what says the wrapper checks the return value and
-	 * not one particular error.
-	 */
-	mu_assert(lookup_btrfs_subvol(fd, &subvol) != 0,
-		  "an ioctl on a closed descriptor reported success");
-}

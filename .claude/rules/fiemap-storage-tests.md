@@ -5,6 +5,7 @@ paths:
   - "src/btrfs-util.{c,h}"
   - "tests/unit/test_fiemap.c"
   - "tests/unit/test_storage.c"
+  - "tests/unit/test_btrfs_util.c"
   - "tests/unit/fixtures.h"
 ---
 
@@ -28,4 +29,4 @@ paths:
   - `<= 1` → `== 1`: a zeroed profile reaches the pool arm and recommends `2 * 0`, no reader threads for three pools. `storage_detect()` seeds `num_devices = 1`; the test holds the defensive code anyway.
   - A clamp of three agrees with `base < 4 ? base : 4` at `base >= 4` and `base <= 2`; a three-core case separates them.
 - `storage_describe()` is pure, so test it: untested, its device-count mutants (`>= 1`, `> 0`, `> 2`) swapped single disk and pool in the line a run prints.
-- `btrfs-util.c` gets no tests. All 28 survivors are in three `BTRFS_IOC_*` wrappers, like most of `storage_detect`/`read_rotational`/`detect_btrfs`. Stop there; the next step is a fault-injection seam.
+- `btrfs-util.c`: `test_btrfs_util.c` runs each `BTRFS_IOC_*` wrapper's error path on a `/proc` descriptor (a real `ENOTTY`, no seam; `/` failed on a btrfs root). One errno is enough: every one takes the same branch. The success paths need btrfs and are left to the integration suite, like most of `storage_detect`/`read_rotational`/`detect_btrfs`; the next step there is a fault-injection seam.

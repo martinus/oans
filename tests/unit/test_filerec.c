@@ -361,29 +361,22 @@ static enum child_end own_registry(enum own_call call, bool elsewhere)
  * A worker creating, finding, refing or freeing a filerec would race the
  * producer on the tree, the list and the counts, silently.
  */
-MU_TEST(test_ownership_filerec_new_on_another_thread_aborts) {
-	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_NEW, true));
-	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_NEW, false));
-}
+MU_TEST(test_ownership_the_registry_aborts_on_another_thread) {
+	static const char *const name[] = {
+		[OWN_NEW] = "filerec_new()", [OWN_FIND] = "filerec_find()",
+		[OWN_GET] = "filerec_get()", [OWN_PUT] = "filerec_put()",
+		[OWN_FREE] = "free_all_filerecs()",
+	};
+	char msg[96];
 
-MU_TEST(test_ownership_filerec_find_on_another_thread_aborts) {
-	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_FIND, true));
-	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_FIND, false));
-}
-
-MU_TEST(test_ownership_filerec_get_on_another_thread_aborts) {
-	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_GET, true));
-	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_GET, false));
-}
-
-MU_TEST(test_ownership_filerec_put_on_another_thread_aborts) {
-	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_PUT, true));
-	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_PUT, false));
-}
-
-MU_TEST(test_ownership_filerec_free_on_another_thread_aborts) {
-	mu_assert_int_eq(CHILD_ABORTED, own_registry(OWN_FREE, true));
-	mu_assert_int_eq(CHILD_EXITED, own_registry(OWN_FREE, false));
+	for (enum own_call c = OWN_NEW; c < ARRAY_SIZE(name); c++) {
+		snprintf(msg, sizeof(msg), "%s on another thread did not abort",
+			 name[c]);
+		mu_assert(own_registry(c, true) == CHILD_ABORTED, msg);
+		snprintf(msg, sizeof(msg),
+			 "%s on the owning thread did not exit cleanly", name[c]);
+		mu_assert(own_registry(c, false) == CHILD_EXITED, msg);
+	}
 }
 
 /* Free a filerec whose block is in a hash tree, before or after the tree. */

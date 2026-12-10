@@ -555,19 +555,11 @@ MU_TEST(test_prop_human_duration_reads_back) {
 	}
 }
 
-MU_TEST(test_num_digits) {
-	/* Zero has no digits by this definition, which is what its one caller
-	 * wants: a column width for a counter that has not started. */
-	mu_check(num_digits(0) == 0);
-	mu_check(num_digits(1) == 1);
-	mu_check(num_digits(9) == 1);
-	mu_check(num_digits(10) == 2);
-	mu_check(num_digits(99) == 2);
-	mu_check(num_digits(100) == 3);
-	mu_check(num_digits(ULLONG_MAX) == 20);
-}
-
-/* Against printf, which is the definition anyone actually means by it. */
+/*
+ * Against printf, which is the definition anyone actually means by it. Zero
+ * has no digits by this definition, which is what its one caller wants: a
+ * column width for a counter that has not started.
+ */
 MU_TEST(test_prop_num_digits_matches_printf) {
 	declare_prop(p, 20000);
 

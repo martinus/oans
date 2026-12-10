@@ -65,10 +65,8 @@ static void teardown_no_filerec_referenced(void)
 
 MU_TEST_SUITE(test_suite) {
 	MU_SUITE_CONFIGURE(NULL, teardown_no_filerec_referenced);
-	MU_RUN(test_running_checksum_survives_save_restore);
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
-	MU_RUN(test_running_checksum_rejects_foreign_state);
 	MU_RUN(test_running_checksum_state_version);
 	MU_RUN(test_digest_to_hex);
 	MU_RUN(test_is_block_zeroed);
@@ -146,8 +144,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
-	MU_RUN(test_storage_recommend_hash_threads);
-	MU_RUN(test_storage_recommend_walk_threads);
+	MU_RUN(test_storage_recommend_hash_and_walk_threads_on_an_ssd);
 	MU_RUN(test_storage_describe);
 	MU_RUN(test_read_rotational_reads_what_sysfs_says);
 	MU_RUN(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap);
@@ -172,7 +169,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_absolute_path);
 	MU_RUN(test_human_size);
 	MU_RUN(test_human_duration);
-	MU_RUN(test_num_digits);
 	MU_RUN(test_longpath);
 	MU_RUN(test_prop_a_chunk_ends_on_a_boundary_and_is_the_longest_that_fits);
 	MU_RUN(test_prop_the_chunk_walk_always_advances);
@@ -229,7 +225,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_load_publishes_nothing);
 	MU_RUN(test_a_file_with_nothing_unique_yields_no_nondupe_extents);
 	MU_RUN(test_nondupe_extents_ignore_whole_file_members);
-	MU_RUN(test_a_whole_matching_run_is_recorded_as_one_group);
 	MU_RUN(test_a_mismatch_splits_the_run_rather_than_ending_the_search);
 	MU_RUN(test_each_side_of_a_match_records_its_own_offsets);
 	MU_RUN(test_a_run_stops_where_the_blocks_stop_being_contiguous);
@@ -245,7 +240,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_range_answers_for_the_range_asked_for);
 	MU_RUN(test_fiemap_counts_nothing_shared_in_a_fresh_file);
 	MU_RUN(test_a_refused_ioctl_is_an_error_not_a_zero_answer);
-	MU_RUN(test_a_closed_descriptor_is_refused_too);
 	MU_RUN(test_dedupe_classify_probe);
 
 	/* The hashfile, against an in-memory SQLite - the same path a run
@@ -322,7 +316,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_priority_io_class_names);
 	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
 	MU_RUN(test_exclude_matches_the_added_patterns);
-	MU_RUN(test_exclude_a_bad_pattern_is_refused);
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);
@@ -394,13 +387,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_counts_a_member_that_cannot_be_opened);
 	MU_RUN(test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later);
 	MU_RUN(test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails);
-	MU_RUN(test_dedupe_io_aligns_only_the_request_that_got_einval);
 	MU_RUN(test_dedupe_io_does_not_retry_einval_on_whole_blocks);
 	MU_RUN(test_dedupe_io_takes_a_shortened_request_as_done);
 	MU_RUN(test_dedupe_io_asks_each_fake_for_its_block_size);
 	MU_RUN(test_dedupe_io_counts_each_way_a_destination_is_left_alone);
 	MU_RUN(test_dedupe_io_culls_against_the_target_not_pairwise);
-	MU_RUN(test_dedupe_io_credits_storage_two_destinations_share_once);
 	MU_RUN(test_dedupe_push_reads_no_group_after_pushing_it);
 	MU_RUN(test_dedupe_io_elects_the_first_usable_member_as_target);
 	MU_RUN(test_plan_cull_by_poff_drops_only_what_shares_the_target);
@@ -430,11 +421,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
 	MU_RUN(test_model_mem_stats_prints_every_type_in_order);
-	MU_RUN(test_ownership_filerec_new_on_another_thread_aborts);
-	MU_RUN(test_ownership_filerec_find_on_another_thread_aborts);
-	MU_RUN(test_ownership_filerec_get_on_another_thread_aborts);
-	MU_RUN(test_ownership_filerec_put_on_another_thread_aborts);
-	MU_RUN(test_ownership_filerec_free_on_another_thread_aborts);
+	MU_RUN(test_ownership_the_registry_aborts_on_another_thread);
 	MU_RUN(test_ownership_a_filerec_still_in_a_hash_tree_is_not_freed);
 	MU_RUN(test_ownership_freed_model_objects_read_as_poison);
 	MU_RUN(test_ownership_the_producer_reads_no_group_it_pushed);

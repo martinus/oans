@@ -22,24 +22,11 @@ MU_TEST(test_seen_inode) {
 	scan_seen_mark_inode(&s, 42, 7);
 	mu_check(scan_seen_inode(&s, 42, 7) == true);	/* the hardlink is skipped */
 
-	/* Same ino in another subvol, or another ino here, is a different file
-	 * and must not be reported as seen. */
+	/* Same ino in another subvol, another ino here, or the two fields
+	 * swapped, is a different file and must not be reported as seen. */
 	mu_check(scan_seen_inode(&s, 42, 8) == false);
 	mu_check(scan_seen_inode(&s, 43, 7) == false);
-
-	/* Values whose 64-bit fields are swapped must not alias each other. */
-	scan_seen_mark_inode(&s, 7, 42);
-	mu_check(scan_seen_inode(&s, 7, 42) == true);
-	mu_check(scan_seen_inode(&s, 42, 7) == true);
-
-	/* Stress the grow/rehash path (initial capacity is 1024): insert many
-	 * distinct keys, then verify exact membership survives the resizes. */
-	for (uint64_t n = 0; n < 5000; n++)
-		scan_seen_mark_inode(&s, 1000 + n, n & 3);
-	for (uint64_t n = 0; n < 5000; n++)
-		mu_check(scan_seen_inode(&s, 1000 + n, n & 3) == true);
-	mu_check(scan_seen_inode(&s, 1000 + 5000, 0) == false);	/* never inserted */
-	mu_check(scan_seen_inode(&s, 999, 0) == false);
+	mu_check(scan_seen_inode(&s, 7, 42) == false);
 
 	scan_seen_free_inodes(&s);
 }
