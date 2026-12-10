@@ -49,6 +49,9 @@ Examples
 
   # Compare an env-gated code experiment against the baseline.
   scripts/bench.py -p git --variant pipe: --variant sep:DUPEREMOVE_SEPARATE_PHASES=1
+
+  # Time reruns with an up-to-date hashfile (walk-bound) instead of first scans.
+  scripts/bench.py -p many,git --walk-threads 8,16 --rerun
 """
 from __future__ import annotations
 
@@ -351,6 +354,21 @@ def run_once(cmd: list[str], env: dict[str, str], cold: bool) -> Sample:
     return Sample(wall, user, sysc, rss_kib / 1024.0)
 
 
+# A hashfile and its WAL sidecars (-wal, -shm).
+_SIDECARS = ("", "-wal", "-shm")
+
+
+def remove_hashfile(db: str) -> None:
+    for suffix in _SIDECARS:
+        Path(db + suffix).unlink(missing_ok=True)
+
+
+def copy_hashfile(src: str, dst: str) -> None:
+    for suffix in _SIDECARS:
+        if Path(src + suffix).exists():
+            shutil.copyfile(src + suffix, dst + suffix)
+
+
 # --------------------------------------------------------------------------- #
 # The run matrix: a "cell" is one binary+threads+env combination; its label
 # shows only the dimensions that vary across the requested matrix.
@@ -535,8 +553,8 @@ def run_profile(name: str, prof: Profile, cells: list[Cell], args) -> None:
         c.samples.clear()
 
     print(f"\n=== profile '{name}': {prof.note}", file=sys.stderr)
-    print(f"    tree={tree} files={count_files(tree)} mode={'COLD' if cold else 'warm'} "
-          f"rounds={args.rounds}", file=sys.stderr)
+    print(f"    tree={tree} files={count_files(tree)} mode={'COLD' if cold else 'warm'}"
+          f"{' rerun' if args.rerun else ''} rounds={args.rounds}", file=sys.stderr)
 
     if not cold:  # prime cache once so the first warm run isn't a cold outlier
         # No shell: the tree path is the user's --workdir, and may hold
@@ -544,17 +562,26 @@ def run_profile(name: str, prof: Profile, cells: list[Cell], args) -> None:
         subprocess.run(["find", str(tree), "-type", "f", "-exec", "cat", "{}", "+"],
                        stdout=subprocess.DEVNULL, check=True)
 
+    # --rerun: each cell's own untimed first scan, copied before every timed
+    # run, so each run is a rerun of an up-to-date hashfile its binary wrote.
+    primes = [str(Path(db).parent / f".bench.prime{i}.db") for i in range(len(cells))]
+    if args.rerun:
+        for c, prime in zip(cells, primes):
+            remove_hashfile(prime)
+            run_once(c.cmd(tree, prime), c.env, cold=False)
+
     order = list(range(len(cells)))
     for r in range(1, args.rounds + 1):
         random.shuffle(order)  # randomize within-round order to spread drift/noise
         for idx in order:
             c = cells[idx]
-            for f in Path(db).parent.glob(".bench.db*"):
-                f.unlink()
+            remove_hashfile(db)
+            if args.rerun:
+                copy_hashfile(primes[idx], db)
             c.samples.append(run_once(c.cmd(tree, db), c.env, cold))
         print(f"    round {r}/{args.rounds} done", file=sys.stderr)
-    for f in Path(db).parent.glob(".bench.db*"):
-        f.unlink()
+    for f in [db, *primes]:
+        remove_hashfile(f)
 
     # Report. Median is the headline (robust to the odd cold/swap outlier).
     w = max(len(c.label) for c in cells)
@@ -605,6 +632,9 @@ def main() -> None:
     ap.add_argument("-r", "--rounds", type=int, default=5, help="rounds (default 5)")
     ap.add_argument("--warm", dest="cold", action="store_false", help="run warm (default: cold if available)")
     ap.add_argument("--rss", action="store_true", help="also report peak RSS (MiB)")
+    ap.add_argument("--rerun", action="store_true",
+                    help="time reruns: each cell first scans into its own hashfile "
+                         "(untimed), and every timed run starts from a copy of it")
     ap.add_argument("--workdir", default="~/.oans-bench", help="where trees + hashfile live")
     ap.add_argument("--external", help="path for the 'git' profile's external tree (default ~/git)")
     ap.add_argument("--list", action="store_true", help="list profiles and exit")
