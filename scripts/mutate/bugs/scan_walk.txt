@@ -335,3 +335,13 @@
 		return false;
 	b = realloc(c->b, cap);
 >>>
+
+# a queued file's mtime loses its nanoseconds
+# It no longer matches the mtime its row stored, so every rerun hashes every
+# file again. Caught by test_walk_hands_over_a_path_longer_than_path_max.
+<<<
+		.mtime = st->stx_mtime.tv_sec * 1000000000 +
+			 st->stx_mtime.tv_nsec,
+===
+		.mtime = st->stx_mtime.tv_sec * 1000000000,
+>>>

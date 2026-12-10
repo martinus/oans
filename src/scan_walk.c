@@ -77,6 +77,21 @@ struct walk_block {
 	char		data[];
 };
 
+/* What the scan reads of a listed file's statx (struct walk_stat). */
+static void walk_stat_of(struct walk_stat *ws, const struct statx *st)
+{
+	*ws = (struct walk_stat){
+		.ino = st->stx_ino,
+		.size = st->stx_size,
+		.mtime = st->stx_mtime.tv_sec * 1000000000 +
+			 st->stx_mtime.tv_nsec,
+		.dev = makedev(st->stx_dev_major, st->stx_dev_minor),
+		.nlink = st->stx_nlink,
+		.uid = st->stx_uid,
+		.mode = st->stx_mode,
+	};
+}
+
 /*
  * The block a walker fills, in a buffer of its own it reuses for every
  * block: queuing one costs one malloc() of exactly its size.
@@ -184,20 +199,6 @@ static void chain_add(struct scan_walk *w, struct walk_chain *c,
 	c->used += rec;
 	if (++c->b->n == WALK_CHAIN_MAX)
 		chain_flush(w, c);
-}
-
-void walk_stat_of(struct walk_stat *ws, const struct statx *st)
-{
-	*ws = (struct walk_stat){
-		.ino = st->stx_ino,
-		.size = st->stx_size,
-		.mtime = st->stx_mtime.tv_sec * 1000000000 +
-			 st->stx_mtime.tv_nsec,
-		.dev = makedev(st->stx_dev_major, st->stx_dev_minor),
-		.nlink = st->stx_nlink,
-		.uid = st->stx_uid,
-		.mode = st->stx_mode,
-	};
 }
 
 static bool walk_aborted(struct scan_walk *w)

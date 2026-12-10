@@ -630,14 +630,17 @@ MU_TEST(test_walk_hands_over_directories_across_block_boundaries)
 /*
  * A seeded file's whole path is its name in its block, and a walker's path
  * may outgrow PATH_MAX (#117): a path three times that long comes through
- * whole, with its stat, and so does the short one queued after it.
+ * whole, with every field of its stat the scan reads, and so does the short
+ * one queued after it.
  */
 MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
 {
 	size_t len = 3 * PATH_MAX;
 	char *path = malloc(len + 1);
 	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_size = 7,
-			    .stx_ino = 42 };
+			    .stx_ino = 42, .stx_nlink = 3, .stx_uid = 1234,
+			    .stx_dev_major = 8, .stx_dev_minor = 17,
+			    .stx_mtime = { .tv_sec = 5, .tv_nsec = 6 } };
 	const struct scan_item *it;
 	bool long_ok, short_ok, ended;
 
@@ -656,7 +659,10 @@ MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
 	scan_walk_start(&wt_w);			/* no directory: the end */
 	it = scan_walk_next(&wt_w);
 	long_ok = it && !strcmp(it->path, path) && it->st.size == 7 &&
-		  it->st.ino == 42 && S_ISREG(it->st.mode);
+		  it->st.ino == 42 && it->st.mode == (S_IFREG | 0644) &&
+		  it->st.nlink == 3 && it->st.uid == 1234 &&
+		  it->st.dev == makedev(8, 17) &&
+		  it->st.mtime == 5 * 1000000000ULL + 6;
 	it = scan_walk_next(&wt_w);
 	short_ok = it && !strcmp(it->path, "/short") && it->st.size == 8;
 	ended = !scan_walk_next(&wt_w);

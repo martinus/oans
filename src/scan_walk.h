@@ -53,8 +53,6 @@ struct walk_stat {
 	uint32_t	mode;
 };
 
-void walk_stat_of(struct walk_stat *ws, const struct statx *st);
-
 /*
  * A regular file the walk found, for the consumer. The walk owns it: it stays
  * valid until the next scan_walk_next*() or scan_walk_finish().
