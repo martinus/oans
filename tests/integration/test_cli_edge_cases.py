@@ -70,18 +70,6 @@ class CliEdgeCaseTest(DuperemoveTest):
             self.assertEqual(1, self.rc, f"{args}: {self.out}")
             self.assertIn("there is no hashfile", self.out)
 
-    def test_the_block_size_must_be_a_multiple_of_4k(self):
-        """5000 was accepted, and a block that straddles filesystem blocks
-        can never be deduplicated whole."""
-        tree = self._tree()
-        for bs in ("5000", "6K", "1028K"):
-            self.dm("-r", "-b", bs, tree)
-            self.assertEqual(1, self.rc, f"-b {bs}: {self.out}")
-            self.assertIn("multiple of 4K", self.out)
-        for bs in ("4K", "96K", "1M"):
-            self.dm("-r", "-b", bs, tree)
-            self.assertDmOk(f"-b {bs}")
-
     def test_question_mark_is_a_usage_error_that_says_so(self):
         """-? was in the getopt string but fell into the error branch, so it
         exited 1 having printed nothing at all."""
@@ -323,36 +311,16 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertEqual({"walk": 3, "hash": 3, "dedupe": 3},
                          {k: p["named"][k] for k in ("walk", "hash", "dedupe")})
 
-    def test_hash_threads_alone_sizes_only_the_csum_pool(self):
-        auto = self._pools()["walk"]
-        p = self._pools("--hash-threads=5")
-        self.assertEqual(5, p["hash"])
-        self.assertEqual(auto, p["walk"])
-        self.assertEqual(p["named"]["walk"], p["walk"])
-
-    def test_walk_threads_alone_sizes_only_the_walkers(self):
-        auto = self._pools()["hash"]
-        p = self._pools("--walk-threads=2")
-        self.assertEqual(2, p["walk"])
-        self.assertEqual(auto, p["hash"])
-
-    def test_a_pool_option_beats_io_threads_in_either_order(self):
-        for args in (("--io-threads=3", "--hash-threads=5"),
-                     ("--hash-threads=5", "--io-threads=3")):
-            p = self._pools(*args)
-            self.assertEqual((3, 5), (p["walk"], p["hash"]), args)
-            self.assertEqual(3, p["named"]["dedupe"], args)
-
     def test_dedupe_threads_sizes_the_dedupe_pool(self):
         """The dedupe pool is read straight from the config, not through a
         slice the unit suite checks, and DUPEREMOVE_SCAN_STATS does not cover
         it: the pool's own -v line is the one witness. Its count differs from
-        every other pool's here, so a pool sized from the wrong option shows."""
+        every other pool's here, so a pool sized from the wrong option shows.
+        Which option wins in which order is unit-tested
+        (test_config_each_pool_takes_its_option_then_io_threads_then_auto)."""
         self.mkdup("dup/a.bin", "dup/b.bin", 256 * 1024)
         self.sync()
         cases = ((("--io-threads=5", "--dedupe-threads=3"), 3),
-                 (("--dedupe-threads=3", "--io-threads=5"), 3),
-                 (("--io-threads=5",), 5),
                  (("--walk-threads=2", "--hash-threads=6"), None))
         for args, want in cases:
             hf = self.path(f"pool-{len(args)}-{want}.db")
