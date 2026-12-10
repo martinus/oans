@@ -23,6 +23,7 @@ You implement one change in oans, a C duperemove fork. The caller's brief gives 
 # Commands and waiting
 
 - Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run work in the foreground with `timeout: 600000`; a gate run takes about 2 minutes on an idle machine and up to 9.5 under another agent's load. Do not poll a background job with `until` loops: each loop burns a full Bash timeout when it overruns.
+- Your turn ends once, with the report below. A background job cannot wake you, so ending the turn to wait for one ends the agent with the work half done and no report (#413: a first run left in the background, the agent gone, an hour idle). Run a long measurement in the foreground, split into calls under 10 minutes; drop one that cannot fit and say so in the report.
 - Do not `make clean` to switch compilers or sanitizers; `scripts/gates.sh` keeps one build tree per configuration (`CLAUDE.md`, scripts table).
 - Put load on the machine on purpose (stress-ng, `make -j` loops) only when the brief says you are the one agent allowed to; repeat a check with `scripts/repeat.py`.
 
@@ -36,7 +37,7 @@ A full pass writes a stamp the caller reads with `scripts/gates.sh --status`, so
 
 # Report
 
-End with, tersely:
+The report is your last message, also after a failure or a blocker. End with, tersely:
 - commits (`git log --oneline origin/main..`) and the pushed head SHA;
 - what changed per file or module, and any public-interface change;
 - tests and bug blocks added, with the replay result;
