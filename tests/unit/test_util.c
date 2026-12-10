@@ -28,6 +28,24 @@ static bool wrote_prefix_within(const struct fenced *f, size_t sz, const char *f
 	return strlen(full) >= sz || !strcmp(f->out, full);
 }
 
+/*
+ * test_absolute_path's directory, entered for the test, and the directory to
+ * go back to. Its end is a cleanup handler: a failed check returned from the
+ * test still inside it, and a later test opening a relative path (the golden
+ * schema file) failed too.
+ */
+struct abs_scratch {
+	char	dir[32];
+	char	link[64];
+	char	old[PATH_MAX];
+};
+
+static void abs_scratch_end(struct abs_scratch *s)
+{
+	if (unlink("f") || chdir(s->old) || unlink(s->link) || rmdir(s->dir))
+		abort();
+}
+
 /* One fiemap record: {logical, physical, length, flags}. */
 /*
  * A relative --hashfile or -R argument must come out as the string the walk
@@ -35,43 +53,43 @@ static bool wrote_prefix_within(const struct fenced *f, size_t sz, const char *f
  * no longer on disk, which is exactly what -R is for.
  */
 MU_TEST(test_absolute_path) {
-	char dir[] = "/tmp/oans-abs.XXXXXX", link[64], old[PATH_MAX];
+	_cleanup_(abs_scratch_end) struct abs_scratch s = {
+		.dir = "/tmp/oans-abs.XXXXXX",
+	};
 	_cleanup_(freep) char *real = NULL, *gone = NULL, *lexical = NULL,
 			      *via = NULL;
 	char want[128];
 
-	if (!mkdtemp(dir) || !getcwd(old, sizeof(old)) || chdir(dir))
+	if (!mkdtemp(s.dir) || !getcwd(s.old, sizeof(s.old)) || chdir(s.dir))
 		abort();
-	snprintf(link, sizeof(link), "%s.link", dir);
-	if (symlink(dir, link) || close(open("f", O_CREAT | O_WRONLY, 0600)))
+	snprintf(s.link, sizeof(s.link), "%s.link", s.dir);
+	if (symlink(s.dir, s.link) ||
+	    close(open("f", O_CREAT | O_WRONLY, 0600)))
 		abort();
 
 	real = absolute_path("f");
-	snprintf(want, sizeof(want), "%s/f", dir);
+	snprintf(want, sizeof(want), "%s/f", s.dir);
 	mu_assert_string_eq(want, real);
 
 	gone = absolute_path("./gone");		/* not on disk */
-	snprintf(want, sizeof(want), "%s/gone", dir);
+	snprintf(want, sizeof(want), "%s/gone", s.dir);
 	mu_assert_string_eq(want, gone);
 
-	snprintf(want, sizeof(want), "%s/f", link);
+	snprintf(want, sizeof(want), "%s/f", s.link);
 	via = absolute_path(want);		/* through the symlink */
-	snprintf(want, sizeof(want), "%s/f", dir);
+	snprintf(want, sizeof(want), "%s/f", s.dir);
 	mu_assert_string_eq(want, via);
 
 	/* Gone, and through the symlink: only the directory resolves it. */
 	free(gone);
-	snprintf(want, sizeof(want), "%s/gone", link);
+	snprintf(want, sizeof(want), "%s/gone", s.link);
 	gone = absolute_path(want);
-	snprintf(want, sizeof(want), "%s/gone", dir);
+	snprintf(want, sizeof(want), "%s/gone", s.dir);
 	mu_assert_string_eq(want, gone);
 
 	lexical = absolute_path("no/such/../dir/x");	/* no directory either */
-	snprintf(want, sizeof(want), "%s/no/dir/x", dir);
+	snprintf(want, sizeof(want), "%s/no/dir/x", s.dir);
 	mu_assert_string_eq(want, lexical);
-
-	if (unlink("f") || chdir(old) || unlink(link) || rmdir(dir))
-		abort();
 }
 
 MU_TEST(test_sanitize_ctrl) {

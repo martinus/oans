@@ -408,6 +408,7 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 			    .stx_mtime = { .tv_sec = 1 } };
 	_cleanup_(rb_free) struct filescan fs;
 	int64_t ids[3] = {0};
+	int ret;
 
 	rb_init(&fs);
 	/* Settled, so the consume loop asks no file for FIDEDUPERANGE. */
@@ -418,9 +419,11 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 	st.stx_ino = 910602;
 	scan_walk_push_file(&fs.walk, "/rb/end2", &st);
 
+	/* Checked after the unguard, as hang_guard() says. */
 	hang_guard(__func__);
-	mu_assert_int_eq(0, filescan_walk_run(&fs, db));
+	ret = filescan_walk_run(&fs, db);
 	hang_unguard();
+	mu_assert_int_eq(0, ret);
 	mu_assert_int_eq(0, fs.rows.n);
 	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
 }

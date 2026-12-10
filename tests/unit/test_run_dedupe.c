@@ -174,33 +174,69 @@ static bool rs_row_is(unsigned int k, unsigned int i, int f, uint64_t poff)
 	return rs_row_at(k, i, f, 0, poff);
 }
 
+/* A phase a test opened, and the quiet its end puts back. */
+struct rd_run {
+	int		quiet;
+	bool		open;
+};
+
 /*
  * Open a phase as a quiet, one-thread run: quiet keeps pdedupe_begin() from
  * starting a printer when the suite runs on a terminal, and resets the
  * progress counters the report's groups and reclaimed come from.
  */
-static void rd_begin_io(int *saved_quiet,
-			const struct dedupe_io_ops *io)
+static void rd_begin_io(struct rd_run *run, const struct dedupe_io_ops *io)
 {
-	*saved_quiet = quiet;
+	run->quiet = quiet;
 	quiet = 1;
 	rd_nseqs = 0;
 	rs_reset();
 	pdedupe_begin(0, 1);
 	dedupe_phase_begin(&rd_phase, rd_on_complete, NULL, io, &rs_sink, 1);
+	run->open = true;
 }
 
-static void rd_begin(int *saved_quiet)
+static void rd_begin(struct rd_run *run)
 {
-	rd_begin_io(saved_quiet, &dedupe_io_sys);
+	rd_begin_io(run, &dedupe_io_sys);
 }
 
-static struct dedupe_report rd_end(int saved_quiet)
+static struct dedupe_report rd_end(struct rd_run *run)
 {
 	struct dedupe_report r = dedupe_phase_end(&rd_phase);
 
-	quiet = saved_quiet;
+	quiet = run->quiet;
+	run->open = false;
 	return r;
+}
+
+static void rd_release_held(void);
+
+/*
+ * The cleanup handler every run is declared with, `_cleanup_(rd_run_cleanup)
+ * struct rd_run run = {0}`: mu_check() returns from the test, and a phase it
+ * left open kept quiet at 1 and fk_begin()'s log sink for every later test
+ * (25 test_cli.c failures from one). Ends the phase as a test would: puts back
+ * and pushes the groups rd_pool_push() held, so no batch waits on them, and
+ * seals the batch still loading, which no drain may meet. Then drops the refs
+ * the reaps left, as main.c's teardown does: the phase end aborts on one, and
+ * the abort would hide the failed test's name (run_dedupe.txt's "a batch
+ * takes refs it never records" read "exit -6, no assertion failed").
+ */
+static void rd_run_cleanup(struct rd_run *run)
+{
+	struct filerec *f;
+
+	if (!run->open)
+		return;
+	rd_release_held();
+	if (rd_phase.queue.open_batch)
+		dedupe_seal_batch(&rd_phase, rd_phase.queue.open_batch);
+	dedupe_drain(&rd_phase);
+	list_for_each_entry(f, &filerec_head, rec_list)
+		f->refs = 0;
+	rd_end(run);
+	log_set_sink(NULL);
 }
 
 /*
@@ -209,17 +245,17 @@ static struct dedupe_report rd_end(int saved_quiet)
  * from the phase starts from zero again.
  */
 MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
-	int q;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_report r;
 
-	rd_begin(&q);
+	rd_begin(&run);
 	rd_phase.env.tally.dest_deduped = 2;
 	rd_phase.env.tally.dest_changed = 3;
 	rd_phase.env.tally.dest_differs = 5;
 	rd_phase.env.tally.dest_errors = 7;
 	rd_phase.env.tally.dest_already_shared = 11;
 	rd_phase.single_groups_skipped = 13;
-	r = rd_end(q);
+	r = rd_end(&run);
 	/* Each field from its own counter: distinct values catch a swap. */
 	mu_check(r.dest_deduped == 2);
 	mu_check(r.dest_changed == 3);
@@ -229,8 +265,8 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 	mu_check(r.single_groups_skipped == 13);
 	mu_check(r.net_shared_measured == !isatty(STDOUT_FILENO));
 
-	rd_begin(&q);
-	r = rd_end(q);
+	rd_begin(&run);
+	r = rd_end(&run);
 	mu_check(r.dest_deduped == 0);
 	mu_check(r.dest_changed == 0);
 	mu_check(r.dest_differs == 0);
@@ -247,13 +283,13 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
  * the watermark, in order.
  */
 MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
-	int q;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	unsigned char digest[DIGEST_LEN] = { 0x5a };
 	struct dedupe_batch *b;
 	struct filerec *f;
 	struct dedupe_report r;
 
-	rd_begin(&q);
+	rd_begin(&run);
 
 	b = dedupe_begin_batch(&rd_phase, 4);
 	f = filerec_new("/rd/lone", 4242, 8192);
@@ -269,7 +305,7 @@ MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
 	b = dedupe_begin_batch(&rd_phase, 9);
 	dedupe_seal_batch(&rd_phase, b);
 
-	r = rd_end(q);
+	r = rd_end(&run);
 	mu_check(r.single_groups_skipped == 1);
 	mu_check(r.groups == 0);
 	mu_check(rd_nseqs == 2);
@@ -282,22 +318,22 @@ MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
  * phase - and only that phase: the next one moves it again.
  */
 MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
-	int q;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *b;
 
-	rd_begin(&q);
+	rd_begin(&run);
 	b = dedupe_begin_batch(&rd_phase, 3);
 	b->cut_short = true;	/* as a worker skipping a group on SIGINT */
 	dedupe_seal_batch(&rd_phase, b);
 	b = dedupe_begin_batch(&rd_phase, 5);
 	dedupe_seal_batch(&rd_phase, b);
-	rd_end(q);
+	rd_end(&run);
 	mu_check(rd_nseqs == 0);
 
-	rd_begin(&q);
+	rd_begin(&run);
 	b = dedupe_begin_batch(&rd_phase, 7);
 	dedupe_seal_batch(&rd_phase, b);
-	rd_end(q);
+	rd_end(&run);
 	mu_check(rd_nseqs == 1);
 	mu_check(rd_seqs[0] == 7);
 }
@@ -730,29 +766,25 @@ static void rd_log_sink(FILE *stream [[maybe_unused]], const char *fmt,
 	g_mutex_unlock(&rd_log_lock);
 }
 
-struct fk_run {
-	int		quiet;
-};
-
 /*
  * Open a phase on the fake. What the workers report for the hashfile (poff
  * rescan, extent rows of whole-file members, a vanished file) goes to the
  * recording sink, rs.
  */
-static void fk_begin(struct fk_run *run)
+static void fk_begin(struct rd_run *run)
 {
 	rd_log_len = 0;
 	rd_log[0] = '\0';
 	log_set_sink(rd_log_sink);
-	rd_begin_io(&run->quiet, &fk_io);
+	rd_begin_io(run, &fk_io);
 	/* The net-change figure reads FIEMAP_EXTENT_SHARED, which the fake
 	 * does not model; isatty() would make it depend on the terminal. */
 	rd_phase.env.report_net_shared = false;
 }
 
-static struct dedupe_report fk_end(struct fk_run *run)
+static struct dedupe_report fk_end(struct rd_run *run)
 {
-	struct dedupe_report r = rd_end(run->quiet);
+	struct dedupe_report r = rd_end(run);
 
 	log_set_sink(NULL);
 	/* Pairs with the workers' last unlock: their writes are visible. */
@@ -802,7 +834,7 @@ static void fk_push_seal(struct dedupe_batch *b)
 static struct dedupe_report fk_dedupe_group(bool whole_file, const int *idx,
 					    unsigned int n, uint64_t len)
 {
-	struct fk_run run;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *b;
 
 	fk_begin(&run);
@@ -1216,6 +1248,21 @@ bool rd_pool_push(GThreadPool *pool, void *item)
 	return true;
 }
 
+/*
+ * Put back every group rd_pool_push() held, then really push each: all back
+ * before any is pushed, since a worker freeing one group rewrites its
+ * neighbours' tree nodes.
+ */
+static void rd_release_held(void)
+{
+	rd_hold_pushes = false;
+	for (unsigned int i = 0; i < rd_nheld; i++)
+		*rd_held[i].dext = rd_held[i].saved;
+	for (unsigned int i = 0; i < rd_nheld; i++)
+		pool_push(rd_phase.queue.dedupe_pool, rd_held[i].item);
+	rd_nheld = 0;
+}
+
 void rd_add_pushed_work(uint64_t bytes)
 {
 	if (rd_npushed < G_N_ELEMENTS(rd_pushed))
@@ -1226,7 +1273,7 @@ void rd_add_pushed_work(uint64_t bytes)
 
 MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 	int big[3], small[2];
-	struct fk_run run;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *b;
 	struct dedupe_report r;
 
@@ -1251,12 +1298,7 @@ MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 	mu_check(rd_pushed[0] == 8 * FK_BS);
 	mu_check(rd_pushed[1] == 2 * FK_BS);
 
-	/* All back before any is pushed: a worker freeing one group rewrites
-	 * its neighbours' tree nodes. */
-	for (unsigned int i = 0; i < rd_nheld; i++)
-		*rd_held[i].dext = rd_held[i].saved;
-	for (unsigned int i = 0; i < rd_nheld; i++)
-		pool_push(rd_phase.queue.dedupe_pool, rd_held[i].item);
+	rd_release_held();
 	dedupe_push(&rd_phase, b, false);
 	dedupe_seal_batch(&rd_phase, b);
 	r = fk_end(&run);
@@ -1309,7 +1351,9 @@ MU_TEST(test_dedupe_io_elects_the_first_usable_member_as_target) {
 
 #define	PL_MAX	(FK_PER_CALL + 8)
 
-/* One group outside any batch, its filerecs held until pl_free(). */
+/* One group outside any batch, its filerecs held until pl_free(). Declare it
+ * with _cleanup_(pl_free) and `= {0}`, so a failed check still drops the refs:
+ * the next pl_group_of() aborted the run on its fresh filerecs. */
 struct pl_group {
 	struct results_tree	res;
 	struct dupe_extents	*dext;
@@ -1365,11 +1409,16 @@ static struct extent *pl_member(struct pl_group *g, unsigned int i)
 	return NULL;
 }
 
+/* Also a cleanup handler; a second call, or one before pl_group_of(), does
+ * nothing. */
 static void pl_free(struct pl_group *g)
 {
+	if (!g->n)
+		return;
 	free_results_tree(&g->res);
 	for (unsigned int i = 0; i < g->n; i++)
 		filerec_put(g->rec[i]);
+	g->n = 0;
 }
 
 /* The phase a plan reads: the fake filesystem, the recording sink. */
@@ -1394,11 +1443,19 @@ static struct group_plan pl_plan(struct open_once *open_files,
 	};
 }
 
+/*
+ * Also a cleanup handler: declare the plan `_cleanup_(pl_plan_end) struct
+ * group_plan plan = {0}` after its group and its OPEN_ONCE lists, which the
+ * end reads. A second call, or one before pl_plan(), does nothing.
+ */
 static void pl_plan_end(struct group_plan *plan)
 {
+	if (!plan->open_files)
+		return;
 	filerec_close_open_list(plan->open_files);
 	group_plan_release(plan);
 	log_set_sink(NULL);
+	*plan = (struct group_plan){0};
 }
 
 /*
@@ -1414,7 +1471,7 @@ MU_TEST(test_plan_cull_by_poff_drops_only_what_shares_the_target) {
 	const char *const names[] = { "/pl/t", "/pl/on-a", "/pl/b1", "/pl/b2",
 				      "/pl/grew" };
 	const uint64_t poff[] = { a, a, b, b, a };
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	struct extent *t;
 
 	pl_group_of(&g, names, poff, 5, len);
@@ -1434,7 +1491,6 @@ MU_TEST(test_plan_cull_by_poff_drops_only_what_shares_the_target) {
 	t->e_poff = 0;
 	pl_member(&g, 1)->e_poff = 0;
 	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
-	pl_free(&g);
 }
 
 /*
@@ -1446,7 +1502,7 @@ MU_TEST(test_cull_by_poff_removes_what_it_drops) {
 	const char *const names[] = { "/pl/t", "/pl/on-a", "/pl/b1", "/pl/b2" };
 	const uint64_t poff[] = { a, a, b, b };
 	struct dupe_extents *dext;
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 
 	pl_group_of(&g, names, poff, 4, len);
 	dext = g.dext;
@@ -1463,7 +1519,6 @@ MU_TEST(test_cull_by_poff_removes_what_it_drops) {
 	cull_by_poff(&dext, &g.res);
 	mu_check(dext == NULL);
 	mu_assert_int_eq(0, g.res.num_dupes);
-	pl_free(&g);
 }
 
 /*
@@ -1477,10 +1532,10 @@ MU_TEST(test_cull_by_poff_removes_what_it_drops) {
 MU_TEST(test_plan_member_decides_each_fate) {
 	const uint64_t len = 4 * FK_BS + 1000;
 	int idx[6];
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	struct member_plan p;
-	struct group_plan plan;
 	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 
 	fk_reset();
 	idx[0] = fk_add(len, 1);
@@ -1517,7 +1572,6 @@ MU_TEST(test_plan_member_decides_each_fate) {
 	mu_check(!fk.files[idx[1]].open && !fk.files[idx[2]].open);
 	pl_plan_end(&plan);
 	mu_check(fk_all_closed());
-	pl_free(&g);
 }
 
 /*
@@ -1530,11 +1584,11 @@ MU_TEST(test_plan_member_decides_each_fate) {
 MU_TEST(test_plan_member_allows_a_block_of_overshoot) {
 	const uint64_t bs = 4 * FK_BS, len = 4 * bs;
 	int idx[3];
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	struct member_plan p;
-	struct group_plan plan;
 	OPEN_ONCE(open_files, &fk_io);
 	OPEN_ONCE(open_whole, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 
 	fk_reset();
 	fk.bs = bs;
@@ -1558,7 +1612,6 @@ MU_TEST(test_plan_member_allows_a_block_of_overshoot) {
 	pl_plan_end(&plan);
 
 	mu_check(fk_all_closed());
-	pl_free(&g);
 	fk.bs = FK_BS;
 }
 
@@ -1571,10 +1624,10 @@ MU_TEST(test_plan_member_allows_a_block_of_overshoot) {
 MU_TEST(test_plan_member_measures_against_what_the_group_accounted_for) {
 	const uint64_t len = 16 * FK_BS;
 	int idx[4];
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	struct member_plan p;
-	struct group_plan plan;
 	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 
 	fk_two_classes(idx, len);
 	idx[3] = fk_add(len, 1);
@@ -1596,7 +1649,18 @@ MU_TEST(test_plan_member_measures_against_what_the_group_accounted_for) {
 	mu_assert_int_eq(0, fk.ncalls);
 	pl_plan_end(&plan);
 	mu_check(fk_all_closed());
-	pl_free(&g);
+}
+
+/*
+ * A cleanup handler for a request a test builds, which also frees one in the
+ * middle of a test: it clears the pointer. A failed check between
+ * new_batch() and free_dedupe_ctxt() leaked the request, and LeakSanitizer
+ * then failed the run.
+ */
+static void dedupe_ctxt_end(struct dedupe_ctxt **ctxt)
+{
+	free_dedupe_ctxt(*ctxt);
+	*ctxt = NULL;
 }
 
 /*
@@ -1608,12 +1672,12 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	enum { N = FK_PER_CALL + 6 };
 	const uint64_t len = 2 * FK_BS;
 	int idx[N];
-	struct pl_group g;
-	struct group_plan plan;
-	struct group_progress gp = { 0 };
-	struct dedupe_ctxt *ctxt;
-	struct extent *next;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
+	struct group_progress gp = { 0 };
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+	struct extent *next;
 
 	fk_copies(idx, N, len);
 	pl_fk_group(&g, true, idx, N, len);
@@ -1631,7 +1695,7 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	mu_check(next == pl_member(&g, FK_PER_CALL + 1));
 	mu_check(fk.files[idx[FK_PER_CALL]].open);
 	mu_assert_int_eq(0, fk.files[idx[FK_PER_CALL + 1]].attempts);
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 	filerec_close_open_list(&open_files);
 
 	mu_check(reopen_target(&plan, g.dext, next));
@@ -1640,12 +1704,11 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	mu_assert_int_eq(0, fill_batch(&plan, ctxt, g.dext, &next, &gp));
 	mu_assert_int_eq(N - 1 - FK_PER_CALL, ctxt->num_queued);
 	mu_check(next == NULL);
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	mu_assert_int_eq(0, fk.ncalls);
 	pl_plan_end(&plan);
 	mu_check(fk_all_closed());
-	pl_free(&g);
 }
 
 /*
@@ -1698,6 +1761,21 @@ static struct dedupe_ctxt *ri_request(struct filerec *t, struct filerec *d,
 	return ctxt;
 }
 
+/*
+ * The cleanup handler of a test's /ri/ filerecs, which carry made-up
+ * descriptors: drops the fd, so nothing closes a real one, and frees the
+ * filerec. A failed check left both registered, and the next test's
+ * filerec_new() of the same id.
+ */
+static void ri_file_end(struct filerec **f)
+{
+	if (!*f)
+		return;
+	(*f)->fd = -1;
+	filerec_get(*f);
+	filerec_put(*f);
+}
+
 /* Pop the next result and check it. */
 static bool ri_result_is(struct dedupe_ctxt *ctxt, int status, uint64_t freed,
 			 uint64_t done, struct filerec *file)
@@ -1717,9 +1795,11 @@ static bool ri_result_is(struct dedupe_ctxt *ctxt, int status, uint64_t freed,
  */
 MU_TEST(test_dedupe_round_next_splits_a_request_by_length) {
 	const uint64_t round = 32 * FK_MIB, len = 2 * round + 5000;
-	struct filerec *t = filerec_new("/ri/t", 92000, len);
-	struct filerec *d = filerec_new("/ri/d", 92001, 2 * len);
-	struct dedupe_ctxt *ctxt;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, 2 * len);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
 
 	t->fd = 7;
 	d->fd = 8;
@@ -1746,12 +1826,6 @@ MU_TEST(test_dedupe_round_next_splits_a_request_by_length) {
 	mu_check(ri_ticks[2] == 2 * 5000);
 	mu_check(ri_result_is(ctxt, 0, len, len, d));
 	mu_check(ri_result_is(ctxt, 0, len, len, d));
-	free_dedupe_ctxt(ctxt);
-	t->fd = d->fd = -1;
-	filerec_get(t);
-	filerec_put(t);
-	filerec_get(d);
-	filerec_put(d);
 }
 
 /*
@@ -1761,10 +1835,12 @@ MU_TEST(test_dedupe_round_next_splits_a_request_by_length) {
  */
 MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 	enum { MEMBERS = 2 * MAX_DEDUPES_PER_IOCTL };
-	struct filerec *t = filerec_new("/ri/t", 92000, FK_BS);
-	struct filerec *d = filerec_new("/ri/d", 92001, MEMBERS * FK_BS);
-	struct dedupe_ctxt *ctxt = new_dedupe_ctxt(MEMBERS, 0, FK_BS, t,
-						   &ri_io);
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, FK_BS);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, MEMBERS * FK_BS);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt =
+		new_dedupe_ctxt(MEMBERS, 0, FK_BS, t, &ri_io);
 	int rc = -1;
 
 	t->fd = 7;
@@ -1780,18 +1856,12 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 	ri_answer(ctxt, FK_BS, 0);
 	dedupe_round_done(ctxt);
 	mu_check(!dedupe_round_next(ctxt));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	ctxt = new_dedupe_ctxt(3, 0, FK_BS, t, &ri_io);
 	mu_check(ctxt != NULL);
 	mu_assert_int_eq(1, add_extent_to_dedupe(ctxt, 0, d, FK_BS));
 	mu_assert_int_eq(0, add_extent_to_dedupe(ctxt, FK_BS, d, FK_BS));
-	free_dedupe_ctxt(ctxt);
-	t->fd = d->fd = -1;
-	filerec_get(t);
-	filerec_put(t);
-	filerec_get(d);
-	filerec_put(d);
 }
 
 /*
@@ -1803,9 +1873,11 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
  */
 MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	const uint64_t whole = 2 * FK_BS, len = whole + 1808;
-	struct filerec *t = filerec_new("/ri/t", 92000, len);
-	struct filerec *d = filerec_new("/ri/d", 92001, len);
-	struct dedupe_ctxt *ctxt;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, len);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
 
 	t->fd = 7;
 	d->fd = 8;
@@ -1827,7 +1899,7 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	mu_assert_int_eq(1, ri_nticks);
 	mu_check(ri_ticks[0] == whole);
 	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	ctxt = ri_request(t, d, 2, 1, whole);
 	mu_check(dedupe_round_next(ctxt));
@@ -1836,7 +1908,7 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	mu_check(!ctxt->retry);
 	mu_check(!dedupe_round_next(ctxt));
 	mu_check(ri_result_is(ctxt, -EINVAL, 0, 0, d));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	ctxt = ri_request(t, d, 2, 1, whole);
 	mu_check(dedupe_round_next(ctxt));
@@ -1844,13 +1916,8 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	dedupe_round_done(ctxt);
 	mu_check(!dedupe_round_next(ctxt));
 	mu_check(ri_result_is(ctxt, 0, 0, 0, d));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
-	t->fd = d->fd = -1;
-	filerec_get(t);
-	filerec_put(t);
-	filerec_get(d);
-	filerec_put(d);
 }
 
 /*
@@ -1926,10 +1993,10 @@ MU_TEST(test_dedupe_io_does_not_prefetch_a_retry_again) {
 MU_TEST(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped) {
 	const uint64_t len = 4 * FK_BS + 1000;
 	int idx[3];
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	struct member_plan p;
-	struct group_plan plan;
 	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 
 	fk_reset();
 	idx[0] = fk_add(len, 1);
@@ -1952,7 +2019,6 @@ MU_TEST(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mappe
 
 	pl_plan_end(&plan);
 	mu_check(fk_all_closed());
-	pl_free(&g);
 }
 
 /*
@@ -1963,10 +2029,10 @@ MU_TEST(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mappe
 MU_TEST(test_plan_member_seeds_the_accounted_storage_from_the_target) {
 	const uint64_t len = 16 * FK_BS;
 	int idx[2];
-	struct pl_group g;
+	_cleanup_(pl_free) struct pl_group g = {0};
 	struct member_plan p;
-	struct group_plan plan;
 	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 
 	fk_reset();
 	idx[0] = fk_add(len, 1);
@@ -1984,7 +2050,6 @@ MU_TEST(test_plan_member_seeds_the_accounted_storage_from_the_target) {
 
 	pl_plan_end(&plan);
 	mu_check(fk_all_closed());
-	pl_free(&g);
 }
 
 /*
@@ -2160,7 +2225,7 @@ MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
  * interrupted run keeps the rows of the groups it finished.
  */
 MU_TEST(test_dedupe_sink_is_flushed_before_the_watermark_moves) {
-	struct fk_run run;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *b;
 	int idx[6];
 	unsigned int frozen_flushes, frozen_unflushed;
@@ -2232,7 +2297,7 @@ MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
 	const uint64_t len = 4 * FK_BS;
 	int t, m, f;
 	uint64_t tgt_phys, f_phys;
-	struct fk_run run;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *b;
 	struct dedupe_report r;
 
@@ -2598,7 +2663,7 @@ MU_TEST(test_ownership_no_filerec_is_referenced_at_the_phase_end) {
 MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 	unsigned char digest[DIGEST_LEN] = { 2 };
 	int t, x, y;
-	struct fk_run run;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *a, *b;
 	struct filerec *anchor;
 	struct dedupe_report r;
@@ -2630,8 +2695,7 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 				   0, 4 * FK_BS, 0) == 0);
 
 	/* A's group runs and finishes; A is complete but not reaped. */
-	own_unpoison();
-	pool_push(rd_phase.queue.dedupe_pool, rd_held[0].item);
+	rd_release_held();
 	g_mutex_lock(&rd_phase.queue.producer_mutex);
 	while (a->outstanding)
 		g_cond_wait(&rd_phase.queue.producer_cond,

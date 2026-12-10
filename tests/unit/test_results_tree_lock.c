@@ -88,6 +88,17 @@ static void rt_watch(struct results_tree *res)
 }
 
 /*
+ * The watched tree's cleanup handler: stops the watch, then frees the tree. A
+ * failed check returned from the test with rt_watched still pointing at its
+ * stack, which every later lock of any results tree would read.
+ */
+static void rt_watch_end(struct results_tree *res)
+{
+	atomic_store_explicit(&rt_watched, NULL, memory_order_relaxed);
+	free_results_tree(res);
+}
+
+/*
  * The call since the last rt_mark() took the tree's lock, and changed nothing
  * the lock guards while it was not held: not between two of its critical
  * sections, and not after the last one.
@@ -133,7 +144,8 @@ static struct extent *rt_first(struct dupe_extents *dext)
  * process-wide one.
  */
 MU_TEST(test_a_results_tree_changes_only_under_its_own_lock) {
-	struct results_tree res;
+	FILERECS_FREED_ON_RETURN;
+	_cleanup_(rt_watch_end) struct results_tree res = {0};
 	struct filerec *f[4];
 	unsigned char d[DIGEST_LEN];
 	struct filerec *recs[2];
@@ -200,9 +212,6 @@ MU_TEST(test_a_results_tree_changes_only_under_its_own_lock) {
 	mu_check(rt_only_under_lock(&res));
 	mu_check(res.num_dupes == 0 && res.num_extents == 0);
 	mu_check(RB_EMPTY_ROOT(&res.root));
-
-	atomic_store_explicit(&rt_watched, NULL, memory_order_relaxed);
-	free_all_filerecs();
 }
 
 #define RT_THREADS	3	/* inserters, and as many removers */
@@ -286,7 +295,8 @@ static gpointer rt_remover(gpointer arg)
  * deterministic check is the test above.
  */
 MU_TEST(test_results_tree_inserts_and_removes_run_concurrently) {
-	struct results_tree res;
+	FILERECS_FREED_ON_RETURN;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	struct filerec *files[RT_THREADS];
 	static struct dupe_extents *own[RT_THREADS][RT_GROUPS];
 	struct rt_thread t[2 * RT_THREADS];
@@ -361,7 +371,4 @@ MU_TEST(test_results_tree_inserts_and_removes_run_concurrently) {
 	mu_check(members == res.num_extents);
 	for (unsigned int g = 0; g < RT_THREADS * RT_GROUPS; g++)
 		mu_check(rt_group(&res, g) == NULL);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }

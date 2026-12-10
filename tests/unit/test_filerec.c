@@ -6,6 +6,7 @@
  */
 
 MU_TEST(test_filerec_the_registry_finds_what_was_put_in_it) {
+	FILERECS_FREED_ON_RETURN;
 	struct filerec *a, *b;
 
 	/* One global registry serves every test, so each starts it over. */
@@ -38,6 +39,7 @@ MU_TEST(test_filerec_the_registry_finds_what_was_put_in_it) {
  * the smaller claim above.
  */
 MU_TEST(test_filerec_is_unfindable_once_its_last_reference_goes) {
+	FILERECS_FREED_ON_RETURN;
 	struct filerec *f;
 
 	free_all_filerecs();
@@ -54,8 +56,6 @@ MU_TEST(test_filerec_is_unfindable_once_its_last_reference_goes) {
 
 	filerec_put(f);
 	mu_check(filerec_find(1) == NULL);
-
-	free_all_filerecs();
 }
 
 /*
@@ -66,6 +66,7 @@ MU_TEST(test_filerec_is_unfindable_once_its_last_reference_goes) {
  * again.
  */
 MU_TEST(test_prop_every_filerec_is_findable_by_its_own_id) {
+	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 200);
 
 	while (prop_next(&p)) {
@@ -97,7 +98,6 @@ MU_TEST(test_prop_every_filerec_is_findable_by_its_own_id) {
 		for (uint64_t probe = id + 1; probe <= id + 4; probe++)
 			prop_check(&p, filerec_find((int64_t)probe) == NULL);
 	}
-	free_all_filerecs();
 }
 
 /*
@@ -136,6 +136,7 @@ static struct filerec *mkrealfile(char *path, size_t sz)
  * byte through it rather than only inspecting the counter.
  */
 MU_TEST(test_filerec_holds_one_descriptor_however_often_it_is_opened) {
+	FILERECS_FREED_ON_RETURN;
 	char path[64];
 	struct filerec *f;
 	char buf[1];
@@ -168,8 +169,6 @@ MU_TEST(test_filerec_holds_one_descriptor_however_often_it_is_opened) {
 	unlink(path);
 	mu_check(filerec_open(f, true, &dedupe_io_sys) == ENOENT);
 	mu_check(f->fd == -1 && f->fd_refs == 0);
-
-	free_all_filerecs();
 }
 
 /*
@@ -180,9 +179,10 @@ MU_TEST(test_filerec_holds_one_descriptor_however_often_it_is_opened) {
  * descriptor no close in the batch will ever release.
  */
 MU_TEST(test_filerec_open_once_opens_each_file_exactly_once) {
+	FILERECS_FREED_ON_RETURN;
 	char path[64];
 	struct filerec *f;
-	OPEN_ONCE(open_files, &dedupe_io_sys);
+	_cleanup_(filerec_close_open_list) OPEN_ONCE(open_files, &dedupe_io_sys);
 
 	free_all_filerecs();
 	f = mkrealfile(path, sizeof(path));
@@ -206,8 +206,6 @@ MU_TEST(test_filerec_open_once_opens_each_file_exactly_once) {
 	mu_check(filerec_open_once(f, &open_files) == ENOENT);
 	mu_check(RB_EMPTY_ROOT(&open_files.root));
 	mu_check(f->fd_refs == 0);
-
-	free_all_filerecs();
 }
 
 /*
@@ -218,6 +216,7 @@ MU_TEST(test_filerec_open_once_opens_each_file_exactly_once) {
  * comparator disagrees with itself.
  */
 MU_TEST(test_prop_a_filerec_token_is_found_by_its_filerec) {
+	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 120);
 	struct filerec *files[PROP_FILES];
 
@@ -266,7 +265,6 @@ MU_TEST(test_prop_a_filerec_token_is_found_by_its_filerec) {
 			filerec_token_free(t);
 		}
 	}
-	free_all_filerecs();
 }
 
 /*
@@ -449,8 +447,9 @@ static uint64_t own_read_freed(const void *p, size_t off)
  * reports a heap-use-after-free, valgrind flags the read.
  */
 MU_TEST(test_ownership_freed_model_objects_read_as_poison) {
+	FILERECS_FREED_ON_RETURN;
 	unsigned char digest[DIGEST_LEN] = { 0x50 };
-	struct results_tree res;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	struct dupe_extents *dext;
 	struct extent *e;
 	struct filerec *a, *b;

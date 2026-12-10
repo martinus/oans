@@ -6,6 +6,7 @@
  */
 #define PROP_DIGESTS	5
 MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
+	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 120);
 	struct filerec *files[PROP_FILES];
 	unsigned char digests[PROP_DIGESTS][DIGEST_LEN];
@@ -20,7 +21,7 @@ MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
 		digest_of(digests[i], i);
 
 	while (prop_next(&p)) {
-		struct hash_tree tree;
+		_cleanup_(free_hash_tree) struct hash_tree tree = {0};
 		unsigned int per_digest[PROP_DIGESTS] = {0};
 		unsigned int nb = (unsigned int)prop_range(&p, 1, PROP_BLOCKS);
 		unsigned int distinct = 0;
@@ -74,9 +75,7 @@ MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
 							  next_loff[f]) == NULL);
 		}
 
-		free_hash_tree(&tree);
 	}
-	free_all_filerecs();
 }
 
 /*
@@ -96,6 +95,7 @@ MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
  * spine.
  */
 MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
+	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 120);
 	struct filerec *files[PROP_FILES];
 	unsigned char digests[PROP_DIGESTS][DIGEST_LEN];
@@ -107,7 +107,7 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 		digest_of(digests[i], i);
 
 	while (prop_next(&p)) {
-		struct hash_tree tree;
+		_cleanup_(free_hash_tree) struct hash_tree tree = {0};
 		unsigned int per_digest[PROP_DIGESTS] = {0};
 		unsigned int per_pair[PROP_DIGESTS][PROP_FILES] = {{0}};
 		unsigned int wd[PROP_BLOCKS], wf[PROP_BLOCKS];
@@ -180,9 +180,7 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 
 		prop_check(&p, tree.num_blocks == 0 && tree.num_hashes == 0);
 		prop_check(&p, RB_EMPTY_ROOT(&tree.root));
-		free_hash_tree(&tree);
 	}
-	free_all_filerecs();
 }
 
 /*
@@ -196,6 +194,7 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
  * Two digests, so that a block filed under the wrong list is visible.
  */
 MU_TEST(test_prop_a_files_blocks_walk_in_offset_order) {
+	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 120);
 	struct filerec *files[PROP_FILES];
 	unsigned char digests[2][DIGEST_LEN];
@@ -207,7 +206,7 @@ MU_TEST(test_prop_a_files_blocks_walk_in_offset_order) {
 	digest_of(digests[1], 1);
 
 	while (prop_next(&p)) {
-		struct hash_tree tree;
+		_cleanup_(free_hash_tree) struct hash_tree tree = {0};
 		uint64_t offs[PROP_BLOCKS];
 		unsigned int dig[PROP_BLOCKS];
 		unsigned int per_file[PROP_FILES] = {0};
@@ -251,9 +250,7 @@ MU_TEST(test_prop_a_files_blocks_walk_in_offset_order) {
 			prop_check(&p, seen == per_file[f]);
 		}
 
-		free_hash_tree(&tree);
 	}
-	free_all_filerecs();
 }
 
 /*
@@ -272,6 +269,7 @@ MU_TEST(test_prop_a_files_blocks_walk_in_offset_order) {
  * makes the two sides disagree instead of moving together.
  */
 MU_TEST(test_prop_a_dup_group_counts_its_own_members) {
+	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 150);
 #define PROP_LENS	3
 	struct filerec *files[PROP_FILES];
@@ -287,7 +285,7 @@ MU_TEST(test_prop_a_dup_group_counts_its_own_members) {
 		digest_of(digests[i], i);
 
 	while (prop_next(&p)) {
-		struct results_tree res;
+		_cleanup_(free_results_tree) struct results_tree res = {0};
 		unsigned int n = (unsigned int)prop_range(&p, 1, 16);
 		unsigned int unique = 0, groups = 0;
 		/* Shadow model: which (digest, len) groups exist, and which
@@ -367,9 +365,7 @@ MU_TEST(test_prop_a_dup_group_counts_its_own_members) {
 				   d->de_len * (d->de_num_dupes - 1));
 		}
 
-		free_results_tree(&res);
 	}
-	free_all_filerecs();
 }
 
 /*
@@ -383,7 +379,8 @@ MU_TEST(test_prop_a_dup_group_counts_its_own_members) {
  * never reaches the cascade.
  */
 MU_TEST(test_removing_an_extent_collapses_a_group_of_one) {
-	struct results_tree res;
+	FILERECS_FREED_ON_RETURN;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	unsigned char digest[DIGEST_LEN];
 	struct dupe_extents *d;
 	struct extent *e;
@@ -414,9 +411,6 @@ MU_TEST(test_removing_an_extent_collapses_a_group_of_one) {
 	mu_check(res.num_dupes == 0);
 	mu_check(RB_EMPTY_ROOT(&res.root));
 	mu_check(find_dupe_extents(&res, digest, PROP_LEN) == NULL);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }
 
 /*
@@ -426,7 +420,8 @@ MU_TEST(test_removing_an_extent_collapses_a_group_of_one) {
  * landed in.
  */
 MU_TEST(test_a_group_is_keyed_on_digest_and_length_together) {
-	struct results_tree res;
+	FILERECS_FREED_ON_RETURN;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	unsigned char digest[DIGEST_LEN], other[DIGEST_LEN];
 	struct filerec *a, *b;
 
@@ -457,9 +452,6 @@ MU_TEST(test_a_group_is_keyed_on_digest_and_length_together) {
 	mu_check(find_dupe_extents(&res, digest, PROP_LEN * 2) != NULL);
 	mu_check(find_dupe_extents(&res, other, PROP_LEN) != NULL);
 	mu_check(find_dupe_extents(&res, other, PROP_LEN * 2) == NULL);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }
 
 /*
@@ -475,7 +467,8 @@ MU_TEST(test_a_group_is_keyed_on_digest_and_length_together) {
  * once.
  */
 MU_TEST(test_insert_result_files_a_pair_under_one_length) {
-	struct results_tree res;
+	FILERECS_FREED_ON_RETURN;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	unsigned char digest[DIGEST_LEN];
 	struct filerec *recs[2];
 	uint64_t startoff[2], endoff[2];
@@ -523,9 +516,6 @@ MU_TEST(test_insert_result_files_a_pair_under_one_length) {
 	mu_check(insert_result(&res, digest, recs, startoff, endoff) == 0);
 	mu_check(res.num_extents == 2);		/* unchanged */
 	mu_check(d->de_num_dupes == 2);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }
 
 /* A real file to open. Any filesystem will do - this is fd bookkeeping, not

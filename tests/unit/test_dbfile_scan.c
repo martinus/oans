@@ -762,9 +762,10 @@ MU_TEST(test_scanw_stats_a_slow_hold_says_what_held_the_lock)
 	static const struct scanw_ops slow = { .work = scanw_slow_work,
 					       .commit = true,
 					       .name = "slowpoke" };
+	/* Before the writer: its cleanup's close writes the stats. */
+	struct scanw_stats st = {0};
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(scanw_cleanup) struct scan_writer *w = scanw_memdb();
-	struct scanw_stats st = {0};
 	struct scanw_row a = { .name = "/scanw/a", .ino = 900120 };
 	struct scanw_row b = { .name = "/scanw/b", .ino = 900121 };
 	struct scanw_held l;

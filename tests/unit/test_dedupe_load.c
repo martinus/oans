@@ -25,8 +25,9 @@ static const char *target_of(struct dupe_extents *d)
  * would put them back on the path that failed to converge.
  */
 MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct results_tree res;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	struct dupe_extents *d;
 	struct extent *e;
 	unsigned int n = 0;
@@ -59,9 +60,6 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 		n++;
 	}
 	mu_check(n == 3);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }
 
 /* Load one window over three same-size copies with the given per-file
@@ -143,8 +141,10 @@ MU_TEST(test_the_whole_file_target_prefers_readonly_then_fewest_extents) {
  * against all three, which is what the first draft of this test did.
  */
 MU_TEST(test_every_window_elects_the_same_whole_file_target) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct results_tree first, second;
+	_cleanup_(free_results_tree) struct results_tree first = {0},
+						      second = {0};
 	const char *t1, *t2;
 
 	free_all_filerecs();
@@ -177,10 +177,6 @@ MU_TEST(test_every_window_elects_the_same_whole_file_target) {
 	 * else: two members, not four. */
 	mu_check(only_group(&first)->de_num_dupes == 2);
 	mu_check(only_group(&second)->de_num_dupes == 2);
-
-	free_results_tree(&first);
-	free_results_tree(&second);
-	free_all_filerecs();
 }
 
 /*
@@ -189,8 +185,9 @@ MU_TEST(test_every_window_elects_the_same_whole_file_target) {
  * deduplicate it, so a group formed around one is work that can only fail.
  */
 MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct results_tree res;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	struct dupe_extents *d;
 	struct extent *e;
 	unsigned char solo[DIGEST_LEN];
@@ -230,9 +227,6 @@ MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
 	 * creates a filerec per row it accepts, so this is an assertion about
 	 * code that ran rather than about rows the query withheld. */
 	mu_check(filerec_find(inlined) == NULL);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }
 
 /*
@@ -243,6 +237,7 @@ MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
  * somebody deleted mid-run.
  */
 MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct filerec *f = NULL;
 	int64_t id;
@@ -261,8 +256,6 @@ MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
 	f = (struct filerec *)(uintptr_t)0x1;
 	mu_check(dedupe_load_one_filerec(db, id + 999, &f) == 0);
 	mu_check(f == NULL);
-
-	free_all_filerecs();
 }
 
 /*
@@ -275,8 +268,9 @@ MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
  * genuinely arrive jumbled, and the offset-keyed tree is what orders them.
  */
 MU_TEST(test_block_hashes_load_into_the_tree_in_offset_order) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct hash_tree tree;
+	_cleanup_(free_hash_tree) struct hash_tree tree = {0};
 	unsigned char dg[DIGEST_LEN];
 	struct block_csum blocks[3];
 	struct dupe_blocks_list *dl;
@@ -330,9 +324,6 @@ MU_TEST(test_block_hashes_load_into_the_tree_in_offset_order) {
 		}
 		mu_check(i == 3);
 	}
-
-	free_hash_tree(&tree);
-	free_all_filerecs();
 }
 
 /*
@@ -345,8 +336,9 @@ MU_TEST(test_block_hashes_load_into_the_tree_in_offset_order) {
  * that the worker can only throw away.
  */
 MU_TEST(test_extent_hashes_load_as_groups_carrying_their_offsets) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct results_tree res;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	struct dupe_extents *d;
 	struct extent *e;
 	unsigned char shared[DIGEST_LEN], lonely[DIGEST_LEN];
@@ -399,9 +391,6 @@ MU_TEST(test_extent_hashes_load_as_groups_carrying_their_offsets) {
 		seen++;
 	}
 	mu_check(seen == 2);
-
-	free_results_tree(&res);
-	free_all_filerecs();
 }
 
 /*
@@ -438,8 +427,9 @@ static void span_cleanup(struct dbhandle *db)
 }
 
 MU_TEST(test_block_groups_spanning_passes_load_with_their_older_member) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct hash_tree tree;
+	_cleanup_(free_hash_tree) struct hash_tree tree = {0};
 	unsigned char span[DIGEST_LEN], later[DIGEST_LEN];
 	struct block_csum blk;
 	struct dupe_blocks_list *dl;
@@ -474,8 +464,6 @@ MU_TEST(test_block_groups_spanning_passes_load_with_their_older_member) {
 	mu_check(saw_old && saw_new);
 	mu_check(find_block_list(&tree, later) == NULL);
 
-	free_hash_tree(&tree);
-	free_all_filerecs();
 	span_cleanup(db);
 }
 
@@ -717,8 +705,9 @@ MU_TEST(test_every_window_takes_the_same_extent_target) {
  * would make `later` a group of two.
  */
 MU_TEST(test_extent_groups_spanning_passes_load_with_their_older_member) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct results_tree res;
+	_cleanup_(free_results_tree) struct results_tree res = {0};
 	unsigned char span[DIGEST_LEN], later[DIGEST_LEN];
 	struct extent_csum ext, whole[2];
 	struct dupe_extents *d;
@@ -765,8 +754,6 @@ MU_TEST(test_extent_groups_spanning_passes_load_with_their_older_member) {
 	/* The older member is loaded first, so it is the target. */
 	mu_assert_string_eq("/span/old", target_of(d));
 
-	free_results_tree(&res);
-	free_all_filerecs();
 	span_cleanup(db);
 }
 
@@ -895,10 +882,8 @@ static void sink_fixture(struct dbhandle *db, int64_t id[3])
 
 /*
  * The sink the tests use, with a commit-age limit (UINT64_MAX: none, so only
- * the count and flush() commit; 0: the default). Static, and ended by the
- * next sink_start(): a test that fails early (mu_check returns) leaves its
- * timer no stack to read, nor its transaction open in the shared in-memory
- * database for the tests after it. The last sink test ends it itself.
+ * the count and flush() commit; 0: the default). Static, so its timer never
+ * reads a returned test's stack; sink_fixture_end() stops it.
  */
 static struct dedupe_sink_hashfile sink_hs;
 static bool sink_hs_live;
@@ -923,15 +908,24 @@ static struct dedupe_sink_ops sink_start(struct dbhandle *db,
 	return ops;
 }
 
-static void sink_fixture_end(struct dbhandle *db)
+/*
+ * The cleanup handler every sink test declares its handle with,
+ * `_cleanup_(sink_fixture_end) struct dbhandle *db = memdb()`: stops the sink,
+ * then takes the rows away and closes the handle. A failed check returns from
+ * the test, and a sink left running kept its transaction open in the shared
+ * in-memory database: the next test to write it aborted the run on "database
+ * table is locked".
+ */
+static void sink_fixture_end(struct dbhandle **db)
 {
-	sqlite3_commit_hook(db->db, NULL, NULL);
-	exec(db, "delete from files where filename like '/sink/%'");
-	dbfile_close_handle(db);
+	sink_stop();
+	sqlite3_commit_hook((*db)->db, NULL, NULL);
+	exec(*db, "delete from files where filename like '/sink/%'");
+	dbfile_close_handle(*db);
 }
 
 MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_hashfile *hs = &sink_hs;
 	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
 	struct sink_locked_probe probe;
@@ -1012,8 +1006,6 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
 	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
 				  "filename = '/sink/b'") == 0);
 
-	sink_stop();
-	sink_fixture_end(db);
 }
 
 /*
@@ -1022,7 +1014,7 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
  * gone member's removal, which joins it, is the test above's.)
  */
 MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_hashfile *hs = &sink_hs;
 	struct dedupe_sink_ops sink = sink_start(db, 0);
 	struct sink_locked_probe probe;
@@ -1060,8 +1052,6 @@ MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
 	mu_check(sink_poff(db, id[1], 0) == 1048576 + 4096 * 4);
 	mu_check(sink_poff(db, id[2], 0) == 1048576 + 4096 * 5);
 
-	sink_stop();
-	sink_fixture_end(db);
 }
 
 /*
@@ -1070,7 +1060,7 @@ MU_TEST(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush) {
  * transaction rather than committing each row alone, and the flush commits it.
  */
 MU_TEST(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
 	struct sink_locked_probe probe;
 	unsigned int before_flush;
@@ -1094,8 +1084,6 @@ MU_TEST(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction) 
 	mu_check(sink_poff(db, id[0], 0) == 40960);	/* lost */
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
-	sink_stop();
-	sink_fixture_end(db);
 }
 
 /* The sink's counters, read under the lock its timer writes them under. */
@@ -1146,7 +1134,7 @@ static uint64_t sink_lock_takes_during(unsigned int ms)
  * is open, rather than looping on the lock.
  */
 MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
-	struct dbhandle *db = memdb();
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_hashfile *hs = &sink_hs;
 	struct dedupe_sink_ops sink;
 	struct sink_locked_probe probe;
@@ -1228,5 +1216,4 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
 	mu_check(sink_poff(db, id[0], 8192) == 1056768);
-	sink_fixture_end(db);
 }

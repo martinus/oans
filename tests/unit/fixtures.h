@@ -665,6 +665,10 @@ struct capture {
  * least), so a hung mutant is scored as a failed test that names itself, not
  * as `hang`. And short: every hung mutant waits it out, and at 10 s the walk's
  * bug file's hangs were the longest jobs of a whole mutation replay.
+ *
+ * Check nothing between hang_guard() and hang_unguard(): a failed check
+ * returns with the alarm armed, and it ends the run in whichever test is
+ * running three seconds later (under valgrind, test_file_scan.c's did).
  */
 #define HANG_ALARM_SECONDS	3
 
@@ -695,5 +699,29 @@ static const char *hang_running;
 	alarm(0);
 	signal(SIGALRM, SIG_DFL);
 }
+
+/*
+ * The model's in-memory state under cleanup handlers, so a failed check, which
+ * returns from the test, still tears it down (#423). A hash tree left holding
+ * blocks made the next free_all_filerecs() abort the run on L4; a filerec left
+ * registered meets the next test's of the same id.
+ *
+ *	FILERECS_FREED_ON_RETURN;
+ *	_cleanup_(free_hash_tree) struct hash_tree tree = {0};
+ *
+ * The guard comes first: cleanups run in reverse order, so the trees, which
+ * point into the filerecs, go before them. free_hash_tree() and
+ * free_results_tree() are handlers as they are, safe on a zeroed or emptied
+ * tree, so a test may still call them itself.
+ */
+[[maybe_unused]] static void
+filerecs_free_on_return(void *guard [[maybe_unused]])
+{
+	free_all_filerecs();
+}
+
+#define FILERECS_FREED_ON_RETURN					\
+	__attribute__((unused, cleanup(filerecs_free_on_return)))	\
+	char filerecs_guard_ = 0
 
 #endif /* OANS_TEST_FIXTURES_H */

@@ -1458,6 +1458,7 @@ MU_TEST(test_the_first_scan_work_estimate_counts_every_group) {
  * is not a candidate.
  */
 MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	unsigned char uniq[DIGEST_LEN], shared[DIGEST_LEN];
@@ -1492,8 +1493,6 @@ MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
 	 * returns the right number of extents describing the wrong bytes. */
 	mu_check(got[0].loff == 0 && got[0].poff == 4096 && got[0].len == 4096);
 	mu_check(got[1].loff == 8192 && got[1].poff == 16384 && got[1].len == 8192);
-
-	free_all_filerecs();
 }
 
 /*
@@ -1505,6 +1504,7 @@ MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
  * doublings.
  */
 MU_TEST(test_nondupe_extents_grow_past_the_initial_capacity) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	struct extent_csum ext[40];
@@ -1532,8 +1532,6 @@ MU_TEST(test_nondupe_extents_grow_past_the_initial_capacity) {
 		mu_check(got[i].poff == (i + 100) * 4096);
 		mu_check(got[i].len == 4096);
 	}
-
-	free_all_filerecs();
 }
 
 /*
@@ -1554,6 +1552,7 @@ MU_TEST(test_nondupe_extents_grow_past_the_initial_capacity) {
  * publishes the same NULL and zero the fixed one does.
  */
 MU_TEST(test_an_interrupted_load_publishes_nothing) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct file_extent *got = (struct file_extent *)0x1;
 	struct extent_csum ext[64];
@@ -1579,8 +1578,6 @@ MU_TEST(test_an_interrupted_load_publishes_nothing) {
 	 * partial count beside a NULL pointer reads as an array to walk. */
 	mu_check(got == NULL);
 	mu_check(n == 0);
-
-	free_all_filerecs();
 }
 
 /*
@@ -1589,6 +1586,7 @@ MU_TEST(test_an_interrupted_load_publishes_nothing) {
  * find_dupes tests `!num_extents` before it looks at the array.
  */
 MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	unsigned char dg[DIGEST_LEN];
@@ -1611,8 +1609,6 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
 	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) == 0);
 	mu_check(n == 0);
 	mu_check(got == NULL);		/* nothing allocated, nothing to free */
-
-	free_all_filerecs();
 }
 
 /*
@@ -1631,6 +1627,7 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
  * nothing - once committed it has no rows at all.
  */
 MU_TEST(test_nondupe_extents_ignore_whole_file_members) {
+	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(freep) struct file_extent *got = NULL;
 	_cleanup_(freep) struct file_extent *gw = NULL;
@@ -1671,8 +1668,6 @@ MU_TEST(test_nondupe_extents_ignore_whole_file_members) {
 
 	mu_check(dbfile_load_nondupe_file_extents(db, w2, &gw, &nw) == 0);
 	mu_check(nw == 0);
-
-	free_all_filerecs();
 }
 
 /*

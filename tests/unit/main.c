@@ -501,5 +501,11 @@ int main(int argc [[maybe_unused]], char *argv[]) {
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();
+	/*
+	 * Flushed here, not by exit(): LeakSanitizer checks in an atexit
+	 * handler and dies on a leak before stdio is flushed, and a check that
+	 * failed often skips a free. Piped, the summary line was lost with it.
+	 */
+	(void)fflush(stdout);
 	return MU_EXIT_CODE;
 }
