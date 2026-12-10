@@ -465,8 +465,9 @@ static bool walk_pop(struct scan_walk *w, bool wait, gint64 end_time,
 
 struct scan_item *scan_walk_next(struct scan_walk *w)
 {
-	struct scan_item *it;
+	struct scan_item *it = NULL;
 
+	/* Never false without a deadline, but gcc cannot see that. */
 	walk_pop(w, true, -1, &it);
 	return it;
 }
