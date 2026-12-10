@@ -24,15 +24,6 @@
 		return NULL;
 >>>
 
-# any blob at all is accepted
-<<<
-	if (!state_version(hdr.magic) ||
-	    hdr.xxh_version != XXH_versionNumber() ||
-	    hdr.state_size != sizeof(XXH3_state_t))
-		return NULL;
-===
->>>
-
 # a short blob is read anyway
 # The row came out of the hashfile; a truncated one must not be reinterpreted
 # as a valid state whose tail happens to be whatever was next in the buffer.

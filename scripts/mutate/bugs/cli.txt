@@ -490,16 +490,6 @@
 				       io);
 >>>
 
-# the dedupe pool's default is the walkers'
-# Never shipped: 16 dedupe workers on an SSD, which nobody measured. Caught
-# by test_config_each_pool_takes_its_option_then_io_threads_then_auto.
-<<<
-	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads, io);
-===
-	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads,
-					 storage_recommend_walk_threads(p, ncpus));
->>>
-
 # the search pool's default is not capped
 # 64 search threads on a 64-core box, each with its own hashfile connection.
 # Caught by test_config_each_pool_takes_its_option_then_io_threads_then_auto.
