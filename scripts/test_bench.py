@@ -321,6 +321,31 @@ class CopyHashfile(unittest.TestCase):
             self.assertEqual(Path(src).read_text(), "main")
 
 
+class EnsureTree(unittest.TestCase):
+    def test_a_directory_bench_did_not_make_is_never_removed(self):
+        prof = bench.Profile(note="t", unique=1, mean_kb=4, min_kb=4, max_kb=4)
+        with tempfile.TemporaryDirectory() as d:
+            mine = Path(d) / "t" / "notes.txt"         # `--workdir ~`, and ~/t is the user's
+            mine.parent.mkdir()
+            mine.write_text("keep")
+            with self.assertRaises(SystemExit):
+                bench.ensure_tree("t", prof, Path(d))
+            self.assertEqual(mine.read_text(), "keep")
+            # A stale tree it did make (marker or manifest) is regenerated; the
+            # stand-in reflink check stops it right after the removal.
+            saved = bench._require_reflink_fs
+            bench._require_reflink_fs = lambda _p: sys.exit("stop")
+            self.addCleanup(setattr, bench, "_require_reflink_fs", saved)
+            for mark in (bench.TREE_MARK, "manifest.json"):
+                (mine.parent / mark).write_text("{}")
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    bench.ensure_tree("t", prof, Path(d))
+                self.assertFalse(mine.exists())
+                self.assertTrue((mine.parent / bench.TREE_MARK).exists())
+                mine.write_text("keep")
+                (mine.parent / bench.TREE_MARK).unlink()
+
+
 class StatsDelta(unittest.TestCase):
     def test_a_negative_base_keeps_the_sign(self):
         a = cell("a", {"other": (-2.0, "s")})

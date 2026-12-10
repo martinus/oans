@@ -275,6 +275,10 @@ def _require_reflink_fs(path: Path) -> None:
                  "else dedupe is a silent no-op and timings are meaningless.")
 
 
+# Marks a profile directory bench.py made, so only such a one is ever removed.
+TREE_MARK = ".bench-tree"
+
+
 def tree_key(prof: Profile, seed: int) -> dict:
     """What a generated tree's manifest records: it is regenerated when this changes."""
     key = {k: getattr(prof, k) for k in
@@ -300,9 +304,15 @@ def ensure_tree(name: str, prof: Profile, workdir: Path, seed: int = 1) -> Path:
     if tree.is_dir() and manifest.is_file() and json.loads(manifest.read_text()) == key:
         return tree
     if root.exists():
+        # Only a directory this function made: --workdir may be ~, and
+        # `--workdir ~ -p many` would otherwise delete ~/many.
+        if not (manifest.exists() or (root / TREE_MARK).exists()):
+            sys.exit(f"error: {root} exists and bench.py did not generate it; "
+                     "pick another --workdir")
         shutil.rmtree(root)
 
     root.mkdir(parents=True)
+    (root / TREE_MARK).touch()     # before the tree, so a half-built one is ours too
     _require_reflink_fs(root)
     print(f"generating '{name}' tree ...", file=sys.stderr)
 
