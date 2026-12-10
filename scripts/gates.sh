@@ -8,6 +8,7 @@
 #   scripts/gates.sh --ab            # add ab-compare.py: output identical to --base?
 #   scripts/gates.sh --perf          # add a bench.py A/B against --base (serial, last)
 #   scripts/gates.sh --status        # did this exact tree already pass? exit 0/1
+#   scripts/gates.sh --budget 900    # whole-run deadline in seconds (see below)
 #
 # Each leg builds in its own mirror of the working tree under
 # $OANS_GATES_DIR (default ~/.cache/oans-gates/<worktree>/<leg>), so the
@@ -31,6 +32,20 @@
 #
 # A full pass writes a stamp keyed by the snapshot's git tree id; --status
 # reads it, so nobody re-runs gates on a tree that already passed.
+#
+# Time limits: the whole run ends within --budget seconds of its start, 540 by
+# default, so a hung leg is a TIMEOUT row (exit 1) inside one 10-minute agent
+# Bash call instead of a call the Bash limit cuts off. Each parallel leg gets at
+# most 240 s (a fresh build's slowest leg is ~25 s, the most ever seen ~60 s),
+# verify gets what the parallel phase left, retry included. --full-mutation
+# (mutation leg up to 360 s) and --perf (240 s kept for perf after verify)
+# raise the default budget to 590: run those in a Bash call with the full
+# 600000 ms timeout, or in parts (`--legs mutation --full-mutation`, then the
+# rest; parts write no pass stamp). Under another agent's load a leg may
+# TIMEOUT; rerun it alone with --legs. A timed-out leg's process group gets
+# TERM, then KILL 10 s later. The integration suite has its own per-test
+# timeout (tests/run.py --timeout), so a hung test is a FAIL naming the test;
+# a hung C unit test is this leg-level TIMEOUT.
 set -uo pipefail
 
 top=$(git rev-parse --show-toplevel) || exit 2
@@ -45,6 +60,7 @@ full_mutation=0
 perf=0
 ab=0
 status_only=0
+budget=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--legs) legs=${2//,/ }; shift ;;
@@ -53,6 +69,7 @@ while [ $# -gt 0 ]; do
 	--perf) perf=1 ;;
 	--ab) ab=1 ;;
 	--status) status_only=1 ;;
+	--budget) budget=$2; shift ;;
 	-h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
 	*) echo "gates: unknown argument $1" >&2; exit 2 ;;
 	esac
@@ -68,6 +85,16 @@ for l in $legs; do
 done
 legs=$(for l in $legs; do case $l in ab|perf) ;; *) printf '%s ' "$l" ;; esac; done)
 legs=${legs% }
+case $budget in
+'') budget=540; [ $full_mutation = 1 ] || [ $perf = 1 ] && budget=590 ;;
+*[!0-9]*|0) echo "gates: --budget takes a positive number of seconds" >&2; exit 2 ;;
+esac
+# Counted from here: the snapshot and a base build for --ab/--perf are in it.
+t_start=$(date +%s)
+deadline=$(( t_start + budget ))
+LEG_CAP=240
+FULL_MUTATION_CAP=360
+PERF_RESERVE=240
 
 key=$(basename "$top")-$(printf '%s' "$top" | sha1sum | cut -c1-8)
 root=${OANS_GATES_DIR:-$HOME/.cache/oans-gates}/$key
@@ -164,15 +191,32 @@ run_leg() {
 	export LOG=$root/$leg.log
 	rm -f "$LOG.retry"
 	t0=$(date +%s)
-	# A full mutation replay is about a minute alone; leave room for load.
-	local limit=1500
-	[ "$leg" = mutation ] && [ $full_mutation = 1 ] && limit=3600
-	(cd "$dir" && exec timeout $limit bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
+	local limit
+	limit=$(leg_limit "$leg" "$t0")
+	# -k: a leg that ignores TERM is killed 10 s later (exit 137, not 124).
+	(cd "$dir" && exec timeout -k 10 "$limit" bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
 	echo $! > "$root/$leg.pid"
 	wait $!
 	rc=$?
 	rm -f "$root/$leg.pid"
-	echo "$rc $(( $(date +%s) - t0 ))" > "$root/$leg.rc"
+	echo "$rc $(( $(date +%s) - t0 )) $limit" > "$root/$leg.rc"
+}
+
+# Seconds a leg may run, started at $2: its cap, cut to what is left of the
+# budget, less the time perf keeps for itself after verify. At least 1, so a
+# leg with nothing left is a TIMEOUT row rather than a missing one.
+leg_limit() {
+	local leg=$1 now=$2 cap left
+	case $leg in
+	verify|perf) cap=$budget ;;
+	mutation) cap=$LEG_CAP; [ $full_mutation = 1 ] && cap=$FULL_MUTATION_CAP ;;
+	*) cap=$LEG_CAP ;;
+	esac
+	left=$(( deadline - now ))
+	[ "$leg" != perf ] && [ $perf = 1 ] && left=$(( left - PERF_RESERVE ))
+	[ $left -lt $cap ] && cap=$left
+	[ $cap -lt 1 ] && cap=1
+	echo $cap
 }
 
 # The base binary is built here: the mirrors have no .git to build it from.
@@ -183,8 +227,7 @@ fi
 [ $perf = 1 ] && legs="$legs perf"
 rm -f "$root"/*.rc "$root"/*.pid
 
-echo "gates: tree ${tree:0:12} = HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD && echo '' || echo ' + uncommitted'), base $(git rev-parse --short "$base"), mirrors in $root"
-t_start=$(date +%s)
+echo "gates: tree ${tree:0:12} = HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD && echo '' || echo ' + uncommitted'), base $(git rev-parse --short "$base"), budget ${budget}s, mirrors in $root"
 pids=()
 for l in $legs; do
 	case $l in verify|perf) ;; *) run_leg "$l" & pids+=($!) ;; esac
@@ -195,20 +238,26 @@ for l in verify perf; do
 done
 
 fail=0
-printf '%-9s %-6s %5s  %s\n' leg result secs log
+printf '%-9s %-7s %5s  %s\n' leg result secs log
 for l in $legs; do
-	read -r rc secs < "$root/$l.rc"
+	read -r rc secs limit < "$root/$l.rc"
 	res=PASS
 	[ "$rc" = 0 ] || { res=FAIL; fail=1; }
-	[ "$rc" = 124 ] && res=TIMEOUT
+	[ "$rc" != 0 ] && [ "$secs" -ge "$limit" ] && res=TIMEOUT
 	[ $res = PASS ] && [ -f "$root/$l.log.retry" ] && res=FLAKY
 	note=""
 	[ "$l" = mutation ] && note=" ($(grep -c '^=== ' "$root/$l.log" || true) of $(ls scripts/mutate/bugs/*.txt | wc -l) bug files; CI replays all)"
-	printf '%-9s %-6s %5s  %s%s\n' "$l" "$res" "$secs" "$root/$l.log" "$note"
+	printf '%-9s %-7s %5s  %s%s\n' "$l" "$res" "$secs" "$root/$l.log" "$note"
 done
 for l in $legs; do
-	read -r rc _ < "$root/$l.rc"
+	read -r rc secs limit < "$root/$l.rc"
 	[ "$rc" = 0 ] && continue
+	if [ "$secs" -ge "$limit" ]; then
+		# A hang prints no error line: show where the log stopped.
+		echo; echo "--- $l: TIMEOUT after ${secs}s (limit ${limit}s); last lines of $root/$l.log"
+		tail -n 15 "$root/$l.log"
+		continue
+	fi
 	echo; echo "--- $l: last matching lines of $root/$l.log"
 	grep -nE '(error|warning):|Error|FAIL|failed|SURVIVED|^DIFF|^  (exit|stdout|stderr|dump):|WARNING: ThreadSanitizer|ERROR SUMMARY: [1-9]|definitely lost: [1-9]|Assertion|not self-contained|lint-arch:|do not apply|not a commit' \
 		"$root/$l.log" | grep -vE '^[0-9]+:(cc|gcc|clang)( |$)' | tail -25
