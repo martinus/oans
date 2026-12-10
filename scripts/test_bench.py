@@ -10,8 +10,12 @@ and the hashfile copy are what stand between a benchmark and the user's data
 would show nothing until it did the damage.
 """
 
+import contextlib
 import importlib.util
+import io
+import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -135,7 +139,7 @@ class StatsRows(unittest.TestCase):
         self.assertEqual((len(rows), cut), (bench.STATS_TOP + 5, 0))
 
 
-class DedupeGuard(unittest.TestCase):
+class OansArgs(unittest.TestCase):
     def test_finds_d_alone_and_in_clusters(self):
         for args in (["-d"], ["-rd"], ["-dr"], ["-v", "-qd"], ["-b", "64k", "-d"],
                      ["-b64k", "-d"]):
@@ -143,26 +147,151 @@ class DedupeGuard(unittest.TestCase):
 
     def test_a_value_or_a_long_option_is_not_d(self):
         for args in ([], ["-v"], ["-b", "d"], ["-bd"], ["-m", "-d"], ["-Bd"],
-                     ["--dedupe-options=partial"], ["--", "-d"], ["dir-d"]):
+                     ["--dedupe-options=partial"], ["--exclude", "-d"],
+                     ["--exclude=x", "--quiet"]):
             self.assertFalse(bench.dedupes(args), args)
 
-    def test_only_generated_or_scratch_trees_may_be_deduped(self):
+    def test_a_path_or_a_bare_double_dash_is_refused(self):
+        # oans would scan (and with -d dedupe) every such word as a root.
+        for args in (["-d", "/home/u/git"], ["-rd", "/home/u"], ["dir"], ["--"],
+                     ["--", "-d"], ["-v", "--", "x"], ["-b", "64k", "x"],
+                     ["--exclude", "x", "y"]):
+            with self.assertRaises(SystemExit, msg=args):
+                bench.oans_options(args)
+
+    def test_an_unknown_short_or_long_option_is_refused(self):
+        # An abbreviation or an unknown one may or may not take the next word.
+        for args in (["-x"], ["-rx"], ["-:"], ["--hashf=x"], ["--dedupe"], ["--nope"],
+                     ["-b"], ["--exclude"]):
+            with self.assertRaises(SystemExit, msg=args):
+                bench.oans_options(args)
+
+    def test_the_long_table_matches_cli_c(self):
+        cli = (HERE.parent / "src" / "cli.c").read_text()
+        table = cli[cli.index("long_ops[] = {"):]
+        table = table[:table.index("};")]
+        got = {m[0]: m[1] == "1" for m in re.findall(r'\{ "([\w-]+)", (\d),', table)}
+        self.assertEqual(got, bench.OANS_LONG)
+        self.assertIn(f'"{bench.OANS_SHORT}"', cli)
+
+
+class DedupeGuard(unittest.TestCase):
+    """Each command a review got past the -d guard with must fail now."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.scratch = d / "scratch"
+        (self.scratch / "t").mkdir(parents=True)
+        (d / "home" / "data").mkdir(parents=True)
+        (self.scratch / "link").symlink_to(d / "home" / "data")
+        self.home = d / "home"
+        self.saved = (bench.SCRATCH, dict(bench.PROFILES), bench.require_scannable)
+        bench.SCRATCH = self.scratch
+        bench.require_scannable = lambda *_a: None    # the tmpdir is tmpfs
+
+    def tearDown(self):
+        bench.SCRATCH, profiles, bench.require_scannable = self.saved
+        bench.PROFILES.clear()
+        bench.PROFILES.update(profiles)
+        self.tmp.cleanup()
+
+    def main(self, *argv):
+        """bench.py's exit status for argv (a dry run), and what it said."""
+        old = sys.argv
+        sys.argv = ["bench.py", "--dry-run", "--bin", "x=/bin/true", *argv]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench.main()
+            return 0, ""
+        except SystemExit as e:
+            return (e.code if isinstance(e.code, int) else 1), str(e.code)
+        finally:
+            sys.argv = old
+
+    def refused(self, *argv, why):
+        code, msg = self.main(*argv)
+        self.assertNotEqual(code, 0, argv)
+        self.assertIn(why, msg, argv)
+
+    def test_a_workdir_over_the_users_data_does_not_count(self):
+        h = str(self.home)
+        self.refused("--workdir", h, "-p", "git", "--external", h + "/data",
+                     "--args=-d", "-r", "1", why="refusing -d")
+        self.refused("--workdir", h, "--tree", h + "/data", "--args=-d", "-r", "1",
+                     why="refusing -d")
+
+    def test_only_a_strict_subdirectory_of_scratch(self):
+        self.refused("--tree", str(self.scratch), "--args=-d", "-r", "1", why="refusing -d")
+        self.refused("--tree", str(self.scratch / "link"), "--args=-d", "-r", "1",
+                     why="refusing -d")
+        self.refused("-p", "git", "--external", str(self.scratch / "link"), "--args=-d",
+                     "-r", "1", why="refusing -d")    # --external is not resolved first
+        self.assertEqual(self.main("--tree", str(self.scratch / "t"), "--args=-d",
+                                   "-r", "1")[0], 0)
+        self.assertEqual(self.main("-p", "many", "--args=-d", "-r", "1")[0], 0)
+
+    def test_a_path_in_args_is_refused(self):
+        self.refused("-p", "many", "--args=-d " + str(self.home), "-r", "1",
+                     why="is not an option")
+        self.refused("--tree", str(self.scratch / "t"), "--args=-rd " + str(self.home),
+                     "-r", "1", why="is not an option")
+        self.refused("-p", "many", "--args=-v -- x", why="no `--`")
+
+    def test_d_needs_exactly_one_timed_run(self):
+        for argv in (["-p", "many", "--args=-d"],                       # 5 rounds
+                     ["-p", "many,big", "--args=-d", "-r", "1"],
+                     ["-p", "many", "--args=-d", "-r", "1", "--bin", "y=/bin/true"],
+                     ["-p", "many", "--args=-d", "-r", "1", "--walk-threads", "4,8"],
+                     ["-p", "many", "--args=-d", "-r", "1", "--variant", "a:",
+                      "--variant", "b:X=1"],
+                     ["-p", "many", "--args=-d", "-r", "1", "--rerun"]):
+            self.refused(*argv, why="bench-dedupe.py")
+
+
+class ForgetTree(unittest.TestCase):
+    def test_a_generated_tree_is_forgotten_before_its_first_dedupe_run(self):
+        """A run that fails or is interrupted must not leave a deduped tree
+        that still counts as current."""
+        prof = bench.Profile(note="t", unique=1)
         with tempfile.TemporaryDirectory() as d:
-            d = Path(d)
-            work, scratch, home = d / "work", d / "scratch", d / "home"
-            for p in (work / "many" / "tree", scratch / "t", home / "data"):
-                p.mkdir(parents=True)
-            (scratch / "link").symlink_to(home / "data")
-            old = bench.SCRATCH
-            bench.SCRATCH = scratch
+            work = Path(d)
+            tree = work / "t" / "tree"
+            tree.mkdir(parents=True)
+            (tree / "f").write_text("x")
+            manifest = work / "t" / "manifest.json"
+            manifest.write_text(json.dumps(bench.tree_key(prof, 1)))
+
+            class Args:
+                workdir, cold, rerun, hashfile, rounds = d, False, False, None, 1
+            seen = []
+
+            def run_once(cmd, env, cold):
+                seen.append(manifest.exists())
+                db = next(a for a in cmd if a.startswith("--hashfile="))
+                Path(db.partition("=")[2]).write_text("db")     # a run's hashfile
+                raise KeyboardInterrupt
+            saved = bench.run_once
+            bench.run_once = run_once
             try:
-                self.assertTrue(bench.dedupe_allowed(work / "many" / "tree", work))
-                self.assertTrue(bench.dedupe_allowed(scratch / "t", work))
-                self.assertFalse(bench.dedupe_allowed(home / "data", work))
-                self.assertFalse(bench.dedupe_allowed(scratch / "link", work))
-                self.assertFalse(bench.dedupe_allowed(work / ".." / "home", work))
+                with self.assertRaises(KeyboardInterrupt), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    bench.run_profile("t", prof, [bench.Cell("c", "/bin/true", None,
+                                                             extra=["-d"])], Args)
             finally:
-                bench.SCRATCH = old
+                bench.run_once = saved
+            self.assertEqual(seen, [False])
+            self.assertFalse((work / ".bench.db").exists())   # cleaned on Ctrl+C
+
+            manifest.write_text(json.dumps(bench.tree_key(prof, 1)))
+            bench.run_once = run_once
+            try:
+                with self.assertRaises(KeyboardInterrupt), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    bench.run_profile("t", prof, [bench.Cell("c", "/bin/true", None)], Args)
+            finally:
+                bench.run_once = saved
+            self.assertEqual(seen, [False, True])   # no -d: the tree stays current
 
 
 class Trees(unittest.TestCase):
@@ -190,6 +319,16 @@ class CopyHashfile(unittest.TestCase):
             self.assertFalse(Path(dst + "-shm").exists())
             Path(dst).write_text("scanned into")
             self.assertEqual(Path(src).read_text(), "main")
+
+
+class StatsDelta(unittest.TestCase):
+    def test_a_negative_base_keeps_the_sign(self):
+        a = cell("a", {"other": (-2.0, "s")})
+        b = cell("b", {"other": (-1.0, "s")})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bench.print_stats([a, b], "")
+        self.assertIn("+50.0%", out.getvalue())
 
 
 class RemoteArgv(unittest.TestCase):
