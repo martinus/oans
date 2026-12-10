@@ -103,16 +103,29 @@ static double scan_read_left(const struct filescan *fs, double now)
 }
 
 /*
+ * How many files an open listing read transaction sees between two looks at
+ * the clock for its refresh. The refresh is due every COMMIT_INTERVAL_SEC, and
+ * a look per file was a few percent of a warm rerun's consumer (#413).
+ */
+#ifndef READ_TICK_FILES
+#define READ_TICK_FILES	64
+#endif
+
+/*
  * Keep one read transaction open across the per-file change-detection lookups,
- * refreshed on the COMMIT_INTERVAL_SEC cadence. Listing thread only. This runs
- * only when a file arrives: walk_fileq_wait() and the end of the walk end the
- * snapshot when none does.
+ * refreshed on the COMMIT_INTERVAL_SEC cadence, checked every READ_TICK_FILES
+ * files. Listing thread only. This runs only when a file arrives:
+ * walk_fileq_wait() and the end of the walk end the snapshot when none does.
  */
 static void scan_read_tick(struct filescan *fs, struct dbhandle *db)
 {
-	double now = elapsed_seconds();
+	double now;
 
 	fs->read_db = db;
+	if (fs->read_open && ++fs->read_ticks < READ_TICK_FILES)
+		return;
+	fs->read_ticks = 0;
+	now = elapsed_seconds();
 	if (scan_read_left(fs, now) <= 0)
 		scan_read_flush(fs);
 	if (!fs->read_open && dbfile_snapshot_begin(db) == 0) {
@@ -221,9 +234,10 @@ static const struct scan_item *walk_fileq_wait(struct filescan *fs)
 }
 
 /*
- * Next item from the walk, for the consumer; NULL once it is over. With
- * DUPEREMOVE_SCAN_STATS, a pop that finds the queue empty is counted and its
- * wait timed: the time the consumer starved for the walkers.
+ * Next item from the walk, for the consumer; NULL once it is over. A file
+ * already taken or queued comes without a look at the clock. A pop that finds
+ * the queue empty is counted, and with DUPEREMOVE_SCAN_STATS its wait timed:
+ * the time the consumer starved for the walkers.
  *
  * File rows waiting in the batch are written before the consumer waits, never
  * held across the wait: their files would sit unhashed while the walk is slow,
@@ -234,13 +248,10 @@ static const struct scan_item *walk_fileq_pop(struct filescan *fs)
 	const struct scan_item *it;
 	uint64_t t0;
 
-	if (fs->params.stats || fs->rows.n) {
-		if (scan_walk_try_next(&fs->walk, &it))
-			return it;
-		if (fs->params.stats)
-			fs->consumer.empty++;
-		row_batch_flush(fs);
-	}
+	if (scan_walk_try_next(&fs->walk, &it))
+		return it;
+	fs->consumer.empty++;
+	row_batch_flush(fs);
 	t0 = consumer_now(fs);
 	it = walk_fileq_wait(fs);
 	fs->consumer.walk_wait_ns += consumer_now(fs) - t0;

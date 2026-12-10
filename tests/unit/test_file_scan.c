@@ -428,6 +428,38 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 }
 
 /*
+ * The listing read transaction is refreshed once COMMIT_INTERVAL_SEC is up,
+ * but the consumer looks at the clock for it only every READ_TICK_FILES
+ * files: a snapshot overdue since it opened is still the same one after the
+ * files before the look, and a new one after it (#261: one never refreshed
+ * pins the WAL).
+ */
+MU_TEST(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(rb_free) struct filescan fs;
+	double stale;
+	bool kept = true, refreshed = true;
+
+	rb_init(&fs);
+	scan_read_tick(&fs, db);
+	mu_check(fs.read_open);
+	/* Twice: the count starts over at each look. */
+	for (unsigned int round = 0; round < 2; round++) {
+		fs.read_start -= 2 * COMMIT_INTERVAL_SEC;	/* overdue */
+		stale = fs.read_start;
+		for (unsigned int i = 1; i < READ_TICK_FILES; i++) {
+			scan_read_tick(&fs, db);
+			kept = kept && fs.read_start == stale;
+		}
+		scan_read_tick(&fs, db);
+		refreshed = refreshed && fs.read_open &&
+			    fs.read_start > stale;
+	}
+	mu_assert(kept, "the clock was read before READ_TICK_FILES files");
+	mu_assert(refreshed, "an overdue snapshot was kept");
+}
+
+/*
  * The summary's "Files scanned": every regular file the consumer is handed,
  * with its size, whether or not it needs hashing; not a file that stopped
  * being one, and a second link to an inode not again (an rsnapshot tree
