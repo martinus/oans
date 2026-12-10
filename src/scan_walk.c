@@ -257,6 +257,8 @@ static void process_dir(struct scan_walk *w, void *wctx, struct walk_chain *c,
 	while (true) {
 		size_t namelen;
 
+		if (w->ops->walker_tick)
+			w->ops->walker_tick(w->ctx, wctx);
 		errno = 0;
 		entry = readdir(dirp);
 		if (!entry) {

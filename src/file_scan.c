@@ -191,6 +191,13 @@ static void walk_lookup_idle(void *ctx, void *wctx)
 	scan_lookup_idle(&fs->lookups, wctx);
 }
 
+static void walk_lookup_tick(void *ctx, void *wctx)
+{
+	struct filescan *fs = ctx;
+
+	scan_lookup_tick(&fs->lookups, wctx);
+}
+
 static bool walk_describe(const char *path, const struct statx *st,
 			  void *note, void *ctx, void *wctx)
 {
@@ -205,6 +212,7 @@ static const struct scan_walk_ops walk_ops = {
 	.walker_begin = walk_lookup_begin,
 	.walker_end = walk_lookup_end,
 	.walker_idle = walk_lookup_idle,
+	.walker_tick = walk_lookup_tick,
 	.describe = walk_describe,
 	.note_size = sizeof(struct walk_note),
 };

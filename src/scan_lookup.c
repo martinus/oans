@@ -160,6 +160,23 @@ static bool lookup_subvol(struct walk_lookup *wl, const char *path,
 	return true;
 }
 
+/*
+ * Let the snapshot go if the gate is closed or it is COMMIT_INTERVAL_SEC old.
+ */
+static void snap_end_if_due(struct scan_lookups *l, struct walk_lookup *wl,
+			    double now)
+{
+	if (wl->snap && (atomic_load(&l->closed) ||
+			 now - wl->snap_start >= COMMIT_INTERVAL_SEC))
+		snap_end(l, wl);
+}
+
+void scan_lookup_tick(struct scan_lookups *l, struct walk_lookup *wl)
+{
+	if (wl && wl->snap)
+		snap_end_if_due(l, wl, elapsed_seconds());
+}
+
 bool scan_lookup_describe(struct scan_lookups *l, struct walk_lookup *wl,
 			  const char *path, const struct statx *st,
 			  struct walk_note *n)
@@ -174,9 +191,7 @@ bool scan_lookup_describe(struct scan_lookups *l, struct walk_lookup *wl,
 	t0 = l->timed ? mono_ns() : 0;
 
 	now = elapsed_seconds();
-	if (wl->snap && (atomic_load(&l->closed) ||
-			 now - wl->snap_start >= COMMIT_INTERVAL_SEC))
-		snap_end(l, wl);
+	snap_end_if_due(l, wl, now);
 	if (!wl->snap)
 		snap_begin(l, wl, now);
 

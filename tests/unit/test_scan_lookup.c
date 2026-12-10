@@ -131,6 +131,42 @@ MU_TEST(test_a_walker_lets_its_snapshot_go_when_it_idles) {
 }
 
 /*
+ * A walker lets its snapshot go between its entries, without a lookup, when
+ * the gate is closed or the snapshot is COMMIT_INTERVAL_SEC old: one listing a
+ * cold run of subdirectories or of files it does not take would otherwise
+ * hold it until its next file (#261). An open gate and a young snapshot keep
+ * it.
+ */
+MU_TEST(test_a_walker_lets_its_snapshot_go_between_entries) {
+	struct sl_fixture f;
+	struct walk_lookup *wl;
+	struct walk_note n;
+	bool kept_young, gone_closed, gone_old;
+
+	sl_init(&f);
+	put_file(f.db, "/sl/d", 920151, 0);
+	wl = scan_lookup_begin(&f.l, false);
+	sl_describe(&f, wl, "/sl/d", 920151, &n);
+	scan_lookup_tick(&f.l, wl);
+	kept_young = scan_lookups_held(&f.l);
+	scan_lookups_close(&f.l);
+	scan_lookup_tick(&f.l, wl);
+	gone_closed = !scan_lookups_held(&f.l);
+	scan_lookups_open(&f.l);
+	sl_describe(&f, wl, "/sl/d", 920151, &n);
+	wl->snap_start -= COMMIT_INTERVAL_SEC;
+	scan_lookup_tick(&f.l, wl);
+	gone_old = !scan_lookups_held(&f.l);
+	scan_lookup_tick(&f.l, NULL);	/* a walker without lookups */
+	scan_lookup_end(&f.l, wl);
+	sl_free(&f);
+
+	mu_check(kept_young);
+	mu_check(gone_closed);
+	mu_check(gone_old);
+}
+
+/*
  * Behind a closed gate a walker takes no snapshot (one taken there would pin
  * the commit the consumer is about to checkpoint) but still describes the
  * file; once the gate opens it takes one again, and lets it go when it

@@ -97,6 +97,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_is_file_renamed);
 	MU_RUN(test_a_walker_reads_the_row_on_its_own_connection);
 	MU_RUN(test_a_walker_lets_its_snapshot_go_when_it_idles);
+	MU_RUN(test_a_walker_lets_its_snapshot_go_between_entries);
 	MU_RUN(test_a_closed_gate_takes_no_snapshot);
 	MU_RUN(test_an_old_snapshot_is_renewed);
 	MU_RUN(test_a_closed_gate_lets_a_checkpoint_copy_the_whole_wal);

@@ -47,6 +47,19 @@
 	if (wl->snap && atomic_load(&l->closed))
 >>>
 
+# a walker between its entries keeps its snapshot
+# Not shipped: written with the reviewer's finding on the walker lookups.
+# A walker listing a cold run of subdirectories, or of files it does not take,
+# makes no lookup, so the closed gate and the snapshot's age go unread until
+# its next file: the WAL grows for that whole stretch.
+<<<
+	if (wl && wl->snap)
+		snap_end_if_due(l, wl, elapsed_seconds());
+===
+	(void)l;
+	(void)wl;
+>>>
+
 # the last walker to let go does not wake the consumer
 # Not shipped: written with the walker lookups.
 # The consumer then waits out its whole WALK_SNAPSHOT_WAIT_US at every flush.

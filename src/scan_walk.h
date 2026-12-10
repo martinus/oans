@@ -84,6 +84,12 @@ struct scan_walk_ops {
 	 */
 	void (*walker_idle)(void *ctx, void *wctx);
 	/*
+	 * Called on the walker before each directory entry it reads (and once
+	 * more at the end of each listing): a cold run of entries it hands over
+	 * without a describe() can take long. Keep it cheap. May be NULL.
+	 */
+	void (*walker_tick)(void *ctx, void *wctx);
+	/*
 	 * Write a note of note_size bytes about a regular file the walk takes,
 	 * before it is queued: its path, its statx, the walker's state. False
 	 * hands the file over without one. Walker threads only. May be NULL.

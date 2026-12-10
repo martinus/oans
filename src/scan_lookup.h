@@ -26,6 +26,10 @@
  *     that meets a closed gate looks up without a snapshot until it reopens;
  *   - when the snapshot is COMMIT_INTERVAL_SEC old, should the consumer be
  *     held up elsewhere;
+ *   - both checked at each lookup and before each directory entry
+ *     (scan_lookup_tick()): a walker listing a cold run of
+ *     directories, or of files it does not take, makes no lookup, and held
+ *     its snapshot until its next file;
  *   - when the walker waits for work (scan_lookup_idle()), and when it ends.
  *
  * The state is a struct scan_lookups the scan owns (struct filescan's
@@ -124,6 +128,11 @@ void scan_lookup_end(struct scan_lookups *l, struct walk_lookup *wl);
 
 /* The walker waits for work: let its snapshot go. */
 void scan_lookup_idle(struct scan_lookups *l, struct walk_lookup *wl);
+/*
+ * Between the walker's entries: let its snapshot go if the gate is closed or
+ * the snapshot is COMMIT_INTERVAL_SEC old, as a lookup would.
+ */
+void scan_lookup_tick(struct scan_lookups *l, struct walk_lookup *wl);
 
 /*
  * Describe the regular file `path` (its statx `st`) into `n`. False when this

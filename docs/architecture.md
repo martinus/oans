@@ -248,8 +248,8 @@ still comes before a walker's row is trusted, because a walker may have read
 the row before this run wrote it. A walker holds one read snapshot across its
 lookups, and a snapshot keeps the WAL from being checkpointed, so the consumer
 closes a gate before its commit every 10 s: each walker lets its snapshot go at
-its next lookup, or when it waits for work, and takes a new one once the gate
-reopens. The writer
+its next lookup or directory entry, or when it waits for work, and takes a new
+one once the gate reopens. The writer
 has its own lock and wraps each unit of work (a file row, a batch of block
 hashes, a checkpoint) in a savepoint, so one failed write loses that unit
 only. The consumer writes its file rows up to 16 (or 1 MiB of files) at a time
