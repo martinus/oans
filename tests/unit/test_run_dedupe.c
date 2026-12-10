@@ -1652,6 +1652,18 @@ MU_TEST(test_plan_member_measures_against_what_the_group_accounted_for) {
 }
 
 /*
+ * A cleanup handler for a request a test builds, which also frees one in the
+ * middle of a test: it clears the pointer. A failed check between
+ * new_batch() and free_dedupe_ctxt() leaked the request, and LeakSanitizer
+ * then failed the run.
+ */
+static void dedupe_ctxt_end(struct dedupe_ctxt **ctxt)
+{
+	free_dedupe_ctxt(*ctxt);
+	*ctxt = NULL;
+}
+
+/*
  * A batch takes one call's worth of destinations, MAX_DEDUPES_PER_IOCTL - 1,
  * and opens no member past them; the next batch, after the target is
  * re-opened, takes the rest.
@@ -1664,7 +1676,7 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	OPEN_ONCE(open_files, &fk_io);
 	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 	struct group_progress gp = { 0 };
-	struct dedupe_ctxt *ctxt;
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
 	struct extent *next;
 
 	fk_copies(idx, N, len);
@@ -1683,7 +1695,7 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	mu_check(next == pl_member(&g, FK_PER_CALL + 1));
 	mu_check(fk.files[idx[FK_PER_CALL]].open);
 	mu_assert_int_eq(0, fk.files[idx[FK_PER_CALL + 1]].attempts);
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 	filerec_close_open_list(&open_files);
 
 	mu_check(reopen_target(&plan, g.dext, next));
@@ -1692,7 +1704,7 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	mu_assert_int_eq(0, fill_batch(&plan, ctxt, g.dext, &next, &gp));
 	mu_assert_int_eq(N - 1 - FK_PER_CALL, ctxt->num_queued);
 	mu_check(next == NULL);
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	mu_assert_int_eq(0, fk.ncalls);
 	pl_plan_end(&plan);
@@ -1749,6 +1761,21 @@ static struct dedupe_ctxt *ri_request(struct filerec *t, struct filerec *d,
 	return ctxt;
 }
 
+/*
+ * The cleanup handler of a test's /ri/ filerecs, which carry made-up
+ * descriptors: drops the fd, so nothing closes a real one, and frees the
+ * filerec. A failed check left both registered, and the next test's
+ * filerec_new() of the same id.
+ */
+static void ri_file_end(struct filerec **f)
+{
+	if (!*f)
+		return;
+	(*f)->fd = -1;
+	filerec_get(*f);
+	filerec_put(*f);
+}
+
 /* Pop the next result and check it. */
 static bool ri_result_is(struct dedupe_ctxt *ctxt, int status, uint64_t freed,
 			 uint64_t done, struct filerec *file)
@@ -1768,9 +1795,11 @@ static bool ri_result_is(struct dedupe_ctxt *ctxt, int status, uint64_t freed,
  */
 MU_TEST(test_dedupe_round_next_splits_a_request_by_length) {
 	const uint64_t round = 32 * FK_MIB, len = 2 * round + 5000;
-	struct filerec *t = filerec_new("/ri/t", 92000, len);
-	struct filerec *d = filerec_new("/ri/d", 92001, 2 * len);
-	struct dedupe_ctxt *ctxt;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, 2 * len);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
 
 	t->fd = 7;
 	d->fd = 8;
@@ -1797,12 +1826,6 @@ MU_TEST(test_dedupe_round_next_splits_a_request_by_length) {
 	mu_check(ri_ticks[2] == 2 * 5000);
 	mu_check(ri_result_is(ctxt, 0, len, len, d));
 	mu_check(ri_result_is(ctxt, 0, len, len, d));
-	free_dedupe_ctxt(ctxt);
-	t->fd = d->fd = -1;
-	filerec_get(t);
-	filerec_put(t);
-	filerec_get(d);
-	filerec_put(d);
 }
 
 /*
@@ -1812,10 +1835,12 @@ MU_TEST(test_dedupe_round_next_splits_a_request_by_length) {
  */
 MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 	enum { MEMBERS = 2 * MAX_DEDUPES_PER_IOCTL };
-	struct filerec *t = filerec_new("/ri/t", 92000, FK_BS);
-	struct filerec *d = filerec_new("/ri/d", 92001, MEMBERS * FK_BS);
-	struct dedupe_ctxt *ctxt = new_dedupe_ctxt(MEMBERS, 0, FK_BS, t,
-						   &ri_io);
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, FK_BS);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, MEMBERS * FK_BS);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt =
+		new_dedupe_ctxt(MEMBERS, 0, FK_BS, t, &ri_io);
 	int rc = -1;
 
 	t->fd = 7;
@@ -1831,18 +1856,12 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 	ri_answer(ctxt, FK_BS, 0);
 	dedupe_round_done(ctxt);
 	mu_check(!dedupe_round_next(ctxt));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	ctxt = new_dedupe_ctxt(3, 0, FK_BS, t, &ri_io);
 	mu_check(ctxt != NULL);
 	mu_assert_int_eq(1, add_extent_to_dedupe(ctxt, 0, d, FK_BS));
 	mu_assert_int_eq(0, add_extent_to_dedupe(ctxt, FK_BS, d, FK_BS));
-	free_dedupe_ctxt(ctxt);
-	t->fd = d->fd = -1;
-	filerec_get(t);
-	filerec_put(t);
-	filerec_get(d);
-	filerec_put(d);
 }
 
 /*
@@ -1854,9 +1873,11 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
  */
 MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	const uint64_t whole = 2 * FK_BS, len = whole + 1808;
-	struct filerec *t = filerec_new("/ri/t", 92000, len);
-	struct filerec *d = filerec_new("/ri/d", 92001, len);
-	struct dedupe_ctxt *ctxt;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, len);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
 
 	t->fd = 7;
 	d->fd = 8;
@@ -1878,7 +1899,7 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	mu_assert_int_eq(1, ri_nticks);
 	mu_check(ri_ticks[0] == whole);
 	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	ctxt = ri_request(t, d, 2, 1, whole);
 	mu_check(dedupe_round_next(ctxt));
@@ -1887,7 +1908,7 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	mu_check(!ctxt->retry);
 	mu_check(!dedupe_round_next(ctxt));
 	mu_check(ri_result_is(ctxt, -EINVAL, 0, 0, d));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
 	ctxt = ri_request(t, d, 2, 1, whole);
 	mu_check(dedupe_round_next(ctxt));
@@ -1895,13 +1916,8 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	dedupe_round_done(ctxt);
 	mu_check(!dedupe_round_next(ctxt));
 	mu_check(ri_result_is(ctxt, 0, 0, 0, d));
-	free_dedupe_ctxt(ctxt);
+	dedupe_ctxt_end(&ctxt);
 
-	t->fd = d->fd = -1;
-	filerec_get(t);
-	filerec_put(t);
-	filerec_get(d);
-	filerec_put(d);
 }
 
 /*
