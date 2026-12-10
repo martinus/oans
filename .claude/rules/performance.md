@@ -4,6 +4,7 @@ paths:
   - "scripts/perf-profile.sh"
   - "scripts/ab-compare.py"
   - "scripts/perf-scanw.py"
+  - "scripts/rss-trace.py"
   - "docs/benchmarks.md"
 ---
 
@@ -52,3 +53,14 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 - A/B distinctly named binaries, confirm they differ (a stale object once hid a ~24% win), interleave runs.
 - A lone result contradicting prior profiling is probably a measurement bug; reconcile before acting.
 - A slow job (CI, a replay, a gate): timestamp each phase before redesigning, and remove fixed per-call cost before adding parallelism. Mutation CI's ~35 s per bug file (lanes built from nothing, idle lanes at each file's tail) first got 6-way sharding; one queue over every file (`scripts/mutate/replay.py`, #379) then replaced it, 20 → 2.5 minutes.
+
+## Memory (#413)
+
+- `scripts/rss-trace.py -- CMD` samples RSS over time and splits it at the end of the scan (`DUPEREMOVE_SCAN_STATS=1`'s `scan-stats: consumer` line); `heaptrack --record-only -o F` then `heaptrack_print -f F.zst -p 1 -a 1 -s 0` names the call sites (`-s 8`: their callers). heaptrack adds ~1 µs per allocation (a 420k-file first scan 7 -> 17 s); `MALLOC_ARENA_MAX` does not help (`dead-ends.md`).
+- Peak RSS, 5.4M-file home snapshot (722 GiB, btrfs, NVMe, 32 cores, 32 hashers), cf5cd0f, warm (no passwordless `sudo` for `drop_caches` that day): first run `-r --hashfile` 2944 MB at 16 walkers, 3120 MB at 8 (wall 399/350 s); without a hashfile 4699/4940 MB; rerun `-rq` 1858-1865 MB at 16, 1662-1724 MB at 8 (wall 8.0/8.5 s); cold reruns after #414: 171/153 MB (`scan-walk.md`).
+- Where (heaptrack, first run, 16 walkers): heap peak 2.24 GB, 1.99 GB of it the walker-to-consumer file queue (`item_new()`, ~377 B per file: `struct statx` 256 B, the path 112 B on average). A warm walk lists the tree in ~20 s; the consumer takes 229 s (row-write 195 s behind the hashers on the write lock), so the queue holds the whole tree. SQLite 73 MB, read buffers 34 MB (32 × 1 MiB), fiemaps and hash rows in flight ~90 MB. A warm rerun's peak is the same queue (consumer 7 s).
+  - Without a hashfile the consumer is done after 42 s and the csum queue holds the rest of the tree while hashing runs ~280 s (~190 B per queued file: `struct file_to_scan` and its path), beside the in-memory database (about the hashfile's size, 2.0 GB).
+  - The seen-inode set at 5.36M inodes: 2^23 slots, 134 MB, plus the old 67 MB while it grows (`scan-walk.md`).
+- RSS stays at its high-water mark after the scan: the freed queue stays in glibc's arenas, so a `-r` rerun's 65 s report ran at 1.4 GB. `malloc_trim(0)` at that point (through `gdb`) took it 1.18 GB -> 92 MB.
+- Allocations per file: first run 21.8 (117M calls): SQLite 9.6 (lookup 2, row upsert ~3, extent insert ~1, 2 reallocs), the running checksums 4.6 (`start_running_checksum()`: a wrapper and an XXH3 state, 2.3 per file), `strdup` 2.1 (the row's filename, the csum request's path), and one each for the queue item, the csum request, the fiemap and two hash-row arrays. Rerun 6.1: the queue item, 4 in SQLite's lookup step (two cursors, two `sqlite3VdbeMemGrow()`; the listing connection has no lookaside, `hashfile-sqlite.md`) and the stored filename's copy.
+- Dedupe phase, a `--reflink=never` copy of `many` (250k files, 50k groups of 4), `-d` from a scanned hashfile: peak RSS 126 MB, heap 100 MB: SQLite page caches 64 MB, per member a filerec (58 B), an extent (51 B) and its name, every filerec of a window alive at once; 87 allocations per group, 48 of them SQLite's.
