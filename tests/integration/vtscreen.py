@@ -11,7 +11,8 @@ a little more, so a capture of a changed layout still renders:
 - CR, LF (also as CR LF: the pty's ONLCR), BS, TAB; other C0 bytes are dropped.
 - CSI A/B/C/D (cursor up/down/right/left), G (column), H/f (position),
   J and K (erase below/above/all, in line), m (SGR); any other CSI and
-  `ESC[?25l`/`h` are consumed and ignored, as is a lone ESC.
+  `ESC[?25l`/`h` are consumed and ignored, as are other escapes (`ESC Z`,
+  `ESC ( B`); an ESC before a control byte is dropped alone.
 - SGR: reset, bold, dim, italic, underline, reverse, 30-37/90-97 and
   40-47/100-107, 38/48 with ;5;n or ;2;r;g;b, 39/49.
 - UTF-8, every code point one column wide (as `put_fitted()` counts: the
@@ -31,8 +32,11 @@ take a snapshot of a whole frame rather than half of one.
 import re
 
 _CSI = re.compile(rb"\x1b\[([0-9;?<=>]*)([\x20-\x2f]*)([\x40-\x7e])")
-# A CSI cut by the end of a chunk: ESC, or ESC [ and parameters, no final byte.
-_CSI_PREFIX = re.compile(rb"\x1b(\[[0-9;?<=>\x20-\x2f]*)?\Z")
+# Any other escape: ESC, intermediates, one final byte (`ESC Z`, `ESC ( B`).
+_ESC = re.compile(rb"\x1b[\x20-\x2f]*[\x30-\x7e]")
+# An escape cut by the end of a chunk: ESC, then the parameters of a CSI or
+# the intermediates of another escape, and no final byte.
+_ESC_PREFIX = re.compile(rb"\x1b(\[[0-9;?<=>\x20-\x2f]*|[\x20-\x2f]*)\Z")
 
 # Attributes of a cell: (fg, bg, bold, dim, italic, underline, reverse).
 # fg/bg are None (the default), 0-255 (the xterm palette) or "#rrggbb".
@@ -189,11 +193,12 @@ class Screen:
                 if m:
                     self._csi(m.group(1).decode(), m.group(3).decode())
                     i = m.end()
-                elif _CSI_PREFIX.match(data, i):
+                elif _ESC_PREFIX.match(data, i):
                     self._pending = data[i:]
                     return
-                else:                   # not a CSI: drop the ESC alone
-                    i += 1
+                else:                   # another escape: drawn as nothing
+                    m = _ESC.match(data, i)
+                    i = m.end() if m else i + 1
                 continue
             if b0 == 0x0d:
                 self.cx = 0

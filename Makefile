@@ -317,6 +317,7 @@ lint: check-headers
 	@python3 scripts/lint-test-hooks.py
 	@python3 scripts/test_lint_escape.py
 	@python3 scripts/test_bench.py
+	@python3 scripts/test_live_block_capture.py
 	@python3 scripts/lint-build-flags.py
 	@python3 scripts/lint-test-registry.py
 	@python3 scripts/lint-mutate-core.py
