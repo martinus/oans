@@ -61,6 +61,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
 | performance A/B against a git ref | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf` |
 | peak RSS of a run, and which phase sets it | `scripts/rss-trace.py -- ./oans ...` (`performance.md`, Memory) |
+| where a session's subagents spent their time (tool kinds, waits, slowest and repeated calls) | `scripts/agent-timing.py <session-id>` |
 | worktree for a branch; landing it after a squash merge | `scripts/wt.sh new <branch> [base]`, `scripts/wt.sh land <branch> [next]` |
 | one rerun of a failing leg; a sanitizer build without `make clean` | `scripts/gates.sh --legs <leg>`; each leg keeps its build in `~/.cache/oans-gates/<worktree>/<leg>` (`asan`, `tsan`, ...) to rerun from |
 | a failed CI job's log (`gh run view --log-failed` prints nothing here) | `scripts/ci-log.sh pr <n> [regex]`, `run <id>`, `job <id>` |
