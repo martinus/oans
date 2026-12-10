@@ -67,8 +67,10 @@
  * on its own has an empty directory and its whole path as its name. Records
  * are read in order only, by memcpy(), so nothing in `data` is aligned.
  *
- * One file queued this way costs its record, ~70 bytes, where a struct
- * statx, its whole path and a malloc() of its own cost ~377 (#413).
+ * A file queued this way costs ~60 bytes of heap (its record and its share of
+ * the block's directory and malloc() overhead, measured on a 5.4M-file tree),
+ * where a struct statx, its whole path and a malloc() of its own cost ~377
+ * (#413).
  */
 struct walk_block {
 	struct walk_block *next;	/* the file queue's link */
@@ -502,6 +504,10 @@ static void taken_begin(struct scan_walk *w)
 		return;
 	w->taken_off = b->dirlen;
 	w->taken_left = b->n;
+	/*
+	 * Room for the directory and any name a walker lists: only a seeded
+	 * file's name, its whole path, needs hand_out() to make more.
+	 */
 	path_reserve(w, b->dirlen + NAME_MAX + 1);
 	memcpy(w->path, b->data, b->dirlen);
 }

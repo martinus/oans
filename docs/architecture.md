@@ -241,7 +241,7 @@ a directory's before it counts the directory done, and the consumer takes
 everything queued under one take of the file queue's lock and works through
 it in order. A block is one allocation holding the directory's path once and,
 per file, its name and the few `statx` fields the scan reads, so a walk that
-runs ahead of the consumer holds ~90 bytes per queued file. The work queue sorts files into size classes and hands out
+runs ahead of the consumer holds ~60 bytes of heap per queued file. The work queue sorts files into size classes and hands out
 the largest class first, so a huge file found last does not hash alone at the
 end. Only the consumer touches the per-file database state, which is why
 none of it needs a lock; the writer

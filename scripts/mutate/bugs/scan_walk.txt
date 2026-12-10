@@ -345,3 +345,16 @@
 ===
 		.mtime = st->stx_mtime.tv_sec * 1000000000,
 >>>
+
+# the consumer's path buffer has no room for the NUL
+# A seeded path whose length is a power of two, past PATH_MAX (#117), gets its
+# NUL written one byte past the buffer. A walker's block cannot get there:
+# taken_begin() makes room for its directory and any name up to NAME_MAX.
+# Plain builds miss the write (glibc's slack), so the test checks the
+# buffer's size against the path it got. Caught by
+# test_walk_hands_over_a_path_longer_than_path_max.
+<<<
+	path_reserve(w, b->dirlen + namelen + 1);
+===
+	path_reserve(w, b->dirlen + namelen);
+>>>

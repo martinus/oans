@@ -209,3 +209,14 @@
 ===
 	now = elapsed_seconds();
 >>>
+
+# the look at the clock is skipped
+# The refresh then goes by an unset `now`: whatever the stack held, which may
+# keep an overdue snapshot or date a new one wrongly. Caught by
+# test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock.
+<<<
+	fs->read_ticks = 0;
+	now = elapsed_seconds();
+===
+	fs->read_ticks = 0;
+>>>

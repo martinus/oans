@@ -437,7 +437,7 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 MU_TEST(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(rb_free) struct filescan fs;
-	double stale;
+	double stale, before, after;
 	bool kept = true, refreshed = true;
 
 	rb_init(&fs);
@@ -451,9 +451,12 @@ MU_TEST(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock) {
 			scan_read_tick(&fs, db);
 			kept = kept && fs.read_start == stale;
 		}
+		before = elapsed_seconds();
 		scan_read_tick(&fs, db);
+		after = elapsed_seconds();
+		/* Now, read at the look, not left over from the last one. */
 		refreshed = refreshed && fs.read_open &&
-			    fs.read_start > stale;
+			    fs.read_start >= before && fs.read_start <= after;
 	}
 	mu_assert(kept, "the clock was read before READ_TICK_FILES files");
 	mu_assert(refreshed, "an overdue snapshot was kept");

@@ -628,14 +628,24 @@ MU_TEST(test_walk_hands_over_directories_across_block_boundaries)
 }
 
 /*
+ * Whether the consumer's path buffer holds the path it handed out, NUL and
+ * all. Its size doubles, so a path one byte short of its room shows only when
+ * the length is a power of two, and then only to a sanitizer: asked here.
+ */
+static bool wt_path_fits(const struct scan_item *it)
+{
+	return it && wt_w.path_cap > strlen(it->path);
+}
+
+/*
  * A seeded file's whole path is its name in its block, and a walker's path
- * may outgrow PATH_MAX (#117): a path three times that long comes through
- * whole, with every field of its stat the scan reads, and so does the short
- * one queued after it.
+ * may outgrow PATH_MAX (#117): a path twice that long, a power of two, comes
+ * through whole and fits its buffer, with every field of its stat the scan
+ * reads, and so does the short one queued after it.
  */
 MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
 {
-	size_t len = 3 * PATH_MAX;
+	size_t len = 2 * PATH_MAX;
 	char *path = malloc(len + 1);
 	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_size = 7,
 			    .stx_ino = 42, .stx_nlink = 3, .stx_uid = 1234,
@@ -658,7 +668,8 @@ MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
 	scan_walk_push_file(&wt_w, "/short", &st);
 	scan_walk_start(&wt_w);			/* no directory: the end */
 	it = scan_walk_next(&wt_w);
-	long_ok = it && !strcmp(it->path, path) && it->st.size == 7 &&
+	long_ok = wt_path_fits(it) && !strcmp(it->path, path) &&
+		  it->st.size == 7 &&
 		  it->st.ino == 42 && it->st.mode == (S_IFREG | 0644) &&
 		  it->st.nlink == 3 && it->st.uid == 1234 &&
 		  it->st.dev == makedev(8, 17) &&
