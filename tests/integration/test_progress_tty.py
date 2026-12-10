@@ -22,7 +22,6 @@ import termios
 import tempfile
 import shutil
 import signal
-import sqlite3
 import unittest
 
 from harness import (DUPEREMOVE, DuperemoveTest, requires_reflink,
@@ -320,12 +319,11 @@ class ProgressTtyTest(DuperemoveTest):
                          f"worker rows left on screen:\n  {screen}")
         self.assertIn("2 permission denied", screen)
 
-    # Depends on hashing outlasting one REDRAW_MS (100 ms) tick, so the row
-    # exists at a redraw. Kept CPU-bound (4K blocks, partial mode) rather than
-    # sized in bytes: a faster disk shrinks an I/O-bound run but not this one.
-    # If it ever goes quiet, raise SIZE rather than deleting the assertion.
-    RESUME_SIZE = 256 * 1024 * 1024
-    RESUME_CKPT = 64 * 1024 * 1024
+    # The size does not matter: DUPEREMOVE_HASH_AWAIT_FRAME holds the worker
+    # until a frame has drawn the row. A bigger file only narrowed the race
+    # with the 100 ms redraw, and 256 MiB still lost it on CI.
+    RESUME_SIZE = 8 * 1024 * 1024
+    RESUME_CKPT = 2 * 1024 * 1024
 
     def test_resumed_file_shows_its_real_size_and_progress(self):
         """A resumed file must look resumed, not restarted (#159).
@@ -352,33 +350,20 @@ class ProgressTtyTest(DuperemoveTest):
         stopped_at = self.hf_scalar("select loff from scan_checkpoints")
         self.assertEqual(self.RESUME_CKPT, stopped_at, "unexpected resume point")
 
-        # The printer redraws every ~100 ms, and a fast runner can hash the
-        # remaining 192 MiB in about that: then no frame shows the row at all
-        # (seen twice on the xfs/clang leg). What this pins is what the row
-        # says when it is drawn, so a run that drew none is repeated, from
-        # the same checkpoint.
-        con = sqlite3.connect(self.hf)       # all of it in the main file
-        con.execute("pragma wal_checkpoint(truncate)")
-        con.close()
-        with open(self.hf, "rb") as f:
-            snapshot = f.read()
-        for _ in range(5):
-            for side in ("-wal", "-shm"):
-                if os.path.exists(self.hf + side):
-                    os.unlink(self.hf + side)
-            with open(self.hf, "wb") as f:
-                f.write(snapshot)
-            rows = _worker_rows(_run_in_pty(
-                [DUPEREMOVE, "-r", "--hashfile", self.hf, tree] + opts,
-                env=dict(os.environ, **env)), "movie.bin")
-            if rows:
-                break
-        self.assertTrue(rows, "the resumed file never appeared in the block; "
-                              "see RESUME_SIZE above")
+        # The worker waits for a frame to draw its row before it reads on:
+        # the printer redraws every ~100 ms, and on CI the remainder (192 MiB
+        # then) was hashed between two frames, so none showed the row.
+        raw = _run_in_pty(
+            [DUPEREMOVE, "-r", "--hashfile", self.hf, tree] + opts,
+            env=dict(os.environ, DUPEREMOVE_HASH_AWAIT_FRAME="1", **env))
+        self.assertNotIn("no frame drawn", "\n".join(_render(raw)),
+                         "the printer never woke the waiting worker")
+        rows = _worker_rows(raw, "movie.bin")
+        self.assertTrue(rows, "the resumed file never appeared in the block")
 
-        # 256.0 MiB is the file. 192.0 MiB - what is left after the
-        # checkpoint - is the bug: the remainder drawn as if it were the whole.
-        bad = [r for r in rows if " 256.0 MiB  " not in r]
+        # 8.0 MiB is the file. 6.0 MiB - what is left after the checkpoint -
+        # is the bug: the remainder drawn as if it were the whole.
+        bad = [r for r in rows if " 8.0 MiB  " not in r]
         self.assertEqual([], bad, "a resumed row reported something other than "
                                   "the file's real size:\n  " + "\n  ".join(bad))
 

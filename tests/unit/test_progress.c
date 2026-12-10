@@ -198,6 +198,66 @@ MU_TEST(test_printer_stop_ends_the_pause) {
 	g_free(err);
 }
 
+static gint drawer_stop;
+
+/*
+ * Draws a frame every 20 ms until told to stop, like the printer: one frame
+ * after a fixed sleep raced the waiter, which missed it if it read the count
+ * after the frame (a descheduled runner) and then waited out its timeout.
+ */
+static gpointer draw_frames(gpointer p)
+{
+	struct progress_state *ps = p;
+
+	while (!g_atomic_int_get(&drawer_stop)) {
+		g_usleep(20 * 1000);
+		g_mutex_lock(&ps->scan.mutex);
+		frame_drawn(ps);
+		g_mutex_unlock(&ps->scan.mutex);
+	}
+	return NULL;
+}
+
+/*
+ * The DUPEREMOVE_HASH_AWAIT_FRAME hook's wait (pscan_await_frame()) ends at
+ * the next frame, not at its timeout, and only once a frame is drawn; with no
+ * printer drawing frames it does not wait at all. A hand-built state with a
+ * thread in the printer's place: the real one draws once per REDRAW_LOG_MS
+ * into a file, a second per run of the suite.
+ */
+MU_TEST(test_a_frame_wait_ends_at_the_next_frame) {
+	static struct progress_state ps;	/* static: GMutex/GCond zeroed */
+	const unsigned int timeout_ms = 1000;
+	GThread *drawer;
+	gint64 t0, waited_ms;
+	bool drawn;
+
+	/* No printer (-q), then a printer that draws no frames (JSON). */
+	for (int json = 0; json <= 1; json++) {
+		ps.printer.running = json;
+		ps.json = json;
+		t0 = g_get_monotonic_time();
+		drawn = frame_wait(&ps, timeout_ms);
+		waited_ms = (g_get_monotonic_time() - t0) / 1000;
+		mu_check(!drawn);
+		mu_assert(waited_ms < timeout_ms / 2, "waited for no printer");
+	}
+
+	ps.printer.running = true;
+	ps.json = false;
+	g_atomic_int_set(&drawer_stop, 0);
+	drawer = g_thread_new("drawer", draw_frames, &ps);
+	t0 = g_get_monotonic_time();
+	drawn = frame_wait(&ps, timeout_ms);
+	waited_ms = (g_get_monotonic_time() - t0) / 1000;
+	g_atomic_int_set(&drawer_stop, 1);
+	g_thread_join(drawer);
+
+	mu_check(drawn);
+	mu_check(ps.term.frames >= 1);
+	mu_assert(waited_ms < timeout_ms / 2, "the wait ran to its timeout");
+}
+
 /* Within eps of expected. */
 MU_TEST(test_scan_eta) {
 	const uint64_t GiB = 1ull << 30, W = 1ull << 30;   /* 1 GiB per-file weight */

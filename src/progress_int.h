@@ -153,6 +153,13 @@ struct progress_term {
 	 * wrong spinner frame.
 	 */
 	_Atomic unsigned int	spin_frame;
+	/*
+	 * Frames the printer thread has drawn, and the cond it broadcasts after
+	 * each, both under scan.mutex: pscan_await_frame() waits on them for the
+	 * DUPEREMOVE_HASH_AWAIT_FRAME hook.
+	 */
+	uint64_t		frames;
+	GCond			frame_cond;
 	/* The thread header's smoothed state counts. */
 	struct summary_ema	summary;
 };
