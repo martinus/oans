@@ -431,8 +431,13 @@ int dbfile_iter_files(struct dbhandle *db, iter_files_func func);
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid);
 int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
+/*
+ * The stored row of (ino, subvol) into `dbfile`, untouched if there is none.
+ * Its filename is the stored name only when that differs from `path` (NULL
+ * when they match or nothing is stored); a NULL `path` always copies it.
+ */
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
-				struct file *dbfile);
+			 const char *path, struct file *dbfile);
 int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path);
 
 /* A _cleanup_ handler for a `struct dbhandle *` that may be NULL. */

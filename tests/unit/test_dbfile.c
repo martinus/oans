@@ -610,7 +610,7 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 	 * which is the whole distinction an interrupted run turns on, and the
 	 * only thing that tells the two apart.
 	 */
-	mu_check(dbfile_describe_file(db, 111, 222, &got) == 0);
+	mu_check(dbfile_describe_file(db, 111, 222, NULL, &got) == 0);
 	mu_check(got.id == id && !got.digest_valid);
 	file_cleanup(&got);
 	memset(&got, 0, sizeof(got));
@@ -619,7 +619,7 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 	mu_check(dbfile_update_scanned_file(db, id, digest, 6, 7) == 0);
 
 	/* Looked up by (ino, subvol), which is how the scan finds it again. */
-	mu_check(dbfile_describe_file(db, 111, 222, &got) == 0);
+	mu_check(dbfile_describe_file(db, 111, 222, NULL, &got) == 0);
 	mu_check(got.id == id);
 	mu_check(got.size == 333);
 	mu_check(got.mtime == 444);
@@ -641,8 +641,38 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 	 * than reporting someone else's row. */
 	_cleanup_(file_cleanup) struct file absent = {0};
 
-	mu_check(dbfile_describe_file(db, 999, 999, &absent) == 0);
+	mu_check(dbfile_describe_file(db, 999, 999, NULL, &absent) == 0);
 	mu_check(absent.id == 0 && absent.size == 0 && absent.filename == NULL);
+}
+
+/*
+ * The scan's lookup hands back the stored name only when it differs from the
+ * path the walk found (a rename, or another link to the inode): that copy is
+ * what is_file_renamed() needs, and copying a name that matches - every file
+ * of a rerun - was a malloc and free per file on the consumer (#413).
+ */
+MU_TEST(test_dbfile_describe_file_copies_the_stored_name_only_when_it_differs) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(file_cleanup) struct file got = {0};
+	int64_t id = put_file(db, "/tree/stored-name", 4020, 1);
+
+	mu_check(id > 0);
+	mu_check(dbfile_describe_file(db, 4020, 1, "/tree/stored-name",
+				      &got) == 0);
+	mu_check(got.id == id);
+	mu_assert(got.filename == NULL,
+		  "a name equal to the path was copied anyway");
+
+	mu_check(dbfile_describe_file(db, 4020, 1, "/tree/stored-nam",
+				      &got) == 0);
+	mu_check(got.id == id);
+	mu_assert(got.filename && !strcmp(got.filename, "/tree/stored-name"),
+		  "a renamed file came back without its stored name");
+
+	/* A name that matched replaces an earlier copy rather than keeping it. */
+	mu_check(dbfile_describe_file(db, 4020, 1, "/tree/stored-name",
+				      &got) == 0);
+	mu_check(got.filename == NULL);
 }
 
 /*
@@ -1770,7 +1800,7 @@ MU_TEST(test_reads_still_answer_while_writes_are_refused) {
 	db_refuse_writes(db);
 
 	memset(&out, 0, sizeof(out));
-	mu_check(dbfile_describe_file(db, 4010, 1, &out) == 0);
+	mu_check(dbfile_describe_file(db, 4010, 1, NULL, &out) == 0);
 	mu_assert(out.id == fileid,
 		  "the read path stopped answering, so the test above proves nothing");
 	/* describe_file strdup()s the name into `out`; dbfile.h says free it
@@ -2072,7 +2102,7 @@ MU_TEST(test_dbfile_a_handle_knows_whether_it_is_in_memory) {
 
 	mu_check(mem->inmem);
 	dbfile_get_lock_stats(&before, &contended, &wait_ns);
-	mu_check(dbfile_describe_file(mem, 4242, 4243, &f) == 0);
+	mu_check(dbfile_describe_file(mem, 4242, 4243, NULL, &f) == 0);
 	dbfile_get_lock_stats(&after, &contended, &wait_ns);
 	mu_check(after == before + 1);
 
@@ -2089,7 +2119,7 @@ MU_TEST(test_dbfile_a_handle_knows_whether_it_is_in_memory) {
 		int ret;
 
 		dbfile_get_lock_stats(&before, &contended, &wait_ns);
-		ret = dbfile_describe_file(file, 4242, 4243, &f);
+		ret = dbfile_describe_file(file, 4242, 4243, NULL, &f);
 		dbfile_get_lock_stats(&after, &contended, &wait_ns);
 		dbfile_close_handle(file);
 		file = NULL;

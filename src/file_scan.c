@@ -735,13 +735,15 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * Check the database to see if that file need rescan or not.
 	 */
 	t0 = consumer_now(fs);
-	ret = dbfile_describe_file(db, st->stx_ino, dbfile.subvol, &dbfile);
+	ret = dbfile_describe_file(db, st->stx_ino, dbfile.subvol, path,
+				   &dbfile);
 	fs->consumer.describe_ns += consumer_now(fs) - t0;
 	if (ret) {
 		vprintf("dbfile_describe_file failed\n");
 		return 0;
 	}
 
+	/* dbfile.filename is set only when the stored name differs from path. */
 	file_renamed = is_file_renamed(dbfile.filename, path);
 	unchanged = dbfile.mtime == timestamp_to_nano(st->stx_mtime)
 		    && dbfile.size == st->stx_size;

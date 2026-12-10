@@ -496,15 +496,19 @@ int dbfile_remove_file(struct dbhandle *db, const char *filename)
 	return 0;
 }
 
-/* Check if the data in the hashfile is in synced with the disk.
- * Returns false only if they match.
- * Returns true if not, or if there is not data found, or on error.
+/*
+ * Fill `dbfile` from the stored row of (ino, subvol); leave it alone if there
+ * is none. The stored name is compared with `path` in place and copied only
+ * when it differs (a rename, or another link to the inode): on a rerun almost
+ * every name matches, and a copy per file only to compare it cost a malloc
+ * and free on the scan's single consumer (#413). A NULL `path` copies it.
+ * Returns 0, or an SQLite error code (ENOMEM if the copy failed).
  */
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
-				struct file *dbfile)
+			 const char *path, struct file *dbfile)
 {
 	int ret;
-	char *buf;
+	const char *buf;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.select_file_changes;
 
 	/* in-memory databases has no wal support,
@@ -539,7 +543,9 @@ int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 	dbfile->mtime = sqlite3_column_int64(stmt, 0);
 	dbfile->size = sqlite3_column_int64(stmt, 1);
 
-	buf = (char *)sqlite3_column_text(stmt, 2);
+	buf = (const char *)sqlite3_column_text(stmt, 2);
+	if (path && buf && strcmp(buf, path) == 0)
+		buf = NULL;
 	if (file_set_filename(dbfile, buf)) {
 		ret = ENOMEM;
 		goto out;

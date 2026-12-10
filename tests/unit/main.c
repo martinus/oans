@@ -259,6 +259,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_layout_matches_compares_every_record);
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
+	MU_RUN(test_dbfile_describe_file_copies_the_stored_name_only_when_it_differs);
 	MU_RUN(test_a_refused_write_is_reported_rather_than_swallowed);
 	MU_RUN(test_reads_still_answer_while_writes_are_refused);
 	MU_RUN(test_dbfile_hashes_round_trip_their_offsets);
