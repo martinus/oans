@@ -839,7 +839,7 @@ def _ssh(host: str, script: str, tty: bool = False, **kw) -> subprocess.Complete
     # ssh hands its arguments to the remote login shell as one string. A tty
     # (-tt, even when ours is not one) carries Ctrl+C to the remote bench.py,
     # which cleans its workdir, and its hangup ends it if the link drops.
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", *(["-tt"] if tty else []), host,
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", *(["-tt", "-q"] if tty else []), host,
                            "sh -c " + shlex.quote(script)], **kw)
 
 
