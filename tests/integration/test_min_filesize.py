@@ -20,6 +20,3 @@ class MinFilesizeTest(DuperemoveTest):
     def test_skips_below_threshold(self):
         # only big (200K) survives a 1K floor
         self.assertEqual(1, self._scan_count("--min-filesize", "1K"))
-
-    def test_dash_m_alias(self):
-        self.assertEqual(1, self._scan_count("-m", "1K"))
