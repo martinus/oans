@@ -126,43 +126,6 @@ static struct file_block *fd_block(struct filerec *file, uint64_t loff)
 }
 
 /*
- * Two files whose blocks all match produce one group covering the whole run.
- *
- * The length is the part worth stating: record_match() ends the range at
- * `block_len(end) + end->b_loff - 1`, an *inclusive* offset, and
- * insert_result() reads a length back out of it as `endoff - startoff + 1`.
- * Those two have to agree, and an off-by-one either way files the group under
- * a length no other extent is filed under - where it silently meets nothing.
- */
-MU_TEST(test_a_whole_matching_run_is_recorded_as_one_group) {
-	struct fd_fixture f;
-	static const unsigned int dg[] = { 1, 2, 3 };
-	struct filerec *a, *b;
-	struct dupe_extents *d;
-
-	fd_begin(&f);
-	a = fd_file(&f, 1, dg, ARRAY_SIZE(dg), 0);
-	b = fd_file(&f, 2, dg, ARRAY_SIZE(dg), 0);
-
-	mu_check(compare_extents(a, fd_block(a, 0), b, fd_block(b, 0),
-				 FD_BLOCK * ARRAY_SIZE(dg), &f.res) == 0);
-
-	mu_check(f.res.num_dupes == 1);
-	d = only_group(&f.res);
-	mu_check(d->de_num_dupes == 2);
-	mu_check(d->de_len == FD_BLOCK * ARRAY_SIZE(dg));
-
-	/* Both members start at zero, which is where the run started. */
-	{
-		struct extent *e;
-
-		list_for_each_entry(e, &d->de_extents, e_list)
-			mu_check(e->e_loff == 0);
-	}
-	fd_end(&f);
-}
-
-/*
  * A digest that differs in the middle ends the run there, and the search
  * resumes past it rather than stopping - so two separate runs become two
  * groups, not one long one and not one short one.
@@ -221,6 +184,12 @@ MU_TEST(test_a_mismatch_splits_the_run_rather_than_ending_the_search) {
  * assertion can see. Putting the matching run at a different offset in each
  * file makes the two slots hold different values, and the pair of recorded
  * offsets then pins which is which.
+ *
+ * The length is checked too: record_match() ends the range at
+ * `block_len(end) + end->b_loff - 1`, an *inclusive* offset, and
+ * insert_result() reads a length back out of it as `endoff - startoff + 1`.
+ * Those two have to agree, and an off-by-one either way files the group under
+ * a length no other extent is filed under - where it silently meets nothing.
  */
 MU_TEST(test_each_side_of_a_match_records_its_own_offsets) {
 	struct fd_fixture f;

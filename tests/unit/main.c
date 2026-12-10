@@ -227,7 +227,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_load_publishes_nothing);
 	MU_RUN(test_a_file_with_nothing_unique_yields_no_nondupe_extents);
 	MU_RUN(test_nondupe_extents_ignore_whole_file_members);
-	MU_RUN(test_a_whole_matching_run_is_recorded_as_one_group);
 	MU_RUN(test_a_mismatch_splits_the_run_rather_than_ending_the_search);
 	MU_RUN(test_each_side_of_a_match_records_its_own_offsets);
 	MU_RUN(test_a_run_stops_where_the_blocks_stop_being_contiguous);
