@@ -54,20 +54,6 @@ class SignalFlushTest(DuperemoveTest):
             env["DUPEREMOVE_INTERRUPT_SIGNAL"] = sig
         self.dm("-r", HASH_THREADS, tree, *extra, env=env)
 
-    def test_sigint_persists_what_was_hashed(self):
-        tree = self.build_tree()
-        self.interrupt_scan(tree)
-
-        # 128+SIGINT, what a shell reports for a signalled child.
-        self.assertEqual(130, self.rc, self.out)
-        # The regression: on v1.10.1 this is 0, because the batch that held
-        # every one of these rows was discarded with the process.
-        hashed = self.hf_scalar(
-            "select count(*) from files where digest is not null")
-        self.assertGreaterEqual(hashed, STOP_AFTER,
-                                "the open write batch was discarded")
-        self.assertLess(hashed, FILES, "the run was not actually cut short")
-
     def test_sigterm_persists_what_was_hashed(self):
         tree = self.build_tree()
         self.interrupt_scan(tree, "TERM")
@@ -76,17 +62,6 @@ class SignalFlushTest(DuperemoveTest):
         self.assertGreaterEqual(
             self.hf_scalar("select count(*) from files where digest is not null"),
             STOP_AFTER)
-
-    def test_an_interrupted_run_is_not_recorded_as_a_completed_one(self):
-        """--history must not show a partial scan as a finished one."""
-        tree = self.build_tree()
-        self.interrupt_scan(tree)
-        self.assertEqual(0, self.hf_count("run_history"))
-
-        # The run that does finish is recorded, so nothing is lost either.
-        self.scan(tree)
-        self.assertDmOk()
-        self.assertEqual(1, self.hf_count("run_history"))
 
     @requires_reflink
     def test_an_interrupted_scan_does_not_go_on_to_the_dedupe_phase(self):
@@ -165,7 +140,10 @@ class SignalFlushTest(DuperemoveTest):
         worker hashed, and rows still waiting in the batch. Every digest that
         is stored must be its own file's, every digest-less row must hold no
         hashes, and the next run must finish the tree as one straight run
-        would (it prunes the digest-less rows at startup)."""
+        would (it prunes the digest-less rows at startup).
+
+        --history must not show the partial scan as a finished one; the run
+        that does finish is recorded."""
         tree = self.build_tree()
         clean = self.path("clean.db")
         self.dm("-r", tree, "--hashfile", clean, hashfile=False)
@@ -178,20 +156,28 @@ class SignalFlushTest(DuperemoveTest):
             con.close()
 
         self.interrupt_scan(tree)
+        # 128+SIGINT, what a shell reports for a signalled child.
         self.assertEqual(130, self.rc, self.out)
         got = self.hf_query("select filename, quote(digest) from files"
                             " where digest is not null")
-        self.assertGreaterEqual(len(got), STOP_AFTER)
+        # The regression (#201): on v1.10.1 none, because the batch that held
+        # every one of these rows was discarded with the process.
+        self.assertGreaterEqual(len(got), STOP_AFTER,
+                                "the open write batch was discarded")
+        self.assertLess(len(got), FILES, "the run was not actually cut short")
         for name, digest in got:
             self.assertEqual(want[name], digest, name)
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from blocks b join files f on f.id = b.fileid"
             " where f.digest is null"), "hashes on a row never hashed")
+        self.assertEqual(0, self.hf_count("run_history"),
+                         "the interrupted run was recorded")
 
         self.scan(tree)
         self.assertDmOk("run after the interrupt")
         self.assertEqual(sorted(want.items()), sorted(self.hf_query(
             "select filename, quote(digest) from files")))
+        self.assertEqual(1, self.hf_count("run_history"))
 
     @requires_reflink
     def test_interrupting_the_dedupe_phase_leaves_a_usable_hashfile(self):

@@ -93,7 +93,8 @@ class SelfDescribingConfigTest(DuperemoveTest):
         shutil.rmtree(d)          # the only stored root disappears
 
         self.dm()                 # bare replay
-        self.assertNotEqual(self.rc, 0)
+        # 1, not 2 ("incomplete", #146): it scanned nothing (#284).
+        self.assertEqual(1, self.rc, self.out)
         self.assertIn("refusing to run", self.out)
         # The guard must not let the prune wipe the hashfile.
         self.assertEqual(self.hf_count("files"), rows_before)
@@ -107,6 +108,8 @@ class SelfDescribingConfigTest(DuperemoveTest):
         self.write("two/b", b"b" * 4096)
         self.dm("-r", self.path("one"), self.path("two"))
         self.assertEqual(self.hf_count("scan_roots"), 2)
+        self.dm()                           # both roots still there: healthy
+        self.assertDmOk()
 
         shutil.rmtree(self.path("one"))     # one of two roots vanishes
         self.dm()

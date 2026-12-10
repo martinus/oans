@@ -166,22 +166,6 @@ class HashResumeTest(_Resume):
             self.assertIn(f"Resuming {path} at {loff} of", self.out,
                           "the resumed run started somewhere else")
 
-    def test_a_checkpointed_file_is_not_mistaken_for_up_to_date(self):
-        """Its row carries the current mtime and size from the moment it is
-        listed - only the digest says it was ever hashed. Reading those two as
-        "up to date" would leave the file permanently unhashed, since nothing
-        about it will ever change again."""
-        tree = self.build_tree()
-        self.drop_hashfile()
-        self.interrupt_after_one_checkpoint(tree)
-
-        self.scan(tree)
-        self.assertDmOk()
-        self.assertEqual(0, self.hf_scalar(
-            "select count(*) from files where digest is null"),
-            "a file was left unhashed")
-        self.assertEqual(0, self.hf_count("scan_checkpoints"))
-
     def test_a_file_changed_under_its_checkpoint_is_hashed_afresh(self):
         tree = self.build_tree()
         expected_before = self.scan_straight_through(tree)

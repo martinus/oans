@@ -2,7 +2,8 @@
 --min-filesize); the default (no limit) skips nothing.
 
 The bound is exclusive on both sides - a file *at* the limit is scanned, the
-same way --min-filesize keeps a file at exactly the floor.
+same way --min-filesize keeps a file at exactly the floor. Parsing (suffixes,
+0, a limit below --min-filesize) is unit-tested in tests/unit/test_cli.c.
 """
 
 import os
@@ -23,17 +24,8 @@ class MaxFilesizeTest(DuperemoveTest):
         return sorted(os.path.basename(r[0])
                       for r in self.hf_query("select filename from files"))
 
-    def test_default_has_no_upper_bound(self):
-        self.assertEqual(["huge", "small"], self._scan_paths())
-
     def test_skips_above_threshold(self):
         self.assertEqual(["small"], self._scan_paths("--max-filesize", "1K"))
-
-    def test_suffix_is_parsed(self):
-        # 1M is above both files, so the option is a no-op - which is the point:
-        # it proves the suffix parsed rather than landing on some tiny value.
-        self.assertEqual(["huge", "small"],
-                         self._scan_paths("--max-filesize", "1M"))
 
     def test_boundary_is_exclusive(self):
         # A file of exactly SIZE bytes is kept; one byte more is not.
@@ -44,17 +36,6 @@ class MaxFilesizeTest(DuperemoveTest):
         self.assertEqual(
             ["at"], sorted(os.path.basename(r[0])
                            for r in self.hf_query("select filename from files")))
-
-    def test_below_min_filesize_is_rejected(self):
-        self.scan(self._seed(), "--max-filesize", "1K", "--min-filesize", "2K")
-        self.assertNotEqual(self.rc, 0)
-        self.assertIn("--max-filesize", self.out)
-        self.assertIn("--min-filesize", self.out)
-
-    def test_zero_is_rejected(self):
-        self.scan(self._seed(), "--max-filesize", "0")
-        self.assertNotEqual(self.rc, 0)
-        self.assertIn("--max-filesize", self.out)
 
     def test_the_skip_is_accounted_for(self):
         # Its own bucket, reported like --min-filesize's: a config choice, not

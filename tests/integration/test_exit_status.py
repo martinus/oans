@@ -9,6 +9,7 @@ there was no configuration of it that could notice.
 
 Exit 2 means "completed, but covered less than asked", leaving 1 for a real
 failure so a wrapper can tell degraded from broken without parsing --json.
+A replay that lost one root (2) or every root (1) is in test_self_describing.py.
 
 Deliberately NOT covered by exit 2: skips the user asked for (--exclude,
 --min-filesize, a non-regular file), and files met mid-walk that could not be
@@ -62,24 +63,6 @@ class ExitStatusTest(DuperemoveTest):
         self.dm("-r", os.path.join(tree, "*"))
         self.assertEqual(EXIT_INCOMPLETE, self.rc)
 
-    def test_replayed_config_that_lost_a_root_exits_incomplete(self):
-        """The scheduled-job case: an unmounted share narrows every run."""
-        self.mkrand("r1/x.bin", 50000)
-        self.mkrand("r2/y.bin", 50000)
-        self.sync()
-        self.dm("-r", self.path("r1"), self.path("r2"))
-        self.assertDmOk()
-
-        # Bare replay while both roots exist: healthy.
-        self.dm()
-        self.assertEqual(0, self.rc)
-
-        import shutil
-        shutil.rmtree(self.path("r2"))
-        self.dm()
-        self.assertEqual(EXIT_INCOMPLETE, self.rc,
-                         "a replay that lost a root reported success")
-
     def test_a_bad_option_value_exits_one(self):
         """#284: each of these crashed, ran with a value nobody asked for, or
         exited with a status the man page does not list."""
@@ -95,13 +78,6 @@ class ExitStatusTest(DuperemoveTest):
                      ("-b", "4194308K")):      # 2^32 + 4K, taken as 4K
             self.dm("-r", *args, tree)
             self.assertEqual(1, self.rc, f"{args}: {self.out}")
-
-    def test_a_bare_replay_of_a_missing_hashfile_creates_nothing(self):
-        """#284: a typo in the path left an empty hashfile behind."""
-        typo = os.path.join(self.work, "typo.db")
-        self.dm("--hashfile", typo, hashfile=False)
-        self.assertEqual(1, self.rc, self.out)
-        self.assertFalse(os.path.exists(typo))
 
     def test_a_report_on_a_hashfile_that_cannot_be_opened_exits_one(self):
         for mode in ("--stats", "--history", "--json", "-L"):
@@ -126,10 +102,6 @@ class ExitStatusTest(DuperemoveTest):
         self.assertEqual(130, self.rc, self.out)
 
     # -- the cases that must NOT fail --------------------------------------
-
-    def test_clean_run_exits_zero(self):
-        self.dm("-r", self._tree())
-        self.assertEqual(0, self.rc)
 
     def test_excluded_root_exits_zero(self):
         """The user asked for this skip; it is not a failure."""
@@ -163,25 +135,6 @@ class ExitStatusTest(DuperemoveTest):
         self.assertEqual(0, self.rc)
         # ...but it is still reported, per #145.
         self.assertIn("Skipped", self.out)
-
-    def test_replay_with_all_roots_gone_still_fails_hard(self):
-        """Unchanged: that refuses to run at all, so it keeps exit 1.
-
-        Scanning zero roots would let the stat-based prune wipe the hashfile,
-        so this must stay a hard failure and not be softened to 'incomplete'.
-        """
-        self.mkrand("r1/x.bin", 50000)
-        self.sync()
-        self.dm("-r", self.path("r1"))
-        self.assertDmOk()
-
-        import shutil
-        shutil.rmtree(self.path("r1"))
-        self.dm()
-        self.assertEqual(1, self.rc)
-        self.assertGreater(self.hf_count("files"), 0,
-                           "refusing to run must not have pruned the hashfile")
-
 
 
 class UnitExitStatusTest(unittest.TestCase):

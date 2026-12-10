@@ -56,23 +56,14 @@ class BlockBatchingTest(DuperemoveTest):
         self.assertEqual(unbatched_files, self._file_digests(),
                          "batched flushing changed the file digests")
 
-    def test_no_duplicate_or_missing_rows_across_flushes(self):
-        """Each block is written exactly once, however the batches fall."""
-        self.mkrand("tree/a.bin", 1 << 20)
-        self.dm("-r", self.path("tree"), *BLOCK_ARGS, env=SMALL_BATCH)
-        self.assertDmOk()
-
-        total = self.hf_scalar("select count(*) from blocks")
-        distinct = self.hf_scalar("select count(*) from "
-                                  "(select distinct fileid, loff from blocks)")
-        self.assertEqual(total, distinct, "a block was stored twice")
-        self.assertEqual(256, total, "a block went missing across a flush")
-
     def test_batch_size_does_not_change_the_row_count(self):
-        """Sweep the boundary: a size that divides evenly, and one that doesn't."""
+        """Sweep the boundary: a batch that does not divide the file's 256
+        blocks, one that holds exactly all of them, and one past them. A size
+        that divides evenly is test_flushing_does_not_change_the_stored_digests'
+        16, which also catches a block stored twice or lost."""
         self.mkrand("tree/a.bin", 1 << 20)
         counts = {}
-        for batch in ("7", "16", "64", "255", "256", "257"):
+        for batch in ("7", "256", "257"):
             os.unlink(self.hf) if os.path.exists(self.hf) else None
             self.dm("-r", self.path("tree"), *BLOCK_ARGS,
                     env={"DUPEREMOVE_BLOCK_BATCH": batch})
@@ -83,20 +74,14 @@ class BlockBatchingTest(DuperemoveTest):
 
     @requires_reflink
     def test_partial_dedupe_still_works_after_flushing(self):
-        """The rows are not just present, they are still usable."""
+        """The rows are not just present, they are still usable, and the
+        dedupe they drive leaves the data as it was."""
         a, b = self.mkdup("tree/a.bin", "tree/b.bin", 1 << 20)
-        self.sync()
-        self.dm("-rd", *BLOCK_ARGS, self.path("tree"), env=SMALL_BATCH)
-        self.assertDmOk()
-        self.assertShared(a, b, "partial dedupe failed after batched flushes")
-
-    @requires_reflink
-    def test_data_is_unchanged(self):
-        self.mkdup("tree/a.bin", "tree/b.bin", 1 << 20)
         self.sync()
         before = self.tree_digest(self.path("tree"))
         self.dm("-rd", *BLOCK_ARGS, self.path("tree"), env=SMALL_BATCH)
         self.assertDmOk()
+        self.assertShared(a, b, "partial dedupe failed after batched flushes")
         self.assertEqual(before, self.tree_digest(self.path("tree")),
                          "file contents changed")
 

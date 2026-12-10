@@ -63,54 +63,27 @@ class StreamingDedupeTest(_Streaming):
         self.assertDmOk()
         self.assertNoNewSharing()
 
-    def test_partial_mode_streams(self):
-        # --dedupe-options=partial: the block-hash search walks the GLOBAL
-        # filerec list, so the producer drains prior batches before running it
-        # (partial mode gives up cross-batch pipelining). Many small windows
-        # exercise that drain path; everything must still converge and a rerun
-        # must be a no-op.
-        pairs = []
-        for i in range(24):
-            d = os.urandom(200000 + i)
-            a = self.write(f"tree/a{i:02d}", d)
-            b = self.write(f"tree/b{i:02d}", d)
-            pairs.append((a, b))
-        self.sync()
-
-        opts = ("-rd", "--dedupe-options=partial", *self.BOPT)
-        self.dm(*opts, self.path("tree"), env=self.ENV)
-        self.assertDmOk()
-        self.sync()
-
-        # partial was actually active: block hashes were stored
-        self.assertGreater(
-            self.hf_scalar("select count(*) from blocks"), 0,
-            "block hashes stored under --dedupe-options=partial")
-        for a, b in pairs:
-            self.assertTrue(files_share(a, b),
-                            f"{os.path.basename(a)} pair deduped")
-        self.assertEqual(self._config_seq(), self._max_file_seq())
-
-        self.dm(*opts, self.path("tree"), env=self.ENV)
-        self.assertDmOk()
-        self.assertNoNewSharing()
-
     def test_partial_search_waits_for_its_workers(self):
-        """find_additional_dedupe() must not return while its pool still holds
-        filerecs the producer is about to free (#123).
+        """--dedupe-options=partial streams too, and find_additional_dedupe()
+        must not return while its pool still holds filerecs the producer is
+        about to free (#123).
 
-        The block-hash search runs on a persistent pool, and the producer reaps
-        the previous batches right afterwards -- which frees their filerecs. The
-        search used to rely on psearch_join() to wait, but that is a *progress*
-        concern and no-ops during the dedupe phase, so nothing waited: a worker
-        could still be dereferencing a filerec that free_batch() had freed. The
-        window is microseconds wide, so it reproduced in only a few percent of
-        runs (and only under valgrind/ASAN, since a plain build reads the freed
-        memory silently).
+        The block-hash search walks the GLOBAL filerec list, so the producer
+        drains prior batches before running it (partial mode gives up
+        cross-batch pipelining); many small windows exercise that drain path.
+        The search runs on a persistent pool, and the producer reaps the
+        previous batches right afterwards -- which frees their filerecs. The
+        search used to rely on psearch_join() to wait, but that is a
+        *progress* concern and no-ops during the dedupe phase, so nothing
+        waited: a worker could still be dereferencing a filerec that
+        free_batch() had freed. The window is microseconds wide, so it
+        reproduced in only a few percent of runs (and only under
+        valgrind/ASAN, since a plain build reads the freed memory silently).
 
         DUPEREMOVE_SEARCH_DELAY_MS holds every worker back so the producer wins
         the race every time, and free_batch() asserts the search is idle. On the
         unfixed code this aborts on the first reap; fixed, it just runs slower.
+        Everything must still converge, and a rerun must be a no-op.
         """
         pairs = []
         for i in range(24):
@@ -121,18 +94,24 @@ class StreamingDedupeTest(_Streaming):
         self.sync()
 
         env = dict(self.ENV, DUPEREMOVE_SEARCH_DELAY_MS="40")
-        self.dm("-rd", "--dedupe-options=partial", *self.BOPT,
-                self.path("tree"), env=env)
+        opts = ("-rd", "--dedupe-options=partial", *self.BOPT)
+        self.dm(*opts, self.path("tree"), env=env)
         self.assertDmOk()   # SIGABRT here => the search returned too early
         self.sync()
 
-        # The run still has to do its job, not just avoid the abort.
+        # partial was actually active: block hashes were stored
         self.assertGreater(
             self.hf_scalar("select count(*) from blocks"), 0,
             "block hashes stored under --dedupe-options=partial")
         for a, b in pairs:
             self.assertTrue(files_share(a, b),
                             f"{os.path.basename(a)} pair deduped")
+        self.assertEqual(self._config_seq(), self._max_file_seq(),
+                         "dedupe_seq watermark reached the final generation")
+
+        self.dm(*opts, self.path("tree"), env=env)
+        self.assertDmOk()
+        self.assertNoNewSharing()
 
     def test_in_memory_dedupe_streams(self):
         # No --hashfile: the producer shares the in-memory handle and serializes
@@ -178,6 +157,15 @@ class StreamingDedupeLayoutTest(_Streaming):
         self.assertEqual(len(allphys), 1,
                          f"all copies converge to one extent, got {len(allphys)}")
         self.assertEqual(self._config_seq(), self._max_file_seq())
+        for p in (paths[0], paths[60], paths[-1]):
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), data, "content preserved")
+
+        # The watermark covers every generation, so a rerun loads nothing; with
+        # the watermark left behind it reloads and re-dedupes the shared copies.
+        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
+        self.assertDmOk()
+        self.assertNoNewSharing()
 
     def test_whole_file_and_extent_passes_stream_together(self):
         # A whole-file triple plus an independent extent-only pair in the same

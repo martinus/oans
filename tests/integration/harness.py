@@ -511,10 +511,6 @@ class DuperemoveTest(unittest.TestCase):
         """
         return json.loads(self.dm("--json"))["reclaimed_total_bytes"]
 
-    def assertReclaimed(self, size_str, groups, msg=None):
-        """Assert the summary reported `size_str` reclaimed across `groups`."""
-        self.assertEqual((size_str, groups), self.reclaimed_summary(), msg)
-
     def assertReclaimedNothing(self, msg=None):
         """The last run freed nothing: the table's '0 B', or -q's 'Nothing to
         deduplicate (...)' line. No figure at all otherwise fails: a summary
