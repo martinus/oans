@@ -629,6 +629,7 @@ MU_TEST(test_config_storage_defaults_print_every_pool) {
 	apply_storage_defaults(&o, NULL);
 	capture_stop(&cap, &out, &err);
 	verbose = saved_v;
+	mu_assert_string_eq("", err);
 	g_free(err);
 
 	mu_assert_int_eq(3, given.walk_threads);
