@@ -106,6 +106,11 @@ void dbfile_close_handle(struct dbhandle *db);
  * scan writer holds its write transaction. NULL on failure.
  */
 struct dbhandle *dbfile_open_lookup(const char *filename, unsigned int cache_kb);
+/*
+ * The file `db` opened, valid while it is open; NULL for an in-memory or
+ * temporary database, which another connection cannot open.
+ */
+const char *dbfile_path(struct dbhandle *db);
 
 /*
  * Replace f->filename with a heap copy of `name` (freeing the previous one);

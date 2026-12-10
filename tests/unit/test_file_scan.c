@@ -99,7 +99,7 @@ static void rb_init(struct filescan *fs)
 	if (!fs->writer)
 		abort();
 	scan_seen_init(&fs->seen);
-	scan_lookups_init(&fs->lookups, NULL, false);
+	scan_lookups_init(&fs->lookups, false);
 	g_mutex_init(&fs->hash.q.lock);
 	g_cond_init(&fs->hash.q.cond);
 }

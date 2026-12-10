@@ -21,7 +21,8 @@ static void sl_init(struct sl_fixture *f)
 	f->db = dbfile_open_handle(f->path);
 	if (!f->db)
 		abort();
-	scan_lookups_init(&f->l, f->path, false);
+	scan_lookups_init(&f->l, false);
+	f->l.hashfile = dbfile_path(f->db);
 	f->l.wait_us = 2000;	/* a late walker costs the suite 2 ms */
 }
 
@@ -46,9 +47,9 @@ static bool sl_describe(struct sl_fixture *f, struct walk_lookup *wl,
  * A walker reads a file's row on its own connection and hands over what the
  * consumer decides on: the row's id, mtime, size, flags, whether it has a
  * digest, and whether the stored path names a file that is gone (renamed).
- * A file without a row is described too, with id 0. Without a hashfile (in
- * memory) a walker describes nothing: the consumer looks those files up
- * itself.
+ * A file without a row is described too, with id 0. An in-memory hashfile
+ * has no path another connection could open, so the walkers get none and
+ * describe nothing: the consumer looks those files up itself.
  */
 MU_TEST(test_a_walker_reads_the_row_on_its_own_connection) {
 	struct sl_fixture f;
@@ -58,6 +59,7 @@ MU_TEST(test_a_walker_reads_the_row_on_its_own_connection) {
 	char gone[PATH_MAX + 32];
 	int64_t id, unhashed;
 	bool ok_n, ok_absent, ok_moved, ok_none;
+	struct dbhandle *in_memory = memdb();
 
 	sl_init(&f);
 	snprintf(gone, sizeof(gone), "%s/gone", f.dir);
@@ -69,11 +71,13 @@ MU_TEST(test_a_walker_reads_the_row_on_its_own_connection) {
 	ok_moved = sl_describe(&f, wl, "/sl/new", 920002, &moved);
 	scan_lookup_end(&f.l, wl);
 
-	scan_lookups_init(&mem, NULL, false);
+	scan_lookups_init(&mem, false);
+	mem.hashfile = dbfile_path(in_memory);
 	mem_wl = scan_lookup_begin(&mem, false);
 	ok_none = sl_describe(&f, mem_wl, "/sl/a", 920001, &none);
 	scan_lookup_end(&mem, mem_wl);
 	scan_lookups_free(&mem);
+	dbfile_close_handle(in_memory);
 	sl_free(&f);
 
 	mu_check(ok_n && ok_absent && ok_moved);
@@ -83,6 +87,7 @@ MU_TEST(test_a_walker_reads_the_row_on_its_own_connection) {
 	mu_check(n.flags == 0);
 	mu_check(absent.id == 0 && !absent.digest_valid && !absent.renamed);
 	mu_check(moved.id == unhashed && !moved.digest_valid && moved.renamed);
+	mu_check(f.l.hashfile && mem.hashfile == NULL);
 	mu_check(!ok_none);
 	mu_check(atomic_load(&f.l.stats.lookups) == 3);
 	mu_check(atomic_load(&f.l.stats.rows) == 2);

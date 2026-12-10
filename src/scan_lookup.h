@@ -89,7 +89,11 @@ struct scan_lookup_stats {
 #define WALK_SNAPSHOT_WAIT_US	(100 * 1000)
 
 struct scan_lookups {
-	char		*hashfile;	/* NULL: no lookups (in memory) */
+	/*
+	 * The file the scan's own connection opened (dbfile_path()), set
+	 * before the walkers start; NULL: no lookups.
+	 */
+	const char	*hashfile;
 	bool		timed;		/* DUPEREMOVE_SCAN_STATS */
 	uint64_t	wait_us;	/* WALK_SNAPSHOT_WAIT_US; tests lower it */
 	/* Walkers holding a snapshot, and whether the gate is closed. */
@@ -101,12 +105,12 @@ struct scan_lookups {
 };
 
 /*
- * `hashfile` NULL: the in-memory hashfile of a run without --hashfile, which
- * starts empty and whose rows only this run's own connections see. Walkers
- * then describe nothing and the consumer looks every file up itself.
- * `hashfile` must outlive the scan.
+ * No lookups until `hashfile` is set. It stays NULL for an in-memory
+ * hashfile (no --hashfile, or --hashfile=:memory:): a new connection to one
+ * opens another, empty database. Walkers then describe nothing and the
+ * consumer looks every file up itself. `hashfile` must outlive the walk.
  */
-void scan_lookups_init(struct scan_lookups *l, char *hashfile, bool timed);
+void scan_lookups_init(struct scan_lookups *l, bool timed);
 /* After the walkers have ended. */
 void scan_lookups_free(struct scan_lookups *l);
 

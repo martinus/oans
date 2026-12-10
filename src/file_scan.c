@@ -318,6 +318,8 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	scan_roots_seed_checkpointed(&fs->roots, db);
 
+	/* The file `db` opened, not --hashfile: that may name no file. */
+	fs->lookups.hashfile = dbfile_path(db);
 	loop0 = consumer_now(fs);
 	lock0 = consumer_lock(fs);
 	fs->flush_start = elapsed_seconds();
@@ -932,7 +934,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 	};
 	g_mutex_init(&fs->subvols.ro_lock);
 	fs_lock_init(&fs->lock, &fs->stats);
-	scan_lookups_init(&fs->lookups, fs->params.hashfile, fs->params.stats);
+	scan_lookups_init(&fs->lookups, fs->params.stats);
 
 	fs->writer = scanw_open(fs->params.hashfile);
 	abort_on(!fs->writer);

@@ -43,9 +43,9 @@ struct walk_lookup {
 	uint64_t		lookup_ns;
 };
 
-void scan_lookups_init(struct scan_lookups *l, char *hashfile, bool timed)
+void scan_lookups_init(struct scan_lookups *l, bool timed)
 {
-	*l = (struct scan_lookups){ .hashfile = hashfile, .timed = timed,
+	*l = (struct scan_lookups){ .timed = timed,
 				    .wait_us = WALK_SNAPSHOT_WAIT_US };
 	g_mutex_init(&l->lock);
 	g_cond_init(&l->released);

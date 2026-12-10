@@ -1318,6 +1318,13 @@ err:
 	return NULL;
 }
 
+const char *dbfile_path(struct dbhandle *db)
+{
+	const char *path = sqlite3_db_filename(db->db, "main");
+
+	return path && *path ? path : NULL;
+}
+
 /*
  * Open a hashfile for a read-only report. Issues no writes, so it is safe to
  * run concurrently with a deduping oans (no WAL write-lock contention) and
