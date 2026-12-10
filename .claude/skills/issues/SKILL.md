@@ -192,16 +192,20 @@ theirs and their reports do not show it:
 
 - `scripts/agent-timing.py <session-id>`: wall, tool, idle and model time
   per agent, tool time by kind (gates, bench, mutation, tests, wait), the
-  slowest calls, failed calls and repeated commands.
+  slowest calls, failed calls and repeated commands; then the churn: agents
+  that ended without a report, fix rounds and re-reviews per branch, gate
+  reruns and weakened passes, failed calls by cause, main-thread idle by
+  what resumed it, compactions, repeated reads, hand-rolled patterns (script
+  candidates), briefs that send an agent to wait, and the T3 delegated
+  tasks it cannot see.
 - For each large or avoidable cost (a gate rerun on an unchanged tree, a
   foreground poll, a replay of every bug file for a test-only change), fix the
   brief, the agent file or this skill so the next loop skips it, and say what
   you changed in the report.
-- Churn: work done twice, thrown away or waited on (fix rounds and their
-  cause, changes dropped after they were built, agents that ended without a
-  report, failed calls by cause, shell sequences several agents hand-rolled).
-  A sequence typed by hand in more than one agent becomes a script in
-  `scripts/` or a flag on an existing one.
+- For each churn item, find its cause in the transcript (why the review
+  found it, why the change was dropped after it was built). A pattern
+  hand-rolled in more than one agent becomes a script in `scripts/` or a
+  flag on an existing one.
 - Check the agent files against Anthropic's current guidance, fetched now
   (the `claude-code-guide` agent: memory, subagents, skills, prompting best
   practices), and fix what departs.
