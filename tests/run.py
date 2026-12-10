@@ -11,8 +11,10 @@ Usage:
   tests/run.py -j 8                run on 8 workers
   tests/run.py -j 1                one worker, i.e. strictly sequential
   tests/run.py --durations[=N]     also list the N slowest tests (default 20)
+  tests/run.py --timeout 30        fail a test after 30 s (default 120, 0 = none)
   DUPEREMOVE=/path tests/run.py            test a specific binary
   DUPEREMOVE_TEST_DIR=/mnt/btrfs tests/run.py   choose the scratch filesystem
+  OANS_TEST_TIMEOUT=300 tests/run.py       the --timeout default
 
 Workers are *processes*, not threads: test_long_path chdir()s and cwd is
 process-global. Tests need no cooperation to be split up - harness.setUp already
@@ -22,6 +24,13 @@ asserting on the *physical* extent layout, which concurrent I/O perturbs no
 matter how isolated their files are; those set DuperemoveTest.serial and run one
 at a time once the pool has drained.
 
+A test past --timeout is hung: faulthandler dumps its Python stack, the runner
+SIGKILLs its worker and every process below it (a hung oans too), reports a
+FAIL naming the test with that stack, starts a fresh worker and runs on. The
+slowest test takes ~6 s, ~15 s under CI's valgrind leg, so 120 s is a hang
+on any leg. The hung test's scratch dir stays: its tearDown never ran.
+test_runner_timeout.py proves all this on a fixture that hangs.
+
 Results are collected as they land and replayed into a real unittest result, so
 the output is unittest's own in every mode, `-j 1` included.
 
@@ -29,11 +38,16 @@ Exit status is non-zero if any test fails.
 """
 
 import argparse
-import concurrent.futures as futures
+import collections
+import ctypes
+import faulthandler
 import multiprocessing
+import multiprocessing.connection
 import os
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -51,6 +65,12 @@ import harness  # noqa: E402  (needs the sys.path insert above)
 # memory, and the scratch filesystem is shared. 8 is a deliberate compromise
 # short of the ~12 plateau, not a measured optimum.
 MAX_AUTO_JOBS = 8
+
+# A test running longer than this is hung (--timeout, OANS_TEST_TIMEOUT).
+DEFAULT_TIMEOUT = 120.0
+# How long after faulthandler's dump the test process is killed: time to write.
+_KILL_GRACE = 1.0
+_PR_SET_PDEATHSIG = 1               # <linux/prctl.h>
 
 # What a worker ships back per test, and the result method that replays it.
 # addUnexpectedSuccess takes no detail argument; the rest take one.
@@ -126,6 +146,14 @@ def _jobs(value):
     return jobs
 
 
+def _timeout(value):
+    """Parse --timeout: seconds, 0 for none."""
+    seconds = float(value)
+    if seconds < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return seconds
+
+
 def _positive(value):
     """Parse a count that must be at least 1."""
     n = int(value)
@@ -187,32 +215,196 @@ def _run_one(test_id):
     return elapsed, outcomes
 
 
-def _dispatch(test_ids, jobs, result, times):
+def _worker(conn, dump, timeout):
+    """A worker process: run the test ids `conn` brings until it brings None.
+
+    None, not EOF: every worker forked later holds a copy of this one's
+    parent end, so closing it would not reach this worker.
+
+    faulthandler writes every thread's stack to `dump` once a test has run
+    `timeout` seconds, for the parent to attach to the FAIL it reports. The
+    exit skips interpreter shutdown: multiprocessing's would join any thread a
+    test left running, and a worker that never exits hangs the run's end.
+    """
+    # Die with the runner: a SIGKILLed parent sends no None.
+    ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+    while True:
+        test_id = conn.recv()
+        if test_id is None:
+            break
+        dump.seek(0)
+        dump.truncate()
+        if timeout:
+            faulthandler.dump_traceback_later(timeout, file=dump)
+        summary = _run_one(test_id)
+        faulthandler.cancel_dump_traceback_later()
+        conn.send(summary)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
+def _descendants(pid):
+    """Every process below pid, from /proc's parent links."""
+    children = collections.defaultdict(list)
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat") as f:
+                # comm may hold spaces and parens; the fields after the last
+                # ')' are state, ppid, ...
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue                        # gone since listdir
+        children[ppid].append(int(entry))
+    found, todo = [], [pid]
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            found.append(child)
+            todo.append(child)
+    return found
+
+
+def _kill_tree(pid):
+    """SIGKILL pid and every process below it.
+
+    Walked through /proc rather than a process group: a pty test's child is a
+    session leader of its own, outside any group the runner could name.
+    Everything is stopped first, until a walk finds nothing new, so no process
+    forks or is orphaned to init between the walk and the kill.
+    """
+    stopped = []
+    tree = [pid]
+    while tree:
+        for p in tree:
+            try:
+                os.kill(p, signal.SIGSTOP)
+            except ProcessLookupError:
+                pass
+        stopped += tree
+        tree = [p for p in _descendants(pid) if p not in stopped]
+    for p in stopped:
+        try:
+            os.kill(p, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+class _Worker:
+    """A worker process and the test it is running, if any.
+
+    Workers are reused, since a fresh fork pays its copy-on-write faults inside
+    the test (~25 ms a test, +20% on the serial phase), and replaced only when
+    one dies or is killed.
+    """
+
+    def __init__(self, context, timeout):
+        self.dump = tempfile.TemporaryFile()
+        self.conn, child_end = context.Pipe()
+        self.proc = context.Process(target=_worker, args=(child_end, self.dump, timeout))
+        self.proc.start()
+        child_end.close()       # so EOF means the worker is gone
+        self.test_id = None
+        self.started = None
+
+    def start(self, test_id):
+        self.test_id = test_id
+        self.started = time.monotonic()
+        self.conn.send(test_id)
+
+    def finish(self):
+        """The test's summary, or an error if the worker died running it
+        (segfault, OOM, a test's os._exit); then self.proc is not alive."""
+        try:
+            return self.conn.recv()
+        except EOFError:
+            self.proc.join()
+            return (time.monotonic() - self.started,
+                    [("errors", f"worker died: exit code {self.proc.exitcode}\n")])
+
+    def kill(self, timeout):
+        """Kill a hung test's worker and every process below it; a FAIL with
+        the stack faulthandler dumped."""
+        _kill_tree(self.proc.pid)
+        self.dump.seek(0)
+        stack = self.dump.read().decode(errors="replace")
+        self.proc.join()
+        return (time.monotonic() - self.started,
+                [("failures", f"timed out after {timeout:g}s (--timeout, OANS_TEST_TIMEOUT); "
+                              f"killed it and every process below it. Its stack then:\n{stack}")])
+
+    def close(self):
+        """Let an idle worker exit, or reap a dead or killed one."""
+        if self.proc.is_alive():
+            try:
+                self.conn.send(None)
+            except OSError:                 # died since is_alive()
+                pass
+        self.conn.close()
+        self.proc.join()
+        self.dump.close()
+
+
+def _dispatch(test_ids, jobs, result, times, timeout):
     """Run test_ids across `jobs` workers, recording outcomes into `result`.
 
-    Appends (elapsed, test_id) for each test that came back to `times`.
+    Appends (elapsed, test_id) for each test to `times`, a timed-out one too.
     """
     # Pin fork: workers inherit the parent's already-imported test modules, so
     # loadTestsFromName costs ~0.2ms. Python 3.14 defaults Linux to forkserver,
     # under which every worker would re-import harness - whose module level
     # probes reflink support and the scratch fstype - at ~0.15s each.
     context = multiprocessing.get_context("fork")
-    with futures.ProcessPoolExecutor(max_workers=jobs, mp_context=context) as pool:
-        pending = {pool.submit(_run_one, tid): tid for tid in test_ids}
-        for future in futures.as_completed(pending):
-            test = _WorkerTest(pending[future])
-            result.startTest(test)
-            try:
-                elapsed, outcomes = future.result()
-                times.append((elapsed, pending[future]))
-            except Exception as exc:        # worker died: segfault, OOM, ...
-                outcomes = [("errors", f"worker died: {exc}\n")]
-            if not outcomes:
-                result.addSuccess(test)
-            for kind, detail in outcomes:
-                add = getattr(result, _REPLAY[kind])
-                add(test) if detail is None else add(test, detail)
-            result.stopTest(test)
+    todo = collections.deque(test_ids)
+    idle = [_Worker(context, timeout) for _ in range(min(jobs, len(todo)))]
+    busy = {}
+    try:
+        while todo or busy:
+            while todo and idle:
+                worker = idle.pop()
+                worker.start(todo.popleft())
+                busy[worker.conn] = worker
+            wait = None
+            if timeout:
+                due = min(w.started for w in busy.values()) + timeout + _KILL_GRACE
+                wait = max(0.0, due - time.monotonic())
+            ended = []                      # (worker, summary)
+            for conn in multiprocessing.connection.wait(list(busy), wait):
+                worker = busy.pop(conn)
+                ended.append((worker, worker.finish()))
+            now = time.monotonic()
+            for conn, worker in list(busy.items()):
+                if timeout and now - worker.started >= timeout + _KILL_GRACE:
+                    del busy[conn]
+                    ended.append((worker, worker.kill(timeout)))
+            for worker, (elapsed, outcomes) in ended:
+                times.append((elapsed, worker.test_id))
+                _record(result, worker.test_id, outcomes)
+                if worker.proc.is_alive():
+                    idle.append(worker)
+                    continue
+                worker.close()              # died or killed: replace it
+                if todo:
+                    idle.append(_Worker(context, timeout))
+    finally:                                # Ctrl+C, or a bug here
+        for worker in busy.values():
+            _kill_tree(worker.proc.pid)
+            worker.proc.join()
+        for worker in idle + list(busy.values()):
+            worker.close()
+
+
+def _record(result, test_id, outcomes):
+    """Replay one test's outcomes into the real unittest result."""
+    test = _WorkerTest(test_id)
+    result.startTest(test)
+    if not outcomes:
+        result.addSuccess(test)
+    for kind, detail in outcomes:
+        add = getattr(result, _REPLAY[kind])
+        add(test) if detail is None else add(test, detail)
+    result.stopTest(test)
 
 
 def _print_durations(n, phases):
@@ -234,7 +426,7 @@ def _print_durations(n, phases):
     print(flush=True)
 
 
-def _run_suite(parallel_ids, serial_ids, jobs, verbosity=2, durations=None):
+def _run_suite(parallel_ids, serial_ids, jobs, timeout, verbosity=2, durations=None):
     result = _ReplayResult(_Stream(), True, verbosity)
     started = time.monotonic()
 
@@ -248,7 +440,7 @@ def _run_suite(parallel_ids, serial_ids, jobs, verbosity=2, durations=None):
     for name, ids, workers in phases:
         times = []
         phase_started = time.monotonic()
-        _dispatch(ids, workers, result, times)
+        _dispatch(ids, workers, result, times, timeout)
         timed.append((name, time.monotonic() - phase_started, times))
 
     if durations:
@@ -282,6 +474,10 @@ def main(argv):
                         help="print each phase's wall time and the N slowest "
                              "tests (default N: 20); write --durations=N "
                              "before test patterns")
+    parser.add_argument("--timeout", type=_timeout, metavar="SECS",
+                        default=os.environ.get("OANS_TEST_TIMEOUT", DEFAULT_TIMEOUT),
+                        help="fail and kill a test running longer than this "
+                             f"(default: $OANS_TEST_TIMEOUT or {DEFAULT_TIMEOUT:g}; 0 = none)")
     parser.add_argument("patterns", nargs="*",
                         help="only run tests whose id contains one of these")
     args = parser.parse_args(argv[1:])
@@ -293,6 +489,7 @@ def main(argv):
     print(f"  scratch: {harness.TEST_ROOT} ({harness.scratch_fstype()})")
     print(f"  reflink: {'yes' if harness.REFLINK else 'no (dedupe tests will skip)'}")
     print(f"  jobs   : {args.jobs}")
+    print(f"  timeout: {f'{args.timeout:g}s per test' if args.timeout else 'none'}")
     tsan = _tsan_note()
     if tsan:
         print(f"  sanitize: {tsan}")
@@ -317,7 +514,7 @@ def main(argv):
     if serial:
         print(f"  serial : {len(serial)} extent-layout tests held to the end\n",
               flush=True)
-    return _run_suite(parallel, serial, args.jobs, durations=args.durations)
+    return _run_suite(parallel, serial, args.jobs, args.timeout, durations=args.durations)
 
 
 def _iter_tests(suite):
