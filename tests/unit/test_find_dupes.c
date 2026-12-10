@@ -67,6 +67,13 @@ static void fd_begin(struct fd_fixture *f)
 	blocksize = FD_BLOCK;
 }
 
+/*
+ * A cleanup handler: declare the fixture with _cleanup_(fd_end) and call
+ * fd_begin() before anything can fail. mu_check() returns from the test, and
+ * a fixture it skipped left the hash tree holding its filerecs, so the next
+ * fd_begin()'s free_all_filerecs() aborted the whole run on the L4 ownership
+ * check, and left blocksize at FD_BLOCK for every later test (#423).
+ */
 static void fd_end(struct fd_fixture *f)
 {
 	free_results_tree(&f->res);
@@ -131,7 +138,7 @@ static struct file_block *fd_block(struct filerec *file, uint64_t loff)
  * groups, not one long one and not one short one.
  */
 MU_TEST(test_a_mismatch_splits_the_run_rather_than_ending_the_search) {
-	struct fd_fixture f;
+	_cleanup_(fd_end) struct fd_fixture f;
 	/* Same, different, same-again: two runs of one block each. */
 	static const unsigned int left[]  = { 1, 2, 3 };
 	static const unsigned int right[] = { 1, 9, 3 };
@@ -169,8 +176,6 @@ MU_TEST(test_a_mismatch_splits_the_run_rather_than_ending_the_search) {
 	 * one, which the per-extent check above would allow. */
 	mu_check(seen == 3);
 	mu_check(f.res.num_extents == 4);	/* two members per group */
-
-	fd_end(&f);
 }
 
 /*
@@ -192,7 +197,7 @@ MU_TEST(test_a_mismatch_splits_the_run_rather_than_ending_the_search) {
  * a length no other extent is filed under - where it silently meets nothing.
  */
 MU_TEST(test_each_side_of_a_match_records_its_own_offsets) {
-	struct fd_fixture f;
+	_cleanup_(fd_end) struct fd_fixture f;
 	static const unsigned int dg[] = { 1, 2, 3 };
 	static const uint64_t early[] = { 0, FD_BLOCK, FD_BLOCK * 2 };
 	static const uint64_t late[]  = { FD_BLOCK * 2, FD_BLOCK * 3, FD_BLOCK * 4 };
@@ -229,8 +234,6 @@ MU_TEST(test_each_side_of_a_match_records_its_own_offsets) {
 		}
 	}
 	mu_check(seen == 3);	/* one member from each file, not two of one */
-
-	fd_end(&f);
 }
 
 /*
@@ -243,7 +246,7 @@ MU_TEST(test_each_side_of_a_match_records_its_own_offsets) {
  * the parts that really did match go down with it.
  */
 MU_TEST(test_a_run_stops_where_the_blocks_stop_being_contiguous) {
-	struct fd_fixture f;
+	_cleanup_(fd_end) struct fd_fixture f;
 	static const unsigned int dg[] = { 1, 2, 3 };
 	static const uint64_t gapless[] = { 0, FD_BLOCK, FD_BLOCK * 2 };
 	/* Same three digests, but the third block sits past a hole. */
@@ -273,8 +276,6 @@ MU_TEST(test_a_run_stops_where_the_blocks_stop_being_contiguous) {
 	mu_check(f.res.num_extents == 2);
 	list_for_each_entry(e, &d->de_extents, e_list)
 		mu_check(e->e_loff == 0);
-
-	fd_end(&f);
 }
 
 /*
@@ -285,7 +286,7 @@ MU_TEST(test_a_run_stops_where_the_blocks_stop_being_contiguous) {
  * connecting the failure to this decision.
  */
 MU_TEST(test_a_short_final_block_shortens_the_recorded_run) {
-	struct fd_fixture f;
+	_cleanup_(fd_end) struct fd_fixture f;
 	static const unsigned int dg[] = { 1, 2 };
 	struct filerec *a, *b;
 	struct dupe_extents *d;
@@ -303,8 +304,6 @@ MU_TEST(test_a_short_final_block_shortens_the_recorded_run) {
 	d = only_group(&f.res);
 	/* One whole block plus the 1000-byte tail, not two whole blocks. */
 	mu_check(d->de_len == FD_BLOCK + 1000);
-
-	fd_end(&f);
 }
 
 /*
