@@ -134,8 +134,8 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * dedupe loader's queries and the search pool's lookups likewise. Sized by
  * measurement: 128 slots still missed every other lookup, from 192 on only a
  * fixed few hundred at set-up, and 256 timed the same as 512. The read-only
- * report handles keep SQLite's default: they prepare few statements and miss
- * none.
+ * report handles keep SQLite's default: they prepare few statements (-L and
+ * --stats measured: no misses).
  */
 #define LOOKASIDE_SLOT_SIZE		1200
 #define SCAN_WRITER_LOOKASIDE_SLOTS	512
