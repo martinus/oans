@@ -218,15 +218,23 @@ static void rd_release_held(void);
  * left open kept quiet at 1 and fk_begin()'s log sink for every later test
  * (25 test_cli.c failures from one). Ends the phase as a test would: puts back
  * and pushes the groups rd_pool_push() held, so no batch waits on them, and
- * seals the batch still loading, which no drain may meet.
+ * seals the batch still loading, which no drain may meet. Then drops the refs
+ * the reaps left, as main.c's teardown does: the phase end aborts on one, and
+ * the abort would hide the failed test's name (run_dedupe.txt's "a batch
+ * takes refs it never records" read "exit -6, no assertion failed").
  */
 static void rd_run_cleanup(struct rd_run *run)
 {
+	struct filerec *f;
+
 	if (!run->open)
 		return;
 	rd_release_held();
 	if (rd_phase.queue.open_batch)
 		dedupe_seal_batch(&rd_phase, rd_phase.queue.open_batch);
+	dedupe_drain(&rd_phase);
+	list_for_each_entry(f, &filerec_head, rec_list)
+		f->refs = 0;
 	rd_end(run);
 	log_set_sink(NULL);
 }
