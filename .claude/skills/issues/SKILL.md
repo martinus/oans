@@ -68,6 +68,9 @@ The report was often not the cause:
   - an edit to the vendored `scripts/mutate/mutate_core.py` (a three-repo
     errand, `.claude/rules/mutation-testing.md`);
   - any choice where two readings lead to different work.
+- A speed change: find its upper bound before building, and ask if it is
+  small (`performance.md`, Method). The implementer's brief names the gain
+  below which it stops and records a dead end.
 - Decide everything else yourself and say what you decided.
 
 ### 4. Build it
@@ -113,7 +116,8 @@ rules) says which file and bullet.
   something the codebase already names.
 
 Send findings back to the implementer before the PR goes up. Say which
-review ran.
+review ran. An agent's completion without its agent file's report is not a
+result: `SendMessage` it to finish and report (`CLAUDE.md`, Agents).
 
 ### 7. Checks, push, watch CI
 
@@ -137,12 +141,14 @@ arrive while you work. Stop watching the merged PR.
 
 ## The pull request loop
 
-Use the host's pull-request tools where listed (create, link, watch, read
-checks, merge); otherwise `gh` with `--repo martinus/oans`.
+Use the host's pull-request tools where listed (link, watch, read checks,
+merge); otherwise `gh` with `--repo martinus/oans`. Create with `gh`: a host's
+create tool pushes the thread's own branch, and the main checkout is detached
+(5 of 5 such calls failed).
 
 1. Push: the implementer pushed; else `git push -u origin <branch>`.
-2. Create: base `main`, the body from a scratch file. Link the PR if the
-   host asks for it.
+2. Create: `gh pr create --repo martinus/oans --base main --head <branch>
+   --body-file <file>`. Link the PR if the host asks for it.
 3. Footer: read the body back unless `gh` posted it (`CLAUDE.md`, Workflow,
    "No Claude attribution anywhere").
 4. Watch: the host's watch tool, then end the turn; it wakes you on the
@@ -171,6 +177,8 @@ checks, merge); otherwise `gh` with `--repo martinus/oans`.
   `investigation` where they fit) and leave it. Trivia is not an issue.
 - Never guess a layout, a plan or a kernel answer. Run `filefrag -v`,
   `EXPLAIN QUERY PLAN`, or the ioctl.
+- A test an implementer or a gate run names FLAKY is filed as an issue at
+  once: one waited 24 hours until it turned `main`'s CI red.
 - Say what you left out, and why.
 
 ## When it is over
@@ -189,3 +197,11 @@ theirs and their reports do not show it:
   foreground poll, a replay of every bug file for a test-only change), fix the
   brief, the agent file or this skill so the next loop skips it, and say what
   you changed in the report.
+- Churn: work done twice, thrown away or waited on (fix rounds and their
+  cause, changes dropped after they were built, agents that ended without a
+  report, failed calls by cause, shell sequences several agents hand-rolled).
+  A sequence typed by hand in more than one agent becomes a script in
+  `scripts/` or a flag on an existing one.
+- Check the agent files against Anthropic's current guidance, fetched now
+  (the `claude-code-guide` agent: memory, subagents, skills, prompting best
+  practices), and fix what departs.

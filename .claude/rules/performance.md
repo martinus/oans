@@ -48,6 +48,9 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 
 ## Method
 
+- A speed change starts with its upper bound: the most it can save, from `DUPEREMOVE_SCAN_STATS` or `perf` on the run it targets, on both machines where it matters. Under about 5% of wall: ask before building. Otherwise prototype it and `bench.py --bin` the prototype before tests, bug blocks and review. #396 (19.2 -> 14.2 syscalls per file, wall unchanged) and #401 (total lock hold unchanged, 2.21 s) each cost ~80 agent minutes, then were dropped on a bound the scan stats already showed.
+- A memory change is measured on a warm rerun (`rss-trace.py`) and its wall on `bench.py -p many`. A 5-minute first run of the 5.4M-file tree swung 272 -> 372 s with the disk's slow-read mode and showed no RSS the warm rerun did not.
+- Synthetic trees: `scripts/demo/gen.py` writes files from a `<bytes>\t<path>` job list; 16 agents wrote their own `seq` + `head -c /dev/urandom` loops.
 - Never trust `strace -c` (showed `statx` 66%, really ~7%). Use `perf record -g --call-graph dwarf` for where time goes, `perf stat -e task-clock` for A/B wall clock.
 - SQLite internals: Fedora's `libsqlite3` is stripped and LTO-inlined; `perf` resolves it with `DEBUGINFOD_URLS` set. Build oans with `OPT="-O2 -fno-omit-frame-pointer"` (a separate tree) so `-g` stacks reach the oans caller; `scripts/perf-scanw.py`'s docstring has the run.
 - A/B distinctly named binaries, confirm they differ (a stale object once hid a ~24% win), interleave runs.

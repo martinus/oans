@@ -80,6 +80,9 @@ Write a new helper script into `scripts/` (with a usage docstring) when a step n
 - Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run gates in the foreground with `timeout: 600000`. A subagent cannot be woken by a background job, so it must not poll with `until` loops, nor end its turn to wait. A completion without the agent file's report ("ending the turn until the job notifies me") is an unfinished agent: resume it with `SendMessage` at once, and do not tell the user it is still running. Time one run before a repeat loop and keep the loop under 8 minutes (`scripts/repeat.py --budget`).
 - Stop a process by its saved PID. `pkill -f <pattern>` also matches the shell running it when the pattern is in that command line (exit 144, three times in one session).
 - Do not rerun gates an implementer ran: `scripts/gates.sh --status` reads its stamp.
+- A brief never tells an agent to wait for a background job or a notice: two briefs did, against the agent file, and one agent ended unreported while the machine sat idle an hour.
+- Fix a review finding of a few lines yourself; send larger ones back to the implementer, whose context holds the change. After a fix rerun only the failing leg (`gates.sh --legs <leg>`), then the full gates once.
+- Land a branch (`scripts/wt.sh land`) only when no agent works in its worktree: landing deletes the tree under its shell (3 failed calls in one session).
 - After a session restart, check `ps`, `git worktree list` and the pushed branch before reporting an agent's work as in progress: agents of a dead session are gone, and only pushed commits survive.
 - Multi-PR plans: the `plan-steps` skill.
 
