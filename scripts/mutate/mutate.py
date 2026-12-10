@@ -85,9 +85,9 @@ def bug_file_target(path):
 #: mutant costs 5.84 s by default and 1.60 s here - 3.7x, or a whole-file sweep
 #: in 13 minutes instead of 49.
 #:
-#: The warning flags stay. They cost nothing and dropping them would move
-#: mutants between `compiler` and the verdicts that are about the tests, which
-#: is the one comparison this tool exists to make.
+#: Only `-Werror=strict-prototypes` can fail a lane's build: lanes pass
+#: `WERROR=` (`OansMake.setup_args()`), so a mutant that only draws a warning
+#: still reaches the suite and gets a verdict about the tests.
 MUTANT_CFLAGS = ("-Wall -Wextra -Wno-unused-parameter -std=gnu11 "
                  "-Werror=strict-prototypes -MMD -O0")
 
