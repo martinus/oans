@@ -5,23 +5,12 @@ from harness import DuperemoveTest
 
 
 class IncrementalTest(DuperemoveTest):
-    def test_rescan_unchanged_is_stable(self):
-        self.mkrand("tree/a", 40000)
-        self.mkdup("tree/x", "tree/y", 20000)
-        self.scan(self.path("tree"))
-        self.assertDmOk()
-        fp, ep = self.files_fingerprint(), self.extents_fingerprint()
-        self.scan(self.path("tree"))                 # second run, same hashfile
-        self.assertDmOk()
-        self.assertEqual(fp, self.files_fingerprint(), "unchanged rescan keeps files")
-        self.assertEqual(ep, self.extents_fingerprint(), "unchanged rescan keeps extents")
-
     def test_a_rescan_of_many_row_batches_nets_no_change(self):
         """The scan writes file rows in batches (ROW_BATCH_MAX, 16), so a tree
         of several batches, with a hardlink inside one and another across two,
         must come out of a rescan row for row as it went in: same ids, same
-        generations, no row written. A run that rewrote rows would show here
-        as new ids or a dedupe_seq moved past the watermark."""
+        generations, same hashes, no row written. A run that rewrote rows
+        would show here as new ids or a dedupe_seq moved past the watermark."""
         for i in range(300):
             self.mkrand(f"tree/d{i % 3}/f{i:03d}", 4096 + i)
         self.hardlink("tree/d0/f000", "tree/d0/f000_link")
@@ -36,11 +25,12 @@ class IncrementalTest(DuperemoveTest):
         self.assertEqual(300, len(first), "one row per inode")
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from files where digest is null"))
-        blocks = self.blocks_fingerprint()
+        extents, blocks = self.extents_fingerprint(), self.blocks_fingerprint()
 
         self.dm("-r", self.path("tree"), env={"DUPEREMOVE_SCAN_STATS": "1"})
         self.assertDmOk()
         self.assertEqual(first, self.hf_query(rows))
+        self.assertEqual(extents, self.extents_fingerprint())
         self.assertEqual(blocks, self.blocks_fingerprint())
         self.assertRegex(self.out, r"row-write=[\d.]+s \(0 rows in 0 batches")
 

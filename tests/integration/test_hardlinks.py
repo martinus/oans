@@ -31,42 +31,25 @@ class HardlinkTest(DuperemoveTest):
         self.assertGreaterEqual(self.hf_count("extents"), 401,
                                 "extents present for every inode")
 
-    def test_many_hardlinks_one_row_each(self):
-        for n in range(50):
-            self.mkrand(f"tree/base{n:02d}", 5000 + n)
-            self.hardlink(f"tree/base{n:02d}", f"tree/alias{n:02d}")
-        self.scan(self.path("tree"))
-        self.assertDmOk()
-        self.assertEqual(50, self.hf_count("files"), "50 inodes despite 100 dirents")
-        self.assertEqual(
-            0,
-            self.hf_scalar("select count(*) from (select ino, subvol from files "
-                           "group by ino, subvol having count(*) > 1)"),
-            "no duplicate inode rows")
-
     def test_hardlinks_across_batch_boundary(self):
-        # The two dirents of a hardlink can land in different write batches
-        # (WRITE_BATCH_FILES = 1000). 1500 base inodes; every third also reached
-        # by a second name placed far away, so its dirents fall in different
-        # batches - proving the guard persists across commits, not just within
-        # one open transaction.
-        for n in range(1500):
-            self.mkrand(f"tree/a{n:05d}", 1200)
-        for n in range(0, 1500, 3):
-            self.hardlink(f"tree/a{n:05d}", f"tree/z{n:05d}_ln")
+        # The consumer writes file rows ROW_BATCH_MAX (16) at a time, so the
+        # two dirents of a hardlink can land in different row batches. 100
+        # base inodes, every third also reached by a second name created after
+        # all of them, so its dirents fall several batches apart: the
+        # seen-inode guard has to hold after the first link's row is written,
+        # not only while it waits in the batch. Without it the second link
+        # replaces the first one's row, which still leaves one row per inode
+        # but hashes the inode twice: run_history counts it. The files are
+        # past btrfs's inline limit, so they get extent rows a late write
+        # for the replaced row would trip over.
+        for n in range(100):
+            self.mkrand(f"tree/a{n:03d}", 8000)
+        for n in range(0, 100, 3):
+            self.hardlink(f"tree/a{n:03d}", f"tree/z{n:03d}_ln")
         self.scan(self.path("tree"))
         self.assertDmOk()
-        self.assertEqual(1500, self.hf_count("files"),
-                         "all 1500 inodes recorded across batches")
-
-    def test_hardlinks_rescan_stable(self):
-        self.mkrand("tree/orig", 9000)
-        self.hardlink("tree/orig", "tree/link")
-        self.mkrand("tree/other", 9000)
-        self.scan(self.path("tree"))
-        self.assertDmOk()
-        rows1 = self.hf_count("files")
-        self.scan(self.path("tree"))
-        self.assertDmOk()
-        self.assertEqual(rows1, self.hf_count("files"), "row count stable across rescans")
-        self.assertEqual(2, rows1, "orig/link collapse to one inode, plus other")
+        self.assertEqual(100, self.hf_count("files"),
+                         "all 100 inodes recorded across batches")
+        self.assertEqual(100, self.hf_scalar(
+            "select files_scanned from run_history"),
+            "an inode was hashed once per link")
