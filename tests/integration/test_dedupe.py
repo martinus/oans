@@ -24,10 +24,6 @@ def summary_rows(out):
 
 @requires_reflink
 class DedupeTest(DuperemoveTest):
-    # test_reclaimed_excludes_what_was_already_shared turns on the physical
-    # layout a reflink-plus-rewrite leaves behind; see DuperemoveTest.serial.
-    serial = True
-
     def test_shares_identical_files(self):
         a, b = self.mkdup("tree/a", "tree/b", MiB)
         self.sync()
@@ -91,39 +87,6 @@ class DedupeTest(DuperemoveTest):
         self.assertEqual(rows["Reclaimed"], ["0 B"], self.out)
         self.assertRegex(rows["Elapsed"][0], r"^\d+\.\d s$")
 
-    def test_reclaimed_excludes_what_was_already_shared(self):
-        """Half the copy already sits on the target's extents: half is freed.
-
-        FIDEDUPERANGE reports the whole compared length as deduped whether or
-        not the range already shared that storage, so crediting the kernel's
-        figure counted the shared half as freed too - and a run that freed
-        nothing could still claim gigabytes (#187).
-
-        Built by reflinking and then rewriting the second half, so exactly
-        1 MiB of the 2 MiB copy is duplicated. Layout-sensitive, hence serial;
-        the precondition is checked rather than assumed.
-        """
-        data = os.urandom(2 * MiB)
-        a = self.write("tree/a", data)
-        self.sync()
-        b = self.reflink("tree/a", "tree/b")
-        with open(b, "r+b") as f:
-            f.seek(MiB)
-            f.write(data[MiB:])
-        self.sync()
-
-        pa, pb = phys_extents(a), phys_extents(b)
-        if not (pa & pb) or not (pb - pa):
-            self.skipTest(f"no half-shared layout here: a={sorted(pa)} "
-                          f"b={sorted(pb)}")
-
-        # a is the least fragmented, so pick_dedupe_target() makes it the
-        # target and b the destination whose unshared half gets counted.
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        self.assertEqual(MiB, self.reclaimed_bytes(),
-                         "only the half that was still duplicated was freed")
-
     def test_is_idempotent(self):
         a, b = self.mkdup("tree/a", "tree/b", MiB)
         self.sync()
@@ -170,3 +133,43 @@ class DedupeTest(DuperemoveTest):
         self.assertShared(a, b, "a<->b shared")
         self.assertShared(a, c, "a<->c shared")
         self.assertEqual(before, self.tree_digest(self.path("tree")), "contents preserved")
+
+
+@requires_reflink
+class DedupeReclaimedTest(DuperemoveTest):
+    # Turns on the physical layout a reflink-plus-rewrite leaves behind; see
+    # DuperemoveTest.serial.
+    serial = True
+
+    def test_reclaimed_excludes_what_was_already_shared(self):
+        """Half the copy already sits on the target's extents: half is freed.
+
+        FIDEDUPERANGE reports the whole compared length as deduped whether or
+        not the range already shared that storage, so crediting the kernel's
+        figure counted the shared half as freed too - and a run that freed
+        nothing could still claim gigabytes (#187).
+
+        Built by reflinking and then rewriting the second half, so exactly
+        1 MiB of the 2 MiB copy is duplicated. Layout-sensitive, hence serial;
+        the precondition is checked rather than assumed.
+        """
+        data = os.urandom(2 * MiB)
+        a = self.write("tree/a", data)
+        self.sync()
+        b = self.reflink("tree/a", "tree/b")
+        with open(b, "r+b") as f:
+            f.seek(MiB)
+            f.write(data[MiB:])
+        self.sync()
+
+        pa, pb = phys_extents(a), phys_extents(b)
+        if not (pa & pb) or not (pb - pa):
+            self.skipTest(f"no half-shared layout here: a={sorted(pa)} "
+                          f"b={sorted(pb)}")
+
+        # a is the least fragmented, so pick_dedupe_target() makes it the
+        # target and b the destination whose unshared half gets counted.
+        self.dedupe(self.path("tree"))
+        self.assertDmOk()
+        self.assertEqual(MiB, self.reclaimed_bytes(),
+                         "only the half that was still duplicated was freed")
