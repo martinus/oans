@@ -1,6 +1,7 @@
 ---
 paths:
   - "scripts/bench*.py"
+  - "scripts/test_bench.py"
   - "scripts/perf-profile.sh"
   - "scripts/ab-compare.py"
   - "scripts/perf-scanw.py"
@@ -17,6 +18,10 @@ scripts/bench.py -p mixed --bin base=build:origin/main --bin new=./oans  # A/B
 scripts/bench.py -p git --walk-threads 4,8,16,32           # thread sweep
 scripts/bench.py -p many --walk-threads 8 --hash-threads 8,16,32  # csum pool
 scripts/bench.py -p git --variant a: --variant b:DUPEREMOVE_FOO=1  # env
+scripts/bench.py -p many --bin base=build:origin/main --bin new=./oans --stats  # scan-stats medians
+scripts/bench.py --tree /home/.oans-bench/p --rerun --warm -r 3 \
+    --hashfile /var/tmp/oans-bench/413/p413.hash --stats=consumer  # 5.4M-file warm rerun
+scripts/bench.py --host podfather@speichi -p many --bin base=build:origin/main --bin new=build:HEAD  # NAS
 # the scan writer's write-lock hold, by function and SQLite internals
 DEBUGINFOD_URLS=https://debuginfod.fedoraproject.org/ scripts/perf-scanw.py scanw.data
 # canonical dedupe A/B
@@ -35,9 +40,15 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
   - `-rq` without `-d` stops after the prune since the run skips the report it would not print (`dedupe-pipeline.md`): no group loads, no search-index build. Scan numbers recorded before that include the work (a warm 100k-file rescan 0.66 -> 0.19 s, a first scan 1.73 -> 1.20 s): do not compare them with later ones, and an A/B against a base from before shows it as a gain.
 - By default a cell passes no thread option, so it runs the binary's storage defaults (`io-threads.md`): what a user gets. `--io-threads N` passes `--io-threads=N --cpu-threads=N`, `auto` passes neither. The default was 8 until #399: "default" runs then had 8 hashers where users on an SSD get 32, and on the NAS that hid a 10% gap and a change that only pays at 32 (#398's wait for work). Pass `--io-threads 8` to compare with numbers from before. `--walk-threads`/`--hash-threads` add those flags (a base without `--walk-threads` gets `DUPEREMOVE_WALK_THREADS`; one without `--hash-threads` is refused). `--dry-run` prints each cell's command line.
 - `--rerun` times reruns: each cell first scans into its own hashfile (untimed, warm), and every timed run starts from a copy of it. A rerun is walk-bound where a first scan is hash-bound (`scan-walk.md`), so walker changes show only here.
+- `--hashfile F` (with `--rerun`, one profile) starts every timed run from a reflink copy of F, seeded into the workdir once; F is only read. Every binary must accept F's schema. The 5.4M-file case: `--tree /home/.oans-bench/p --hashfile /var/tmp/oans-bench/413/p413.hash`, warm ~6.5 s per run plus ~1 min of setup (the file count and one untimed warm-up run).
+- `--stats[=REGEX]` runs with `DUPEREMOVE_SCAN_STATS=1` and prints each `scan-stats:` counter's median per cell, in the cells' columns: the 20 whose medians differ most first (a floor per unit keeps 0-vs-1 counts down), or every key REGEX matches. Keys are read generically from the lines (`parse_scan_stats()`: line kind, segment, field, e.g. `consumer.row-write.lock-wait`), so a new counter needs no change; `scripts/test_bench.py` (in `make lint`) pins them on real lines.
+- `--tree PATH` (repeatable) benchmarks any directory as a profile `tree:NAME`; only tmpfs/ramfs is refused up front (`fs-probe.md`: other filesystems oans probes itself). `--args=STR` adds oans options to every run, walked with oans's getopt table (`OANS_SHORT`, `OANS_LONG`, pinned against `src/cli.c` by `test_bench.py`): a word that is no option's value is refused (oans would scan it as one more root, and with `-d` dedupe it), and so are `--`, unknown and abbreviated options.
+- `-d` (also in `-rd`) only on a generated profile tree or a `--tree` strictly inside `~/.itest-scratch` (not that directory itself: it is `DUPEREMOVE_TEST_DIR`, other agents' integration trees); `--workdir` grants nothing, since it can be `~`. And only for a matrix of one timed run without `--rerun`: every later run dedupes nothing (`scripts/bench-dedupe.py` times dedupe). A generated tree loses its manifest before that run, so a failed or interrupted run cannot leave a deduped tree that still counts as current. A review got past the first guard four ways (`--workdir ~`, `--workdir /home --tree`, `--args="-d ~/git"`, `--tree ~/.itest-scratch --args="-rd ~"`); `test_bench.py` runs each.
+- `--host USER@HOST` builds each `build:REF` there from `git archive` (cached in its `~/.cache/oans-bins`), copies `bench.py` and `gen.py` over and runs the same command line there under `ssh -tt`, so Ctrl+C reaches the remote run and its cleanup (bench.py removes its hashfile copies on Ctrl+C, hangup and `SIGTERM`); paths are the host's, the build drops the host's `CC`/`CFLAGS` like `build_ref()`, and an interrupted build removes its directory; only `build:REF` binaries (default `new=build:HEAD`, so push or commit first). The NAS is `podfather@speichi` (6-core 5500GT, cold works).
+- These replace the loops agents wrote by hand (one session: 79 `DUPEREMOVE_SCAN_STATS=1` runs, 19 of them `for i ..; rm hash*; drop_caches; ./oans | grep scan-stats` loops; 48 hand-built base binaries; 36 `cp --reflink` hashfile snapshots; 27 ssh runs with a remote `git archive` build). A measurement `bench.py` cannot express gets a flag here, not a loop.
 - `--bin LABEL=build:REF` builds REF once per commit SHA, cached in `~/.cache/oans-bins` (from `git archive`, no worktree), so a moving ref like `origin/main` never serves a stale build.
 - With exactly two binaries it prints a `delta` line: median wall % plus the largest min-max spread, inside which a delta is noise. It warns when both binaries are byte-identical.
-- Profiles are `PROFILES` keys: `realistic` (default regression check), `mixed` (bandwidth-bound hashing), `bigfile` (idle tail; `--io-threads 2`), `many` (~250k tiny; find_dupes pool + walk), `big` (read buffers; `--rss`), `fragmented` (8 × 512 MiB at ~32k extents; `--warm`, `--io-threads 2`), `git` (`--external`, default `~/git`). ~10 s cold.
+- Profiles are `PROFILES` keys: `realistic` (default regression check), `mixed` (bandwidth-bound hashing), `bigfile` (idle tail; `--io-threads 2`), `many` (~250k tiny; find_dupes pool + walk), `big` (read buffers; `--rss`), `fragmented` (8 × 512 MiB at ~32k extents; `--warm`, `--io-threads 2`), `git` (`--external`, default `~/git`), and any `--tree`. ~10 s cold.
 - Only `fragmented` has many extents per file (real trees ~1), so only it sees per-file extent-list cost, like the O(extents²) `get_extent` scan (49% of CPU until #134). `_fragment` must `sync` before rewriting, or no CoW happens and it yields ~6k extents, not ~32k.
 - Cold is the default (`--warm` opts out), via passwordless `sudo tee /proc/sys/vm/drop_caches`; `sudo -n true` still needs a password.
 
@@ -48,7 +59,7 @@ scripts/ab-compare.py      # refactor behaviour-identical? 59 CLI cases, ~30 s
 
 ## Method
 
-- A speed change starts with its upper bound: the most it can save, from `DUPEREMOVE_SCAN_STATS` or `perf` on the run it targets, on both machines where it matters. Under about 5% of wall: ask before building. Otherwise prototype it and `bench.py --bin` the prototype before tests, bug blocks and review. #396 (19.2 -> 14.2 syscalls per file, wall unchanged) and #401 (total lock hold unchanged, 2.21 s) each cost ~80 agent minutes, then were dropped on a bound the scan stats already showed.
+- A speed change starts with its upper bound: the most it can save, from `DUPEREMOVE_SCAN_STATS` (`bench.py --stats`) or `perf` on the run it targets, on both machines where it matters. Under about 5% of wall: ask before building. Otherwise prototype it and `bench.py --bin` the prototype before tests, bug blocks and review. #396 (19.2 -> 14.2 syscalls per file, wall unchanged) and #401 (total lock hold unchanged, 2.21 s) each cost ~80 agent minutes, then were dropped on a bound the scan stats already showed.
 - A memory change is measured on a warm rerun (`rss-trace.py`) and its wall on `bench.py -p many`. A 5-minute first run of the 5.4M-file tree swung 272 -> 372 s with the disk's slow-read mode and showed no RSS the warm rerun did not.
 - Synthetic trees: `scripts/demo/gen.py` writes files from a `<bytes>\t<path>` job list; 16 agents wrote their own `seq` + `head -c /dev/urandom` loops.
 - Never trust `strace -c` (showed `statx` 66%, really ~7%). Use `perf record -g --call-graph dwarf` for where time goes, `perf stat -e task-clock` for A/B wall clock.
