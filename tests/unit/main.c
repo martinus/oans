@@ -106,6 +106,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_hardlink_to_a_waiting_row_is_skipped);
 	MU_RUN(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk);
 	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
+	MU_RUN(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
@@ -339,6 +340,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_hands_files_over_in_order);
 	MU_RUN(test_walk_queues_files_in_chains);
 	MU_RUN(test_walk_the_consumer_takes_everything_queued_at_once);
+	MU_RUN(test_walk_hands_over_directories_across_block_boundaries);
+	MU_RUN(test_walk_hands_over_a_path_longer_than_path_max);
 	MU_RUN(test_walk_abort_stops_the_walkers);
 	MU_RUN(test_walk_interrupt_stops_the_walkers);
 	MU_RUN(test_walk_the_callers_stop_stops_the_walkers);

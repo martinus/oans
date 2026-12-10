@@ -60,7 +60,7 @@ paths:
 The WAL restarts only after a checkpoint copies all of it, and nothing newer than an open snapshot is copied (an 8 TB image gave a 513 GB WAL). For the listing read transaction and any new long-lived reader:
 
 - End it when the walk ends, not when hashing does.
-- End it when the consumer waits > `COMMIT_INTERVAL_SEC` in `walk_fileq_wait()` (under `walk_fileq_pop()`); refreshes happen only when a file arrives.
+- End it when the consumer waits > `COMMIT_INTERVAL_SEC` in `walk_fileq_wait()` (under `walk_fileq_pop()`, only after a pop found the queue empty); refreshes happen only when a file arrives, and `scan_read_tick()` looks at the clock for one every `READ_TICK_FILES` (64) files (#413; `test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock`).
 - Commit the write batch between old and new snapshot (`scan_read_tick()`).
 - The first rule is pinned by `test_wal_checkpoint.py` with `DUPEREMOVE_CHECKPOINT_PAUSE=N` (SIGSTOP at the Nth hash checkpoint); the hook first waits for the walk to end, or CI flakes.
 - Wrap every GLib hand-off call in `src/tsan.h`: a missing `g_async_queue_timeout_pop()` made every hand-off a race (exit 66), and so did a missing `g_cond_wait_until()` (the csum workers' wait for work: every pop after a timed wait raced the push). `oans_tsan_init()` (both `main()`s) keeps no idle pool threads: GLib reusing one for the next pool raced on Ubuntu's glib only (#353).

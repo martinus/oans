@@ -191,23 +191,23 @@
 # A large directory's files reach the consumer only once it is listed.
 # Caught by test_walk_queues_files_in_chains.
 <<<
-	if (++c->n == WALK_CHAIN_MAX)
+	if (++c->b->n == WALK_CHAIN_MAX)
 		chain_flush(w, c);
 ===
-	++c->n;
+	++c->b->n;
 >>>
 
 # a walker queues each file on its own
 # One take of the file queue's lock per file again, against every walker and
 # the consumer. Caught by test_walk_queues_files_in_chains.
 <<<
-	if (++c->n == WALK_CHAIN_MAX)
+	if (++c->b->n == WALK_CHAIN_MAX)
 ===
-	if (++c->n >= 1)
+	if (++c->b->n >= 1)
 >>>
 
-# the consumer takes one file per take of the lock
-# Correct, and the per-file lock and wakeups the drain was for.
+# the consumer takes one block per take of the lock
+# Correct, and the per-block lock and wakeups the drain was for.
 # Caught by test_walk_the_consumer_takes_everything_queued_at_once.
 <<<
 	w->taken = q->head;
@@ -228,11 +228,13 @@
 <<<
 	ended = q->ended;
 	g_mutex_unlock(&q->lock);
+	taken_begin(w);
 	if (hand_out(w, it))
 		return true;
 ===
 	ended = q->ended;
 	g_mutex_unlock(&q->lock);
+	taken_begin(w);
 	if (ended) {
 		*it = NULL;
 		return true;
@@ -262,4 +264,97 @@
 	wake = q->waiting;
 ===
 	wake = false;
+>>>
+
+# The blocks below were written with the walkers' blocks of packed records
+# (#413), to show each of their tests can fail; none shipped.
+
+# a block is freed as its last file is handed out
+# The next block's directory is copied over the path just handed out, so the
+# last file of a block comes out under the next block's directory. Caught by
+# test_walk_hands_over_directories_across_block_boundaries, among others.
+<<<
+	if (b && !w->taken_left) {
+		w->taken = b->next;
+		free(b);
+		taken_begin(w);
+		b = w->taken;
+	}
+	if (!b)
+		return false;
+	rec = b->data + w->taken_off;
+	name = rec + sizeof(struct walk_stat);
+	namelen = strlen(name);
+	memcpy(&w->item.st, rec, sizeof(w->item.st));
+	path_reserve(w, b->dirlen + namelen + 1);
+	memcpy(w->path + b->dirlen, name, namelen + 1);
+	w->item.path = w->path;
+	w->taken_off += sizeof(struct walk_stat) + namelen + 1;
+	w->taken_left--;
+===
+	if (!b)
+		return false;
+	rec = b->data + w->taken_off;
+	name = rec + sizeof(struct walk_stat);
+	namelen = strlen(name);
+	memcpy(&w->item.st, rec, sizeof(w->item.st));
+	path_reserve(w, b->dirlen + namelen + 1);
+	memcpy(w->path + b->dirlen, name, namelen + 1);
+	w->item.path = w->path;
+	w->taken_off += sizeof(struct walk_stat) + namelen + 1;
+	if (!--w->taken_left) {
+		w->taken = b->next;
+		free(b);
+		taken_begin(w);
+	}
+>>>
+
+# a queued block stays in the walker's buffer
+# The walker's next file is added behind the files it already queued, so a
+# directory past one block hands its first files over twice. Caught by
+# test_walk_hands_over_directories_across_block_boundaries, among others.
+<<<
+		eprintf("scan: out of memory queuing %u files\n", c->b->n);
+	}
+	c->used = 0;
+===
+		eprintf("scan: out of memory queuing %u files\n", c->b->n);
+	}
+>>>
+
+# a walker's block buffer has a fixed size
+# A file whose record does not fit in 4 KiB is dropped as if memory ran out:
+# a path past PATH_MAX (#117) is never hashed. Caught by
+# test_walk_hands_over_a_path_longer_than_path_max.
+<<<
+	while (cap < need)
+		cap *= 2;
+	b = realloc(c->b, cap);
+===
+	if (cap < need)
+		return false;
+	b = realloc(c->b, cap);
+>>>
+
+# a queued file's mtime loses its nanoseconds
+# It no longer matches the mtime its row stored, so every rerun hashes every
+# file again. Caught by test_walk_hands_over_a_path_longer_than_path_max.
+<<<
+		.mtime = st->stx_mtime.tv_sec * 1000000000 +
+			 st->stx_mtime.tv_nsec,
+===
+		.mtime = st->stx_mtime.tv_sec * 1000000000,
+>>>
+
+# the consumer's path buffer has no room for the NUL
+# A seeded path whose length is a power of two, past PATH_MAX (#117), gets its
+# NUL written one byte past the buffer. A walker's block cannot get there:
+# taken_begin() makes room for its directory and any name up to NAME_MAX.
+# Plain builds miss the write (glibc's slack), so the test checks the
+# buffer's size against the path it got. Caught by
+# test_walk_hands_over_a_path_longer_than_path_max.
+<<<
+	path_reserve(w, b->dirlen + namelen + 1);
+===
+	path_reserve(w, b->dirlen + namelen);
 >>>

@@ -149,6 +149,7 @@ struct filescan {
 	struct dbhandle		*read_db;	/* listing handle whose reads we batch */
 	bool			read_open;
 	double			read_start;
+	unsigned int		read_ticks;	/* files since the last look */
 
 	/*
 	 * Generations: the stored dedupe watermark, the generation the next file

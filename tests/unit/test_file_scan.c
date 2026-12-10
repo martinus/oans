@@ -10,7 +10,7 @@
  * skipped and counted, before anything touches the hashfile.
  */
 MU_TEST(test_a_file_that_became_a_directory_is_skipped) {
-	struct statx st = { .stx_mode = S_IFDIR | 0755 };
+	struct walk_stat st = { .mode = S_IFDIR | 0755 };
 	struct filescan fs = {0};
 	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
 
@@ -32,8 +32,8 @@ static void probe_alarm(int sig) { (void)sig; }
  * EINTR, so a regression fails here instead of hanging the suite.
  */
 MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
-	struct statx st = { .stx_mode = S_IFREG | 0444, .stx_size = 1 << 20,
-			    .stx_uid = geteuid() };
+	struct walk_stat st = { .mode = S_IFREG | 0444, .size = 1 << 20,
+				.uid = geteuid() };
 	struct sigaction sa = { .sa_handler = probe_alarm }, old;
 	struct fs_lock lock;
 	struct scan_walk walk = {0};
@@ -263,13 +263,13 @@ MU_TEST(test_a_batch_holding_a_big_file_is_written_at_once) {
  */
 MU_TEST(test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct statx a = { .stx_mode = S_IFREG | 0644, .stx_ino = 910451,
-			   .stx_size = 4096, .stx_mtime = { .tv_sec = 1 } };
-	struct statx b = a;
+	struct walk_stat a = { .mode = S_IFREG | 0644, .ino = 910451,
+			       .size = 4096, .mtime = 1000000000 };
+	struct walk_stat b = a;
 	_cleanup_(rb_free) struct filescan fs;
 	int64_t ids[3] = {0};
 
-	b.stx_ino = 910452;
+	b.ino = 910452;
 	rb_init(&fs);
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/ca", db, &a));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/cb", db, &b));
@@ -334,8 +334,8 @@ MU_TEST(test_a_lost_batch_queues_none_of_its_rows) {
  */
 MU_TEST(test_a_hardlink_to_a_waiting_row_is_skipped) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_ino = 910401,
-			    .stx_size = 4096, .stx_mtime = { .tv_sec = 1 } };
+	struct walk_stat st = { .mode = S_IFREG | 0644, .ino = 910401,
+				.size = 4096, .mtime = 1000000000 };
 	_cleanup_(rb_free) struct filescan fs;
 	int64_t ids[2] = {0};
 
@@ -378,7 +378,7 @@ static gpointer rb_slow_walker(gpointer arg)
 MU_TEST(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk) {
 	_cleanup_(rb_free) struct filescan fs;
 	struct rb_walker rw = { .fs = &fs };
-	struct scan_item *it;
+	const struct scan_item *it;
 	GThread *t;
 	int64_t ids[1];
 
@@ -392,7 +392,6 @@ MU_TEST(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk) {
 	hang_unguard();
 
 	mu_check(it != NULL);
-	free(it);
 	mu_check(rw.saw);
 	mu_assert_int_eq(1, rb_queued(&fs, ids, 1));
 }
@@ -429,6 +428,41 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 }
 
 /*
+ * The listing read transaction is refreshed once COMMIT_INTERVAL_SEC is up,
+ * but the consumer looks at the clock for it only every READ_TICK_FILES
+ * files: a snapshot overdue since it opened is still the same one after the
+ * files before the look, and a new one after it (#261: one never refreshed
+ * pins the WAL).
+ */
+MU_TEST(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(rb_free) struct filescan fs;
+	double stale, before, after;
+	bool kept = true, refreshed = true;
+
+	rb_init(&fs);
+	scan_read_tick(&fs, db);
+	mu_check(fs.read_open);
+	/* Twice: the count starts over at each look. */
+	for (unsigned int round = 0; round < 2; round++) {
+		fs.read_start -= 2 * COMMIT_INTERVAL_SEC;	/* overdue */
+		stale = fs.read_start;
+		for (unsigned int i = 1; i < READ_TICK_FILES; i++) {
+			scan_read_tick(&fs, db);
+			kept = kept && fs.read_start == stale;
+		}
+		before = elapsed_seconds();
+		scan_read_tick(&fs, db);
+		after = elapsed_seconds();
+		/* Now, read at the look, not left over from the last one. */
+		refreshed = refreshed && fs.read_open &&
+			    fs.read_start >= before && fs.read_start <= after;
+	}
+	mu_assert(kept, "the clock was read before READ_TICK_FILES files");
+	mu_assert(refreshed, "an overdue snapshot was kept");
+}
+
+/*
  * The summary's "Files scanned": every regular file the consumer is handed,
  * with its size, whether or not it needs hashing; not a file that stopped
  * being one, and a second link to an inode not again (an rsnapshot tree
@@ -436,15 +470,15 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
  */
 MU_TEST(test_the_consumer_counts_each_regular_file_it_examines) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct statx a = { .stx_mode = S_IFREG | 0644, .stx_ino = 910701,
-			   .stx_size = 4096, .stx_mtime = { .tv_sec = 1 } };
-	struct statx b = a, dir = { .stx_mode = S_IFDIR | 0755 };
+	struct walk_stat a = { .mode = S_IFREG | 0644, .ino = 910701,
+			       .size = 4096, .mtime = 1000000000 };
+	struct walk_stat b = a, dir = { .mode = S_IFDIR | 0755 };
 	_cleanup_(rb_free) struct filescan fs;
 	struct scan_totals t;
 
-	b.stx_ino = 910702;
-	b.stx_size = 10000;
-	b.stx_nlink = 3;	/* rsnapshot: one link per snapshot */
+	b.ino = 910702;
+	b.size = 10000;
+	b.nlink = 3;	/* rsnapshot: one link per snapshot */
 	rb_init(&fs);
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xa", db, &a));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/xb", db, &b));
@@ -480,9 +514,8 @@ MU_TEST(test_the_link_set_counts_an_inode_once_per_subvolume) {
  */
 MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct statx st = { .stx_mode = S_IFREG | 0644, .stx_ino = 910801,
-			    .stx_size = 4096, .stx_nlink = 2,
-			    .stx_mtime = { .tv_sec = 0, .tv_nsec = 1000 } };
+	struct walk_stat st = { .mode = S_IFREG | 0644, .ino = 910801,
+				.size = 4096, .nlink = 2, .mtime = 1000 };
 	_cleanup_(rb_free) struct filescan fs;
 	struct scan_totals t;
 	int64_t ids[2] = {0};
