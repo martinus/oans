@@ -1123,35 +1123,20 @@ MU_TEST(test_cli_one_option_sets_only_its_field) {
 	}
 }
 
-/* The lower bound is 1, inclusive (#284); 0 stays refused. */
+/*
+ * The lower bound is 1, inclusive (#284). 0 stays refused
+ * (test_cli_size_options); a thread count of 1 is a row of
+ * test_cli_thread_counts.
+ */
 MU_TEST(test_cli_one_is_the_smallest_size_and_count) {
 	struct cli_run r;
 
-	cli(&r, "-m", "1", "-B", "1", "--max-filesize=1", "--io-threads=1",
-	    "--walk-threads=1", "--hash-threads=1", "--dedupe-threads=1",
-	    "--search-threads=1", "dir", NULL);
+	cli(&r, "-m", "1", "-B", "1", "--max-filesize=1", "dir", NULL);
 	mu_assert_int_eq(CLI_RUN, r.status);
 	mu_assert_string_eq("", r.err);
 	mu_check(r.req.opts.min_filesize == 1);
 	mu_check(r.req.opts.max_filesize == 1);
 	mu_assert_int_eq(1, r.req.opts.batch_size);
-	mu_assert_int_eq(1, r.req.opts.io_threads);
-	mu_assert_int_eq(1, r.req.opts.walk_threads);
-	mu_assert_int_eq(1, r.req.opts.hash_threads);
-	mu_assert_int_eq(1, r.req.opts.dedupe_threads);
-	mu_assert_int_eq(1, r.req.opts.search_threads);
-	cli_done(&r);
-
-	cli(&r, "-m", "0", "dir", NULL);
-	cli_refuses(&r, "Error: --min-filesize must be from 1 to "
-		    "18446744073709551615, \"0\" found\n");
-	cli_done(&r);
-	cli(&r, "--max-filesize=0", "dir", NULL);
-	cli_refuses(&r, "Error: --max-filesize must be from 1 to "
-		    "18446744073709551615, \"0\" found\n");
-	cli_done(&r);
-	cli(&r, "-B", "0", "dir", NULL);
-	cli_refuses(&r, "Error: -B must be from 1 to 2147483648, \"0\" found\n");
 	cli_done(&r);
 }
 
