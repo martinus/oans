@@ -10,6 +10,7 @@ Usage:
   tests/run.py hardlink dedupe     only tests whose id contains a given string
   tests/run.py -j 8                run on 8 workers
   tests/run.py -j 1                one worker, i.e. strictly sequential
+  tests/run.py --durations[=N]     also list the N slowest tests (default 20)
   DUPEREMOVE=/path tests/run.py            test a specific binary
   DUPEREMOVE_TEST_DIR=/mnt/btrfs tests/run.py   choose the scratch filesystem
 
@@ -125,6 +126,14 @@ def _jobs(value):
     return jobs
 
 
+def _positive(value):
+    """Parse a count that must be at least 1."""
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return n
+
+
 class _Stream:
     """The writeln()-capable stream unittest's result object expects."""
 
@@ -178,8 +187,11 @@ def _run_one(test_id):
     return elapsed, outcomes
 
 
-def _dispatch(test_ids, jobs, result):
-    """Run test_ids across `jobs` workers, recording outcomes into `result`."""
+def _dispatch(test_ids, jobs, result, times):
+    """Run test_ids across `jobs` workers, recording outcomes into `result`.
+
+    Appends (elapsed, test_id) for each test that came back to `times`.
+    """
     # Pin fork: workers inherit the parent's already-imported test modules, so
     # loadTestsFromName costs ~0.2ms. Python 3.14 defaults Linux to forkserver,
     # under which every worker would re-import harness - whose module level
@@ -192,6 +204,7 @@ def _dispatch(test_ids, jobs, result):
             result.startTest(test)
             try:
                 elapsed, outcomes = future.result()
+                times.append((elapsed, pending[future]))
             except Exception as exc:        # worker died: segfault, OOM, ...
                 outcomes = [("errors", f"worker died: {exc}\n")]
             if not outcomes:
@@ -202,17 +215,44 @@ def _dispatch(test_ids, jobs, result):
             result.stopTest(test)
 
 
-def _run_suite(parallel_ids, serial_ids, jobs, verbosity=2):
+def _print_durations(n, phases):
+    """Each phase's wall time, then the n slowest tests of the run.
+
+    phases: (name, wall seconds, [(elapsed, test_id)]) per phase that ran. A
+    test's time is its own worker's, setUp and tearDown included; the parallel
+    phase's wall is set by its slowest tests, the serial one's by their sum.
+    """
+    print("\nPhases:")
+    for name, wall, times in phases:
+        print(f"  {wall:7.2f}s  {name:8} {len(times)} tests, "
+              f"{sum(t for t, _ in times):.2f}s summed")
+    ranked = sorted(((t, name, tid) for name, _, times in phases
+                     for t, tid in times), reverse=True)
+    print(f"\nSlowest {min(n, len(ranked))} tests:")
+    for t, name, tid in ranked[:n]:
+        print(f"  {t:7.2f}s  {name:8} {tid}")
+    print(flush=True)
+
+
+def _run_suite(parallel_ids, serial_ids, jobs, verbosity=2, durations=None):
     result = _ReplayResult(_Stream(), True, verbosity)
     started = time.monotonic()
 
-    _dispatch(parallel_ids, jobs, result)
+    phases = [("parallel", parallel_ids, jobs)]
     # DuperemoveTest.serial tests want the box to themselves: their setup builds
     # a specific physical extent layout, which concurrent I/O disturbs. Held to
     # the end so they don't serialise the rest of the run either.
     if serial_ids:
-        _dispatch(serial_ids, 1, result)
+        phases.append(("serial", serial_ids, 1))
+    timed = []
+    for name, ids, workers in phases:
+        times = []
+        phase_started = time.monotonic()
+        _dispatch(ids, workers, result, times)
+        timed.append((name, time.monotonic() - phase_started, times))
 
+    if durations:
+        _print_durations(durations, timed)
     result.printErrors()
     tail = f" (+{len(serial_ids)} serial)" if serial_ids else ""
     result.stream.writeln(result.separator2)
@@ -237,6 +277,11 @@ def main(argv):
     parser.add_argument("--shard", type=_shard, default=None, metavar="I/N",
                         help="run only shard I of N (1-based), for splitting a "
                              "slow leg across CI jobs")
+    parser.add_argument("--durations", type=_positive, nargs="?", const=20,
+                        default=None, metavar="N",
+                        help="print each phase's wall time and the N slowest "
+                             "tests (default N: 20); write --durations=N "
+                             "before test patterns")
     parser.add_argument("patterns", nargs="*",
                         help="only run tests whose id contains one of these")
     args = parser.parse_args(argv[1:])
@@ -272,7 +317,7 @@ def main(argv):
     if serial:
         print(f"  serial : {len(serial)} extent-layout tests held to the end\n",
               flush=True)
-    return _run_suite(parallel, serial, args.jobs)
+    return _run_suite(parallel, serial, args.jobs, durations=args.durations)
 
 
 def _iter_tests(suite):

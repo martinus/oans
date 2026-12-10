@@ -260,9 +260,12 @@ test: test-build
 # Not make's own -j; TEST_JOBS=1 is the sequential fallback. The same value
 # sizes the valgrind leg below, where each worker is far heavier.
 TEST_JOBS ?= auto
+# TEST_DURATIONS=N also prints each phase's wall time and the N slowest tests.
+TEST_DURATIONS ?=
+TEST_RUN_ARGS = -j $(TEST_JOBS) $(if $(TEST_DURATIONS),--durations=$(TEST_DURATIONS))
 .PHONY: integration
 integration: oans
-	$(SANITIZE_RUN) DUPEREMOVE=./oans python3 tests/run.py -j $(TEST_JOBS)
+	$(SANITIZE_RUN) DUPEREMOVE=./oans python3 tests/run.py $(TEST_RUN_ARGS)
 
 # Same end-to-end suite, but every oans invocation runs under valgrind memcheck
 # (via tests/valgrind-wrap.sh). Findings go to per-pid logs; a non-empty log
@@ -276,7 +279,7 @@ integration-valgrind: oans
 	@command -v valgrind >/dev/null 2>&1 || { echo "valgrind not installed"; exit 1; }
 	rm -rf $(VGLOGDIR) && mkdir -p $(VGLOGDIR)
 	OANS_VG_LOGDIR=$(VGLOGDIR) DUPEREMOVE=tests/valgrind-wrap.sh python3 tests/run.py \
-		-j $(TEST_JOBS) $(if $(TEST_SHARD),--shard $(TEST_SHARD))
+		$(TEST_RUN_ARGS) $(if $(TEST_SHARD),--shard $(TEST_SHARD))
 	@if find $(VGLOGDIR) -type f -size +0c | grep -q .; then \
 		echo "=== valgrind reported errors/leaks ==="; \
 		find $(VGLOGDIR) -type f -size +0c -exec cat {} +; \
