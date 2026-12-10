@@ -47,6 +47,45 @@
 
 #define WALK_STOP	((void *)1)	/* queue sentinel */
 
+/*
+ * A walker queues the files it finds in chains of up to this many, and the
+ * rest of each directory's when it is listed (struct walk_chain). One push per
+ * file took the file queue's lock once per file, and woke a waiting consumer
+ * once per file: with the hashfile lookups on the walkers the consumer often
+ * waits, and the wakes were a sixth of the walkers' time. Measured in
+ * .claude/rules/scan-walk.md. A build may pick another
+ * (CPPFLAGS=-DWALK_BATCH_MAX=N) to measure.
+ */
+#ifndef WALK_BATCH_MAX
+#define WALK_BATCH_MAX	32
+#endif
+
+/* The files a walker has found and not queued yet, in the order found. */
+struct walk_chain {
+	struct scan_item *head, *tail;
+	unsigned int n;
+};
+
+static void chain_flush(struct scan_walk *w, struct walk_chain *c)
+{
+	if (!c->head)
+		return;
+	g_async_queue_push(w->fileq, c->head);
+	*c = (struct walk_chain){0};
+}
+
+static void chain_add(struct scan_walk *w, struct walk_chain *c,
+		      struct scan_item *it)
+{
+	if (c->tail)
+		c->tail->next = it;
+	else
+		c->head = it;
+	c->tail = it;
+	if (++c->n == WALK_BATCH_MAX)
+		chain_flush(w, c);
+}
+
 static bool walk_aborted(struct scan_walk *w)
 {
 	return atomic_load_explicit(&w->abort, memory_order_relaxed) ||
@@ -128,6 +167,7 @@ static struct scan_item *item_new(const struct scan_walk *w, const char *path,
 	}
 	it->st = *st;
 	it->note = NULL;
+	it->next = NULL;
 	memcpy(it->path, path, n);
 	return it;
 }
@@ -142,8 +182,12 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 		g_async_queue_push(w->fileq, it);
 }
 
-/* A file a walker found: described with the walker's state, then queued. */
-static void walker_push_file(struct scan_walk *w, void *wctx, const char *path,
+/*
+ * A file a walker found: described with the walker's state, then added to its
+ * chain.
+ */
+static void walker_push_file(struct scan_walk *w, void *wctx,
+			     struct walk_chain *c, const char *path,
 			     const struct statx *st)
 {
 	size_t off;
@@ -155,11 +199,12 @@ static void walker_push_file(struct scan_walk *w, void *wctx, const char *path,
 						 (char *)it + off, w->ctx,
 						 wctx))
 		it->note = (char *)it + off;
-	g_async_queue_push(w->fileq, it);
+	chain_add(w, c, it);
 }
 
 /* Read one directory: queue subdirs, hand regular files to the consumer. */
-static void process_dir(struct scan_walk *w, void *wctx, const char *path)
+static void process_dir(struct scan_walk *w, void *wctx, struct walk_chain *c,
+			const char *path)
 {
 	struct dirent *entry;
 	struct statx st;
@@ -289,7 +334,7 @@ static void process_dir(struct scan_walk *w, void *wctx, const char *path)
 			continue;
 
 		if (S_ISREG(st.stx_mode))
-			walker_push_file(w, wctx, child, &st);
+			walker_push_file(w, wctx, c, child, &st);
 		else if (w->recurse)
 			scan_walk_push_dir(w, strdup(child));
 	}
@@ -299,6 +344,7 @@ static gpointer walk_thread(gpointer arg)
 {
 	struct scan_walk *w = arg;
 	void *wctx = w->ops->walker_begin ? w->ops->walker_begin(w->ctx) : NULL;
+	struct walk_chain c = {0};
 
 	for (;;) {
 		char *path = g_async_queue_try_pop(w->dirq);
@@ -320,8 +366,10 @@ static gpointer walk_thread(gpointer arg)
 		 * on an empty queue forever - the counter still has to unwind.
 		 */
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, wctx, path);
+			process_dir(w, wctx, &c, path);
 		free(path);
+		/* Its files before its end: the end-of-walk marker follows them. */
+		chain_flush(w, &c);
 		dirq_finished(w);
 	}
 
@@ -343,6 +391,7 @@ void scan_walk_begin(struct scan_walk *w, const struct scan_walk_ops *ops,
 	atomic_store_explicit(&w->abort, false, memory_order_relaxed);
 	w->dirq = g_async_queue_new();
 	w->fileq = g_async_queue_new();
+	w->chain = NULL;
 	w->dir_pending = 1;	/* seeding token; released by scan_walk_start() */
 }
 
@@ -364,31 +413,65 @@ void scan_walk_start(struct scan_walk *w)
 	dirq_finished(w);
 }
 
+/* The first item of a chain just popped, the rest kept for the next calls. */
+static struct scan_item *chain_take(struct scan_walk *w, struct scan_item *got)
+{
+	if (got == WALK_STOP)
+		return NULL;
+	w->chain = got->next;
+	got->next = NULL;
+	return got;
+}
+
+/* The next item of the chain being handed out, if any is left. */
+static bool chain_next(struct scan_walk *w, struct scan_item **it)
+{
+	if (!w->chain)
+		return false;
+	*it = chain_take(w, w->chain);
+	return true;
+}
+
 struct scan_item *scan_walk_next(struct scan_walk *w)
 {
-	struct scan_item *it = g_async_queue_pop(w->fileq);
+	struct scan_item *it;
 
-	return it == WALK_STOP ? NULL : it;
+	if (chain_next(w, &it))
+		return it;
+	return chain_take(w, g_async_queue_pop(w->fileq));
 }
 
 /* What a pop that may come back empty (`got` NULL) hands the consumer. */
-static bool walk_took(struct scan_item *got, struct scan_item **it)
+static bool walk_took(struct scan_walk *w, struct scan_item *got,
+		      struct scan_item **it)
 {
 	if (!got)
 		return false;
-	*it = got == WALK_STOP ? NULL : got;
+	*it = chain_take(w, got);
 	return true;
 }
 
 bool scan_walk_next_within(struct scan_walk *w, uint64_t usec,
 			   struct scan_item **it)
 {
-	return walk_took(g_async_queue_timeout_pop(w->fileq, usec), it);
+	return chain_next(w, it) ||
+	       walk_took(w, g_async_queue_timeout_pop(w->fileq, usec), it);
 }
 
 bool scan_walk_try_next(struct scan_walk *w, struct scan_item **it)
 {
-	return walk_took(g_async_queue_try_pop(w->fileq), it);
+	return chain_next(w, it) ||
+	       walk_took(w, g_async_queue_try_pop(w->fileq), it);
+}
+
+static void chain_free(struct scan_item *it)
+{
+	while (it) {
+		struct scan_item *next = it->next;
+
+		free(it);
+		it = next;
+	}
 }
 
 void scan_walk_finish(struct scan_walk *w)
@@ -403,9 +486,11 @@ void scan_walk_finish(struct scan_walk *w)
 	w->threads = NULL;
 
 	/* Whatever a consumer that left early did not take. */
+	chain_free(w->chain);
+	w->chain = NULL;
 	while ((left = g_async_queue_try_pop(w->fileq)))
 		if (left != WALK_STOP)
-			free(left);
+			chain_free(left);
 	g_async_queue_unref(w->dirq);
 	g_async_queue_unref(w->fileq);
 	w->dirq = w->fileq = NULL;

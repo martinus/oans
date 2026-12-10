@@ -338,9 +338,12 @@ MU_TEST(test_walk_of_nothing_ends)
  * Files seeded before the walkers start come out first, in the order they
  * were queued - a resumed checkpoint is hashed before anything the walk finds
  * (#159) - and a directory's files follow in readdir() order: which of two
- * hardlinks the consumer meets first decides which name is kept.
+ * hardlinks the consumer meets first decides which name is kept. The
+ * directory fills several of a walker's chains (WALK_BATCH_MAX), and the
+ * consumer starts only once the walk is over, so every chain is queued before
+ * the first is taken.
  */
-#define WT_ORDER_FILES	8
+#define WT_ORDER_FILES	(2 * WALK_BATCH_MAX + 3)
 
 MU_TEST(test_walk_hands_files_over_in_order)
 {
@@ -370,6 +373,8 @@ MU_TEST(test_walk_hands_files_over_in_order)
 		scan_walk_push_file(&wt_w, seeds[i], &st);
 	scan_walk_push_dir(&wt_w, strdup(root));
 	scan_walk_start(&wt_w);
+	while (g_atomic_int_get(&wt_w.dir_pending))
+		g_usleep(1000);
 	while ((it = scan_walk_next(&wt_w))) {
 		if (n < G_N_ELEMENTS(got))
 			got[n] = g_strdup(it->path);

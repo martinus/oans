@@ -39,17 +39,15 @@
 # for files no walker will ever send.
 <<<
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, wctx, &c, path);
 		free(path);
-		dirq_finished(w);
 ===
 		if (interrupted() || walk_aborted(w)) {
 			free(path);
 			continue;
 		}
-		process_dir(w, path);
+		process_dir(w, wctx, &c, path);
 		free(path);
-		dirq_finished(w);
 >>>
 
 # one walker is never told to stop
@@ -75,15 +73,11 @@
 # The stop then overtakes them in the file queue, and the consumer ends the
 # walk with files still behind it.
 <<<
-		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
-		free(path);
+		chain_flush(w, &c);
 		dirq_finished(w);
 ===
 		dirq_finished(w);
-		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
-		free(path);
+		chain_flush(w, &c);
 >>>
 
 # a timed wait that runs out reads as the end of the walk
@@ -106,20 +100,20 @@
 # readdir/statx the whole tree after the error is on screen (#224).
 <<<
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, wctx, &c, path);
 ===
 		if (!interrupted())
-			process_dir(w, path);
+			process_dir(w, wctx, &c, path);
 >>>
 
 # the walkers ignore Ctrl-C (#201)
 # The run winds down only once the whole tree has been listed.
 <<<
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, wctx, &c, path);
 ===
 		if (!walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, wctx, &c, path);
 >>>
 
 # the walkers ignore the caller's stop
@@ -146,9 +140,9 @@
 # A resumed checkpoint is no longer hashed before what the walk finds (#159),
 # and which of two hardlinks the consumer meets first changes.
 <<<
-	g_async_queue_push(w->fileq, it);
+	g_async_queue_push(w->fileq, c->head);
 ===
-	g_async_queue_push_front(w->fileq, it);
+	g_async_queue_push_front(w->fileq, c->head);
 >>>
 
 # without --recurse a subdirectory is still checked
@@ -167,4 +161,48 @@
 <<<
 	w->ctx = ctx;
 ===
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# a walker keeps a directory's last files to itself
+# Not shipped: written with the walkers' chains (WALK_BATCH_MAX).
+# Its chain goes to the consumer only when WALK_BATCH_MAX files fill it, so a
+# directory with fewer is never hashed, and the walk ends without them.
+<<<
+		chain_flush(w, &c);
+		dirq_finished(w);
+===
+		dirq_finished(w);
+>>>
+
+# the consumer takes only the first file of each chain
+# Not shipped: written with the walkers' chains.
+# Everything after it in the chain is dropped (and leaked).
+<<<
+	w->chain = got->next;
+===
+	w->chain = NULL;
+>>>
+
+# a walker that waits for a directory keeps its hashfile snapshot
+# Not shipped: written with the walkers' hashfile lookups (scan_lookup.c).
+# The walker_idle hook is never called: a walker blocked on an empty directory
+# queue holds its read snapshot, and the consumer's flush waits out its full
+# WALK_SNAPSHOT_WAIT_US every 10 s while the WAL cannot be checkpointed (#261).
+<<<
+			if (w->ops->walker_idle)
+				w->ops->walker_idle(w->ctx, wctx);
+===
+>>>
+
+# the walker's lookup is thrown away
+# Not shipped: written with the walkers' hashfile lookups.
+# Every file reaches the consumer without its note, so the consumer looks each
+# one up again on its own connection: correct, and the time the walkers' own
+# lookups were meant to take off it.
+<<<
+		it->note = (char *)it + off;
+===
+		(void)off;
 >>>

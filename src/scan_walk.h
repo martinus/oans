@@ -50,6 +50,7 @@ struct scan_item {
 	 * the file was seeded with scan_walk_push_file().
 	 */
 	void		*note;
+	struct scan_item *next;		/* scan_walk.c's: the chain it came in */
 	char		path[];		/* NUL-terminated */
 };
 
@@ -98,7 +99,14 @@ struct scan_walk_ops {
  */
 struct scan_walk {
 	GAsyncQueue	*dirq;		/* char* directories to visit */
-	GAsyncQueue	*fileq;		/* struct scan_item* for the consumer */
+	/*
+	 * Chains of struct scan_item for the consumer, linked by `next`: a
+	 * walker queues the files it finds WALK_BATCH_MAX at a time, and the
+	 * rest of a directory's at its end (scan_walk.c).
+	 */
+	GAsyncQueue	*fileq;
+	/* The consumer's: what is left of the chain it is handing out. */
+	struct scan_item *chain;
 	/*
 	 * Outstanding directories, plus a +1 "seeding" token held until
 	 * scan_walk_start() releases it, so the count can't hit zero while
