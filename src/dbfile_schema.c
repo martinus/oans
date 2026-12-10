@@ -790,7 +790,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	if (lookaside &&
 	    sqlite3_db_config(db, SQLITE_DBCONFIG_LOOKASIDE, NULL,
 			      LOOKASIDE_SLOT_SIZE, lookaside)) {
-		eprintf("Error: cannot set up the hashfile writer's memory\n");
+		eprintf("Error: cannot set up a hashfile connection's memory\n");
 		sqlite3_close(db);
 		return NULL;
 	}
@@ -1279,7 +1279,7 @@ err:
 
 struct dbhandle *dbfile_open_handle(char *filename)
 {
-	return open_handle(filename, false, 0);
+	return open_handle(filename, false, HANDLE_LOOKASIDE_SLOTS);
 }
 
 struct dbhandle *dbfile_open_scan_writer(char *filename)
