@@ -30,7 +30,7 @@ paths:
 
 # Connections
 
-- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. Unexplored: per-handle cache and the seen-inode set (16 B/slot, `scan-walk.md`) memory.
+- `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. At the first run's heap peak on 5.4M files SQLite held 73 MB; the walker queue, not the caches, sets the peak (`performance.md`, "Memory").
 - One batched read transaction, refreshed ~10 s, not one per file (`F_SETLK` ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader and writer are separate connections (`db` vs `wdb`/`scan_writer`).
 
 # Scan writer units (#274)
@@ -53,6 +53,7 @@ paths:
 - Profile (`scripts/perf-scanw.py`, `performance.md`; 7950X, cold `many`, 32 hashers, ~8 µs of hold per new file): under `scanw_units()` the consumer's samples were the files upsert 71% (B-tree seeks 12, malloc/free 9, sub-journal 9, VDBE 7, `balance` 6, page faults 6, halt/reset 5, page fetch 5, cell insert 4), two deletes 18.5% and SAVEPOINT/RELEASE 6%; the workers' were the extent insert 50%, the digest update 34% and SAVEPOINT/RELEASE 9%.
 - Statements per new small file: the consumer's SAVEPOINT, upsert, RELEASE; the worker's SAVEPOINT, one extent insert, the digest update, RELEASE. The consumer also deleted the file's hashes by id when the id was 0 (`file_row_work()`'s test was `mtime || size`, true for every listed file): 0.12 s of 250k files' row writes (8.3 -> 7.7 µs of hold per file). Only a row from an earlier run (`id != 0`) has hashes to drop.
 - The writer's connection has a lookaside of `SCAN_WRITER_LOOKASIDE_SLOTS` (512 × 1200 B; `dbfile_open_scan_writer()`, set in `__dbfile_open_handle()` before anything allocates, or SQLite refuses). The default (40 slots) is all held by the ~40 prepared statements (`SQLITE_DBSTATUS_LOOKASIDE_USED` 123 of 123), so each statement's cursors and registers went to `malloc()` (6.0M lookaside misses on cold `many`), each under SQLite's global memory mutex (`SQLITE_CONFIG_MEMSTATUS`, needed by `show_mem_stats()`). Misses: 200 slots 1009, 300 slots 285, 500 slots 0. 8.1 -> 7.4 µs of hold per file. Only the writer: the search pool opens one connection per thread, and SQLite fills every slot at set-up. Pinned by `test_scanw_units_run_in_the_writers_lookaside`.
+  - The listing connection keeps the default, so each lookup (`dbfile_describe_file()`) mallocs its two cursors and two registers, 4 of a rerun's 6 allocations per file. The writer's lookaside on every `dbfile_open_handle()` (experiment, #413; not landed): warm 5.4M-file rerun, 16 walkers, 5 interleaved runs, `describe` 5.78 -> 4.96 s, consumer loop 7.25 -> 6.43 s, wall 8.0 -> 7.2 s.
 
 # Long readers block WAL checkpoints (#261)
 
