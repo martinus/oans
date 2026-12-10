@@ -16,10 +16,8 @@ from harness import (DuperemoveTest, requires_reflink, phys_extents,
 MiB = 1 << 20
 
 
-@requires_reflink
-class StreamingDedupeTest(DuperemoveTest):
-    # Extent-layout sensitive: see DuperemoveTest.serial.
-    serial = True
+class _Streaming(DuperemoveTest):
+    """The settings and queries both classes below use; holds no test."""
 
     # tiny passes + small batchsize => work spans many generation batches, so
     # the producer/watermark and cross-batch anchor paths are all exercised.
@@ -32,6 +30,12 @@ class StreamingDedupeTest(DuperemoveTest):
     def _config_seq(self):
         return self.hf_scalar(
             "select keyval from config where keyname='dedupe_sequence'")
+
+
+@requires_reflink
+class StreamingDedupeTest(_Streaming):
+    """Asserts only that pairs share storage, whatever the extents: runs in
+    the parallel phase (#417)."""
 
     def test_many_groups_across_generations(self):
         pairs = []
@@ -58,53 +62,6 @@ class StreamingDedupeTest(DuperemoveTest):
         self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
         self.assertDmOk()
         self.assertNoNewSharing()
-
-    def test_cross_window_group_converges_to_one_extent(self):
-        # 120 identical copies whose members land in many different generation
-        # windows must still converge onto a single physical extent (the
-        # cross-batch anchor path), not one cluster per batch.
-        data = os.urandom(96 * 1024)
-        paths = [self.write(f"tree/c{i:03d}", data) for i in range(120)]
-        self.sync()
-
-        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
-        self.assertDmOk()
-        self.sync()
-
-        allphys = set()
-        for p in paths:
-            allphys |= phys_extents(p)
-        self.assertEqual(len(allphys), 1,
-                         f"all copies converge to one extent, got {len(allphys)}")
-        self.assertEqual(self._config_seq(), self._max_file_seq())
-
-    def test_whole_file_and_extent_passes_stream_together(self):
-        # A whole-file triple plus an independent extent-only pair in the same
-        # run: both passes feed the one pool without a drain between them.
-        t = os.urandom(2 * MiB)
-        wf = [self.write(f"tree/w{i}", t) for i in range(3)]
-        # extent-only sharers: distinct heads, shared tail (btrfs boundary)
-        tail = os.urandom(2 * MiB)
-        ext = []
-        for name in ("x", "y"):
-            p = self.path(f"tree/{name}")
-            with open(p, "wb") as f:
-                f.write(os.urandom(64 * 1024))
-                f.flush()
-                os.fsync(f.fileno())
-                f.write(tail)
-            ext.append(p)
-        self.sync()
-
-        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
-        self.assertDmOk()
-        self.sync()
-
-        self.assertShared(wf[0], wf[1], "whole-file triple deduped")
-        self.assertShared(wf[1], wf[2], "whole-file triple deduped")
-        # The shared-tail extent boundary only forms under btrfs copy-on-write.
-        if BTRFS:
-            self.assertShared(ext[0], ext[1], "extent tail deduped")
 
     def test_partial_mode_streams(self):
         # --dedupe-options=partial: the block-hash search walks the GLOBAL
@@ -195,3 +152,57 @@ class StreamingDedupeTest(DuperemoveTest):
         for a, b in pairs:
             self.assertTrue(files_share(a, b),
                             f"{os.path.basename(a)} deduped in-memory run")
+
+
+@requires_reflink
+class StreamingDedupeLayoutTest(_Streaming):
+    # Counts physical extents, or needs an fsync-forced extent boundary to
+    # dedupe a shared tail: see DuperemoveTest.serial.
+    serial = True
+
+    def test_cross_window_group_converges_to_one_extent(self):
+        # 120 identical copies whose members land in many different generation
+        # windows must still converge onto a single physical extent (the
+        # cross-batch anchor path), not one cluster per batch.
+        data = os.urandom(96 * 1024)
+        paths = [self.write(f"tree/c{i:03d}", data) for i in range(120)]
+        self.sync()
+
+        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
+        self.assertDmOk()
+        self.sync()
+
+        allphys = set()
+        for p in paths:
+            allphys |= phys_extents(p)
+        self.assertEqual(len(allphys), 1,
+                         f"all copies converge to one extent, got {len(allphys)}")
+        self.assertEqual(self._config_seq(), self._max_file_seq())
+
+    def test_whole_file_and_extent_passes_stream_together(self):
+        # A whole-file triple plus an independent extent-only pair in the same
+        # run: both passes feed the one pool without a drain between them.
+        t = os.urandom(2 * MiB)
+        wf = [self.write(f"tree/w{i}", t) for i in range(3)]
+        # extent-only sharers: distinct heads, shared tail (btrfs boundary)
+        tail = os.urandom(2 * MiB)
+        ext = []
+        for name in ("x", "y"):
+            p = self.path(f"tree/{name}")
+            with open(p, "wb") as f:
+                f.write(os.urandom(64 * 1024))
+                f.flush()
+                os.fsync(f.fileno())
+                f.write(tail)
+            ext.append(p)
+        self.sync()
+
+        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
+        self.assertDmOk()
+        self.sync()
+
+        self.assertShared(wf[0], wf[1], "whole-file triple deduped")
+        self.assertShared(wf[1], wf[2], "whole-file triple deduped")
+        # The shared-tail extent boundary only forms under btrfs copy-on-write.
+        if BTRFS:
+            self.assertShared(ext[0], ext[1], "extent tail deduped")

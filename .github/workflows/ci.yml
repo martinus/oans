@@ -111,7 +111,7 @@ jobs:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 
       - name: Integration tests
-        run: make integration
+        run: make integration TEST_DURATIONS=15
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 
@@ -172,7 +172,7 @@ jobs:
           sudo chmod 1777 /mnt/oans-scratch
 
       - name: Integration tests under valgrind
-        run: make integration-valgrind TEST_SHARD=${{ matrix.shard }}
+        run: make integration-valgrind TEST_SHARD=${{ matrix.shard }} TEST_DURATIONS=15
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 
@@ -228,7 +228,7 @@ jobs:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 
       - name: Integration tests (${{ matrix.sanitize }})
-        run: make integration
+        run: make integration TEST_DURATIONS=15
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 

@@ -134,6 +134,8 @@
 # its most shredded member leaves all of them shredded - measured roughly
 # linear in the target's extent count. Nothing reports it; the run succeeds and
 # the tree is quietly worse laid out than before.
+# End to end, test_least_fragmented_target.py's
+# test_dedupe_prefers_contiguous_target fails on it too.
 <<<
 "			order by (flags & 2) desc, nr_extents, id) rn "	\
 ===

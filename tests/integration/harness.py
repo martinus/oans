@@ -766,6 +766,11 @@ class DuperemoveTest(unittest.TestCase):
         btrfs is copy-on-write, so the rewrites land elsewhere and the file
         ends up split across many physical extents. Needs btrfs; on xfs the
         overwrite happens in place and the file stays contiguous.
+
+        One fsync after the rewrites is enough: each rewritten block sits
+        between two old ones, so even rewrites written out side by side are
+        separate extents (a 2 MiB file maps as 512). An fsync per block cost
+        4.6 s of a 3 x 8 MiB test, 11 s under valgrind (#417).
         """
         p = relpath if os.path.isabs(relpath) else self.path(relpath)
         with open(p, "wb") as f:
@@ -776,7 +781,7 @@ class DuperemoveTest(unittest.TestCase):
         try:
             for off in range(0, len(content), 8192):
                 os.pwrite(fd, content[off:off + 4096], off)
-                os.fsync(fd)
+            os.fsync(fd)
         finally:
             os.close(fd)
         return p

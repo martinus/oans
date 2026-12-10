@@ -22,7 +22,7 @@ STOP = dict(CKPT, DUPEREMOVE_CHECKPOINT_STOP="1")
 
 @requires_reflink
 class InterruptResumeTest(DuperemoveTest):
-    serial = True       # extent layouts, as in test_hash_resume.py
+    # Not serial: no test here asserts on an extent layout (#417).
 
     def test_ctrl_c_stops_a_large_file_within_a_buffer(self):
         """The small file finishes first and raises SIGINT; the large one is

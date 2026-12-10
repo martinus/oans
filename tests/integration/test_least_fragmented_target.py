@@ -6,7 +6,8 @@ blocks in place, which only splits into many extents under copy-on-write.
 """
 
 import os
-from harness import DuperemoveTest, requires_btrfs, fiemap_extents
+from harness import (DuperemoveTest, requires_btrfs, fiemap_extents,
+                     phys_extents)
 
 MiB = 1 << 20
 
@@ -17,25 +18,41 @@ class LeastFragmentedTargetTest(DuperemoveTest):
     serial = True
 
     def test_dedupe_prefers_contiguous_target(self):
-        content = os.urandom(8 * MiB)
-        # Several fragmented copies plus one clean, contiguous copy.
-        frags = [self.fragment(f"tree/frag{i}", content) for i in range(3)]
+        """The target is the least-fragmented copy, not the lowest id.
+
+        Built so the two rules disagree: the fragmented copies are scanned
+        in a run of their own first, so they hold the lowest ids, and only
+        then is the contiguous copy added. A target chosen by id alone
+        lands every copy on a fragmented one. The ranking itself (read-only,
+        then fewest extents, then id) is the unit test
+        test_the_whole_file_target_prefers_readonly_then_fewest_extents;
+        this one checks the dedupe acts on it.
+        """
+        content = os.urandom(2 * MiB)
+        frags = [self.fragment(f"tree/frag{i}", content) for i in range(2)]
+        self.sync()
+        for p in frags:
+            self.assertGreater(len(fiemap_extents(p)), 100,
+                               f"setup: {os.path.basename(p)} is fragmented")
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+
         contig = self.contiguous("tree/contig", content)
         self.sync()
-
-        self.assertGreater(len(fiemap_extents(frags[0])), 100, "setup: frag is fragmented")
+        target_phys = phys_extents(contig)
 
         self.dedupe(self.path("tree"))
         self.assertDmOk()
         self.sync()
 
-        # Every copy should now share the contiguous target's layout, not have
-        # the fragmented layout spread onto it.
-        self.assertShared(contig, frags[0])
+        first = self.hf_scalar("select filename from files order by id limit 1")
+        self.assertIn(first, frags, "setup: a fragmented copy has the lowest id")
+        # Every copy now holds the contiguous copy's extents, not the
+        # fragmented layout spread onto it.
         for p in frags + [contig]:
-            self.assertLessEqual(
-                len(fiemap_extents(p)), 4,
-                f"{os.path.basename(p)} should be contiguous after dedupe")
+            self.assertEqual(target_phys, phys_extents(p),
+                             f"{os.path.basename(p)} landed on the "
+                             f"contiguous copy's extents")
 
     def test_a_contiguous_copy_added_later_takes_the_older_ones_along(self):
         """#272: the election ranges over every member, so a contiguous copy
