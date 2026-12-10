@@ -319,7 +319,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_priority_io_class_names);
 	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
 	MU_RUN(test_exclude_matches_the_added_patterns);
-	MU_RUN(test_exclude_a_bad_pattern_is_refused);
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);

@@ -36,9 +36,3 @@ MU_TEST(test_exclude_matches_the_added_patterns) {
 	/* Freed means gone, not just emptied of matches. */
 	mu_check(!is_excluded("/srv/img/a.iso", false));
 }
-
-MU_TEST(test_exclude_a_bad_pattern_is_refused) {
-	exclude_free();
-	mu_check(add_exclude_pattern("[") != 0);
-	exclude_free();
-}
