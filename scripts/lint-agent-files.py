@@ -5,7 +5,9 @@
   rule for nothing, silently (a moved function's rule stops loading).
 - The CLAUDE.md rule table lists exactly the rule files that exist.
 - CLAUDE.md stays under 200 lines; a SKILL.md under 500 (Anthropic's limits,
-  beyond which adherence drops).
+  beyond which adherence drops). A rule file stays under 40,000 characters:
+  Claude Code cuts an on-demand file there and shows only its start.
+- A skill's description stays under 1,024 characters (the Agent Skills limit).
 - Skills and agents carry `name` and `description` frontmatter.
 - No `**bold**`, IMPORTANT/CRITICAL/MUST or other all-caps emphasis: current
   models follow plain wording, and emphasis makes them over-apply a rule.
@@ -16,6 +18,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+RULE_CHARS = 40_000
 EMPHASIS = re.compile(r"\*\*[^*\n]+\*\*|\b(IMPORTANT|CRITICAL|MUST|NEVER|ALWAYS)\b")
 
 
@@ -95,6 +98,10 @@ def main():
         errors.append(f"CLAUDE.md: rule table lists {stale}, which does not exist")
     if claude_md.count("\n") > 200:
         errors.append(f"CLAUDE.md: {claude_md.count(chr(10))} lines, limit 200")
+    for r in rules:
+        chars = len(r.read_text())
+        if chars > RULE_CHARS:
+            errors.append(f"{r.relative_to(ROOT)}: {chars} characters, limit {RULE_CHARS}")
 
     for kind, paths, limit in (("skill", (ROOT / ".claude/skills").glob("*/SKILL.md"), 500),
                                ("agent", (ROOT / ".claude/agents").glob("*.md"), None)):
@@ -105,6 +112,9 @@ def main():
             for key in ("name", "description"):
                 if fm is None or not re.search(rf"^{key}:\s*\S", fm, re.M):
                     errors.append(f"{name}: {kind} frontmatter lacks {key}")
+            desc = re.search(r"^description:\s*(.*)$", fm or "", re.M)
+            if desc and len(desc.group(1)) > 1024:
+                errors.append(f"{name}: description {len(desc.group(1))} characters, limit 1024")
             if limit and text.count("\n") > limit:
                 errors.append(f"{name}: {text.count(chr(10))} lines, limit {limit}")
 

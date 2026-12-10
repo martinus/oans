@@ -8,6 +8,7 @@ paths:
 
 Nothing prints past the live progress block (#179):
 
+- A layout change is settled on captured frames the user approves (a pty capture at 120x50 and 80x24, as HTML), before tests, bug blocks and review. #391's layout changed 14 times in 5.5 hours, each round with tests and gates and five with a review.
 - Layout (#371, map in `progress_int.h`): `progress.c` holds the one `struct progress_state pstate` and the counters the engines write; `progress_tty.c` and `progress_json.c` render the state they are handed; `progress_printer.c` runs the printer thread, the phase starts and ends, and the log sink. Only `progress.c` and the public entry points in `progress_printer.c` name `pstate`. Links point from tty/json to `progress.c` and from the printer to all three; a call back into a renderer from `progress.c` is a link cycle `make lint-arch` fails (`progress_copy_path()` lives in `progress.c` for that reason).
   - The engines do not get the state passed in (#371 proposed it): 46 call sites in 9 files would change, and the log sink takes no context, so `pstate` would stay global anyway.
   - Renderer tests build a `struct progress_state` by hand and capture what `progress_tty_render()`/`progress_json_emit()` print (`test_progress.c`). Keep time out of the pinned bytes: a phase that starts now draws no ETA, and `bytes_scanned == 0` no rate. A test that steps the header's average over frames calls `render_at(ps, now)` with its own times.
