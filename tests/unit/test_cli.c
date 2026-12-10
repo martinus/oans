@@ -14,27 +14,11 @@ struct cli_run {
 	enum cli_status		status;
 	struct run_request	req;
 	char			*argv[40];	/* req.files points in here */
-	char			*out;		/* stdout, owned */
-	char			*err;		/* stderr, owned */
+	char			*out;		/* stdout, g_free() */
+	char			*err;		/* stderr, g_free() */
 	unsigned int		blocksize;	/* the globals the parse left */
 	int			verbose, debug, quiet;
 };
-
-static char *cli_slurp(FILE *f)
-{
-	long len;
-	char *buf;
-
-	if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0)
-		abort();
-	rewind(f);
-	buf = malloc((size_t)len + 1);
-	if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len)
-		abort();
-	buf[len] = '\0';
-	fclose(f);
-	return buf;
-}
 
 /*
  * The environment cli_parse() reads, and what cli() sets each to for the
@@ -61,13 +45,11 @@ static void cli(struct cli_run *r, ...)
 	char *saved_env[ARRAY_SIZE(cli_env_names)];
 	unsigned int saved_bs = blocksize;
 	int saved_v = verbose, saved_d = debug, saved_q = quiet;
-	FILE *o = tmpfile(), *e = tmpfile();
-	int so, se, argc = 0;
+	struct capture cap;
+	int argc = 0;
 	const char *a;
 	va_list ap;
 
-	if (!o || !e)
-		abort();
 	memset(r, 0, sizeof(*r));
 	r->argv[argc++] = "oans";
 	va_start(ap, r);
@@ -80,13 +62,7 @@ static void cli(struct cli_run *r, ...)
 	r->argv[argc] = NULL;
 
 	exclude_free();
-	fflush(stdout);
-	fflush(stderr);
-	so = dup(STDOUT_FILENO);
-	se = dup(STDERR_FILENO);
-	if (so < 0 || se < 0 || dup2(fileno(o), STDOUT_FILENO) < 0 ||
-	    dup2(fileno(e), STDERR_FILENO) < 0)
-		abort();
+	capture_start(&cap);
 
 	for (size_t i = 0; i < ARRAY_SIZE(cli_env_names); i++) {
 		const char *v = getenv(cli_env_names[i]);
@@ -100,14 +76,7 @@ static void cli(struct cli_run *r, ...)
 		free(saved_env[i]);
 	}
 
-	fflush(stdout);
-	fflush(stderr);
-	if (dup2(so, STDOUT_FILENO) < 0 || dup2(se, STDERR_FILENO) < 0)
-		abort();
-	close(so);
-	close(se);
-	r->out = cli_slurp(o);
-	r->err = cli_slurp(e);
+	capture_stop(&cap, &r->out, &r->err);
 
 	r->blocksize = blocksize;
 	r->verbose = verbose;
@@ -121,8 +90,8 @@ static void cli(struct cli_run *r, ...)
 
 static void cli_done(struct cli_run *r)
 {
-	free(r->out);
-	free(r->err);
+	g_free(r->out);
+	g_free(r->err);
 	r->out = r->err = NULL;
 	run_request_free(&r->req);
 	exclude_free();
@@ -648,29 +617,19 @@ MU_TEST(test_config_storage_defaults_print_every_pool) {
 	unsigned int ncpus = get_num_cpus();
 	unsigned int search = ncpus < AUTO_THREADS_CAP ? ncpus : AUTO_THREADS_CAP;
 	unsigned int io = storage_recommend_io_threads(&unknown, ncpus);
-	char want[320], *out;
-	int saved_v = verbose, so;
-	FILE *f = tmpfile();
+	char want[320], *out, *err;
+	int saved_v = verbose;
+	struct capture cap;
 
-	if (!f)
-		abort();
 	verbose = 1;
-	fflush(stdout);
-	so = dup(STDOUT_FILENO);
-	if (so < 0 || dup2(fileno(f), STDOUT_FILENO) < 0)
-		abort();
-
-	/* No assertion until stdout is back: minunit prints to it. */
+	capture_start(&cap);
 	apply_storage_defaults(&o, NULL);
 	given = o;
 	o = (struct options){0};
 	apply_storage_defaults(&o, NULL);
-	fflush(stdout);
-	if (dup2(so, STDOUT_FILENO) < 0)
-		abort();
-	close(so);
+	capture_stop(&cap, &out, &err);
 	verbose = saved_v;
-	out = cli_slurp(f);
+	g_free(err);
 
 	mu_assert_int_eq(3, given.walk_threads);
 	mu_assert_int_eq(7, given.hash_threads);
@@ -690,7 +649,7 @@ MU_TEST(test_config_storage_defaults_print_every_pool) {
 		 search, o.walk_threads, o.hash_threads, o.dedupe_threads,
 		 o.search_threads);
 	mu_assert_string_eq(want, out);
-	free(out);
+	g_free(out);
 }
 
 /*
