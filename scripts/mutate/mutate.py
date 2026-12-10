@@ -85,9 +85,9 @@ def bug_file_target(path):
 #: mutant costs 5.84 s by default and 1.60 s here - 3.7x, or a whole-file sweep
 #: in 13 minutes instead of 49.
 #:
-#: The warning flags stay. They cost nothing and dropping them would move
-#: mutants between `compiler` and the verdicts that are about the tests, which
-#: is the one comparison this tool exists to make.
+#: Only `-Werror=strict-prototypes` can fail a lane's build: lanes pass
+#: `WERROR=` (`OansMake.setup_args()`), so a mutant that only draws a warning
+#: still reaches the suite and gets a verdict about the tests.
 MUTANT_CFLAGS = ("-Wall -Wextra -Wno-unused-parameter -std=gnu11 "
                  "-Werror=strict-prototypes -MMD -O0")
 
@@ -103,7 +103,13 @@ class OansMake(mutate_core.MakeBackend):
     """
 
     def setup_args(self, args):
-        supplied = super().setup_args(args)
+        # WERROR= in every case: CI exports WERROR=1 and lanes copy the
+        # environment, so a mutant leaving a variable, function or label unused
+        # failed to build and scored `compiler` without the suite running (33
+        # blocks, #416). A command-line variable beats the environment, and the
+        # `-fsyntax-only` pre-filter's `make --dry-run` takes this same list.
+        # `--make-arg WERROR=1` still wins: it comes later.
+        supplied = ["WERROR="] + super().setup_args(args)
         if any(a.startswith("CFLAGS=") for a in supplied):
             return supplied
         # OPT and HARDENING too: the makefile appends `$(OPT) $(HARDENING)`

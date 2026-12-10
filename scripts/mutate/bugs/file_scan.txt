@@ -140,19 +140,6 @@
 		if (b->rows[i].f.ino == ino || b->rows[i].f.subvol == subvol)
 >>>
 
-# the batch's inode check says yes to anything
-# The same, spelled as a constant. Caught by
-# test_the_consumer_batches_new_rows_and_flushes_for_a_waiting_link.
-<<<
-			return true;
-	return false;
-}
-===
-			return true;
-	return true;
-}
->>>
-
 # the batch's inode check looks only at its first row
 # A second link to a row at index 1 or later gets its own INSERT OR REPLACE on
 # UNIQUE(ino, subvol), deleting the first link's row while its id is queued.

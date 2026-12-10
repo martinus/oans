@@ -70,11 +70,22 @@
 # grows, so once past the limit no later tick can fire. What it costs is an
 # atomic increment per file after shutdown has begun, on the counter the csum
 # workers share - work in the shutdown path, which is the one place the
-# feature exists to keep short.
+# feature exists to keep short. Caught by
+# test_the_interrupt_flag_and_its_test_hooks ("kept counting").
+# Re-derived after #267: this was `!limit_files && interrupted()`, which
+# since the file_raise_done wait also makes a run with no limit count every
+# file as past it and spin forever; the first scan test then hung until the
+# tool's timeout. Only the interrupted() half is dropped here.
 <<<
 	if (!limit_files || interrupted())
+		return;
+	/*
+	 * Ticked by the csum workers
 ===
-	if (!limit_files && interrupted())
+	if (!limit_files)
+		return;
+	/*
+	 * Ticked by the csum workers
 >>>
 
 # the batch hook loses its guard entirely
