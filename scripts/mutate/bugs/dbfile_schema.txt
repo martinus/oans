@@ -341,3 +341,16 @@
 ===
 	result->inmem = false;
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# the run's handle keeps SQLite's default lookaside
+# Not a shipped bug: written with HANDLE_LOOKASIDE_SLOTS (#413). The default
+# lookaside is all taken by the handle's prepared statements, so each lookup of
+# a rerun mallocs its two cursors and two registers (describe 5.8 -> 5.0 s on
+# 5.4M files). Caught by test_dbfile_a_lookup_runs_in_the_handles_lookaside.
+<<<
+	return open_handle(filename, false, HANDLE_LOOKASIDE_SLOTS);
+===
+	return open_handle(filename, false, 0);
+>>>

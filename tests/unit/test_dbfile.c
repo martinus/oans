@@ -646,6 +646,39 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 }
 
 /*
+ * The run's handle answers the scan's lookups from its lookaside, not
+ * malloc(): SQLite's default lookaside is all taken by the handle's prepared
+ * statements, so each dbfile_describe_file() malloc'd two cursors and two
+ * registers, 4 of a rerun's 6 allocations per file (HANDLE_LOOKASIDE_SLOTS).
+ */
+MU_TEST(test_dbfile_a_lookup_runs_in_the_handles_lookaside)
+{
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(file_cleanup) struct file f = {0};
+	int cur = 0, hit = 0, full = -1;
+
+	if (file_set_filename(&f, "/tree/lookaside"))
+		abort();
+	f.ino = 4510; f.subvol = 4511; f.size = 1; f.mtime = 2;
+	mu_check(dbfile_store_file_info(db, &f) > 0);
+
+	sqlite3_db_status(db->db, SQLITE_DBSTATUS_LOOKASIDE_MISS_FULL, &cur,
+			  &full, 1);
+	sqlite3_db_status(db->db, SQLITE_DBSTATUS_LOOKASIDE_HIT, &cur, &hit, 1);
+	for (unsigned int i = 0; i < 4; i++) {
+		_cleanup_(file_cleanup) struct file got = {0};
+
+		mu_check(dbfile_describe_file(db, 4510, 4511, &got) == 0);
+		mu_check(got.size == 1);
+	}
+	sqlite3_db_status(db->db, SQLITE_DBSTATUS_LOOKASIDE_MISS_FULL, &cur,
+			  &full, 0);
+	sqlite3_db_status(db->db, SQLITE_DBSTATUS_LOOKASIDE_HIT, &cur, &hit, 0);
+	mu_assert_int_eq(0, full);
+	mu_check(hit > 0);
+}
+
+/*
  * Hashes carry the offsets that say where they came from, and the loaders join
  * on them. Asserting only the row *count* - which is what the first cut did -
  * leaves every bind index free: a block hash stored at the wrong loff still

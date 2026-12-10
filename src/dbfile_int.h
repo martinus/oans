@@ -126,11 +126,20 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * is all taken by the connection's prepared statements, so every cursor and
  * register of every write went to malloc() - 6M times on a 250k-file scan,
  * each under SQLite's global memory mutex, and all of them under the write
- * lock (.claude/rules/hashfile-sqlite.md). Only the writer gets it: the search
- * pool opens a connection per thread.
+ * lock (.claude/rules/hashfile-sqlite.md).
+ *
+ * Every dbfile_open_handle() connection gets HANDLE_LOOKASIDE_SLOTS for the
+ * same reason, about 300 KB each: the listing connection's lookup
+ * (dbfile_describe_file()) took 4 mallocs per file, the report's and the
+ * dedupe loader's queries and the search pool's lookups likewise. Sized by
+ * measurement: 128 slots still missed every other lookup, from 192 on only a
+ * fixed few hundred at set-up, and 256 timed the same as 512. The read-only
+ * report handles keep SQLite's default: they prepare few statements (-L and
+ * --stats measured: no misses).
  */
 #define LOOKASIDE_SLOT_SIZE		1200
 #define SCAN_WRITER_LOOKASIDE_SLOTS	512
+#define HANDLE_LOOKASIDE_SLOTS		256
 struct dbhandle *dbfile_open_scan_writer(char *filename);
 
 /* Run a query returning one integer and return its value; 0 on error/no row. */

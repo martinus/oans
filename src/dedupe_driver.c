@@ -18,6 +18,9 @@
  */
 
 #include <inttypes.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -109,6 +112,20 @@ static int scan_files_from_cmdline(struct filescan *fs, int numfiles,
 	return 0;
 }
 
+/*
+ * Hand what the scan freed back to the system. The file queue, the seen-inode
+ * set and the csum workers' buffers are gone once filescan_free() returns, but
+ * glibc keeps their pages in its arenas, so the report or the dedupe phase
+ * ran at the scan's high-water mark: 5.4M-file warm rerun, the report at
+ * ~280 MB, ~130 MB after a trim of 12-15 ms (#413).
+ */
+static void release_scan_memory(void)
+{
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
+}
+
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
@@ -167,6 +184,7 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 
 	pscan_finish_listing();
 	filescan_free(fs);
+	release_scan_memory();
 	/* The csum workers write until filescan_free() has drained them (#274). */
 	if (filescan_batch_lost(fs))
 		ret = 1;
