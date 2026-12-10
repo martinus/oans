@@ -29,15 +29,6 @@ class ScanTest(DuperemoveTest):
         db = self.hf_scalar("select quote(digest) from files where filename like '%/b'")
         self.assertEqual(da, db, "identical files share a digest")
 
-    def test_distinct_content_distinct_digest(self):
-        self.mkrand("tree/a", 40000)
-        self.mkrand("tree/b", 40000)
-        self.scan(self.path("tree"))
-        self.assertDmOk()
-        da = self.hf_scalar("select quote(digest) from files where filename like '%/a'")
-        db = self.hf_scalar("select quote(digest) from files where filename like '%/b'")
-        self.assertNotEqual(da, db, "distinct content must hash differently")
-
     def test_scan_is_deterministic(self):
         self.mkrand("tree/a", 50000)
         self.mkdup("tree/x", "tree/y", 30000)

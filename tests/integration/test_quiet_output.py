@@ -39,26 +39,29 @@ class TestQuietOutput(DuperemoveTest):
 
     @requires_reflink
     def test_quiet_dedupe_prints_the_reclaimed_one_liner(self):
-        """-q reports the honest Reclaimed figure, not just the fiemap delta."""
-        self.mkdup("tree/a.bin", "tree/b.bin", 1 << 20)
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        self.assertRegex(self.out, _QUIET_SUMMARY_RE,
-                         "-q did not print the one-line summary")
-        self.assertNotIn(_PASS_HEADER, self.out)
-
-    @requires_reflink
-    def test_quiet_reclaimed_matches_the_non_quiet_summary(self):
-        """The -q figure is the same number the full Summary block reports.
+        """-q reports the honest Reclaimed figure in one line, the same number
+        the full Summary block reports.
 
         The bug this pins: -q used to print only the net-change diagnostic,
         which counts the surviving copy as well and is therefore roughly
         double for a pair. Whatever -q prints must be what a human reading
         the non-quiet summary would see, or the journal is misleading.
+
+        Piped output keeps the net-change line too: scripts grep for it. -q
+        on a *terminal* no longer prints it (the Reclaimed line is the honest
+        figure for a human), but the test harness captures a pipe, which is
+        also what a journal capture and `oans -qd ... | grep` are.
         """
         self.mkdup("tree/a.bin", "tree/b.bin", 1 << 20)
+        self.sync()
         self.dedupe(self.path("tree"))
         self.assertDmOk()
+        self.assertRegex(self.out, _QUIET_SUMMARY_RE,
+                         "-q did not print the one-line summary")
+        self.assertNotIn(_PASS_HEADER, self.out)
+        # Both copies become shared: net change counts the shared bytes on each.
+        self.assertEqual(2 << 20, self.net_change(),
+                         "net shared change for a 1 MiB pair")
         quiet_figure = self.reclaimed_summary()
         self.assertIsNotNone(quiet_figure, "-q printed no Reclaimed figure")
 
@@ -76,20 +79,6 @@ class TestQuietOutput(DuperemoveTest):
         self.dedupe(self.path("tree"))
         self.assertDmOk()
         self.assertIn("Nothing to deduplicate", self.out)
-
-    @requires_reflink
-    def test_quiet_keeps_the_machine_readable_net_change_line(self):
-        """Piped output keeps the net-change line: scripts grep for it.
-
-        -q on a *terminal* no longer prints it (the Reclaimed line is the
-        honest figure for a human), but the test harness captures a pipe,
-        which is also what a journal capture and `oans -qd ... | grep` are.
-        """
-        self.mkdup("tree/a.bin", "tree/b.bin", 1 << 20)
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        self.assertIsNotNone(self.net_change(),
-                             "piped -q lost the net-change line")
 
 
 if __name__ == "__main__":

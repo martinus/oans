@@ -19,17 +19,12 @@ class HistoryTest(DuperemoveTest):
             self.write(f"{name}/f{i}", os.urandom(65536))
         return d
 
-    def test_a_row_is_recorded_per_run(self):
+    def test_history_view_reports_runs_and_total(self):
         d = self._seed()
         self.dm("-r", d)
         self.assertEqual(self.hf_count("run_history"), 1)
         self.dm("-r", d)
         self.assertEqual(self.hf_count("run_history"), 2)
-
-    def test_history_view_reports_runs_and_total(self):
-        d = self._seed()
-        self.dm("-r", d)
-        self.dm("-r", d)
 
         self.dm("--history")
         self.assertDmOk()

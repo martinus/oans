@@ -25,14 +25,6 @@ def summary_rows(out):
 
 @requires_reflink
 class DedupeTest(DuperemoveTest):
-    def test_reports_net_change(self):
-        self.mkdup("tree/a", "tree/b", MiB)
-        self.sync()
-        self.dedupe(self.path("tree"))
-        self.assertDmOk()
-        # Both copies become shared: net change counts the shared bytes on each.
-        self.assertEqual(2 * MiB, self.net_change(), "net shared change for a 1 MiB pair")
-
     def test_summary_table_counts_the_scan_and_the_dedupe(self):
         """The table's figures come from the scan and the dedupe phase, and a
         rerun that changes nothing prints the same rows with zeros.
