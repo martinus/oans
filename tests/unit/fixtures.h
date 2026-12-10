@@ -665,6 +665,10 @@ struct capture {
  * least), so a hung mutant is scored as a failed test that names itself, not
  * as `hang`. And short: every hung mutant waits it out, and at 10 s the walk's
  * bug file's hangs were the longest jobs of a whole mutation replay.
+ *
+ * Check nothing between hang_guard() and hang_unguard(): a failed check
+ * returns with the alarm armed, and it ends the run in whichever test is
+ * running three seconds later (under valgrind, test_file_scan.c's did).
  */
 #define HANG_ALARM_SECONDS	3
 
