@@ -77,7 +77,7 @@ struct scan_lookup_stats {
  * (CPPFLAGS=-DWALK_LOOKUP_CACHE_KB=N) to measure.
  */
 #ifndef WALK_LOOKUP_CACHE_KB
-#define WALK_LOOKUP_CACHE_KB	2048
+#define WALK_LOOKUP_CACHE_KB	512
 #endif
 
 /*
