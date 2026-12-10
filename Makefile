@@ -324,6 +324,7 @@ lint: check-headers
 	@python3 scripts/mutate/test_report.py
 	@python3 scripts/mutate/test_mutate.py
 	@python3 scripts/test_agent_timing.py
+	@python3 scripts/test_gates.py
 	@python3 scripts/lint-agent-files.py
 	@python3 scripts/lint-arch.py --check-doc docs/architecture.md
 

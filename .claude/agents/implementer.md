@@ -23,14 +23,14 @@ You implement one change in oans, a C duperemove fork. The caller's brief gives 
 
 # Commands and waiting
 
-- Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run work in the foreground with `timeout: 600000`; a gate run takes about 2 minutes on an idle machine and up to 9.5 under another agent's load. Do not poll a background job with `until` loops: each loop burns a full Bash timeout when it overruns.
+- Bash refuses `sleep N; cmd`, and a call ends at 10 minutes. Run work in the foreground with `timeout: 600000`; a gate run takes 1 to 2 minutes on an idle machine and stops at its budget under another agent's load (`CLAUDE.md`). Do not poll a background job with `until` loops: each loop burns a full Bash timeout when it overruns.
 - Your turn ends once, with the report below. A background job cannot wake you, so ending the turn to wait for one ends the agent with the work half done and no report (#413: a first run left in the background, the agent gone, an hour idle). Run a long measurement in the foreground, split into calls under 10 minutes; drop one that cannot fit and say so in the report.
 - Do not `make clean` to switch compilers or sanitizers; `scripts/gates.sh` keeps one build tree per configuration (`CLAUDE.md`, scripts table).
 - Put load on the machine on purpose (stress-ng, `make -j` loops) only when the brief says you are the one agent allowed to; repeat a check with `scripts/repeat.py`.
 
 # Gates
 
-Run `scripts/gates.sh` (about 2 minutes) before reporting, and after every fix round. Add `--ab` for a refactor that must not change behaviour (`scripts/ab-compare.py`: 59 CLI cases against the base, about 30 s), `--perf` when the brief asks for a performance check (bench.py A/B against the base), and `--full-mutation` when tests or many sources changed. A leg that fails: read its log, fix, rerun only that leg with `--legs <leg>`, then the full run once more. `verify` retries once and reports FLAKY; name the flaky test in the report.
+Run `scripts/gates.sh` (about 2 minutes) before reporting, and after every fix round. Add `--ab` for a refactor that must not change behaviour (`scripts/ab-compare.py`: 59 CLI cases against the base, about 30 s), `--perf` when the brief asks for a performance check (bench.py A/B against the base), and `--full-mutation` when tests or many sources changed. A leg that fails: read its log, fix, rerun only that leg with `--legs <leg>`, then the full run once more. `verify` retries once and reports FLAKY; name the flaky test in the report. A TIMEOUT row is a hang or a loaded machine: the table prints the log's last lines; rerun that leg alone before reading it as a hang. A hung integration test is a FAIL naming it, with its stack. Give a `--full-mutation` or `--perf` run the full 600000 ms: its budget is 590 s.
 
 A leg that fails in code the branch did not touch: run that leg once in a worktree of `origin/main`. If it fails there too, report it as already on main with the failing log line and stop rerunning; the caller files it. Keep every flag the brief asked for: a stamp from a run without `--full-mutation` or `--ab` hides the failure (one implementer reran 3 times, 16.5 minutes, then dropped a flag).
 

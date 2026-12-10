@@ -27,7 +27,7 @@ class PoolSpawnFailTest(DuperemoveTest):
 
     def run_with_hook(self, *args):
         # The old reading hung the block search for good: fail, not hang.
-        self.dm("-rd", self.tree(), *args, env=HOOK, timeout=120)
+        self.dm("-rd", self.tree(), *args, env=HOOK, timeout=60)
         self.assertEqual(0, self.rc, self.out)
         self.assertEqual(1, self.out.count(WARNING), "warned, once")
         for i in range(6):
