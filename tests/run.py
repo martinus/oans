@@ -28,7 +28,10 @@ A test past --timeout is hung: faulthandler dumps its Python stack, the runner
 SIGKILLs its worker and every process below it (a hung oans too), reports a
 FAIL naming the test with that stack, starts a fresh worker and runs on. The
 slowest test takes ~6 s, ~15 s under CI's valgrind leg, so 120 s is a hang
-on any leg. The hung test's scratch dir stays: its tearDown never ran.
+on any leg. The hung test's scratch dir stays: its tearDown never ran. A
+process that left the tree before the kill (double-forked, re-parented to init
+or a subreaper) escapes it. A worker that dies (a test's os._exit, a segfault)
+fails only the test it ran; Ctrl+C ends every worker quietly.
 test_runner_timeout.py proves all this on a fixture that hangs.
 
 Results are collected as they land and replayed into a real unittest result, so
@@ -41,6 +44,7 @@ import argparse
 import collections
 import ctypes
 import faulthandler
+import math
 import multiprocessing
 import multiprocessing.connection
 import os
@@ -149,8 +153,8 @@ def _jobs(value):
 def _timeout(value):
     """Parse --timeout: seconds, 0 for none."""
     seconds = float(value)
-    if seconds < 0:
-        raise argparse.ArgumentTypeError("must be >= 0")
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("must be a finite number >= 0")
     return seconds
 
 
@@ -225,20 +229,25 @@ def _worker(conn, dump, timeout):
     `timeout` seconds, for the parent to attach to the FAIL it reports. The
     exit skips interpreter shutdown: multiprocessing's would join any thread a
     test left running, and a worker that never exits hangs the run's end.
+    Every way out is an os._exit for that reason: Ctrl+C exits 130 without a
+    traceback per worker (not SIG_IGN, which a test's oans would inherit).
     """
     # Die with the runner: a SIGKILLed parent sends no None.
     ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
-    while True:
-        test_id = conn.recv()
-        if test_id is None:
-            break
-        dump.seek(0)
-        dump.truncate()
-        if timeout:
-            faulthandler.dump_traceback_later(timeout, file=dump)
-        summary = _run_one(test_id)
-        faulthandler.cancel_dump_traceback_later()
-        conn.send(summary)
+    try:
+        while True:
+            test_id = conn.recv()
+            if test_id is None:
+                break
+            dump.seek(0)
+            dump.truncate()
+            if timeout:
+                faulthandler.dump_traceback_later(timeout, file=dump)
+            summary = _run_one(test_id)
+            faulthandler.cancel_dump_traceback_later()
+            conn.send(summary)
+    except BaseException:
+        os._exit(130)
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)
@@ -309,19 +318,28 @@ class _Worker:
         self.started = None
 
     def start(self, test_id):
+        """Hand the worker test_id; False if it died while idle."""
         self.test_id = test_id
         self.started = time.monotonic()
-        self.conn.send(test_id)
+        try:
+            self.conn.send(test_id)
+            return True
+        except OSError:                     # BrokenPipeError
+            return False
 
     def finish(self):
         """The test's summary, or an error if the worker died running it
         (segfault, OOM, a test's os._exit); then self.proc is not alive."""
         try:
             return self.conn.recv()
-        except EOFError:
-            self.proc.join()
-            return (time.monotonic() - self.started,
-                    [("errors", f"worker died: exit code {self.proc.exitcode}\n")])
+        except (EOFError, OSError):         # OSError: died mid-message
+            return self.died()
+
+    def died(self):
+        """The error outcome of a worker that is gone."""
+        self.proc.join()
+        return (time.monotonic() - self.started,
+                [("errors", f"worker died: exit code {self.proc.exitcode}\n")])
 
     def kill(self, timeout):
         """Kill a hung test's worker and every process below it; a FAIL with
@@ -361,18 +379,21 @@ def _dispatch(test_ids, jobs, result, times, timeout):
     busy = {}
     try:
         while todo or busy:
+            ended = []                      # (worker, summary)
             while todo and idle:
                 worker = idle.pop()
-                worker.start(todo.popleft())
-                busy[worker.conn] = worker
-            wait = None
-            if timeout:
-                due = min(w.started for w in busy.values()) + timeout + _KILL_GRACE
-                wait = max(0.0, due - time.monotonic())
-            ended = []                      # (worker, summary)
-            for conn in multiprocessing.connection.wait(list(busy), wait):
-                worker = busy.pop(conn)
-                ended.append((worker, worker.finish()))
+                if worker.start(todo.popleft()):
+                    busy[worker.conn] = worker
+                else:
+                    ended.append((worker, worker.died()))
+            if busy:
+                wait = None
+                if timeout:
+                    due = min(w.started for w in busy.values()) + timeout + _KILL_GRACE
+                    wait = max(0.0, due - time.monotonic())
+                for conn in multiprocessing.connection.wait(list(busy), wait):
+                    worker = busy.pop(conn)
+                    ended.append((worker, worker.finish()))
             now = time.monotonic()
             for conn, worker in list(busy.items()):
                 if timeout and now - worker.started >= timeout + _KILL_GRACE:

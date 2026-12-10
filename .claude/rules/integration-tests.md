@@ -16,4 +16,4 @@ paths:
 ## Hangs
 
 - A test past `tests/run.py --timeout` (120 s, `OANS_TEST_TIMEOUT`) is a FAIL naming it, with its Python stack; its worker and every process below it are killed and the suite runs on (mechanism in the runner's docstring, proof in `test_runner_timeout.py`).
-- A test whose failure mode is a hang still passes `dm(timeout=...)` or `wait(timeout=...)`: a shorter limit, and a message naming the oans call that hung.
+- A test whose failure mode is a hang still passes `dm(timeout=...)` or `wait(timeout=...)`, well under the runner's 120 s (60 at most), with a message naming the oans call that hung: `test_pool_spawn_fail.py` passed 120, so the runner always killed first and its own message never showed.

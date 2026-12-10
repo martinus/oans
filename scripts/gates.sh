@@ -36,16 +36,18 @@
 # Time limits: the whole run ends within --budget seconds of its start, 540 by
 # default, so a hung leg is a TIMEOUT row (exit 1) inside one 10-minute agent
 # Bash call instead of a call the Bash limit cuts off. Each parallel leg gets at
-# most 240 s (a fresh build's slowest leg is ~25 s, the most ever seen ~60 s),
-# verify gets what the parallel phase left, retry included. --full-mutation
-# (mutation leg up to 360 s) and --perf (240 s kept for perf after verify)
-# raise the default budget to 590: run those in a Bash call with the full
-# 600000 ms timeout, or in parts (`--legs mutation --full-mutation`, then the
-# rest; parts write no pass stamp). Under another agent's load a leg may
-# TIMEOUT; rerun it alone with --legs. A timed-out leg's process group gets
-# TERM, then KILL 10 s later. The integration suite has its own per-test
-# timeout (tests/run.py --timeout), so a hung test is a FAIL naming the test;
-# a hung C unit test is this leg-level TIMEOUT.
+# most 240 s (a fresh build's slowest leg is ~25 s, the most ever seen ~60 s);
+# the mutation leg 240 to 360 s, by the share of bug files it replays (all of
+# them alone take ~70 s); verify what the parallel phase left, retry included.
+# A timed-out leg's process group gets TERM, then KILL 10 s later; each limit
+# leaves those 10 s inside the budget, and a leg with nothing left does not
+# start (a TIMEOUT row). --full-mutation and --perf (240 s kept for perf after
+# verify) raise the default budget to 590: run those in a Bash call with the
+# full 600000 ms timeout, or in parts (`--legs mutation --full-mutation`, then
+# the rest; parts write no pass stamp). Under another agent's load a leg may
+# TIMEOUT; rerun it alone with --legs. The integration suite has its own
+# per-test timeout (tests/run.py --timeout), so a hung test is a FAIL naming
+# the test; a hung C unit test is this leg-level TIMEOUT.
 set -uo pipefail
 
 top=$(git rev-parse --show-toplevel) || exit 2
@@ -95,6 +97,7 @@ deadline=$(( t_start + budget ))
 LEG_CAP=240
 FULL_MUTATION_CAP=360
 PERF_RESERVE=240
+KILL_GRACE=10
 
 key=$(basename "$top")-$(printf '%s' "$top" | sha1sum | cut -c1-8)
 root=${OANS_GATES_DIR:-$HOME/.cache/oans-gates}/$key
@@ -157,11 +160,17 @@ changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; }
 mutation_files() {
 	local f t
 	for f in scripts/mutate/bugs/*.txt; do
+		[ -f "$f" ] || continue
 		if [ $full_mutation = 1 ] || grep -qxF "$f" <<<"$changed"; then echo "$f"; continue; fi
 		t=$(sed -n 's/^#[[:space:]]*file:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$f" | head -1)
 		[ -n "$t" ] && grep -qxF "$t" <<<"$changed" && echo "$f"
 	done
 }
+
+mut_files=$(mutation_files | tr '\n' ' ')
+mut_count=$(wc -w <<<"$mut_files")
+mut_total=$(find scripts/mutate/bugs -name '*.txt' 2>/dev/null | wc -l)
+[ "$mut_total" -gt 0 ] || mut_total=1
 
 leg_cmd() {
 	case "$1" in
@@ -173,10 +182,8 @@ leg_cmd() {
 	tsan) echo "$MK SANITIZE=thread CC=clang test && ! grep -q 'WARNING: ThreadSanitizer' \"\$LOG\"" ;;
 	valgrind) echo "$MK test-build && $CI_VALGRIND" ;;
 	mutation)
-		local files
-		files=$(mutation_files | tr '\n' ' ')
-		if [ -z "$files" ]; then echo "echo 'no bug file targets a changed source'"; return; fi
-		echo "python3 scripts/mutate/replay.py --lanes $J $files" ;;
+		if [ "$mut_count" = 0 ]; then echo "echo 'no bug file targets a changed source'"; return; fi
+		echo "python3 scripts/mutate/replay.py --lanes $J $mut_files" ;;
 	verify) echo "scripts/verify.sh || { echo '=== verify failed, retrying once ==='; echo RETRIED > \"\$LOG.retry\"; scripts/verify.sh; }" ;;
 	ab) echo "$MK oans && python3 scripts/ab-compare.py --base $basebin --new ./oans" ;;
 	perf) echo "make -j$J oans && python3 scripts/bench.py -p realistic,many --warm -r 5 --bin base=$basebin --bin new=./oans" ;;
@@ -193,8 +200,13 @@ run_leg() {
 	t0=$(date +%s)
 	local limit
 	limit=$(leg_limit "$leg" "$t0")
-	# -k: a leg that ignores TERM is killed 10 s later (exit 137, not 124).
-	(cd "$dir" && exec timeout -k 10 "$limit" bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
+	if [ "$limit" -lt 1 ]; then
+		echo "gates: no time left in the ${budget}s budget for $leg" > "$LOG"
+		echo "124 0 0" > "$root/$leg.rc"
+		return
+	fi
+	# -k: a leg that ignores TERM is killed KILL_GRACE s later (exit 137, not 124).
+	(cd "$dir" && exec timeout -k $KILL_GRACE "$limit" bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
 	echo $! > "$root/$leg.pid"
 	wait $!
 	rc=$?
@@ -203,20 +215,26 @@ run_leg() {
 }
 
 # Seconds a leg may run, started at $2: its cap, cut to what is left of the
-# budget, less the time perf keeps for itself after verify. At least 1, so a
-# leg with nothing left is a TIMEOUT row rather than a missing one.
+# budget less the kill grace, and less the time perf keeps for itself after
+# verify. Under 1: no time left, the leg does not start.
 leg_limit() {
 	local leg=$1 now=$2 cap left
 	case $leg in
 	verify|perf) cap=$budget ;;
-	mutation) cap=$LEG_CAP; [ $full_mutation = 1 ] && cap=$FULL_MUTATION_CAP ;;
+	mutation) cap=$(( LEG_CAP + (FULL_MUTATION_CAP - LEG_CAP) * mut_count / mut_total )) ;;
 	*) cap=$LEG_CAP ;;
 	esac
-	left=$(( deadline - now ))
+	left=$(( deadline - now - KILL_GRACE ))
 	[ "$leg" != perf ] && [ $perf = 1 ] && left=$(( left - PERF_RESERVE ))
 	[ $left -lt $cap ] && cap=$left
-	[ $cap -lt 1 ] && cap=1
 	echo $cap
+}
+
+# Did the leg whose .rc line is "rc secs limit" run out of time? A failure in
+# its last second is still a FAIL: only timeout's own exits (124 after TERM,
+# 137 after KILL) count.
+timed_out() {
+	case $1 in 124|137) [ "$2" -ge "$3" ] ;; *) false ;; esac
 }
 
 # The base binary is built here: the mirrors have no .git to build it from.
@@ -243,16 +261,16 @@ for l in $legs; do
 	read -r rc secs limit < "$root/$l.rc"
 	res=PASS
 	[ "$rc" = 0 ] || { res=FAIL; fail=1; }
-	[ "$rc" != 0 ] && [ "$secs" -ge "$limit" ] && res=TIMEOUT
+	timed_out "$rc" "$secs" "$limit" && res=TIMEOUT
 	[ $res = PASS ] && [ -f "$root/$l.log.retry" ] && res=FLAKY
 	note=""
-	[ "$l" = mutation ] && note=" ($(grep -c '^=== ' "$root/$l.log" || true) of $(ls scripts/mutate/bugs/*.txt | wc -l) bug files; CI replays all)"
+	[ "$l" = mutation ] && note=" ($(grep -c '^=== ' "$root/$l.log" || true) of $mut_total bug files; CI replays all)"
 	printf '%-9s %-7s %5s  %s%s\n' "$l" "$res" "$secs" "$root/$l.log" "$note"
 done
 for l in $legs; do
 	read -r rc secs limit < "$root/$l.rc"
 	[ "$rc" = 0 ] && continue
-	if [ "$secs" -ge "$limit" ]; then
+	if timed_out "$rc" "$secs" "$limit"; then
 		# A hang prints no error line: show where the log stopped.
 		echo; echo "--- $l: TIMEOUT after ${secs}s (limit ${limit}s); last lines of $root/$l.log"
 		tail -n 15 "$root/$l.log"

@@ -6,14 +6,14 @@ A leg with no limit under the Bash tool's 10-minute call is a run the call
 cuts off: one session spent 24 minutes on a gates run whose verify log already
 held the FAIL. The budget turns a hung leg into a TIMEOUT row, a non-zero exit
 and the leg's log path, all well inside one call. This runs gates.sh with a
-3-second budget over four legs:
+14-second budget, 10 of them the kill grace, over four legs:
 
   pie     every target succeeds             -> PASS
   debug   `make test` exits 3 at once       -> FAIL, not TIMEOUT
   clang   `make oans` starts a sleeper and waits on it -> TIMEOUT at the budget
-  verify  hangs the same way, after clang ate the budget -> TIMEOUT, 1 s floor
+  verify  would hang the same way, but clang left it no time -> TIMEOUT, not started
 
-and checks the sleepers are gone afterwards: `timeout` kills the leg's whole
+and checks the run ends inside the budget and the sleepers are gone afterwards: `timeout` kills the leg's whole
 process group, so a hung oans or test binary under make goes with it.
 """
 
@@ -29,7 +29,9 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BUDGET = 3
+# Leaves the parallel legs 3-4 s once the 10 s kill grace is taken off.
+BUDGET = 14
+KILL_GRACE = 10                     # gates.sh's
 
 MAKEFILE = """\
 # Only CC=clang hangs (the clang leg); DEBUG=1 fails (the debug leg).
@@ -87,8 +89,8 @@ class GatesBudgetTest(unittest.TestCase):
         rc, out, elapsed = self.run_gates("--legs", "pie,debug,clang,verify",
                                           "--budget", str(BUDGET))
         self.assertEqual(1, rc, out)
-        # The budget, the 1 s floor verify gets, and slack for the snapshot.
-        self.assertLess(elapsed, BUDGET + 8, out)
+        # Legs that honour TERM end KILL_GRACE before the deadline.
+        self.assertLess(elapsed, BUDGET - KILL_GRACE + 2, out)
         rows = {m[1]: (m[2], m[3]) for m in
                 re.finditer(r"^(\w+) +(PASS|FAIL|TIMEOUT|FLAKY) +\d+  (\S+)", out, re.M)}
         self.assertEqual({"pie": "PASS", "debug": "FAIL", "clang": "TIMEOUT",
@@ -96,6 +98,7 @@ class GatesBudgetTest(unittest.TestCase):
         for leg, (_, log) in rows.items():
             self.assertTrue(log.endswith(f"/{leg}.log") and os.path.isfile(log), out)
         self.assertRegex(out, r"--- clang: TIMEOUT after \d+s \(limit \d+s\)")
+        self.assertIn(f"gates: no time left in the {BUDGET}s budget for verify", out)
         self.assertIn("[Makefile:5: test] Error 3", out)
         self.assertIn("gates: FAIL", out)
 
