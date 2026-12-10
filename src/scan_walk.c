@@ -356,9 +356,9 @@ static gpointer walk_thread(gpointer arg)
 		 * Interrupted, or the walk was stopped (the filesystem turned
 		 * out not to support dedupe at all, or the hashfile lost its
 		 * batch): drain the queue instead of walking it. Skipping
-		 * dirq_finished() would leave dir_pending non-zero, so
-		 * WALK_STOP would never be pushed and the consumer would block
-		 * on an empty queue forever - the counter still has to unwind.
+		 * dirq_finished() would leave dir_pending non-zero, so the file
+		 * queue would never be marked ended and the consumer would wait
+		 * on it forever - the counter still has to unwind.
 		 */
 		if (!interrupted() && !walk_aborted(w))
 			process_dir(w, &c, path);

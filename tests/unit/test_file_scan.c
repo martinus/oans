@@ -385,9 +385,11 @@ MU_TEST(test_waiting_rows_are_written_before_the_consumer_waits_on_the_walk) {
 	rb_init(&fs);
 	scan_walk_begin(&fs.walk, &walk_ops, &fs, &fs.stats, 1, false);
 	rb_add(&fs, "/rb/w", 910501);
+	hang_guard(__func__);
 	t = g_thread_new("rb-walker", rb_slow_walker, &rw);
 	it = walk_fileq_pop(&fs);
 	g_thread_join(t);
+	hang_unguard();
 
 	mu_check(it != NULL);
 	free(it);
@@ -416,7 +418,9 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 	st.stx_ino = 910602;
 	scan_walk_push_file(&fs.walk, "/rb/end2", &st);
 
+	hang_guard(__func__);
 	mu_assert_int_eq(0, filescan_walk_run(&fs, db));
+	hang_unguard();
 	mu_assert_int_eq(0, fs.rows.n);
 	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
 }
