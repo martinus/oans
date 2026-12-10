@@ -77,25 +77,3 @@
 	cp->size = sqlite3_column_int64(stmt, 2);
 	cp->mtime = sqlite3_column_int64(stmt, 1);
 >>>
-
-# ---------------------------------------------------------------- #413
-
-# the stored name is copied even when it matches the path
-# The copy a rerun made for every file only to compare it, a malloc and free
-# per file on the scan's single consumer; nothing but time shows it. Caught by
-# test_dbfile_describe_file_copies_the_stored_name_only_when_it_differs.
-<<<
-	if (path && buf && strcmp(buf, path) == 0)
-		buf = NULL;
-===
->>>
-
-# the comparison turned around: only a matching name is handed back
-# A renamed file then looks up to date and keeps its old name in the hashfile,
-# where the prune drops it as gone and the next run hashes it again. Not
-# shipped. Caught by the same test.
-<<<
-	if (path && buf && strcmp(buf, path) == 0)
-===
-	if (path && buf && strcmp(buf, path) != 0)
->>>
