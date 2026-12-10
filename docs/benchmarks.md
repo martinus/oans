@@ -6,16 +6,19 @@ mileage depends heavily on your data, filesystem and hardware.** Everything here
 is reproducible — the point is that you can re-run it on your own tree rather
 than trust a number.
 
-There are two scenarios, because oans optimizes two different situations:
+There are three scenarios:
 
 1. **[Warm re-runs on a large tree](#warm-re-runs-on-a-large-tree)** — the
    everyday workflow: re-scan an already-hashed, already-deduped tree and skip
    the work that is already done.
-2. **[Larger-than-RAM dedupe](#larger-than-ram-dedupe)** — a first-run dedupe of
+2. **[Re-runs of a 5.5M-file tree, release to release](#re-runs-of-a-55m-file-tree-release-to-release)**
+   — the same workflow on a much bigger tree, tracking oans against its own
+   last release: time and peak memory.
+3. **[Larger-than-RAM dedupe](#larger-than-ram-dedupe)** — a first-run dedupe of
    a tree that does not fit in the page cache, where the kernel's dedupe re-read
    goes cold and oans prefetches it.
 
-Both scenarios compare oans against upstream
+Scenarios 1 and 3 compare oans against upstream
 [duperemove](https://github.com/markfasheh/duperemove) **0.15.2** (the fork's
 base), on the same tree and hardware, with runs interleaved to cancel drift.
 
@@ -65,6 +68,65 @@ interleaved to cancel drift (A/B/A/B), keeping each candidate's fastest run.
 
 Cold first runs gain much less: the win is in *not repeating work* on re-runs,
 not in the initial hash-everything pass.
+
+---
+
+## Re-runs of a 5.5M-file tree, release to release
+
+### Dataset and machine
+
+- A read-only btrfs snapshot of a real home directory: **~5.5M files,
+  722 GiB**, on NVMe (Corsair MP400).
+- AMD Ryzen 9 7950X (16 cores, 32 threads), 64 GB RAM.
+- Each binary at its own defaults for this storage, as a user gets them.
+
+### Commands
+
+Every timed run starts from a reflink copy of the same up-to-date hashfile, so
+each one is a re-run that finds nothing changed. `scripts/bench.py` builds each
+release from its tag, interleaves the binaries round by round and, for cold
+runs, drops the page cache before every run:
+
+```sh
+scripts/bench.py --tree /path/to/snapshot --rerun -r 3 --rss \
+    --hashfile /path/to/uptodate.hash \
+    --bin v1.15.0=build:v1.15.0 --bin main=build:origin/main
+# the same with --warm for the warm rows
+```
+
+### Results
+
+Median of 3 runs each (`oans -rq`, no dedupe):
+
+| Re-run | v1.15.0 | main (after #412–#434) | Change |
+|---|---|---|---|
+| Cold (page cache dropped): wall | 24.0 s | **12.8 s** | −47 % |
+| Cold: peak RSS | 148 MiB | 153 MiB | flat |
+| Warm (metadata cached): wall | 10.6 s | **6.4 s** | −40 % |
+| Warm: peak RSS | 1941 MiB | **490 MiB** | −75 % |
+| Warm: user CPU | 14.5 s | 10.2 s | −29 % |
+
+Where it comes from:
+
+- **16 directory walkers on an SSD** instead of 8 (#412): a re-run with an
+  up-to-date hashfile is bound by the walk, so the cold re-run gains most of
+  its time here.
+- **A cheaper walk queue** (#420, #413): walkers hand files to the scan in
+  blocks of one directory, with only the stat fields the scan reads (~60 bytes
+  per file instead of ~380). When the walk runs ahead of the scan, the queue
+  holds most of the tree; that was the warm re-run's 1.9 GB.
+- **Fewer allocations** (#413): SQLite gets a lookaside on the run's own
+  connection, and the checksum states are reused rather than allocated per
+  file. A warm re-run makes 1.6 allocations per file, down from 6.5.
+- **Memory returned after the scan** (#413): the report phase of a `-r` re-run
+  ran at the scan's peak; it now drops from ~280 MB to ~130 MB.
+
+A first run of the same tree (empty hashfile, ~6 minutes, bound by reading
+722 GiB) peaks at **~1.6 GB instead of ~3.0 GB** with these changes.
+
+v1.14.1 is left out of the table: it built the duplicate report under `-rq`
+and then discarded it (fixed in v1.15.0, #405), which made its re-run 73–84 s
+here. That measures the bug, not the scan.
 
 ---
 

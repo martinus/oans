@@ -48,7 +48,7 @@ Summary
 
 | Feature | What you get |
 |---|---|
-| ⚡ **Fast where it counts** | Re-runs skip everything already hashed *and* already shared — rescanning a deduped 2M-file / 230 GiB tree takes **~92 s vs ~11 min for duperemove 0.15.2** (~7×). And when the tree is **larger than RAM** (the usual NAS/backup case), even a first-run dedupe is **~13× faster** (14 s vs 180 s): oans prefetches the data the kernel re-reads cold — [benchmark](docs/benchmarks.md#larger-than-ram-dedupe). |
+| ⚡ **Fast where it counts** | Re-runs skip everything already hashed *and* already shared — rescanning a deduped 2M-file / 230 GiB tree takes **~92 s vs ~11 min for duperemove 0.15.2** (~7×), and a 5.5M-file / 722 GiB tree re-runs in **~13 s cold, in ~150 MB of RAM** ([benchmark](docs/benchmarks.md#re-runs-of-a-55m-file-tree-release-to-release)). And when the tree is **larger than RAM** (the usual NAS/backup case), even a first-run dedupe is **~13× faster** (14 s vs 180 s): oans prefetches the data the kernel re-reads cold — [benchmark](docs/benchmarks.md#larger-than-ram-dedupe). |
 | 📸 **Snapshots are close to free** | Hashing N snapshots of a subvolume used to read N× the data. Two files whose physical layout is identical are backed by the same stored bytes, so the second one's hashes are **copied instead of recomputed** — a 4-snapshot tree scans **2.36 s → 0.65 s** cold (3.6×, against a ceiling of 4×). The digest still means the same thing — the hash of the file's bytes — so no existing hashfile is invalidated, and a copy only happens after three independent checks agree. Trees without snapshots are unaffected. |
 | 🪄 **Zero-config re-runs** | The hashfile remembers your options, paths and excludes. After the first run, `oans --hashfile=FILE` — nothing else — replays it incrementally. |
 | ⏰ **Scheduling built in** | `sudo make install-systemd`, then `systemctl enable --now oans@data.timer`. Weekly dedupe at idle I/O priority, no cron scripts. |
@@ -151,8 +151,9 @@ tree is larger than RAM, an upstream data-loss-adjacent hashfile bug is fixed, a
 you get real observability (`--stats`, `--history`, `--json`, `--progress=json`)
 plus set-and-forget scheduling.
 
-The headline speedups come from two benchmarks: a **warm re-run** on a real btrfs
-tree (2.07M files, ~230 GiB), and a **larger-than-RAM** dedupe (a ~10.5 GiB tree
+The headline speedups come from three benchmarks: a **warm re-run** on a real btrfs
+tree (2.07M files, ~230 GiB), **re-runs of a 5.5M-file tree** (722 GiB) release
+to release, and a **larger-than-RAM** dedupe (a ~10.5 GiB tree
 with the page cache capped to 4 GiB — the normal case for a NAS or backup
 target). Your mileage depends on your data and filesystem; the exact trees,
 commands and comparison binary are documented in the
@@ -165,7 +166,10 @@ commands and comparison binary are documented in the
 | Streaming dedupe pipeline + page-cache prefetch | Larger-than-RAM dedupe **179.7 s → 13.8 s (~13×)** at **~2× lower peak RSS**, doing byte-for-byte identical work — [details](docs/benchmarks.md#larger-than-ram-dedupe) |
 | No cross-generation reprocessing of duplicate groups | Dedupe phase **~294 s → ~188 s (~36 %)**, kernel dedupe traffic halved, accurate accounting |
 | Batched SQLite transactions (~10 s cadence) | **~24 % faster rescans**; hundreds of thousands of file-lock syscalls collapsed to a few hundred |
+| 32 hashing threads on an SSD | First scans **~33 % faster** (a 159k-file, 8.9 GB tree 6.9 s → 4.6 s, cold); a hashing thread mostly waits on its read |
 | Parallel directory walk (`--walk-threads`) | 16 walkers on an SSD: **10–38 % faster** cold reruns of real trees than 8 |
+| Re-runs of a 5.5M-file tree, v1.15.0 → now (16 walkers, a cheaper walk queue, fewer allocations) | Cold **24.0 s → 12.8 s**; warm **10.6 s → 6.4 s** at **1.9 GB → 490 MB** peak RSS; a first run peaks at **~1.6 GB instead of ~3.0 GB** — [details](docs/benchmarks.md#re-runs-of-a-55m-file-tree-release-to-release) |
+| Scan writes in batches (one write-lock take per 16 files) | A cold 250k-file first scan **~14 % faster** on a 6-core NAS at 32 hashing threads; ~10 % less CPU |
 | Compact 64-bit path-hash index | Smaller hashfile (**39.7 vs 70.9 MiB** on the larger-than-RAM tree), faster path lookups |
 | Skip post-dedupe extent measurement on interactive runs | An open + 2 `FIEMAP` ioctls saved per group member |
 
@@ -240,6 +244,24 @@ commands and comparison binary are documented in the
 - **Fewer redundant lookups:** cache per-device fs verification and btrfs
   subvolume lookups; build find-dupes indexes after the scan; drop indexes that
   duplicate a UNIQUE prefix.
+- **Scan writes in batches:** the scan's file rows and the hashing threads'
+  finished files are written 16 at a time under one take of the write lock, a
+  hashing thread briefly waits for more work before writing a short batch, and
+  SQLite keeps a statement's undo pages in memory up to 120 KiB instead of
+  spilling them to a temp file. A cold 250k-file first scan is ~14 % faster on a
+  6-core NAS at 32 hashing threads.
+- **A cheaper walk queue:** walkers hand files to the scan in blocks of one
+  directory with only the stat fields it reads (~60 bytes per file instead of
+  ~380), and the scan takes the whole queue at once. A warm re-run of a
+  5.5M-file tree went from 10.6 s at 1.9 GB peak RSS to 6.4 s at 490 MB; a
+  first run of it peaks at ~1.6 GB instead of ~3.0 GB.
+- **Fewer allocations:** a SQLite lookaside on the run's own connection and
+  checksum states reused per file: a warm re-run makes 1.6 allocations per file
+  (was 6.5). Memory freed after the scan goes back to the system, so a `-r`
+  report no longer runs at the scan's peak (~280 → ~130 MB).
+- **The dedupe phase commits every 256 groups or 100 ms**, not after each
+  group, and a `-q` scan without `-d` skips the duplicate report it would
+  discard.
 - **Lower peak RSS:** SQLite cache 256 MB → 64 MB per connection, per-role cache
   budgets, smaller read buffers, and an open-addressing `seen_inodes` set instead
   of a `GHashTable`.
@@ -362,7 +384,7 @@ Differences to know about:
 
 - 🚀 [NAS quick-start](docs/nas-quickstart.md) — scheduled dedupe on a NAS/server, step by step
 - 📖 [Man page](docs/man/oans.md) — full option reference, FAQ, examples
-- 📊 [Benchmarks](docs/benchmarks.md) — warm re-runs and the larger-than-RAM dedupe, and how the numbers were measured
+- 📊 [Benchmarks](docs/benchmarks.md) — warm re-runs, re-runs of a 5.5M-file tree release to release, and the larger-than-RAM dedupe, and how the numbers were measured
 - ⏰ [systemd templates](systemd/README.md) — the `oans@` service/timer units
 - 🧪 [Test suite](tests/) — Python integration tests (stdlib-only) run by [CI](.github/workflows/ci.yml)
 - 🏗️ [Architecture](docs/architecture.md) — how the source is layered, what one run does, threads and ownership, the hashfile, and where to start reading
