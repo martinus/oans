@@ -178,6 +178,15 @@ class StreamingDedupeLayoutTest(_Streaming):
         self.assertEqual(len(allphys), 1,
                          f"all copies converge to one extent, got {len(allphys)}")
         self.assertEqual(self._config_seq(), self._max_file_seq())
+        for p in (paths[0], paths[60], paths[-1]):
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), data, "content preserved")
+
+        # The watermark covers every generation, so a rerun loads nothing; with
+        # the watermark left behind it reloads and re-dedupes the shared copies.
+        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
+        self.assertDmOk()
+        self.assertNoNewSharing()
 
     def test_whole_file_and_extent_passes_stream_together(self):
         # A whole-file triple plus an independent extent-only pair in the same
