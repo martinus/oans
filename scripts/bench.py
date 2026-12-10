@@ -507,7 +507,7 @@ def _parse_stats_line(kind: str, toks: list[str], out: dict) -> None:
 
     def flush() -> None:
         nonlocal qual, last, new_seg
-        if new_seg and not parents and phrase:
+        if new_seg and phrase:
             lead = []
             for t in phrase:
                 if not _is_word(t):
@@ -660,6 +660,9 @@ def copy_hashfile(src: str, dst: str) -> None:
     for suffix in _SIDECARS:
         if Path(src + suffix).exists():
             subprocess.run(["cp", "--reflink=auto", src + suffix, dst + suffix], check=True)
+            # cp keeps the mode: a read-only original gives a copy oans
+            # could not open for writing.
+            os.chmod(dst + suffix, os.stat(dst + suffix).st_mode | 0o200)
 
 
 # --------------------------------------------------------------------------- #

@@ -59,7 +59,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | every pre-PR gate (gcc, clang, PIE, DEBUG, ASAN+UBSAN, TSAN, valgrind unit, affected mutation replay, verify.sh), about 2 min | `scripts/gates.sh` |
 | did this exact tree already pass? | `scripts/gates.sh --status` |
 | refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
-| performance A/B against a git ref | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf` |
+| performance A/B against a git ref; its scan-stats counters, any tree, a saved hashfile's rerun, the NAS | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf`; `--stats`, `--tree`, `--hashfile`, `--host` (`performance.md`) |
 | peak RSS of a run, and which phase sets it | `scripts/rss-trace.py -- ./oans ...` (`performance.md`, Memory) |
 | where a session's subagents spent their time (tool kinds, waits, slowest and repeated calls), and its churn (agents without a report, fix rounds, gate reruns, failed calls by cause, main-thread idle, compactions, hand-rolled patterns) | `scripts/agent-timing.py <session-id>` |
 | worktree for a branch; landing it after a squash merge | `scripts/wt.sh new <branch> [base]`, `scripts/wt.sh land <branch> [next]` |
