@@ -113,6 +113,53 @@ MU_TEST(test_storage_recommend_hash_threads) {
 	mu_assert_int_eq(1, storage_recommend_hash_threads(&p, 0));
 }
 
+/*
+ * The walkers' own default, shaped like the csum pool's. Known non-rotational
+ * storage gets WALK_THREADS_CAP on any core count: a cold rerun is bound by
+ * the walk, whose walkers wait on metadata reads (4 cores: 4 -> 16 walkers
+ * halved a 5.4M-file rerun). Every other profile answers exactly what
+ * storage_recommend_io_threads() does, since nothing more was measured there.
+ */
+MU_TEST(test_storage_recommend_walk_threads) {
+	struct storage_profile p;
+
+	/* SSD: 16 on any number of cores, never the hashers' 32. */
+	p = (struct storage_profile){ .rotational = false,
+		.rotational_known = true, .num_devices = 1 };
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 1));
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 4));
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 8));
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 256));
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 0));
+
+	/* An SSD pool: the device count plays no part. */
+	p.num_devices = 3;
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 2));
+	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 64));
+
+	/*
+	 * Unknown media, whatever the stale rotational flag says: the
+	 * io-threads default, 8 on a big machine, not 16.
+	 */
+	p = (struct storage_profile){ .rotational = false,
+		.rotational_known = false, .num_devices = 1 };
+	mu_assert_int_eq(8, storage_recommend_walk_threads(&p, 64));
+	mu_assert_int_eq(3, storage_recommend_walk_threads(&p, 3));
+	p.rotational = true;
+	mu_assert_int_eq(8, storage_recommend_walk_threads(&p, 64));
+	p = (struct storage_profile){0};	/* a failed detect */
+	mu_assert_int_eq(8, storage_recommend_walk_threads(&p, 64));
+
+	/* Spinning disks: the seek-bound io-threads answer, single and pool. */
+	p = (struct storage_profile){ .rotational = true,
+		.rotational_known = true, .num_devices = 1 };
+	mu_assert_int_eq(4, storage_recommend_walk_threads(&p, 64));
+	mu_assert_int_eq(3, storage_recommend_walk_threads(&p, 3));
+	p.num_devices = 3;
+	mu_assert_int_eq(6, storage_recommend_walk_threads(&p, 64));
+	mu_assert_int_eq(1, storage_recommend_walk_threads(&p, 0));
+}
+
 MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 	declare_prop(p, 20000);
 
@@ -132,7 +179,7 @@ MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 	while (prop_next(&p)) {
 		struct storage_profile sp;
 		unsigned int ncpus = (unsigned int)prop_below(&p, 260);
-		unsigned int got, hash, ceiling;
+		unsigned int got, hash, walk, ceiling;
 
 		sp.rotational_known = prop_bool(&p);
 		sp.rotational = prop_bool(&p);
@@ -170,6 +217,14 @@ MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {
 		prop_check(&p, hash <= HASH_THREADS_CAP);
 		if (!sp.rotational_known || sp.rotational)
 			prop_check(&p, hash == got);
+
+		/* The walkers: the same shape under their own cap. */
+		walk = storage_recommend_walk_threads(&sp, ncpus);
+		prop_check(&p, walk >= got);
+		prop_check(&p, walk >= 1);
+		prop_check(&p, walk <= WALK_THREADS_CAP);
+		if (!sp.rotational_known || sp.rotational)
+			prop_check(&p, walk == got);
 	}
 }
 

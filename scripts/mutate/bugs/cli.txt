@@ -398,7 +398,7 @@
 
 # the auto path gives the csum pool the walker count
 # The split is the whole change: hashers are read-latency bound and want more
-# threads than the walkers' btrfs cap of 8. Caught by
+# threads than the io-threads cap of 8. Caught by
 # test_config_each_pool_takes_its_option_then_io_threads_then_auto.
 <<<
 				       storage_recommend_hash_threads(p, ncpus));
@@ -471,13 +471,33 @@
 >>>
 
 # the dedupe pool's default is the csum pool's
-# 32 dedupe workers on an SSD, where the dedupe pool keeps the walkers' cap.
+# 32 dedupe workers on an SSD, where the dedupe pool keeps the io-threads cap.
 # Caught by test_config_each_pool_takes_its_option_then_io_threads_then_auto.
 <<<
 	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads, io);
 ===
 	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads,
 					 storage_recommend_hash_threads(p, ncpus));
+>>>
+
+# the auto path gives the walkers the io-threads count
+# Never shipped: guards the walkers' own default (16 on an SSD, where the
+# dedupe pool keeps 8). Caught by
+# test_config_each_pool_takes_its_option_then_io_threads_then_auto.
+<<<
+				       storage_recommend_walk_threads(p, ncpus));
+===
+				       io);
+>>>
+
+# the dedupe pool's default is the walkers'
+# Never shipped: 16 dedupe workers on an SSD, which nobody measured. Caught
+# by test_config_each_pool_takes_its_option_then_io_threads_then_auto.
+<<<
+	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads, io);
+===
+	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads,
+					 storage_recommend_walk_threads(p, ncpus));
 >>>
 
 # the search pool's default is not capped

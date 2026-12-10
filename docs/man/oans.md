@@ -258,21 +258,23 @@ to, a replay included.
 
 **\--walk-threads**=*N*
   ~ Number of directory walkers, which list directories and read each
-    entry's metadata. Default: the host CPU count capped at **8** for
-    non-rotational disks (SSD/NVMe) or unknown media, where the btrfs
-    metadata walk stops getting faster; fewer for a single spinning disk
-    (seek-bound); and roughly two per device for a multi-device btrfs pool,
-    still capped at 8.
+    entry's metadata. Default: **16** on non-rotational disks (SSD/NVMe), on
+    any number of CPUs, since a walker mostly waits on its metadata read and a
+    rerun with an up-to-date hashfile is bound by the walk; on spinning disks
+    or unknown media the **\--dedupe-threads** default.
 
 **\--hash-threads**=*N*
   ~ Number of threads that read and hash files. Default: **32** on
     non-rotational disks, on any number of CPUs, since a hashing thread mostly
     waits on its read and more reads in flight keep the device busy; on
-    spinning disks or unknown media the **\--walk-threads** default.
+    spinning disks or unknown media the **\--dedupe-threads** default.
 
 **\--dedupe-threads**=*N*
   ~ Number of threads that submit duplicate extents to the kernel
-    (`FIDEDUPERANGE`) with **-d**. Default: the **\--walk-threads** default.
+    (`FIDEDUPERANGE`) with **-d**. Default: the host CPU count capped at
+    **8** for non-rotational disks (SSD/NVMe) or unknown media; fewer for a
+    single spinning disk (seek-bound); and roughly two per device for a
+    multi-device btrfs pool, still capped at 8.
 
 **\--search-threads**=*N*
   ~ Number of threads for the block-level duplicate search of

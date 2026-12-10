@@ -226,8 +226,9 @@ commands and comparison binary are documented in the
 - **Batched SQLite transactions** (~10 s cadence) for both the change-detection
   reads and writes — hundreds of thousands of per-file lock syscalls collapse to
   a few hundred (~24 % faster rescans).
-- **Parallel directory walk** (`--walk-threads`), capped where btrfs metadata
-  contention plateaus (~8 walkers).
+- **Parallel directory walk** (`--walk-threads`), 16 walkers on an SSD: a
+  rerun with an up-to-date hashfile is bound by the walk, and cold reruns of
+  real trees take 10–54 % less time than with 8.
 - **Compact 64-bit path-hash index** instead of the full-path index.
 - **Largest-files-first (LPT) hashing** to shorten the idle tail.
 - **fiemap streamlining:** ranged queries in the dedupe phase, one shared core,

@@ -676,7 +676,8 @@ MU_TEST(test_config_storage_defaults_print_every_pool) {
 	mu_assert_int_eq(7, given.hash_threads);
 	mu_assert_int_eq(3, given.dedupe_threads);
 	mu_assert_int_eq(search, given.search_threads);
-	mu_assert_int_eq(io, o.walk_threads);
+	mu_assert_int_eq(storage_recommend_walk_threads(&unknown, ncpus),
+			 o.walk_threads);
 	mu_assert_int_eq(storage_recommend_hash_threads(&unknown, ncpus),
 			 o.hash_threads);
 	mu_assert_int_eq(io, o.dedupe_threads);
@@ -696,7 +697,8 @@ MU_TEST(test_config_storage_defaults_print_every_pool) {
  * Each pool: its own option, else --io-threads (walk, hash, dedupe only), else
  * the storage's pick, on profiles resolve_thread_defaults() is handed (apply
  * detects its own). Every given count differs from every pick, and the picks
- * of hash and walk differ on the SSD, so a pool reading another's value fails.
+ * of walk, hash and dedupe all differ on the SSD, so a pool reading another's
+ * value fails.
  */
 MU_TEST(test_config_each_pool_takes_its_option_then_io_threads_then_auto) {
 	static const struct storage_profile ssd = { .rotational = false,
@@ -713,9 +715,10 @@ MU_TEST(test_config_each_pool_takes_its_option_then_io_threads_then_auto) {
 		unsigned int w, h, d, s;
 	} rows[] = {
 		/* the storage's picks */
-		{ &ssd, 64,  0, 0, 0, 0, 0,  AUTO_THREADS_CAP, HASH_THREADS_CAP,
+		{ &ssd, 64,  0, 0, 0, 0, 0,  WALK_THREADS_CAP, HASH_THREADS_CAP,
 		  AUTO_THREADS_CAP, AUTO_THREADS_CAP },
-		{ &ssd, 3,   0, 0, 0, 0, 0,  3, HASH_THREADS_CAP, 3, 3 },
+		{ &ssd, 3,   0, 0, 0, 0, 0,  WALK_THREADS_CAP, HASH_THREADS_CAP,
+		  3, 3 },
 		{ &hdd, 64,  0, 0, 0, 0, 0,  4, 4, 4, AUTO_THREADS_CAP },
 		{ &hdd, 2,   0, 0, 0, 0, 0,  2, 2, 2, 2 },
 		{ &unknown, 6, 0, 0, 0, 0, 0,  6, 6, 6, 6 },
@@ -724,11 +727,11 @@ MU_TEST(test_config_each_pool_takes_its_option_then_io_threads_then_auto) {
 		{ &ssd, 64,  5, 0, 0, 0, 0,  5, 5, 5, AUTO_THREADS_CAP },
 		{ &ssd, 64,  0, 3, 0, 0, 0,  3, HASH_THREADS_CAP,
 		  AUTO_THREADS_CAP, AUTO_THREADS_CAP },
-		{ &ssd, 64,  0, 0, 64, 0, 0,  AUTO_THREADS_CAP, 64,
+		{ &ssd, 64,  0, 0, 64, 0, 0,  WALK_THREADS_CAP, 64,
 		  AUTO_THREADS_CAP, AUTO_THREADS_CAP },
-		{ &ssd, 64,  0, 0, 0, 2, 0,  AUTO_THREADS_CAP, HASH_THREADS_CAP,
+		{ &ssd, 64,  0, 0, 0, 2, 0,  WALK_THREADS_CAP, HASH_THREADS_CAP,
 		  2, AUTO_THREADS_CAP },
-		{ &ssd, 64,  0, 0, 0, 0, 4,  AUTO_THREADS_CAP, HASH_THREADS_CAP,
+		{ &ssd, 64,  0, 0, 0, 0, 4,  WALK_THREADS_CAP, HASH_THREADS_CAP,
 		  AUTO_THREADS_CAP, 4 },
 		/* a pool's own option over the shorthand */
 		{ &ssd, 64,  5, 3, 0, 0, 0,  3, 5, 5, AUTO_THREADS_CAP },

@@ -72,12 +72,14 @@
 # shipped: they guard test_storage_recommend_hash_threads and the property
 # written with it.
 
-# the csum pool stays at the walker cap on an SSD
+# the csum pool stays at the io-threads cap on an SSD
 # Caught by test_storage_recommend_hash_threads (16 cores answer 16, not 8).
 <<<
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
 		return storage_recommend_io_threads(p, ncpus);
 ===
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	return storage_recommend_io_threads(p, ncpus);
 >>>
 
@@ -85,16 +87,20 @@
 # A failed detect would then run 32 readers against what may be a spindle.
 # Caught by test_storage_recommend_hash_threads and the property.
 <<<
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
 ===
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (p->rotational_known && p->rotational)
 >>>
 
 # a spinning disk gets the SSD hasher count
 # Caught by test_storage_recommend_hash_threads and the property.
 <<<
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
 ===
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known)
 >>>
 
@@ -115,4 +121,71 @@
 	return HASH_THREADS_CAP;
 ===
 	return ncpus;
+>>>
+
+# storage_recommend_walk_threads(), the walkers' default. These blocks never
+# shipped: they guard test_storage_recommend_walk_threads and the property
+# written with it.
+
+# the walkers stay at the io-threads cap on an SSD
+# The default before the walkers had their own count. Caught by
+# test_storage_recommend_walk_threads (64 cores answer 16, not 8).
+<<<
+	/* Not the cores: a walker mostly waits on its metadata read. */
+	return WALK_THREADS_CAP;
+===
+	/* Not the cores: a walker mostly waits on its metadata read. */
+	return storage_recommend_io_threads(p, ncpus);
+>>>
+
+# unknown media gets the SSD walker count
+# A failed detect would then run 16 walkers against what may be a spindle.
+# Caught by test_storage_recommend_walk_threads and the property.
+<<<
+	/* Rotational or unknown: as the hashers, the io-threads answer. */
+	if (!p->rotational_known || p->rotational)
+		return storage_recommend_io_threads(p, ncpus);
+
+	/* Not the cores: a walker
+===
+	/* Rotational or unknown: as the hashers, the io-threads answer. */
+	if (p->rotational_known && p->rotational)
+		return storage_recommend_io_threads(p, ncpus);
+
+	/* Not the cores: a walker
+>>>
+
+# a spinning disk gets the SSD walker count
+# Caught by test_storage_recommend_walk_threads and the property.
+<<<
+	/* Rotational or unknown: as the hashers, the io-threads answer. */
+	if (!p->rotational_known || p->rotational)
+		return storage_recommend_io_threads(p, ncpus);
+
+	/* Not the cores: a walker
+===
+	/* Rotational or unknown: as the hashers, the io-threads answer. */
+	if (!p->rotational_known)
+		return storage_recommend_io_threads(p, ncpus);
+
+	/* Not the cores: a walker
+>>>
+
+# the SSD walker count follows the cores
+# The cap the 4-core measurement rejected: 4 walkers on a 4-core box took a
+# 5.4M-file cold rerun 39.6 s, 16 took 19.5 s. Caught by
+# test_storage_recommend_walk_threads (4 cores answer 16, not 4).
+<<<
+	return WALK_THREADS_CAP;
+===
+	return ncpus < WALK_THREADS_CAP ? ncpus : WALK_THREADS_CAP;
+>>>
+
+# the walkers get the hashers' count
+# 32 walkers bought nothing over 16 and cost sys CPU and memory. Caught by
+# test_storage_recommend_walk_threads and the property.
+<<<
+	return WALK_THREADS_CAP;
+===
+	return HASH_THREADS_CAP;
 >>>
