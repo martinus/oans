@@ -69,11 +69,13 @@
 # ---------------------------------------------------------------- not shipped
 
 # storage_recommend_hash_threads(), the csum pool's default. These blocks never
-# shipped: they guard test_storage_recommend_hash_threads and the property
+# shipped: they guard the SSD table in
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd and the property
 # written with it.
 
 # the csum pool stays at the io-threads cap on an SSD
-# Caught by test_storage_recommend_hash_threads (16 cores answer 16, not 8).
+# Caught by test_storage_recommend_hash_and_walk_threads_on_an_ssd
+# (16 cores get 8 hashers, not 32).
 <<<
 	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
@@ -85,7 +87,7 @@
 
 # unknown media gets the SSD hasher count
 # A failed detect would then run 32 readers against what may be a spindle.
-# Caught by test_storage_recommend_hash_threads and the property.
+# Caught by the property (off a known SSD, the io-threads answer).
 <<<
 	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
@@ -95,7 +97,7 @@
 >>>
 
 # a spinning disk gets the SSD hasher count
-# Caught by test_storage_recommend_hash_threads and the property.
+# Caught by the property (off a known SSD, the io-threads answer).
 <<<
 	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
@@ -107,7 +109,8 @@
 # the SSD hasher count follows the cores
 # The design the 4- and 8-core measurements rejected: a 4-core box keeps 4
 # hashers, 68% slower on many small files. Caught by
-# test_storage_recommend_hash_threads (4 cores answer 32, not 4).
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd
+# (4 cores get 4 hashers, not 32).
 <<<
 	return HASH_THREADS_CAP;
 ===
@@ -116,7 +119,7 @@
 
 # one hasher per core, uncapped
 # A 256-core box would start 256 hashers, and 0 cores none. Caught by
-# test_storage_recommend_hash_threads and the property.
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd and the property.
 <<<
 	return HASH_THREADS_CAP;
 ===
@@ -124,12 +127,14 @@
 >>>
 
 # storage_recommend_walk_threads(), the walkers' default. These blocks never
-# shipped: they guard test_storage_recommend_walk_threads and the property
+# shipped: they guard the SSD table in
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd and the property
 # written with it.
 
 # the walkers stay at the io-threads cap on an SSD
 # The default before the walkers had their own count. Caught by
-# test_storage_recommend_walk_threads (64 cores answer 16, not 8).
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd
+# (64 cores get 8 walkers, not 16).
 <<<
 	/* Not the cores: a walker mostly waits on its metadata read. */
 	return WALK_THREADS_CAP;
@@ -140,7 +145,7 @@
 
 # unknown media gets the SSD walker count
 # A failed detect would then run 16 walkers against what may be a spindle.
-# Caught by test_storage_recommend_walk_threads and the property.
+# Caught by the property (off a known SSD, the io-threads answer).
 <<<
 	/* Rotational or unknown: as the hashers, the io-threads answer. */
 	if (!p->rotational_known || p->rotational)
@@ -156,7 +161,7 @@
 >>>
 
 # a spinning disk gets the SSD walker count
-# Caught by test_storage_recommend_walk_threads and the property.
+# Caught by the property (off a known SSD, the io-threads answer).
 <<<
 	/* Rotational or unknown: as the hashers, the io-threads answer. */
 	if (!p->rotational_known || p->rotational)
@@ -174,7 +179,8 @@
 # the SSD walker count follows the cores
 # The cap the 4-core measurement rejected: 4 walkers on a 4-core box took a
 # 5.4M-file cold rerun 39.6 s, 16 took 19.5 s. Caught by
-# test_storage_recommend_walk_threads (4 cores answer 16, not 4).
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd
+# (4 cores get 4 walkers, not 16).
 <<<
 	return WALK_THREADS_CAP;
 ===
@@ -183,7 +189,7 @@
 
 # the walkers get the hashers' count
 # 32 walkers bought nothing over 16 and cost sys CPU and memory. Caught by
-# test_storage_recommend_walk_threads and the property.
+# test_storage_recommend_hash_and_walk_threads_on_an_ssd and the property.
 <<<
 	return WALK_THREADS_CAP;
 ===

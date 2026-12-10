@@ -1,5 +1,5 @@
 /*
- * The io-threads and hash-threads heuristics and the line describing them.
+ * The thread-count heuristics and the line describing them.
  *
  * Compiled as part of tu_plain.c, which #includes no source at all: nothing
  * here reaches a static, so it links against them like any consumer.
@@ -64,100 +64,43 @@ MU_TEST(test_storage_recommend_io_threads) {
 }
 
 /*
- * The csum pool's own default. Only known non-rotational storage gets more
- * hashers than the io-threads default: they are read-latency bound, so more
- * of them deepen the SSD's queue, where a spindle would seek between them.
- * Every other profile must answer exactly what storage_recommend_io_threads()
- * does, since nothing more was measured there.
+ * The csum and walk pools' own defaults on known non-rotational storage: each
+ * its own cap on any number of cores and devices. A hasher mostly waits on its
+ * read (4 cores: 4 -> 32 hashers, -68%), a walker on its metadata read (4
+ * cores: 4 -> 16 walkers halved a 5.4M-file rerun), so neither follows the
+ * cores. Every other profile answers what storage_recommend_io_threads() does,
+ * since nothing more was measured there: the property below holds that.
  */
-MU_TEST(test_storage_recommend_hash_threads) {
-	struct storage_profile p;
+MU_TEST(test_storage_recommend_hash_and_walk_threads_on_an_ssd) {
+	static const struct {
+		const char	*name;
+		unsigned int	(*recommend)(const struct storage_profile *,
+					     unsigned int);
+		unsigned int	cap;
+	} pools[] = {
+		{ "hash", storage_recommend_hash_threads, 32 },
+		{ "walk", storage_recommend_walk_threads, 16 },
+	};
+	static const unsigned int cores[] = { 0, 1, 2, 4, 8, 16, 64, 256 };
+	/* One device, then a pool: the device count plays no part either. */
+	static const unsigned int devices[] = { 1, 3 };
+	struct storage_profile p = { .rotational = false,
+		.rotational_known = true };
+	unsigned int got;
+	char msg[96];
 
-	/*
-	 * SSD: HASH_THREADS_CAP on any number of cores, since the hashers wait
-	 * on reads; few cores gained the most (4 cores: 4 -> 32 hashers, -68%).
-	 */
-	p = (struct storage_profile){ .rotational = false,
-		.rotational_known = true, .num_devices = 1 };
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 1));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 4));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 16));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 256));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 0));
+	for (size_t k = 0; k < ARRAY_SIZE(pools) * ARRAY_SIZE(devices); k++) {
+		size_t i = k / ARRAY_SIZE(devices);
 
-	/* An SSD pool: the device count plays no part. */
-	p.num_devices = 3;
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 2));
-	mu_assert_int_eq(32, storage_recommend_hash_threads(&p, 64));
-
-	/*
-	 * Unknown media, whatever the stale rotational flag says: the
-	 * io-threads default, 8 on a big machine, not 32.
-	 */
-	p = (struct storage_profile){ .rotational = false,
-		.rotational_known = false, .num_devices = 1 };
-	mu_assert_int_eq(8, storage_recommend_hash_threads(&p, 64));
-	mu_assert_int_eq(3, storage_recommend_hash_threads(&p, 3));
-	p.rotational = true;
-	mu_assert_int_eq(8, storage_recommend_hash_threads(&p, 64));
-	p = (struct storage_profile){0};	/* a failed detect */
-	mu_assert_int_eq(8, storage_recommend_hash_threads(&p, 64));
-
-	/* Spinning disks: the seek-bound io-threads answer, single and pool. */
-	p = (struct storage_profile){ .rotational = true,
-		.rotational_known = true, .num_devices = 1 };
-	mu_assert_int_eq(4, storage_recommend_hash_threads(&p, 64));
-	mu_assert_int_eq(3, storage_recommend_hash_threads(&p, 3));
-	p.num_devices = 3;
-	mu_assert_int_eq(6, storage_recommend_hash_threads(&p, 64));
-	mu_assert_int_eq(1, storage_recommend_hash_threads(&p, 0));
-}
-
-/*
- * The walkers' own default, shaped like the csum pool's. Known non-rotational
- * storage gets WALK_THREADS_CAP on any core count: a cold rerun is bound by
- * the walk, whose walkers wait on metadata reads (4 cores: 4 -> 16 walkers
- * halved a 5.4M-file rerun). Every other profile answers exactly what
- * storage_recommend_io_threads() does, since nothing more was measured there.
- */
-MU_TEST(test_storage_recommend_walk_threads) {
-	struct storage_profile p;
-
-	/* SSD: 16 on any number of cores, never the hashers' 32. */
-	p = (struct storage_profile){ .rotational = false,
-		.rotational_known = true, .num_devices = 1 };
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 1));
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 4));
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 8));
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 256));
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 0));
-
-	/* An SSD pool: the device count plays no part. */
-	p.num_devices = 3;
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 2));
-	mu_assert_int_eq(16, storage_recommend_walk_threads(&p, 64));
-
-	/*
-	 * Unknown media, whatever the stale rotational flag says: the
-	 * io-threads default, 8 on a big machine, not 16.
-	 */
-	p = (struct storage_profile){ .rotational = false,
-		.rotational_known = false, .num_devices = 1 };
-	mu_assert_int_eq(8, storage_recommend_walk_threads(&p, 64));
-	mu_assert_int_eq(3, storage_recommend_walk_threads(&p, 3));
-	p.rotational = true;
-	mu_assert_int_eq(8, storage_recommend_walk_threads(&p, 64));
-	p = (struct storage_profile){0};	/* a failed detect */
-	mu_assert_int_eq(8, storage_recommend_walk_threads(&p, 64));
-
-	/* Spinning disks: the seek-bound io-threads answer, single and pool. */
-	p = (struct storage_profile){ .rotational = true,
-		.rotational_known = true, .num_devices = 1 };
-	mu_assert_int_eq(4, storage_recommend_walk_threads(&p, 64));
-	mu_assert_int_eq(3, storage_recommend_walk_threads(&p, 3));
-	p.num_devices = 3;
-	mu_assert_int_eq(6, storage_recommend_walk_threads(&p, 64));
-	mu_assert_int_eq(1, storage_recommend_walk_threads(&p, 0));
+		p.num_devices = devices[k % ARRAY_SIZE(devices)];
+		for (size_t c = 0; c < ARRAY_SIZE(cores); c++) {
+			got = pools[i].recommend(&p, cores[c]);
+			snprintf(msg, sizeof(msg), "%s threads, %u device(s), "
+				 "%u cores: %u", pools[i].name, p.num_devices,
+				 cores[c], got);
+			mu_assert(got == pools[i].cap, msg);
+		}
+	}
 }
 
 MU_TEST(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap) {

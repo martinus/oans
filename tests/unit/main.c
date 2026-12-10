@@ -144,8 +144,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
-	MU_RUN(test_storage_recommend_hash_threads);
-	MU_RUN(test_storage_recommend_walk_threads);
+	MU_RUN(test_storage_recommend_hash_and_walk_threads_on_an_ssd);
 	MU_RUN(test_storage_describe);
 	MU_RUN(test_read_rotational_reads_what_sysfs_says);
 	MU_RUN(test_prop_a_recommendation_is_never_zero_and_never_over_the_cap);
