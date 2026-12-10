@@ -52,7 +52,7 @@ are known problems waiting to be fixed (there are none today).
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TD
     L_front["<b>front</b><br/>cli, dedupe_driver, dedupe_report,<br/>hashfile_admin, oans, opt, report,<br/>scan_config"]
-    L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_roots, scan_seen,<br/>scan_stats, scan_walk, subvol_cache"]
+    L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_lookup, scan_roots,<br/>scan_seen, scan_stats, scan_walk,<br/>subvol_cache"]
     L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_history,<br/>dbfile_int, dbfile_load, dbfile_maint,<br/>dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
     L_model["<b>model</b><br/>filerec, hash-tree, results-tree"]
     L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>rbtree, rbtree_augmented, storage,<br/>threads, u128set"]

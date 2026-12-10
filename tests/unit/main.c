@@ -95,6 +95,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_saves_no_extent_state_between_extents);
 	MU_RUN(test_block_len);
 	MU_RUN(test_is_file_renamed);
+	MU_RUN(test_a_walker_reads_the_row_on_its_own_connection);
+	MU_RUN(test_a_walker_lets_its_snapshot_go_when_it_idles);
+	MU_RUN(test_a_closed_gate_takes_no_snapshot);
+	MU_RUN(test_an_old_snapshot_is_renewed);
+	MU_RUN(test_a_closed_gate_lets_a_checkpoint_copy_the_whole_wal);
 	MU_RUN(test_seen_inode);
 	MU_RUN(test_seen_files);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
@@ -110,6 +115,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_last_rows_are_written_when_the_walk_ends);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
+	MU_RUN(test_the_consumer_decides_on_the_walkers_note);
+	MU_RUN(test_a_link_to_an_inode_this_run_wrote_ignores_the_note);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
@@ -349,6 +356,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_walk_a_timed_wait_is_not_the_end);
 	MU_RUN(test_walk_a_pop_without_waiting_takes_every_file_and_the_end);
 	MU_RUN(test_walk_after_an_aborted_walk_lists_everything);
+	MU_RUN(test_walk_hands_each_file_over_with_its_walkers_note);
+	MU_RUN(test_walk_a_walker_without_work_idles_first);
 	MU_RUN(test_dedupe_report_quiet_lines);
 	MU_RUN(test_dedupe_report_a_run_that_changed_nothing_prints_zeros);
 	MU_RUN(test_dedupe_report_rows_take_their_own_figures_right_aligned);

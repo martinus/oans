@@ -63,9 +63,10 @@
 #include "scan_hash.h"
 #include "hash_core.h"
 #include "layout_copy.h"
+#include "scan_lookup.h"
 
 static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
-		       struct statx *st);
+		       struct statx *st, const struct walk_note *note);
 static void row_batch_flush(struct filescan *fs);
 static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 				    struct scan_walk *walk, const char *path,
@@ -77,8 +78,10 @@ bool filescan_batch_lost(const struct filescan *fs)
 }
 
 /*
- * End the listing read transaction if one is open, then commit the write batch
- * and checkpoint while no snapshot is open.
+ * The listing flush, on the COMMIT_INTERVAL_SEC cadence: let every read
+ * snapshot of the scan go - the consumer's own (read_open) and the walkers'
+ * (scan_lookups_close() waits for them, scan_lookup.h) - then commit the write
+ * batch and checkpoint while none is open, then let the walkers take new ones.
  *
  * An open snapshot pins the WAL (#261): a checkpoint cannot copy frames past
  * it, and the WAL restarts from its start only once a checkpoint has copied all
@@ -88,37 +91,44 @@ bool filescan_batch_lost(const struct filescan *fs)
  */
 static void scan_read_flush(struct filescan *fs)
 {
-	if (!fs->read_open)
-		return;
-	dbfile_snapshot_end(fs->read_db);
-	fs->read_open = false;
-
+	scan_lookups_close(&fs->lookups);
+	if (fs->read_open) {
+		dbfile_snapshot_end(fs->read_db);
+		fs->read_open = false;
+	}
 	scanw_checkpoint(fs->writer);
+	scan_lookups_open(&fs->lookups);
+	fs->flush_start = elapsed_seconds();
 }
 
-/* Seconds until the listing read transaction is due for a refresh. */
+/* Seconds until the next listing flush is due. */
 static double scan_read_left(const struct filescan *fs, double now)
 {
-	return fs->read_start + COMMIT_INTERVAL_SEC - now;
+	return fs->flush_start + COMMIT_INTERVAL_SEC - now;
 }
 
 /*
- * Keep one read transaction open across the per-file change-detection lookups,
- * refreshed on the COMMIT_INTERVAL_SEC cadence. Listing thread only. This runs
- * only when a file arrives: walk_fileq_wait() and the end of the walk end the
- * snapshot when none does.
+ * Flush once it is due (scan_read_flush()). The consumer asks on every file it
+ * is handed, whether or not it reads the hashfile itself: the walkers' snapshots
+ * are let go only here, on the walk's way out, and when they are old.
+ */
+static void scan_read_due(struct filescan *fs)
+{
+	if (scan_read_left(fs, elapsed_seconds()) <= 0)
+		scan_read_flush(fs);
+}
+
+/*
+ * Keep one read transaction open across the consumer's own change-detection
+ * lookups (the files no walker described, and resumes), until the next flush.
+ * Listing thread only.
  */
 static void scan_read_tick(struct filescan *fs, struct dbhandle *db)
 {
-	double now = elapsed_seconds();
-
 	fs->read_db = db;
-	if (scan_read_left(fs, now) <= 0)
-		scan_read_flush(fs);
-	if (!fs->read_open && dbfile_snapshot_begin(db) == 0) {
+	scan_read_due(fs);
+	if (!fs->read_open && dbfile_snapshot_begin(db) == 0)
 		fs->read_open = true;
-		fs->read_start = now;
-	}
 }
 
 /* Flush and drop the writer. Call while no worker thread is running. */
@@ -153,9 +163,50 @@ static bool walk_stopped(void *ctx)
 	return filescan_batch_lost(ctx);
 }
 
+/*
+ * Each walker's hashfile lookups (scan_lookup.c), on the scan's lookup state:
+ * its own connection and subvolume-id cache, made on its thread when it
+ * starts, its snapshot let go when it waits for work. The fs lock was settled
+ * by the seeding, before any walker started.
+ */
+static void *walk_lookup_begin(void *ctx)
+{
+	struct filescan *fs = ctx;
+
+	return scan_lookup_begin(&fs->lookups,
+				 fs_lock_get(&fs->lock)->is_btrfs);
+}
+
+static void walk_lookup_end(void *ctx, void *wctx)
+{
+	struct filescan *fs = ctx;
+
+	scan_lookup_end(&fs->lookups, wctx);
+}
+
+static void walk_lookup_idle(void *ctx, void *wctx)
+{
+	struct filescan *fs = ctx;
+
+	scan_lookup_idle(&fs->lookups, wctx);
+}
+
+static bool walk_describe(const char *path, const struct statx *st,
+			  void *note, void *ctx, void *wctx)
+{
+	struct filescan *fs = ctx;
+
+	return scan_lookup_describe(&fs->lookups, wctx, path, st, note);
+}
+
 static const struct scan_walk_ops walk_ops = {
 	.admit = walk_admit,
 	.stopped = walk_stopped,
+	.walker_begin = walk_lookup_begin,
+	.walker_end = walk_lookup_end,
+	.walker_idle = walk_lookup_idle,
+	.describe = walk_describe,
+	.note_size = sizeof(struct walk_note),
 };
 
 /* Set up the walk queues. Call before seeding roots via scan_file(). */
@@ -205,14 +256,14 @@ static void consumer_lock_add(const struct filescan *fs,
 }
 
 /*
- * Wait for the next item from the walk; NULL once it is over. While the
- * listing read transaction is open, wait no longer than its refresh deadline,
- * then end it and wait as long as it takes: a consumer idle on a slow walk must
- * not pin the WAL (#261).
+ * Wait for the next item from the walk; NULL once it is over. While a read
+ * snapshot is open, the consumer's or a walker's, wait no longer than the next
+ * flush, then flush and wait as long as it takes: a consumer idle on a slow
+ * walk must not pin the WAL (#261).
  */
 static struct scan_item *walk_fileq_wait(struct filescan *fs)
 {
-	if (fs->read_open) {
+	if (fs->read_open || scan_lookups_held(&fs->lookups)) {
 		double left = MAX(scan_read_left(fs, elapsed_seconds()), 0);
 		struct scan_item *it;
 
@@ -269,6 +320,7 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 
 	loop0 = consumer_now(fs);
 	lock0 = consumer_lock(fs);
+	fs->flush_start = elapsed_seconds();
 	scan_walk_start(&fs->walk);
 
 	/* Consumer: single-threaded __scan_file() for every file found. */
@@ -294,7 +346,8 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 						     it->path, &it->st))
 				ret = 1;
 			else
-				ret = __scan_file(fs, it->path, db, &it->st);
+				ret = __scan_file(fs, it->path, db, &it->st,
+						  it->note);
 		} else {
 			interrupt_report();
 		}
@@ -311,27 +364,15 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	fs->consumer.loop_ns += consumer_now(fs) - loop0;
 	consumer_lock_add(fs, &fs->consumer.lock, &lock0);
 
-	/* The csum workers may write for hours yet; don't pin the WAL (#261). */
+	/*
+	 * The csum workers may write for hours yet; don't pin the WAL (#261).
+	 * The walkers let their snapshots go as they end, so the flush follows
+	 * their join.
+	 */
+	scan_walk_finish(&fs->walk);
 	scan_read_flush(fs);
 	scan_hash_listing_done(&fs->hash);
-
-	scan_walk_finish(&fs->walk);
 	return ret;
-}
-
-static inline bool is_file_renamed(char *path_in_db, char *path)
-{
-	struct stat st;
-
-	if (!path_in_db || path_in_db[0] == '\0' || strcmp(path_in_db, path) == 0)
-		return false;
-
-	/*
-	 * Old path and new paths differs. Could be hardlink,
-	 * so we check if the old still exists (tolerating a >PATH_MAX
-	 * stored path, which the scan can now record - #117).
-	 */
-	return longpath_lstat(path_in_db, &st);
 }
 
 /* Write one batched file row (struct scan_row). */
@@ -636,13 +677,71 @@ static const struct scanw_ops seq_ops = { .work = seq_work,
 					  .name = "resume-seq" };
 
 /*
+ * The subvolume of a file no walker described, from the consumer's own cache,
+ * or by opening the file once per device. False when the file is skipped (it
+ * cannot be opened or asked, or is no longer a regular file), counted and
+ * reported.
+ */
+static bool consumer_subvol(struct filescan *fs, const char *path,
+			    const struct statx *st, uint64_t *subvol)
+{
+	_cleanup_(closefd) int fd = -1;
+	bool not_regular;
+	int ret;
+
+	*subvol = 0;
+	if (!fs_lock_get(&fs->lock)->is_btrfs ||
+	    subvol_cache_get(&fs->subvols, stx_to_dev(st), subvol))
+		return true;
+
+	fd = open_listed_file(path, &not_regular);
+	if (fd == -1 && not_regular) {
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
+		return false;
+	}
+	if (fd == -1) {
+		declare_display_path(disp, path);
+
+		eprintf("Error %d: %s while opening file \"%s\". "
+			"Skipping.\n", errno, strerror(errno), disp);
+		filescan_count_errno_skip(&fs->stats, errno);
+		return false;
+	}
+
+	/*
+	 * Inodes between subvolumes on a btrfs file system can have the same
+	 * i_ino. Get the subvolume id of our file so hard link detection works.
+	 * This is constant within a subvolume (one st_dev), so cache it per
+	 * device.
+	 */
+	ret = lookup_btrfs_subvol(fd, subvol);
+	if (ret) {
+		declare_display_path(disp, path);
+
+		eprintf("Error %d: %s while finding subvol for file "
+			"\"%s\". Skipping.\n", ret, strerror(ret), disp);
+		filescan_count_errno_skip(&fs->stats, ret);
+		return false;
+	}
+
+	subvol_cache_put(&fs->subvols, stx_to_dev(st), *subvol);
+	return true;
+}
+
+/*
  * Returns nonzero on fatal errors only
  * This function queues the file for a csum worker (scan_hash_queue())
  * The roots' filter must have taken path first (scan_roots_add() for a root,
  * scan_roots_admit() below one), and it must be a regular file when listed.
+ *
+ * `note` is what the walker that found the file read about it (walk_describe():
+ * its subvolume and its hashfile row), or NULL, and the consumer then looks
+ * both up itself. Everything that decides on them stays here, serialized: the
+ * seen-inode check comes first, so a link to an inode this run already wrote
+ * never trusts a row read before that write.
  */
 static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
-		       struct statx *st)
+		       struct statx *st, const struct walk_note *note)
 {
 	int ret;
 	_cleanup_(file_cleanup) struct file dbfile = {0,};
@@ -662,47 +761,12 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	}
 
 	pscan_examined();	/* count every file the listing walk visits */
-	scan_read_tick(fs, db);
+	scan_read_due(fs);
 
-	if (fs_lock_get(&fs->lock)->is_btrfs &&
-	    !subvol_cache_get(&fs->subvols, stx_to_dev(st), &dbfile.subvol)) {
-		_cleanup_(closefd) int fd;
-		bool not_regular;
-
-		fd = open_listed_file(path, &not_regular);
-		if (fd == -1 && not_regular) {
-			filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
-			return 0;
-		}
-		if (fd == -1) {
-			declare_display_path(disp, path);
-
-			eprintf("Error %d: %s while opening file \"%s\". "
-				"Skipping.\n", errno, strerror(errno),
-				disp);
-			filescan_count_errno_skip(&fs->stats, errno);
-			return 0;
-		}
-
-		/*
-		 * Inodes between subvolumes on a btrfs file system
-		 * can have the same i_ino. Get the subvolume id of
-		 * our file so hard link detection works. This is constant
-		 * within a subvolume (one st_dev), so cache it per device.
-		 */
-		ret = lookup_btrfs_subvol(fd, &(dbfile.subvol));
-		if (ret) {
-			declare_display_path(disp, path);
-
-			eprintf("Error %d: %s while finding subvol for file "
-				"\"%s\". Skipping.\n", ret, strerror(ret),
-				disp);
-			filescan_count_errno_skip(&fs->stats, ret);
-			return 0;
-		}
-
-		subvol_cache_put(&fs->subvols, stx_to_dev(st), dbfile.subvol);
-	}
+	if (note)
+		dbfile.subvol = note->subvol;
+	else if (!consumer_subvol(fs, path, st, &dbfile.subvol))
+		return 0;
 
 	/*
 	 * The summary's "Files scanned": once per inode, so a tree of hard
@@ -734,15 +798,26 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	/*
 	 * Check the database to see if that file need rescan or not.
 	 */
-	t0 = consumer_now(fs);
-	ret = dbfile_describe_file(db, st->stx_ino, dbfile.subvol, &dbfile);
-	fs->consumer.describe_ns += consumer_now(fs) - t0;
-	if (ret) {
-		vprintf("dbfile_describe_file failed\n");
-		return 0;
+	if (note) {
+		dbfile.id = note->id;
+		dbfile.mtime = note->mtime;
+		dbfile.size = note->size;
+		dbfile.flags = note->flags;
+		dbfile.digest_valid = note->digest_valid;
+		file_renamed = note->renamed;
+	} else {
+		scan_read_tick(fs, db);
+		t0 = consumer_now(fs);
+		ret = dbfile_describe_file(db, st->stx_ino, dbfile.subvol,
+					   &dbfile);
+		fs->consumer.describe_ns += consumer_now(fs) - t0;
+		fs->consumer.describes++;
+		if (ret) {
+			vprintf("dbfile_describe_file failed\n");
+			return 0;
+		}
+		file_renamed = scan_file_renamed(dbfile.filename, path);
 	}
-
-	file_renamed = is_file_renamed(dbfile.filename, path);
 	unchanged = dbfile.mtime == timestamp_to_nano(st->stx_mtime)
 		    && dbfile.size == st->stx_size;
 
@@ -777,10 +852,12 @@ static int __scan_file(struct filescan *fs, char *path, struct dbhandle *db,
 	 * itself stays exactly as it was, since rewriting it would cascade the
 	 * checkpoint and the hashes already stored straight back out.
 	 */
-	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed)
+	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed) {
+		scan_read_tick(fs, db);
 		resumed = scan_hash_resume(&fs->hash, db, dbfile.id,
 					   dbfile.size, dbfile.mtime,
 					   dbfile.filename, &resume);
+	}
 
 	if (!resumed) {
 		row_batch_add(fs, &dbfile, file_renamed);
@@ -855,6 +932,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 	};
 	g_mutex_init(&fs->subvols.ro_lock);
 	fs_lock_init(&fs->lock, &fs->stats);
+	scan_lookups_init(&fs->lookups, fs->params.hashfile, fs->params.stats);
 
 	fs->writer = scanw_open(fs->params.hashfile);
 	abort_on(!fs->writer);
@@ -925,6 +1003,8 @@ void filescan_free(struct filescan *fs)
 	ro_subvol_cache_free(&fs->subvols);
 	g_mutex_clear(&fs->subvols.ro_lock);
 	fs_lock_free(&fs->lock);
+	/* The walkers, its users, were joined in filescan_walk_run(). */
+	scan_lookups_free(&fs->lookups);
 	scan_seen_free_inodes(&fs->seen);
 	scan_roots_free(&fs->roots);
 	layout_copy_free(&fs->layout);
@@ -947,6 +1027,12 @@ const struct scan_consumer_stats *
 filescan_consumer_stats(const struct filescan *fs)
 {
 	return &fs->consumer;
+}
+
+const struct scan_lookup_stats *
+filescan_lookup_stats(const struct filescan *fs)
+{
+	return &fs->lookups.stats;
 }
 
 const struct fs_lock *filescan_fs_lock(const struct filescan *fs)

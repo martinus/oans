@@ -111,6 +111,12 @@ class CliEdgeCaseTest(DuperemoveTest):
 
     TOTALS = re.compile(r"^scan-stats: csum-queue .*; write-lock"
                         r" acquisitions=(\d+) contended=(\d+) ")
+    LOOKUPS = re.compile(
+        r"^scan-stats: lookups walkers=(?P<w_lookups>\d+)"
+        r" \((?P<w_rows>\d+) rows, (?P<w_opens>\d+) subvol-opens,"
+        r" (?P<w_snaps>\d+) snapshots, (?P<w_time>[\d.]+)s\)"
+        r" consumer=(?P<c_lookups>\d+); flushes=(?P<flushes>\d+)"
+        r" \((?P<late>\d+) late, wait=(?P<flush_wait>[\d.]+)s\)$")
 
     def _consumer(self, tree):
         """The consumer's DUPEREMOVE_SCAN_STATS line of a scan of `tree`,
@@ -122,9 +128,12 @@ class CliEdgeCaseTest(DuperemoveTest):
         err = proc.stderr.splitlines()
         lines = [m for m in map(self.CONSUMER.match, err) if m]
         totals = [m for m in map(self.TOTALS.match, err) if m]
+        lookups = [m for m in map(self.LOOKUPS.match, err) if m]
         self.assertEqual(1, len(lines), proc.stderr)
         self.assertEqual(1, len(totals), proc.stderr)
+        self.assertEqual(1, len(lookups), proc.stderr)
         got = lines[0].groupdict()
+        got.update(lookups[0].groupdict())
         c = {k: float(v) if "." in v else int(v) for k, v in got.items()}
         c["total_acq"], c["total_cont"] = map(int, totals[0].groups())
         return c
@@ -162,6 +171,18 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertGreaterEqual(first["batches"], 1, first)
         self.assertEqual(0, second["rows"], second)
         self.assertEqual(0, second["row_acq"], second)
+        # The walkers look every file up, on their own connections: none
+        # has a row on the first run, all five on the second. The consumer
+        # looks up none itself, so its describe is zero; the walk's end
+        # flushes once at least, with no walker left to wait for.
+        for c, rows in ((first, 0), (second, 5)):
+            self.assertEqual(5, c["w_lookups"], c)
+            self.assertEqual(rows, c["w_rows"], c)
+            self.assertEqual(0, c["c_lookups"], c)
+            self.assertEqual(0.0, c["describe"], c)
+            self.assertGreaterEqual(c["w_snaps"], 1, c)
+            self.assertGreaterEqual(c["flushes"], 1, c)
+            self.assertEqual(0, c["late"], c)
 
     HOLDS = re.compile(
         r"^scan-stats: write-lock holds=(?P<holds>\d+)"

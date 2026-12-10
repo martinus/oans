@@ -1288,6 +1288,37 @@ struct dbhandle *dbfile_open_scan_writer(char *filename)
 }
 
 /*
+ * A connection for one thread's file lookups (dbfile_describe_file()) on a
+ * hashfile this run has already opened, identified and brought up to date:
+ * read-only, no DDL and no config sync, so it opens while the scan writer
+ * holds its write transaction (a handle that writes on open would wait for
+ * it). Prepares that one statement. `cache_kb` is its page cache: the pages it
+ * reads are in the OS page cache anyway. NULL on failure, reported.
+ */
+struct dbhandle *dbfile_open_lookup(const char *filename, unsigned int cache_kb)
+{
+	struct dbhandle *result = calloc(1, sizeof(*result));
+	int ret;
+
+	if (!result)
+		return NULL;
+	ret = sqlite3_open_v2(filename, &result->db,
+			      SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL);
+	if (ret) {
+		report_db_open_error(filename, result->db);
+		goto err;
+	}
+	sqlite3_busy_timeout(result->db, 30000);
+	dbfile_set_cache_kb(result, cache_kb);
+	dbfile_prepare_stmt(select_file_changes, SELECT_FILE_CHANGES);
+	return result;
+
+err:
+	dbfile_close_handle(result);
+	return NULL;
+}
+
+/*
  * Open a hashfile for a read-only report. Issues no writes, so it is safe to
  * run concurrently with a deduping oans (no WAL write-lock contention) and
  * never modifies or recreates the file. Returns NULL if the file is missing or

@@ -648,3 +648,170 @@ MU_TEST(test_walk_after_an_aborted_walk_lists_everything)
 		  "a walk after an aborted one did not list everything");
 	mu_check(again.dups == 0);
 }
+
+/* ------------------------------------------------- notes and walker state */
+
+/* What wt_describe() writes: the file's inode, and which walker's state. */
+struct wt_note {
+	uint64_t ino;
+	void *wctx;
+};
+
+static _Atomic unsigned int wt_begins, wt_ends, wt_idles;
+/* The walkers' states: a slot each, still there when the consumer reads. */
+static char wt_walker_slots[16];
+
+static void *wt_walker_begin(void *ctx)
+{
+	unsigned int i = atomic_fetch_add(&wt_begins, 1);
+
+	(void)ctx;
+	return i < sizeof(wt_walker_slots) ? &wt_walker_slots[i] : NULL;
+}
+
+static void wt_walker_end(void *ctx, void *wctx)
+{
+	(void)ctx;
+	if ((char *)wctx >= wt_walker_slots &&
+	    (char *)wctx < wt_walker_slots + sizeof(wt_walker_slots))
+		atomic_fetch_add(&wt_ends, 1);
+}
+
+static void wt_walker_idle(void *ctx, void *wctx)
+{
+	(void)ctx; (void)wctx;
+	atomic_fetch_add(&wt_idles, 1);
+}
+
+/* Declines the file named f0, so a walk can show an item without a note. */
+static bool wt_describe(const char *path, const struct statx *st, void *note,
+			void *ctx, void *wctx)
+{
+	struct wt_note *n = note;
+	const char *base = strrchr(path, '/');
+
+	(void)ctx;
+	if (base && strcmp(base, "/f0") == 0)
+		return false;
+	n->ino = st->stx_ino;
+	n->wctx = wctx;
+	return true;
+}
+
+static const struct scan_walk_ops wt_note_ops = {
+	.admit = wt_admit,
+	.walker_begin = wt_walker_begin,
+	.walker_end = wt_walker_end,
+	.walker_idle = wt_walker_idle,
+	.describe = wt_describe,
+	.note_size = sizeof(struct wt_note),
+};
+
+/*
+ * Each walker gets its own state, made once on its thread and handed back
+ * once when it ends, and describes the files it finds with it: the item comes
+ * with the note, in the same allocation. A file it declines, and a file seeded
+ * with scan_walk_push_file(), come without one.
+ */
+MU_TEST(test_walk_hands_each_file_over_with_its_walkers_note)
+{
+	char *root = wt_mkroot();
+	unsigned int want = wt_fill(root, 2, 2, 3);
+	struct statx seeded = { .stx_mode = S_IFREG | 0644, .stx_ino = 4242 };
+	unsigned int files = 0, noted = 0, declined = 0, wrong = 0;
+	bool seeded_bare = false;
+	struct scan_item *it;
+
+	wt_reset(root);
+	atomic_store(&wt_begins, 0);
+	atomic_store(&wt_ends, 0);
+	wt_guard(__func__);
+	scan_walk_begin(&wt_w, &wt_note_ops, &wt_admitted_dirs, &wt_stats, 4,
+			true);
+	scan_walk_push_file(&wt_w, "/seeded", &seeded);
+	scan_walk_push_dir(&wt_w, strdup(root));
+	scan_walk_start(&wt_w);
+	while ((it = scan_walk_next(&wt_w))) {
+		struct wt_note *n = it->note;
+		const char *base = strrchr(it->path, '/');
+
+		if (strcmp(it->path, "/seeded") == 0) {
+			seeded_bare = n == NULL;
+		} else if (strcmp(base, "/f0") == 0) {
+			files++;
+			declined += n == NULL;
+		} else {
+			files++;
+			noted += n != NULL;
+			if (n && (n->ino != it->st.stx_ino ||
+				  (char *)n->wctx < wt_walker_slots ||
+				  (char *)n->wctx >= wt_walker_slots + 4 ||
+				  (char *)n <= it->path + strlen(it->path)))
+				wrong++;
+		}
+		free(it);
+	}
+	scan_walk_finish(&wt_w);
+	wt_unguard();
+	wt_rmroot(root);
+
+	mu_check(want == 21);
+	mu_check(files == want);
+	mu_assert_int_eq(7, declined);		/* one f0 per directory */
+	mu_assert_int_eq(want - 7, noted);
+	mu_assert_int_eq(0, wrong);
+	mu_check(seeded_bare);
+	mu_assert_int_eq(4, atomic_load(&wt_begins));
+	mu_assert_int_eq(4, atomic_load(&wt_ends));
+}
+
+/* Holds the walker listing the root in admit() until a walker idles. */
+static bool wt_admit_until_idle(const char *path, const struct statx *st,
+				void *ctx)
+{
+	while (S_ISREG(st->stx_mode) && !atomic_load(&wt_idles))
+		sched_yield();
+	return wt_admit(path, st, ctx);
+}
+
+static const struct scan_walk_ops wt_idle_ops = {
+	.admit = wt_admit_until_idle,
+	.walker_idle = wt_walker_idle,
+};
+
+/*
+ * A walker that finds no directory queued says so before it waits: the root
+ * is the only directory, and the walker listing it is held until another one
+ * has idled. Without the call, the walk hangs and the alarm names the test.
+ */
+MU_TEST(test_walk_a_walker_without_work_idles_first)
+{
+	char *root = wt_mkroot();
+	struct wt_seen seen;
+
+	wt_fill(root, 0, 0, 2);
+	atomic_store(&wt_idles, 0);
+	wt_guard(__func__);
+	{
+		GHashTable *paths = g_hash_table_new_full(g_str_hash,
+							  g_str_equal, g_free,
+							  NULL);
+		struct scan_item *it;
+
+		memset(&seen, 0, sizeof(seen));
+		wt_reset(root);
+		scan_walk_begin(&wt_w, &wt_idle_ops, &wt_admitted_dirs,
+				&wt_stats, 2, true);
+		scan_walk_push_dir(&wt_w, strdup(root));
+		scan_walk_start(&wt_w);
+		while ((it = scan_walk_next(&wt_w)))
+			wt_take(&seen, paths, it, root);
+		scan_walk_finish(&wt_w);
+		g_hash_table_destroy(paths);
+	}
+	wt_unguard();
+	wt_rmroot(root);
+
+	mu_check(seen.files == 2);
+	mu_check(atomic_load(&wt_idles) >= 1);
+}

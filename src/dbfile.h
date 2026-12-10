@@ -99,6 +99,13 @@ struct dbhandle *dbfile_open_handle(char *filename);
  * is deduping the same hashfile. NULL if missing or not an oans hashfile. */
 struct dbhandle *dbfile_open_handle_ro(char *filename);
 void dbfile_close_handle(struct dbhandle *db);
+/*
+ * A read-only connection for dbfile_describe_file() alone, with a page cache of
+ * `cache_kb`, on a hashfile this run already opened (dbfile_open_handle()).
+ * Opens nothing new and writes nothing, so any thread may open one while the
+ * scan writer holds its write transaction. NULL on failure.
+ */
+struct dbhandle *dbfile_open_lookup(const char *filename, unsigned int cache_kb);
 
 /*
  * Replace f->filename with a heap copy of `name` (freeing the previous one);

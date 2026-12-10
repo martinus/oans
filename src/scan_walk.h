@@ -11,11 +11,14 @@
  * The parallel directory walk: a pool of walker threads that list the tree
  * (opendir/readdir/statx) and hand every regular file to one consumer.
  *
- * The walkers open no hashfile connection and keep no per-file state: what
- * a file means to the scan is the consumer's business (file_scan.c), which is
- * single-threaded so that its write batch, seen-inode set and read
- * transaction need no lock. The walk only asks the caller, through
- * scan_walk_ops, whether to take an entry (scan_roots.c answers for the scan).
+ * The walk knows nothing of a hashfile and keeps no per-file state: what a
+ * file means to the scan is the consumer's business (file_scan.c), which is
+ * single-threaded so that its write batch, seen-inode set and generation
+ * counter need no lock. The walk asks the caller, through scan_walk_ops,
+ * whether to take an entry (scan_roots.c answers for the scan), and lets it
+ * attach a note to each file it hands over, written on the walker that found
+ * the file with that walker's own state (file_scan.c looks the file up in the
+ * hashfile there, on the walker's own connection).
  *
  * The protocol, all of it on one thread except where noted:
  *
@@ -41,6 +44,12 @@
 /* A regular file the walk found, for the consumer. free() it. */
 struct scan_item {
 	struct statx	st;
+	/*
+	 * What ops->describe wrote about the file (ops->note_size bytes, in the
+	 * same allocation), or NULL: it declined, the walk has no describe, or
+	 * the file was seeded with scan_walk_push_file().
+	 */
+	void		*note;
 	char		path[];		/* NUL-terminated */
 };
 
@@ -61,6 +70,26 @@ struct scan_walk_ops {
 	 * directory. May be NULL.
 	 */
 	bool (*stopped)(void *ctx);
+	/*
+	 * Each walker's own state, made by walker_begin() on the walker's thread
+	 * when it starts and handed to walker_end() there when it stops, after
+	 * its last describe(). Both may be NULL; walker_begin() may return NULL.
+	 */
+	void *(*walker_begin)(void *ctx);
+	void (*walker_end)(void *ctx, void *wctx);
+	/*
+	 * The walker found no directory queued and is about to wait for one.
+	 * May be NULL.
+	 */
+	void (*walker_idle)(void *ctx, void *wctx);
+	/*
+	 * Write a note of note_size bytes about a regular file the walk takes,
+	 * before it is queued: its path, its statx, the walker's state. False
+	 * hands the file over without one. Walker threads only. May be NULL.
+	 */
+	bool (*describe)(const char *path, const struct statx *st, void *note,
+			 void *ctx, void *wctx);
+	size_t note_size;
 };
 
 /*
@@ -112,7 +141,10 @@ void scan_walk_begin(struct scan_walk *w, const struct scan_walk_ops *ops,
  */
 void scan_walk_push_dir(struct scan_walk *w, char *path);
 
-/* Hand a regular file to the consumer, behind every file queued before it. */
+/*
+ * Hand a regular file to the consumer, behind every file queued before it,
+ * without a note.
+ */
 void scan_walk_push_file(struct scan_walk *w, const char *path,
 			 const struct statx *st);
 

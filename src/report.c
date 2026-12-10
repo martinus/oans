@@ -619,7 +619,8 @@ void print_header(const struct options *cfg)
 
 /*
  * The consumer's line of DUPEREMOVE_SCAN_STATS: where the single consumer's
- * time went (waiting on the walkers, the row lookup, the batched row writes
+ * time went (waiting on the walkers, its own row lookups for the files no
+ * walker described (report_lookups()), the batched row writes
  * with their write-lock wait, the handoff to the csum queue), and the write lock split
  * between the consumer's loop and everything else (the csum workers, and the
  * main thread outside the loop). Tells a starved csum pool's cause: walkers
@@ -646,6 +647,27 @@ static void report_consumer_stats(const struct scan_consumer_stats *c,
 		l->contended, l->wait_ns / 1e9, lock_total - l->total,
 		lock_contended - l->contended,
 		(lock_wait_ns - l->wait_ns) / 1e9);
+}
+
+/*
+ * DUPEREMOVE_SCAN_STATS' line on the hashfile lookups: those the walkers made
+ * (files, rows found, opens to learn a subvolume, read snapshots taken, and
+ * their time: thread time summed over the walkers, beside the consumer's loop,
+ * not in it), the files the consumer looked up itself (its `describe`), and
+ * the listing flushes: how often the consumer let every snapshot go, how often
+ * a walker still held one when the wait ran out, and the time it waited.
+ */
+static void report_lookups(const struct scan_lookup_stats *w,
+			   const struct scan_consumer_stats *c)
+{
+	eprintf("scan-stats: lookups walkers=%" PRIu64 " (%" PRIu64 " rows,"
+		" %" PRIu64 " subvol-opens, %" PRIu64 " snapshots, %.3fs)"
+		" consumer=%" PRIu64 "; flushes=%" PRIu64 " (%" PRIu64
+		" late, wait=%.3fs)\n",
+		atomic_load(&w->lookups), atomic_load(&w->rows),
+		atomic_load(&w->subvol_opens), atomic_load(&w->snapshots),
+		atomic_load(&w->lookup_ns) / 1e9, c->describes, w->closes,
+		w->closes_late, w->close_wait_ns / 1e9);
 }
 
 /*
@@ -783,6 +805,7 @@ void report_scan_stats(const struct filescan *fs, bool on)
 		lock_contended ? lock_wait_ns / 1e3 / lock_contended : 0.0);
 	report_consumer_stats(filescan_consumer_stats(fs), lock_total,
 			      lock_contended, lock_wait_ns);
+	report_lookups(filescan_lookup_stats(fs), filescan_consumer_stats(fs));
 	report_lock_holds(filescan_writer_stats(fs));
 	report_csum_phases(fs, workers);
 	report_csum_batches(fs);

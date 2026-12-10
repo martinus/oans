@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -37,10 +38,11 @@
 
 /*
  * Walker threads traverse the tree - opendir/readdir/statx plus the caller's
- * admit() - which is the listing cost and scales nearly linearly across cores.
- * Every regular file they find is handed to a single consumer that does all
- * the per-file work, so the hashfile writes, the generation counter, the
- * seen-inode set and the batched read stay single-threaded (file_scan.c).
+ * admit() and describe() - which is the listing cost and scales nearly
+ * linearly across cores. Every regular file they find is handed to a single
+ * consumer that decides what to do with it, so the hashfile writes, the
+ * generation counter and the seen-inode set stay single-threaded
+ * (file_scan.c).
  */
 
 #define WALK_STOP	((void *)1)	/* queue sentinel */
@@ -103,25 +105,61 @@ static void dirq_finished(struct scan_walk *w)
 		dirq_stop_walkers(w);
 }
 
-void scan_walk_push_file(struct scan_walk *w, const char *path,
-			 const struct statx *st)
+/*
+ * A queue item for `path`, with room for a note after the path when the walk
+ * has a describe(); NULL, reported, when there is no memory for it.
+ */
+static struct scan_item *item_new(const struct scan_walk *w, const char *path,
+				  const struct statx *st, size_t *note_off)
 {
 	size_t n = strlen(path) + 1;
-	struct scan_item *it = malloc(sizeof(*it) + n);
+	size_t note = w->ops && w->ops->describe ? w->ops->note_size : 0;
+	struct scan_item *it;
 
+	/* The note goes after the path, aligned for any member. */
+	*note_off = (sizeof(*it) + n + _Alignof(max_align_t) - 1) &
+		    ~(_Alignof(max_align_t) - 1);
+	it = malloc(note ? *note_off + note : sizeof(*it) + n);
 	if (!it) {
 		declare_display_path(disp, path);
 
 		eprintf("scan: out of memory queuing %s\n", disp);
-		return;
+		return NULL;
 	}
 	it->st = *st;
+	it->note = NULL;
 	memcpy(it->path, path, n);
+	return it;
+}
+
+void scan_walk_push_file(struct scan_walk *w, const char *path,
+			 const struct statx *st)
+{
+	size_t off;
+	struct scan_item *it = item_new(w, path, st, &off);
+
+	if (it)
+		g_async_queue_push(w->fileq, it);
+}
+
+/* A file a walker found: described with the walker's state, then queued. */
+static void walker_push_file(struct scan_walk *w, void *wctx, const char *path,
+			     const struct statx *st)
+{
+	size_t off;
+	struct scan_item *it = item_new(w, path, st, &off);
+
+	if (!it)
+		return;
+	if (w->ops->describe && w->ops->describe(it->path, &it->st,
+						 (char *)it + off, w->ctx,
+						 wctx))
+		it->note = (char *)it + off;
 	g_async_queue_push(w->fileq, it);
 }
 
 /* Read one directory: queue subdirs, hand regular files to the consumer. */
-static void process_dir(struct scan_walk *w, const char *path)
+static void process_dir(struct scan_walk *w, void *wctx, const char *path)
 {
 	struct dirent *entry;
 	struct statx st;
@@ -251,7 +289,7 @@ static void process_dir(struct scan_walk *w, const char *path)
 			continue;
 
 		if (S_ISREG(st.stx_mode))
-			scan_walk_push_file(w, child, &st);
+			walker_push_file(w, wctx, child, &st);
 		else if (w->recurse)
 			scan_walk_push_dir(w, strdup(child));
 	}
@@ -260,9 +298,16 @@ static void process_dir(struct scan_walk *w, const char *path)
 static gpointer walk_thread(gpointer arg)
 {
 	struct scan_walk *w = arg;
+	void *wctx = w->ops->walker_begin ? w->ops->walker_begin(w->ctx) : NULL;
 
 	for (;;) {
-		char *path = g_async_queue_pop(w->dirq);
+		char *path = g_async_queue_try_pop(w->dirq);
+
+		if (!path) {
+			if (w->ops->walker_idle)
+				w->ops->walker_idle(w->ctx, wctx);
+			path = g_async_queue_pop(w->dirq);
+		}
 
 		if (path == WALK_STOP)
 			break;
@@ -275,11 +320,13 @@ static gpointer walk_thread(gpointer arg)
 		 * on an empty queue forever - the counter still has to unwind.
 		 */
 		if (!interrupted() && !walk_aborted(w))
-			process_dir(w, path);
+			process_dir(w, wctx, path);
 		free(path);
 		dirq_finished(w);
 	}
 
+	if (w->ops->walker_end)
+		w->ops->walker_end(w->ctx, wctx);
 	return NULL;
 }
 

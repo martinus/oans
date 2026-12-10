@@ -10,6 +10,7 @@
 #include "suite.h"
 
 #include "file_scan.c"
+#include "scan_lookup.c"
 /* The scan's counters, #included so scripts/mutate/bugs/scan_stats.txt can
  * replay; test_scan_stats.c (tu_plain.c) reaches them through the header. */
 #include "scan_stats.c"
@@ -37,6 +38,7 @@ int scan_hash_test_open(const char *path, bool *not_regular);
  * through that file's fixtures, and C wants them declared first.
  */
 #include "test_file_scan.c"
+#include "test_scan_lookup.c"
 #include "test_scan_hash.c"
 #include "test_find_dupes.c"
 #include "test_progress.c"

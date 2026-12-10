@@ -2,6 +2,7 @@
 #define	__FILE_SCAN_H__
 
 #include <sys/types.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -11,6 +12,7 @@
 #include "hash_core.h"
 #include "layout_copy.h"
 #include "scan_hash.h"
+#include "scan_lookup.h"
 #include "scan_roots.h"
 #include "scan_seen.h"
 #include "scan_stats.h"
@@ -59,7 +61,13 @@ struct scan_consumer_stats {
 	 * listing snapshot when the wait outlasts it (#261).
 	 */
 	uint64_t	walk_wait_ns;
-	uint64_t	describe_ns;	/* dbfile_describe_file() */
+	/*
+	 * The consumer's own dbfile_describe_file() calls, for the files no
+	 * walker described (struct scan_lookup_stats): a regular-file root, a
+	 * scan without --hashfile, a lookup that failed on the walker.
+	 */
+	uint64_t	describe_ns;
+	uint64_t	describes;
 	/*
 	 * Writing file rows (a batch of them, or a resumed file's seq), lock
 	 * wait included; the rows written, and the takes of the lock they cost.
@@ -121,8 +129,10 @@ struct scan_row_batch {
  * owns it all; other threads only read fields that do not change while they
  * run:
  * - the walker threads read the roots' filter fields (admit), `lock` (set
- *   while seeding; its device cache has a mutex), and `writer` and
- *   `batch_lost` (stopped, through filescan_batch_lost());
+ *   while seeding; its device cache has a mutex), `params` (describe), and
+ *   `writer` and `batch_lost` (stopped, through filescan_batch_lost()), and
+ *   use `lookups` (scan_lookup.h: atomics, and a mutex for the gate); each
+ *   has its own hashfile connection and subvolume-id cache there;
  * - the csum workers use `writer`, whose own write lock serializes them,
  *   `layout`, which has its own mutex, `hash` (its queue has a mutex, the
  *   rest is fixed by scan_hash_start()) and `lock` (is_btrfs).
@@ -145,10 +155,16 @@ struct filescan {
 	/* The writer's commits and checkpoints (DUPEREMOVE_SCAN_STATS). */
 	struct scanw_stats	writer_stats;	/* dbfile_scan.h */
 
-	/* The listing read transaction, refreshed every COMMIT_INTERVAL_SEC. */
+	/*
+	 * The consumer's own read transaction (the files no walker described),
+	 * and when the last listing flush let it and the walkers' go: one is due
+	 * every COMMIT_INTERVAL_SEC (scan_read_flush()).
+	 */
 	struct dbhandle		*read_db;	/* listing handle whose reads we batch */
 	bool			read_open;
-	double			read_start;
+	double			flush_start;
+	/* The walkers' lookups and their read snapshots (scan_lookup.h). */
+	struct scan_lookups	lookups;
 
 	/*
 	 * Generations: the stored dedupe watermark, the generation the next file
@@ -229,6 +245,10 @@ const struct scan_stats *filescan_stats(const struct filescan *fs);
 /* Where the consumer's time went, read after the scan. */
 const struct scan_consumer_stats *
 filescan_consumer_stats(const struct filescan *fs);
+
+/* The walkers' hashfile lookups and the listing flushes, after the scan. */
+const struct scan_lookup_stats *
+filescan_lookup_stats(const struct filescan *fs);
 
 /* The scan's filesystem lock, read after the scan (fs_lock.h). */
 const struct fs_lock *filescan_fs_lock(const struct filescan *fs);
