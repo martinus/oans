@@ -524,11 +524,11 @@ static unsigned int pool_threads(unsigned int own, unsigned int shorthand,
  * (--walk-threads, --hash-threads, --dedupe-threads, --search-threads) wins
  * over the --io-threads shorthand for the three I/O pools whatever their order
  * on the command line, since both are only read here. A pool with neither gets
- * the storage's pick: walkers and the dedupe pool the io-threads
- * recommendation, capped where btrfs metadata contention plateaus; the csum
- * pool its own, larger on known non-rotational storage; the partial-mode
- * search pool the core count, capped. A zeroed profile (failed detect) reads
- * as unknown media, which both recommendations handle.
+ * the storage's pick: the dedupe pool the io-threads recommendation; the
+ * walkers and the csum pool their own, larger on known non-rotational storage
+ * and the io-threads answer elsewhere; the partial-mode search pool the core
+ * count, capped. A zeroed profile (failed detect) reads as unknown media,
+ * which every recommendation handles.
  */
 static void resolve_thread_defaults(struct options *o,
 				    const struct storage_profile *p,
@@ -537,7 +537,8 @@ static void resolve_thread_defaults(struct options *o,
 	unsigned int io = storage_recommend_io_threads(p, ncpus);
 	unsigned int search = ncpus < AUTO_THREADS_CAP ? ncpus : AUTO_THREADS_CAP;
 
-	o->walk_threads = pool_threads(o->walk_threads, o->io_threads, io);
+	o->walk_threads = pool_threads(o->walk_threads, o->io_threads,
+				       storage_recommend_walk_threads(p, ncpus));
 	o->hash_threads = pool_threads(o->hash_threads, o->io_threads,
 				       storage_recommend_hash_threads(p, ncpus));
 	o->dedupe_threads = pool_threads(o->dedupe_threads, o->io_threads, io);

@@ -23,14 +23,24 @@
 #include <stddef.h>
 
 /*
- * Upper bound for any auto-detected worker-thread count. On btrfs the walk
- * plateaus at ~8 threads on metadata b-tree lock contention regardless of the
- * disk, so more just burns cores. Both the io-threads recommendation (walkers,
- * dedupe pool) and the search-threads default are capped here; an explicit
- * thread option overrides it. The csum pool on known non-rotational storage has its own cap,
- * HASH_THREADS_CAP.
+ * Upper bound for the io-threads recommendation (the dedupe pool, and the
+ * walkers and hashers off known non-rotational storage) and the search-threads
+ * default; an explicit thread option overrides it. The walkers and the csum
+ * pool on known non-rotational storage have their own counts,
+ * WALK_THREADS_CAP and HASH_THREADS_CAP.
  */
 #define AUTO_THREADS_CAP	8
+
+/*
+ * The auto-detected walker count on known non-rotational storage, on any
+ * number of cores. A first scan is bound by the csum pool, flat from 4 to 32
+ * walkers; a rerun with an up-to-date hashfile is bound by the walk, whose
+ * walkers mostly wait on cold metadata reads. 8 -> 16 cut cold reruns of real
+ * trees by 10-38%, and the old default (min(nproc, 8)) -> 16 by up to 54% on 4
+ * cores; 32 bought little more. The numbers are
+ * in .claude/rules/scan-walk.md.
+ */
+#define WALK_THREADS_CAP	16
 
 /*
  * The auto-detected csum (hashing) pool on known non-rotational storage, on
@@ -64,11 +74,11 @@ struct storage_profile {
 int storage_detect(const char *path, struct storage_profile *p);
 
 /*
- * Recommend the walker and dedupe pool size (--walk-threads, --dedupe-threads)
- * for this profile and CPU count. Pure, so it is unit-tested directly
- * (tests/unit/test_storage.c). The SSD/unknown path (min(nproc,8)) is the
- * measured one; the HDD and pool constants are conservative estimates, not
- * measured -- see .claude/rules/io-threads.md before changing them.
+ * Recommend the dedupe pool size (--dedupe-threads), and the walkers' and
+ * hashers' off known non-rotational storage, for this profile and CPU count.
+ * Pure, so it is unit-tested directly (tests/unit/test_storage.c). The
+ * HDD and pool constants are conservative estimates, not measured -- see
+ * .claude/rules/io-threads.md before changing them.
  */
 unsigned int storage_recommend_io_threads(const struct storage_profile *p,
 					  unsigned int ncpus);
@@ -81,6 +91,15 @@ unsigned int storage_recommend_io_threads(const struct storage_profile *p,
  * since more readers there are unmeasured.
  */
 unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
+					    unsigned int ncpus);
+
+/*
+ * Recommend the walker count when neither --walk-threads nor --io-threads was
+ * given. Pure. Known non-rotational storage gets WALK_THREADS_CAP whatever
+ * ncpus is; rotational or unknown media get exactly
+ * storage_recommend_io_threads(), since more walkers there are unmeasured.
+ */
+unsigned int storage_recommend_walk_threads(const struct storage_profile *p,
 					    unsigned int ncpus);
 
 /* One-line human summary, e.g. "btrfs pool of 4 devices, rotational (HDD)". */

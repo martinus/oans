@@ -278,9 +278,11 @@ Under the hood, for each round and interleaving the binaries, it:
   logical extents while disk holds compressed blocks. For ground truth compare
   `compsize` **Disk Usage** before/after; `Referenced` staying constant proves
   nothing was lost.
-- **Walker parallelism plateaus.** On btrfs, scaling the walkers past ~8 gives
-  no wall-clock gain — it is metadata b-tree lock contention, not I/O. oans sizes
-  the default from the detected storage; pass `--walk-threads=N` to override.
+- **Walker parallelism plateaus.** On btrfs, a first scan gains nothing from
+  more walkers (hashing is the limit), and a rerun with an up-to-date hashfile
+  stops gaining at ~16, when the single thread that looks each file up in the
+  hashfile becomes the limit. oans sizes the default from the detected storage
+  (16 on an SSD); pass `--walk-threads=N` to override.
 - **One machine, one filesystem.** A fast NVMe here — on a slow HDD (a typical
   NAS) the cold dedupe re-read is far more expensive, so the larger-than-RAM gap
   would be *larger*, not smaller. The cgroup cap models RAM pressure; a real

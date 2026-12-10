@@ -195,10 +195,21 @@ unsigned int storage_recommend_io_threads(const struct storage_profile *p,
 	return want < base ? want : base;
 }
 
+unsigned int storage_recommend_walk_threads(const struct storage_profile *p,
+					    unsigned int ncpus)
+{
+	/* Rotational or unknown: as the hashers, the io-threads answer. */
+	if (!p->rotational_known || p->rotational)
+		return storage_recommend_io_threads(p, ncpus);
+
+	/* Not the cores: a walker mostly waits on its metadata read. */
+	return WALK_THREADS_CAP;
+}
+
 unsigned int storage_recommend_hash_threads(const struct storage_profile *p,
 					    unsigned int ncpus)
 {
-	/* Rotational or unknown: the walkers' default, unmeasured beyond. */
+	/* Rotational or unknown: the io-threads answer, unmeasured beyond. */
 	if (!p->rotational_known || p->rotational)
 		return storage_recommend_io_threads(p, ncpus);
 
