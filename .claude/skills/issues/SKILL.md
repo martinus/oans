@@ -192,7 +192,12 @@ theirs and their reports do not show it:
 
 - `scripts/agent-timing.py <session-id>`: wall, tool, idle and model time
   per agent, tool time by kind (gates, bench, mutation, tests, wait), the
-  slowest calls, failed calls and repeated commands.
+  slowest calls, failed calls and repeated commands; then the churn: agents
+  that ended without a report, fix rounds and re-reviews per branch, gate
+  reruns and weakened passes, failed calls by cause, main-thread idle by
+  what resumed it, compactions, repeated reads, hand-rolled patterns (script
+  candidates), briefs that send an agent to wait, and the T3 delegated
+  tasks it cannot see.
 - For each large or avoidable cost (a gate rerun on an unchanged tree, a
   foreground poll, a replay of every bug file for a test-only change), fix the
   brief, the agent file or this skill so the next loop skips it, and say what
