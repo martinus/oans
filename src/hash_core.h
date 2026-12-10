@@ -174,10 +174,16 @@ struct hash_core {
 	size_t read_cap; /* offset of the next all-hole block: reads stop here (see fill_buffer) */
 	struct fiemap *fiemap;		/* the caller's; never freed here */
 	unsigned int extent_cursor; /* resume hint for get_extent() */
-	struct running_checksum *file_csum;
-	struct running_checksum *extent_csum;
 	struct hash_rows rows;
 	int error;			/* errno of HASH_READ_FAILED */
+	bool extent_open;		/* an extent digest is in flight */
+	/*
+	 * The digests in flight, held here so a file allocates no hash state
+	 * (#413): the file's from hash_core_start() to hash_core_finish(), the
+	 * extent's while extent_open. Last, being 64-byte aligned.
+	 */
+	struct running_checksum file_csum;
+	struct running_checksum extent_csum;
 };
 
 /*
@@ -189,8 +195,8 @@ void hash_core_init(struct hash_core *hc, const struct hash_params *p,
 		    const struct hash_source *src,
 		    const struct hash_sink *sink);
 
-/* Start the file digest. False on OOM. */
-bool hash_core_start(struct hash_core *hc);
+/* Start the file digest. */
+void hash_core_start(struct hash_core *hc);
 
 /*
  * Size the staged rows from hc->fiemap. False on OOM. Before hash_core_run(),
@@ -199,8 +205,9 @@ bool hash_core_start(struct hash_core *hc);
 bool hash_core_alloc_rows(struct hash_core *hc);
 
 /*
- * Carry on where a checkpoint left off (#159): the core takes over both
- * running checksums (ext_csum may be NULL) and continues at `off`.
+ * Carry on where a checkpoint left off (#159): the core copies in both running
+ * checksums and frees them (ext_csum may be NULL: no extent digest in flight),
+ * and continues at `off`.
  */
 void hash_core_resume(struct hash_core *hc, struct running_checksum *file_csum,
 		      struct running_checksum *ext_csum, uint64_t off);
@@ -246,7 +253,7 @@ bool hash_core_inlined(const struct hash_core *hc);
 /* The staged block rows have been stored: reuse the array. */
 void hash_rows_blocks_stored(struct hash_rows *rows);
 
-/* Release what `hc` holds: checksums in flight and the staged rows. */
+/* Release what `hc` holds: the staged rows. */
 void hash_core_free(struct hash_core *hc);
 
 /* Release staged rows: hash_core_free()'s, or rows taken from it. */

@@ -30,10 +30,24 @@
 
 unsigned int blocksize = DEFAULT_BLOCKSIZE;
 
-struct xxhash_running_checksum {
-        XXH3_state_t *state;
-};
-DECLARE_RUNNING_CSUM_CAST_FUNCS(xxhash_running_checksum);
+/*
+ * The caller's bytes as the XXH3 state they hold. Only this file looks inside
+ * them, and only through this type, so no other type ever reads the bytes.
+ */
+_Static_assert(sizeof(XXH3_state_t) <= sizeof(struct running_checksum),
+	       "XXH3_state_t outgrew RUNNING_CSUM_BYTES (csum.h)");
+_Static_assert(_Alignof(XXH3_state_t) <= _Alignof(struct running_checksum),
+	       "XXH3_state_t needs more alignment than struct running_checksum");
+
+static inline XXH3_state_t *xxh_state(struct running_checksum *c)
+{
+	return (XXH3_state_t *)(void *)c->opaque;
+}
+
+static inline const XXH3_state_t *xxh_cstate(const struct running_checksum *c)
+{
+	return (const XXH3_state_t *)(const void *)c->opaque;
+}
 
 void digest_to_hex(char *out, const unsigned char *digest, unsigned int len)
 {
@@ -65,45 +79,50 @@ uint64_t csum_path(const char *path)
 	return XXH3_64bits(path, strlen(path));
 }
 
-struct running_checksum *start_running_checksum(void)
+void running_checksum_init(struct running_checksum *c)
 {
-	struct xxhash_running_checksum *c =
-		calloc(1, sizeof(struct xxhash_running_checksum));
-
-	abort_on(!c);
-	c->state = XXH3_createState();
-	abort_on(!c->state);
 	/*
-	 * Zero the whole struct before resetting it, which xxhash sanctions
+	 * Zero the whole state before resetting it, which xxhash sanctions
 	 * (XXH3_INITSTATE is a field-wise version of the same thing). A reset
 	 * only initialises the fields it uses, so the alignment padding and the
-	 * unused tail of the internal buffer stay whatever the allocator left -
-	 * fine while the state never leaves the process, but running_checksum_
-	 * save() copies it out verbatim and those bytes would then be written to
-	 * the hashfile uninitialised. Caught by valgrind, and worth keeping
-	 * caught: a snapshot must be fully defined bytes.
+	 * unused tail of the internal buffer stay whatever was there - fine
+	 * while the state never leaves the process, but running_checksum_save()
+	 * copies it out verbatim and those bytes would then be written to the
+	 * hashfile uninitialised, or, in a reused state, hold the previous
+	 * file's bytes. Caught by valgrind, and worth keeping caught: a snapshot
+	 * must be fully defined bytes.
 	 */
-	memset(c->state, 0, sizeof(XXH3_state_t));
-	XXH3_128bits_reset(c->state);
-	return priv_to_rc(c);
+	memset(c, 0, sizeof(*c));
+	XXH3_128bits_reset(xxh_state(c));
 }
 
-void add_to_running_checksum(struct running_checksum *_c,
+void add_to_running_checksum(struct running_checksum *c,
 			     unsigned char *buf, unsigned int len)
 {
-	struct xxhash_running_checksum *c = rc_to_priv(_c);
-	XXH3_128bits_update(c->state, buf, len);
+	XXH3_128bits_update(xxh_state(c), buf, len);
 }
 
-void finish_running_checksum(struct running_checksum *_c, unsigned char *digest)
+void running_checksum_digest(const struct running_checksum *c,
+			     unsigned char *digest)
 {
-	_cleanup_(freep) struct xxhash_running_checksum *c = rc_to_priv(_c);
+	store_digest(digest, XXH3_128bits_digest(xxh_cstate(c)));
+}
 
-	XXH128_hash_t hash = XXH3_128bits_digest(c->state);
+struct running_checksum *start_running_checksum(void)
+{
+	struct running_checksum *c =
+		aligned_alloc(_Alignof(struct running_checksum), sizeof(*c));
 
+	abort_on(!c);
+	running_checksum_init(c);
+	return c;
+}
+
+void finish_running_checksum(struct running_checksum *c, unsigned char *digest)
+{
 	if (digest)
-		store_digest(digest, hash);
-	XXH3_freeState(c->state);
+		running_checksum_digest(c, digest);
+	free(c);
 }
 
 /*
@@ -161,9 +180,8 @@ size_t running_checksum_state_size(void)
 	return sizeof(struct csum_state_hdr) + sizeof(XXH3_state_t);
 }
 
-int running_checksum_save(struct running_checksum *_c, void *buf, size_t len)
+int running_checksum_save(struct running_checksum *c, void *buf, size_t len)
 {
-	struct xxhash_running_checksum *c = rc_to_priv(_c);
 	/*
 	 * The version an older binary wrote, for DUPEREMOVE_OLD_HOLE_DIGESTS.
 	 * Must agree with hash_params.old_hole_digests (scan_hash_start()).
@@ -179,14 +197,15 @@ int running_checksum_save(struct running_checksum *_c, void *buf, size_t len)
 		return -EINVAL;
 
 	memcpy(buf, &hdr, sizeof(hdr));
-	memcpy((char *)buf + sizeof(hdr), c->state, sizeof(XXH3_state_t));
+	memcpy((char *)buf + sizeof(hdr), xxh_state(c), sizeof(XXH3_state_t));
 	return 0;
 }
 
 struct running_checksum *running_checksum_restore(const void *buf, size_t len)
 {
 	struct csum_state_hdr hdr;
-	struct xxhash_running_checksum *c;
+	struct running_checksum *c;
+	XXH3_state_t *state;
 	const unsigned char *secret;
 
 	if (len != running_checksum_state_size())
@@ -198,9 +217,8 @@ struct running_checksum *running_checksum_restore(const void *buf, size_t len)
 	    hdr.state_size != sizeof(XXH3_state_t))
 		return NULL;
 
-	c = rc_to_priv(start_running_checksum());
-	if (!c)
-		return NULL;
+	c = start_running_checksum();
+	state = xxh_state(c);
 
 	/*
 	 * The state holds a pointer to the library's static default secret, so
@@ -208,9 +226,9 @@ struct running_checksum *running_checksum_restore(const void *buf, size_t len)
 	 * is plain data: take the freshly-reset state's pointer and overwrite
 	 * the rest.
 	 */
-	secret = c->state->extSecret;
-	memcpy(c->state, (const char *)buf + sizeof(hdr), sizeof(XXH3_state_t));
-	c->state->extSecret = secret;
+	secret = state->extSecret;
+	memcpy(state, (const char *)buf + sizeof(hdr), sizeof(XXH3_state_t));
+	state->extSecret = secret;
 
-	return priv_to_rc(c);
+	return c;
 }

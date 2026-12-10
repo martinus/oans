@@ -68,6 +68,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
 	MU_RUN(test_running_checksum_state_version);
+	MU_RUN(test_a_reused_running_checksum_saves_what_a_fresh_one_does);
 	MU_RUN(test_digest_to_hex);
 	MU_RUN(test_is_block_zeroed);
 	MU_RUN(test_is_area_ignored);

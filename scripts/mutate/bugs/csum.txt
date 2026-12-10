@@ -40,11 +40,11 @@
 # means nothing in the process that reads it back. Following it is a wrong
 # digest at best.
 <<<
-	secret = c->state->extSecret;
-	memcpy(c->state, (const char *)buf + sizeof(hdr), sizeof(XXH3_state_t));
-	c->state->extSecret = secret;
+	secret = state->extSecret;
+	memcpy(state, (const char *)buf + sizeof(hdr), sizeof(XXH3_state_t));
+	state->extSecret = secret;
 ===
-	memcpy(c->state, (const char *)buf + sizeof(hdr), sizeof(XXH3_state_t));
+	memcpy(state, (const char *)buf + sizeof(hdr), sizeof(XXH3_state_t));
 >>>
 
 # the checkpoint records a state nothing was ever fed into
@@ -53,7 +53,7 @@
 # saves the wrong object - and invisible everywhere downstream, because a wrong
 # digest is indistinguishable from a file with no duplicate.
 <<<
-	memcpy((char *)buf + sizeof(hdr), c->state, sizeof(XXH3_state_t));
+	memcpy((char *)buf + sizeof(hdr), xxh_state(c), sizeof(XXH3_state_t));
 ===
 	{
 		XXH3_state_t empty;
@@ -89,4 +89,21 @@
 				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC,
 ===
 				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC_V1,
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# Not shipped: written with the reused checksum states (#413), where one state
+# hashes extent after extent and file after file.
+
+# init leaves the last use's bytes in the state
+# A reset sets only the fields it uses: the buffer tail keeps the previous
+# file's bytes, a checkpoint writes them into the hashfile, and two
+# checkpoints of the same bytes differ. Caught by
+# test_a_reused_running_checksum_saves_what_a_fresh_one_does.
+<<<
+	memset(c, 0, sizeof(*c));
+	XXH3_128bits_reset(xxh_state(c));
+===
+	XXH3_128bits_reset(xxh_state(c));
 >>>

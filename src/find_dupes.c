@@ -157,7 +157,7 @@ static int compare_extents(struct filerec *orig_file,
 	struct file_block *start[2];
 	struct file_block *end[2] = { NULL, NULL };
 	uint64_t extent_end;
-	struct running_checksum *csum;
+	struct running_checksum csum;
 	unsigned char match_id[DIGEST_LEN] = {0, };
 	uint64_t orig_blkno, walk_blkno, match_end;
 	bool matchmore = true;
@@ -193,13 +193,13 @@ next_match:
 	 * XXX: There's no need for this, we ought to just generate a
 	 * unique identifier for our tree.
 	 */
-	csum = start_running_checksum();
+	running_checksum_init(&csum);
 
 	while (block->b_parent == orig->b_parent && block->b_loff < extent_end) {
 		end[0] = orig;
 		end[1] = block;
 
-		add_to_running_checksum(csum, block->b_parent->dl_hash,
+		add_to_running_checksum(&csum, block->b_parent->dl_hash,
 					DIGEST_LEN);
 
 		if (end_of_block_list(orig) || end_of_block_list(block)) {
@@ -225,7 +225,7 @@ next_match:
 		}
 	}
 
-	finish_running_checksum(csum, match_id);
+	running_checksum_digest(&csum, match_id);
 
 	/*
 	 * No matches - we never even entered the search loop. This

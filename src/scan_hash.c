@@ -849,7 +849,7 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 			"the checkpoint carries no extent state");
 	}
 
-	/* hash_core_free() owns the checksums from here on. */
+	/* hash_core_resume() frees the checksums. */
 	hash_core_resume(hc, r->csum, r->ext_csum, r->off);
 	r->csum = r->ext_csum = NULL;
 	return true;
@@ -1177,8 +1177,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		return;
 	}
 
-	if (!hash_core_start(&hc))
-		return;
+	hash_core_start(&hc);
 
 	/* Whatever is at the name now, a FIFO above all (see the helper). */
 	t0 = phase_now(ph);

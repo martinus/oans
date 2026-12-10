@@ -101,6 +101,44 @@ MU_TEST(test_running_checksum_save_refuses_a_short_buffer) {
 }
 
 /*
+ * A state is reused from extent to extent and from file to file (#413), and a
+ * checkpoint saves it verbatim. Init must clear what the last use left in it:
+ * a reset sets only the fields it uses, so the internal buffer's tail would
+ * carry the previous bytes into the hashfile, and two checkpoints of the same
+ * bytes would differ.
+ */
+MU_TEST(test_a_reused_running_checksum_saves_what_a_fresh_one_does) {
+	size_t len = running_checksum_state_size();
+	_cleanup_(freep) unsigned char *a = malloc(len);
+	_cleanup_(freep) unsigned char *b = malloc(len);
+	struct running_checksum used, fresh;
+	unsigned char data[1000], want[DIGEST_LEN], got[DIGEST_LEN];
+
+	for (unsigned int i = 0; i < sizeof(data); i++)
+		data[i] = (unsigned char)(i * 11 + 3);
+
+	/* Leftovers of another file's hash, buffer tail included. */
+	memset(&used, 0xa5, sizeof(used));
+	running_checksum_init(&used);
+	add_to_running_checksum(&used, data, sizeof(data));
+	running_checksum_digest(&used, got);
+
+	running_checksum_init(&used);
+	add_to_running_checksum(&used, data, 10);
+	mu_check(running_checksum_save(&used, a, len) == 0);
+	running_checksum_digest(&used, got);
+
+	memset(&fresh, 0x5a, sizeof(fresh));
+	running_checksum_init(&fresh);
+	add_to_running_checksum(&fresh, data, 10);
+	mu_check(running_checksum_save(&fresh, b, len) == 0);
+	running_checksum_digest(&fresh, want);
+
+	mu_check(memcmp(want, got, DIGEST_LEN) == 0);
+	mu_check(memcmp(a, b, len) == 0);
+}
+
+/*
  * A hash interrupted anywhere, any number of times, resumes to the digest of
  * the whole: the splits include the ones that leave bytes in XXH3's buffer.
  */

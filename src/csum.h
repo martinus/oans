@@ -69,11 +69,39 @@ void checksum_block(char *buf, int len, unsigned char *digest);
  */
 uint64_t csum_path(const char *path);
 
-/* Keeping a 'running' checksum - we add data to it a bit at a time */
-struct running_checksum;
-struct running_checksum *start_running_checksum(void);
+/*
+ * Keeping a 'running' checksum - we add data to it a bit at a time.
+ *
+ * The state is a plain struct, so a caller that hashes one thing after another
+ * keeps one and running_checksum_init()s it per use: no allocation. The hashing
+ * core holds its two that way and find_dupes keeps one on the stack; per file,
+ * start_running_checksum() was two allocations (a wrapper and the XXH3 state),
+ * 4 of a first scan's ~19 allocations per small file (#413).
+ *
+ * The bytes are XXH3_state_t, which csum.c alone knows: it checks the size and
+ * the alignment at compile time. An xxhash that grows the state fails the
+ * build there; raise RUNNING_CSUM_BYTES. Copying the struct is legitimate
+ * (XXH3_copyState is a plain copy).
+ */
+#define	RUNNING_CSUM_BYTES	576
+
+struct running_checksum {
+	_Alignas(64) unsigned char opaque[RUNNING_CSUM_BYTES];
+};
+
+void running_checksum_init(struct running_checksum *c);
 void add_to_running_checksum(struct running_checksum *c,
 			     unsigned char *buf, unsigned int len);
+/* The digest of what was added so far; `c` stays usable. */
+void running_checksum_digest(const struct running_checksum *c,
+			     unsigned char *digest);
+
+/*
+ * A heap-allocated one, for a state that changes hands: a checkpoint restored
+ * on the listing thread and adopted by a csum worker. finish frees it, after
+ * writing the digest unless `digest` is NULL.
+ */
+struct running_checksum *start_running_checksum(void);
 void finish_running_checksum(struct running_checksum *c, unsigned char *digest);
 
 /*
@@ -101,17 +129,5 @@ struct running_checksum *running_checksum_restore(const void *buf, size_t len);
  * that is not a state at all. Restore accepts both.
  */
 unsigned int running_checksum_state_version(const void *buf, size_t len);
-
-#define	DECLARE_RUNNING_CSUM_CAST_FUNCS(_type)				\
-static inline struct _type *						\
-rc_to_priv(struct running_checksum *rc)					\
-{									\
-	return (struct _type *)rc;					\
-}									\
-static inline struct running_checksum *					\
-priv_to_rc(struct _type *priv)						\
-{									\
-	return (struct running_checksum *)priv;				\
-}
 
 #endif	/* csum.h */
