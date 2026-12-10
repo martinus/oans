@@ -29,10 +29,13 @@ from harness import (DUPEREMOVE, DuperemoveTest, files_share,
                      requires_reflink, skip_without_hooks)
 
 KiB = 1024
-DELAY_MS = 4000
-# The probe's verdict: the old code held the lock for about DELAY_MS between
-# groups; the timer commits after 100 ms. Generous for a loaded box.
-LONGEST_OK = 2.0
+DELAY_MS = 2000
+# The probe's verdict: the old code held the lock for at least DELAY_MS at a
+# stretch (no timer 4.0 s, a timer with the lost wakeup 2.0 s); the timer
+# commits after 100 ms (0.05 s measured, under valgrind too). 1 s tells them
+# apart on a loaded box. Each second of DELAY_MS is 3 s of the suite's
+# parallel phase, which this test sets.
+LONGEST_OK = 1.0
 GROUPS = ("g1", "g2", "g3")
 
 

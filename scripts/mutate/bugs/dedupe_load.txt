@@ -149,7 +149,7 @@
 # timer exists for. Caught by
 # test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to (its
 # second transaction on one sink) and test_dedupe_write_lock.py (three
-# groups: held 3.9 s at a stretch).
+# groups: held 2.0 s at a stretch).
 <<<
 	s->open_since = since;
 	g_cond_signal(&s->cond);
