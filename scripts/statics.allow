@@ -31,6 +31,7 @@ hash-tree allocs_dupe_blocks_list 1
 hash-tree allocs_file_block 1
 interrupt caught_signal 1
 interrupt file_raise_done 1
+interrupt hold_mid_file 1
 interrupt limit_batches 1
 interrupt limit_files 1
 interrupt reported 1

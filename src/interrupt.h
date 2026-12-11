@@ -53,6 +53,8 @@ void interrupt_report(void);
  *   DUPEREMOVE_INTERRUPT_AFTER=N          after N files have finished hashing
  *   DUPEREMOVE_INTERRUPT_AFTER_BATCHES=N  after N dedupe generation batches
  *   DUPEREMOVE_INTERRUPT_SIGNAL=TERM      raise SIGTERM instead of SIGINT
+ *   DUPEREMOVE_INTERRUPT_HOLD=1           a file being read waits mid-file
+ *                                         until the signal has landed
  *
  * Counting *hashed* files rather than queued ones is what makes the durability
  * assertion exact: when the signal is raised, N files have already been written
@@ -64,8 +66,19 @@ void interrupt_report(void);
  * files is written (scan_hash.c), once per file written, so it is atomic; the batch
  * counter belongs to the single dedupe producer. Unset - the normal case - both
  * cost one predictable branch.
+ *
+ * The hold is for a test that wants one file stopped mid-read by a signal
+ * another file's tick raises. Without it, which comes first is the scheduler's
+ * choice: a worker that starts the small file late lets the large one, in page
+ * cache, be read to its end, finish, and raise the signal itself (a CI flake of
+ * test_ctrl_c_stops_a_large_file_within_a_buffer on xfs). The csum workers call
+ * interrupt_test_hold() after each read short of EOF (job_pass() in
+ * scan_hash.c), so a file larger than one read buffer stops at its first one;
+ * a file that fits in one never waits, and ticks. Bounded: it reads on after
+ * 10 s without a signal, and prints a "test hook:" line saying so.
  */
 void interrupt_test_file_tick(void);
 void interrupt_test_batch_tick(void);
+void interrupt_test_hold(void);
 
 #endif	/* __INTERRUPT_H__ */
