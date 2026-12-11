@@ -1,0 +1,41 @@
+#!/usr/bin/make -f
+# Build oans with dh. Every make call gets MAKE_ARGS, for these reasons:
+#
+# - VERSION: the upstream tarball is GitHub's tag archive, which has no .git and
+#   no `version` file, so the Makefile would stamp "oans unknown". It must reach
+#   every call, not only the build: the Makefile rebuilds src/report.o when the
+#   version string changes, so an install without it would rebuild the binary
+#   back to "unknown" (packaging/aur/README.md).
+# - OPT= HARDENING=: the Makefile appends -O2 and -D_FORTIFY_SOURCE=2 with
+#   `override`, after the CFLAGS dpkg-buildflags exports, so they would beat
+#   the distribution's optimisation and fortify level. Emptied, the compiler
+#   gets exactly what dpkg-buildflags (and the toolchain's defaults) say.
+# - ZSHDIR: Debian's zsh searches vendor-completions, not site-functions.
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+include /usr/share/dpkg/pkg-info.mk
+
+MAKE_ARGS = VERSION=v$(DEB_VERSION_UPSTREAM) PREFIX=/usr OPT= HARDENING= \
+	ZSHDIR=/usr/share/zsh/vendor-completions
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	dh_auto_build -- oans $(MAKE_ARGS)
+
+# The unit tests only (`make test`): the integration suite needs a reflink
+# filesystem and the build machine has none. dh_auto_test skips on nocheck.
+override_dh_auto_test:
+	dh_auto_test -- $(MAKE_ARGS)
+
+override_dh_auto_install:
+	dh_auto_install -- $(MAKE_ARGS)
+	$(MAKE) install-systemd DESTDIR=$(CURDIR)/debian/oans $(MAKE_ARGS)
+
+# The units are templates (oans@.service, oans@.timer): an instance names a
+# hashfile the administrator sets up first (systemd/README.md), so the package
+# must neither enable nor start anything.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start
