@@ -14,6 +14,7 @@ paths:
 
 - `dbfile_open_handle(NULL)` opens the shared-cache in-memory SQLite a run without `--hashfile` uses, so the `src/dbfile_*.c` need no filesystem or scan.
 - All `memdb()` handles share one database; a second `dbfile_open_handle(NULL)` is not empty. Ask what a fresh hashfile answers before the test stores anything (run order: `unit-suite-layout.md`).
+- An assertion on a SQLite build detail checks the linked library first: Ubuntu 22.04's SQLite 3.37.2 hands out no lookaside memory at all, so `test_dbfile_a_lookup_runs_in_the_handles_lookaside` failed the PPA's jammy build of 1.16.0 (local and CI SQLite are newer). It prints a `[skipped: ...]` line there.
 - Fixtures need distinct values. `dbfile_get_run_summary` reads five error buckets by adjacent column index, so equal (0) buckets hide a dropped read. `dbfile_load_scan_config` reads both size limits through one scratch variable: delete only the additive key, or deleting `mfs = 0` (`max` silently becoming `min`) survives.
 - A `perror_sqlite` + `goto out` pair (e.g. all of `dbfile_describe_file`'s survivors) is residue; the next step is a fault-injection seam.
 - Test what fails silently (a vanished row, a digest from the wrong donor, a replay adopting a dead default: all exit 0). `bugs/dbfile_*.txt` put them back.
