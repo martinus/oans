@@ -13,7 +13,7 @@ see [docs/nas-quickstart.md](../docs/nas-quickstart.md).
 ## Install the units
 
 - **AUR** (`oans`, `oans-git`), **Fedora** (Copr `martinus/oans`) and
-  **Ubuntu** (PPA `martinus/oans`): the package installs both units into
+  **Ubuntu** (PPA `martin-ankerl/oans`): the package installs both units into
   `/usr/lib/systemd/system` and enables neither. Nothing to do.
 - **From source**: `sudo make install-systemd`. It installs into
   `$(PREFIX)/lib/systemd/system` (`PREFIX` defaults to `/usr/local`) and
