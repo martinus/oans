@@ -141,10 +141,10 @@
 # 10 s in an ordinary run, at each pass, for a signal nobody sends. Caught by
 # test_a_held_worker_waits_for_the_interrupt ("held with the hook unset").
 <<<
-	if (!OANS_TEST_HOOKS || !hold_mid_file)
+	if (!OANS_TEST_HOOKS || !hold_mid_file || atomic_load(&hold_gave_up))
 		return;
 ===
-	if (!OANS_TEST_HOOKS)
+	if (!OANS_TEST_HOOKS || atomic_load(&hold_gave_up))
 		return;
 >>>
 
@@ -163,7 +163,23 @@
 # a missing checkpoint with nothing to say why. Caught by
 # test_a_held_worker_waits_for_the_interrupt ("did not end at its bound").
 <<<
-			eprintf("test hook: no interrupt within %u ms of a "
-				"hold\n", ms);
+			if (!atomic_exchange(&hold_gave_up, true))
+				eprintf("test hook: no interrupt within %u ms "
+					"of a hold\n", ms);
 ===
+			atomic_store(&hold_gave_up, true);
+>>>
+
+# a hold that gave up holds again at the next read
+# Not a shipped bug: the first version of DUPEREMOVE_INTERRUPT_HOLD had it.
+# job_pass() holds after every read, so with no signal a 128 MiB file waited
+# 10 s at each of its 127 passes, past the runner's per-test timeout, and the
+# "test hook:" line the test fails on was never reached. Caught by
+# test_a_held_worker_waits_for_the_interrupt ("held again at the next read").
+<<<
+	if (!OANS_TEST_HOOKS || !hold_mid_file || atomic_load(&hold_gave_up))
+		return;
+===
+	if (!OANS_TEST_HOOKS || !hold_mid_file)
+		return;
 >>>

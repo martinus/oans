@@ -75,7 +75,8 @@ void interrupt_report(void);
  * interrupt_test_hold() after each read short of EOF (job_pass() in
  * scan_hash.c), so a file larger than one read buffer stops at its first one;
  * a file that fits in one never waits, and ticks. Bounded: it reads on after
- * 10 s without a signal, and prints a "test hook:" line saying so.
+ * 10 s without a signal, prints a "test hook:" line saying so, and holds no
+ * more for the rest of the run.
  */
 void interrupt_test_file_tick(void);
 void interrupt_test_batch_tick(void);

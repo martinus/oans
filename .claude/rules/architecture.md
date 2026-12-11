@@ -49,7 +49,7 @@ paths:
 
 - State one run, scan or phase owns is a struct the caller owns and passes in, never a global: `struct filescan` (`walk`, `hash`, `stats`, `layout`, `lock`, `subvols`; `scan-walk.md`), `struct dedupe_driver` (`main()`), `struct dedupe_phase` (`stream_duplicates()`), the `-R` run (`struct rm_run`). The hashfile handle is an argument (`dedupe_sink_hashfile(&hs, db)`); there is no current-handle global. A callback reaches such state through a context argument, not a static.
 - What stays in `statics.allow` is process-wide by nature. Each kind, and why:
-  - `interrupt`: signal state (`caught_signal`, `reported`, and the `test_signal`, `limit_*`, `tick_*`, `file_raise_done`, `hold_mid_file` hook state). A signal handler takes no argument.
+  - `interrupt`: signal state (`caught_signal`, `reported`, and the `test_signal`, `limit_*`, `tick_*`, `file_raise_done`, `hold_mid_file`, `hold_gave_up` hook state). A signal handler takes no argument.
   - `term`: the `col_*` escape strings, set once from the terminal and `NO_COLOR`.
   - `log`: `verbose`, `quiet`, `debug`, `log_sink`. Every module prints; a context through every call buys nothing.
   - `progress pstate`, `oans stdbuf`: reasons on their lines.
