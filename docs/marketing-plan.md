@@ -127,7 +127,7 @@ against the live repo on **2026-07-26**.
 - **Make install one command.** From-source `make && sudo make install` alone
   loses a chunk of r/btrfs and r/DataHoarder.
   - **[done]** In-tree AUR `PKGBUILD`s: `packaging/aur/oans` (release) and
-    `oans-git` (master), each with a `duperemove` provides/conflicts. Groundwork
+    `oans-git` (master). Groundwork
     is committed and the README points at it.
   - **[you] Still not published — re-checked today, `aur.archlinux.org/packages/oans`
     and `oans-git` both still 404.** This is the last real gap in the install

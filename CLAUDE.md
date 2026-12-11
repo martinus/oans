@@ -2,7 +2,7 @@
 
 - oans, a duperemove fork, finds duplicate extents and dedupes them with the `FIDEDUPERANGE` ioctl (atomic, byte-verified). Hashes live in a SQLite hashfile (WAL, `synchronous=OFF`, `cache_size=-65536` = 64 MB).
 - C sources in `src/`: `main()` in `oans.c`, command line `cli.c`, report modes `report.c`, stored scan config `scan_config.c`, `-R` `hashfile_admin.c`, the run's scan and dedupe phases `dedupe_driver.c`. C unit suite in `tests/unit/`, one file per subject behind a single-translation-unit manifest. Man-page sources in `docs/man/`.
-- `make install` adds a `duperemove` compat symlink. The `DUPEREMOVE*` env vars and the `DuperemoveTest` Python base class keep the old name on purpose.
+- `make install` installs only the `oans` name, so it sits beside a real duperemove; it removes a leftover `duperemove` link to oans from 1.15.0 and older. The `DUPEREMOVE*` env vars and the `DuperemoveTest` Python base class keep the old name on purpose.
 - Dev box: `source scripts/devenv.sh` once per shell (once per Bash call in an agent). The `/tmp/devroot` pkg-config shim exists because this box cannot `dnf install` the `-devel` packages; a machine with the README's deps needs none of it.
 
 ## Subsystem rules: `.claude/rules/`

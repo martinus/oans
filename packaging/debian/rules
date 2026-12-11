@@ -33,10 +33,10 @@ override_dh_auto_test:
 override_dh_auto_install:
 	dh_auto_install -- $(MAKE_ARGS)
 	$(MAKE) install-systemd DESTDIR=$(CURDIR)/debian/oans $(MAKE_ARGS)
-	# make install adds duperemove compatibility links; the package leaves
-	# that name to Ubuntu's duperemove, so both install side by side. rm
-	# without -f: a moved link fails the build instead of shipping.
-	rm debian/oans/usr/bin/duperemove debian/oans/usr/share/man/man8/duperemove.8
+	# make install of 1.15.0 and older adds duperemove links; the package
+	# leaves that name to Ubuntu's duperemove. Drop this once the upstream
+	# version is past 1.15.0.
+	rm -f debian/oans/usr/bin/duperemove debian/oans/usr/share/man/man8/duperemove.8
 
 # The units are templates (oans@.service, oans@.timer): an instance names a
 # hashfile the administrator sets up first (systemd/README.md), so the package

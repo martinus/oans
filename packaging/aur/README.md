@@ -6,8 +6,8 @@ alongside the code:
 - [`oans/PKGBUILD`](oans/PKGBUILD) — stable, builds from the latest release tag.
 - [`oans-git/PKGBUILD`](oans-git/PKGBUILD) — VCS package, builds from `main`.
 
-Both install a `duperemove` compatibility symlink, so they `provides`/`conflicts`
-with the `duperemove` package.
+Both install only the `oans` name, so they sit beside Arch's `duperemove`
+package.
 
 `.SRCINFO` is committed next to each `PKGBUILD` so the two never drift, and so
 publishing is a copy rather than a regeneration on a machine that may not have

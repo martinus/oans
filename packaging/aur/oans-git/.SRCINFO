@@ -13,9 +13,7 @@ pkgbase = oans-git
 	depends = sqlite
 	depends = util-linux-libs
 	provides = oans
-	provides = duperemove
 	conflicts = oans
-	conflicts = duperemove
 	source = git+https://github.com/martinus/oans.git
 	sha256sums = SKIP
 

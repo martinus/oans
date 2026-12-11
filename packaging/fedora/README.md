@@ -18,10 +18,9 @@ sudo dnf copr enable martinus/oans
 sudo dnf install oans
 ```
 
-The package installs only the `oans` name. `make install` also adds
-`/usr/bin/duperemove` and `duperemove.8` as links to oans; the spec removes
-them, so Fedora's `duperemove` package installs beside oans without a
-conflict.
+The package installs only the `oans` name, so Fedora's `duperemove` package
+installs beside it. `make install` of 1.15.0 and older still adds
+`duperemove` links; the spec deletes them until `Version:` is past 1.15.0.
 
 ## One-off Copr setup
 

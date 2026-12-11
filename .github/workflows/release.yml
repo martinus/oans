@@ -93,7 +93,6 @@ jobs:
           Install:
 
             sudo install -m 0755 oans /usr/local/bin/oans
-            sudo ln -sf oans /usr/local/bin/duperemove          # optional compat symlink
             sudo install -Dm0644 oans.8 /usr/local/share/man/man8/oans.8
             sudo install -Dm0644 _oans  /usr/local/share/zsh/site-functions/_oans
 

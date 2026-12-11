@@ -9,8 +9,8 @@ license=('GPL-2.0-only')
 # Build-time only; see the note in ../oans/PKGBUILD.
 depends=('glib2' 'sqlite' 'util-linux-libs')
 makedepends=('git' 'pkgconf' 'xxhash' 'libbsd')
-provides=('oans' 'duperemove')
-conflicts=('oans' 'duperemove')
+provides=('oans')
+conflicts=('oans')
 source=("git+$url.git")
 sha256sums=('SKIP')
 
