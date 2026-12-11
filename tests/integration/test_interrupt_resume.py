@@ -27,13 +27,21 @@ class InterruptResumeTest(DuperemoveTest):
     def test_ctrl_c_stops_a_large_file_within_a_buffer(self):
         """The small file finishes first and raises SIGINT; the large one is
         mid-read. At the default 1 GiB interval it used to be read to its end
-        and stored with a digest; now it stops and checkpoints where it is."""
+        and stored with a digest; now it stops and checkpoints where it is.
+
+        DUPEREMOVE_INTERRUPT_HOLD holds big after its first 1 MiB read until
+        small's tick has raised the signal. Without it, a worker that took
+        small late let big (in page cache) be read to its end and raise the
+        signal itself: no checkpoint, a CI flake on xfs. The hold needs a
+        second worker to hash small, hence --hash-threads=2."""
         big = self.write("big", os.urandom(128 * MiB))
         small = self.write("small", os.urandom(64 * KiB))
         self.sync()
-        # Roots are queued in argument order, so big is taken first.
-        self.dm(big, small, env={"DUPEREMOVE_INTERRUPT_AFTER": "1"})
+        self.dm("--hash-threads=2", big, small,
+                env={"DUPEREMOVE_INTERRUPT_AFTER": "1",
+                     "DUPEREMOVE_INTERRUPT_HOLD": "1"})
         self.assertEqual(130, self.rc, self.out)
+        self.assertNotIn("test hook:", self.out)
         row = self.hf_query(
             "select f.digest is null, c.loff from files f "
             "join scan_checkpoints c on c.fileid = f.id "
@@ -41,7 +49,9 @@ class InterruptResumeTest(DuperemoveTest):
         self.assertEqual(1, len(row), "big stopped with a checkpoint")
         unhashed, stopped_at = row[0]
         self.assertTrue(unhashed)
-        self.assertLess(stopped_at, 128 * MiB)
+        # The hold stops big at its first pass short of EOF, after one 1 MiB
+        # read buffer, and the check that follows sees the signal there.
+        self.assertEqual(MiB, stopped_at)
 
     def interrupted(self, path):
         """A run over `path`'s tree that gives up at the first checkpoint."""

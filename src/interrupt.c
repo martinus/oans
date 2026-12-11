@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "debug.h"
 #include "test_hooks.h"
@@ -102,9 +103,14 @@ void interrupt_report(void)
  */
 static _Atomic unsigned long tick_files;
 static _Atomic bool file_raise_done;
+static bool hold_mid_file;
+static _Atomic bool hold_gave_up;
 static unsigned long tick_batches;
 static unsigned long limit_files, limit_batches;
 static int test_signal = SIGINT;
+
+/* How long interrupt_test_hold() waits for a signal that does not come. */
+#define INTERRUPT_HOLD_MS	10000
 
 static void read_hooks(void)
 {
@@ -112,6 +118,7 @@ static void read_hooks(void)
 	const char *f = test_hook(HOOK_INTERRUPT_AFTER);
 	const char *b = test_hook(HOOK_INTERRUPT_AFTER_BATCHES);
 
+	hold_mid_file = test_hook(HOOK_INTERRUPT_HOLD) != NULL;
 	if (f)
 		limit_files = strtoul(f, NULL, 10);
 	if (b)
@@ -149,6 +156,37 @@ void interrupt_test_file_tick(void)
 		while (!atomic_load(&file_raise_done))
 			sched_yield();
 	}
+}
+
+/*
+ * Wait, in 1 ms naps, until the flag is up, at most `ms` naps: a run whose
+ * signal never comes (no DUPEREMOVE_INTERRUPT_AFTER, or every worker held
+ * mid-file) reads on after the bound and says so, so the test fails on that
+ * line rather than on the runner's timeout. The bound is once per run, not
+ * per call: job_pass() holds after every read, so a bound per call stalled a
+ * 128 MiB file for 127 x 10 s, past the runner's per-test timeout.
+ */
+static void hold_until_interrupted(unsigned int ms)
+{
+	unsigned int waited;
+
+	/* A constant without hooks, so this is provably dead there (#295). */
+	if (!OANS_TEST_HOOKS || !hold_mid_file || atomic_load(&hold_gave_up))
+		return;
+	for (waited = 0; !interrupted(); waited++) {
+		if (waited == ms) {
+			if (!atomic_exchange(&hold_gave_up, true))
+				eprintf("test hook: no interrupt within %u ms "
+					"of a hold\n", ms);
+			return;
+		}
+		usleep(1000);
+	}
+}
+
+void interrupt_test_hold(void)
+{
+	hold_until_interrupted(INTERRUPT_HOLD_MS);
 }
 
 void interrupt_test_batch_tick(void)

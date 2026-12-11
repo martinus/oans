@@ -662,7 +662,11 @@ static int job_pass(void *arg, struct hash_core *hc)
 	 * the interval test, so a worker noticed Ctrl-C once per GiB,
 	 * and never without a hashfile, and this checkpoint could not
 	 * fire at all. A lost batch (#274) stops the file too.
+	 *
+	 * The test hook first: with DUPEREMOVE_INTERRUPT_HOLD it waits here
+	 * until another file's tick has raised the signal (interrupt.h).
 	 */
+	interrupt_test_hold();
 	if (interrupted() || scanw_batch_lost(w)) {
 		if (job->checkpoints_enabled && hc->off > job->last_checkpoint &&
 		    !scanw_batch_lost(w))

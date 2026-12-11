@@ -31,9 +31,12 @@ static void intr_reset(void)
 	tick_batches = 0;
 	limit_files = 0;
 	limit_batches = 0;
+	hold_mid_file = false;
+	atomic_store(&hold_gave_up, false);
 	test_signal = SIGINT;
 	unsetenv("DUPEREMOVE_INTERRUPT_AFTER");
 	unsetenv("DUPEREMOVE_INTERRUPT_AFTER_BATCHES");
+	unsetenv("DUPEREMOVE_INTERRUPT_HOLD");
 	unsetenv("DUPEREMOVE_INTERRUPT_SIGNAL");
 	test_hooks_load();
 	/*
@@ -211,6 +214,101 @@ MU_TEST(test_a_worker_past_the_limit_waits_for_the_raise) {
 	mu_assert(!went_on_early,
 		  "a worker past the limit went on before the raise was done");
 	mu_check(atomic_load(&returned));
+}
+
+/*
+ * DUPEREMOVE_INTERRUPT_HOLD keeps a worker mid-file until the signal has
+ * landed, so a test's large file is stopped mid-read by the small file's tick
+ * however the workers are scheduled (the xfs CI flake of
+ * test_ctrl_c_stops_a_large_file_within_a_buffer). Five cases, each a way the
+ * hold could be wrong: it lets go before the flag, it holds past it, it holds
+ * with the hook unset, it never lets go when no signal comes, or it waits out
+ * the bound again at every later read.
+ *
+ * Like the tick wait above, "still waiting" is the one reading a slow runner
+ * cannot fake: a thread not yet started has not returned either.
+ */
+static void *intr_hold_thread(void *returned)
+{
+	interrupt_test_hold();
+	atomic_store((_Atomic bool *)returned, true);
+	return NULL;
+}
+
+MU_TEST(test_a_held_worker_waits_for_the_interrupt) {
+	_Atomic bool returned = false;
+	struct capture cap;
+	char *out, *unset_err, *flag_err, *bound_err, *again_err;
+	bool went_on_early, read, unset_quiet, flag_quiet, bound_said;
+	bool again_quiet;
+	gint64 again_us;
+	pthread_t t;
+
+	intr_reset();
+	setenv("DUPEREMOVE_INTERRUPT_HOLD", "1", 1);
+	test_hooks_load();
+	interrupt_install();
+	read = hold_mid_file;
+
+	if (pthread_create(&t, NULL, intr_hold_thread, &returned))
+		abort();
+	usleep(20000);
+	went_on_early = atomic_load(&returned);
+	/* The handler's store, without a raise: let it go before asserting. */
+	atomic_store(&caught_signal, SIGINT);
+	pthread_join(t, NULL);
+
+	/*
+	 * The bounded calls below are what the hook would have done at its
+	 * full 10 s; 50 naps keep a mutant that waits them out cheap. Each says
+	 * on stderr whether it hit the bound.
+	 */
+	capture_start(&cap);			/* flag up: no wait at all */
+	hold_until_interrupted(50);
+	capture_stop(&cap, &out, &flag_err);
+	g_free(out);
+
+	atomic_store(&caught_signal, 0);
+	capture_start(&cap);			/* no signal comes: the bound */
+	hold_until_interrupted(50);
+	capture_stop(&cap, &out, &bound_err);
+	g_free(out);
+
+	/* Once given up, the next read goes on at once and says nothing. */
+	capture_start(&cap);
+	again_us = g_get_monotonic_time();
+	hold_until_interrupted(2000);
+	again_us = g_get_monotonic_time() - again_us;
+	capture_stop(&cap, &out, &again_err);
+	g_free(out);
+
+	intr_reset();
+	interrupt_install();
+	capture_start(&cap);			/* hook unset: an ordinary run */
+	hold_until_interrupted(50);
+	capture_stop(&cap, &out, &unset_err);
+	g_free(out);
+	intr_reset();
+
+	flag_quiet = flag_err[0] == '\0';
+	bound_said = strstr(bound_err, "no interrupt within 50 ms") != NULL;
+	unset_quiet = unset_err[0] == '\0';
+	again_quiet = again_err[0] == '\0';
+	g_free(again_err);
+	g_free(flag_err);
+	g_free(bound_err);
+	g_free(unset_err);
+
+	mu_assert(read, "DUPEREMOVE_INTERRUPT_HOLD was not read");
+	mu_assert(!went_on_early,
+		  "a held worker went on before the interrupt");
+	mu_check(atomic_load(&returned));
+	mu_assert(flag_quiet, "a held worker waited with the flag already up");
+	mu_assert(bound_said,
+		  "a hold with no signal did not end at its bound and say so");
+	mu_assert(unset_quiet, "a worker held with the hook unset");
+	mu_assert(again_quiet && again_us < 1000000,
+		  "a hold that gave up held again at the next read");
 }
 
 /*

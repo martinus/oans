@@ -118,3 +118,68 @@
 ===
 	if (sig && !strcmp(sig, "INT"))
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# the hold lets a worker go before the interrupt
+# Not a shipped bug: written with DUPEREMOVE_INTERRUPT_HOLD, to show its test
+# can fail. A hold that does not wait puts back the race it was added for: a
+# worker that took the small file late let the large one be read to its end
+# and raise the signal itself, and test_ctrl_c_stops_a_large_file_within_a_buffer
+# found no checkpoint (a CI flake on xfs). Caught by
+# test_a_held_worker_waits_for_the_interrupt ("went on before").
+<<<
+	for (waited = 0; !interrupted(); waited++) {
+		if (waited == ms) {
+===
+	for (waited = 0; !interrupted(); waited++) {
+		if (waited <= ms) {
+>>>
+
+# the hold ignores whether the hook is set
+# Not a shipped bug. Every file larger than one read buffer would then wait
+# 10 s in an ordinary run, at each pass, for a signal nobody sends. Caught by
+# test_a_held_worker_waits_for_the_interrupt ("held with the hook unset").
+<<<
+	if (!OANS_TEST_HOOKS || !hold_mid_file || atomic_load(&hold_gave_up))
+		return;
+===
+	if (!OANS_TEST_HOOKS || atomic_load(&hold_gave_up))
+		return;
+>>>
+
+# the hold hook is never read
+# Not a shipped bug. The test then runs unheld and passes on an idle machine,
+# so only a loaded runner shows it. Caught by
+# test_a_held_worker_waits_for_the_interrupt ("was not read").
+<<<
+	hold_mid_file = test_hook(HOOK_INTERRUPT_HOLD) != NULL;
+===
+>>>
+
+# a hold that hits its bound says nothing
+# Not a shipped bug. The integration test fails on the "test hook:" line, so
+# a hold that ran out its 10 s reads as one; silent, the test fails later on
+# a missing checkpoint with nothing to say why. Caught by
+# test_a_held_worker_waits_for_the_interrupt ("did not end at its bound").
+<<<
+			if (!atomic_exchange(&hold_gave_up, true))
+				eprintf("test hook: no interrupt within %u ms "
+					"of a hold\n", ms);
+===
+			atomic_store(&hold_gave_up, true);
+>>>
+
+# a hold that gave up holds again at the next read
+# Not a shipped bug: the first version of DUPEREMOVE_INTERRUPT_HOLD had it.
+# job_pass() holds after every read, so with no signal a 128 MiB file waited
+# 10 s at each of its 127 passes, past the runner's per-test timeout, and the
+# "test hook:" line the test fails on was never reached. Caught by
+# test_a_held_worker_waits_for_the_interrupt ("held again at the next read").
+<<<
+	if (!OANS_TEST_HOOKS || !hold_mid_file || atomic_load(&hold_gave_up))
+		return;
+===
+	if (!OANS_TEST_HOOKS || !hold_mid_file)
+		return;
+>>>
