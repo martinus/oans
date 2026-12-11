@@ -1,0 +1,34 @@
+Source: oans
+Section: admin
+Priority: optional
+Maintainer: martinus <martin.ankerl@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               libblkid-dev,
+               libbsd-dev,
+               libglib2.0-dev,
+               libmount-dev,
+               libsqlite3-dev,
+               libxxhash-dev,
+               pkgconf,
+               uuid-dev
+Standards-Version: 4.7.4
+Homepage: https://github.com/martinus/oans
+Vcs-Browser: https://github.com/martinus/oans
+Vcs-Git: https://github.com/martinus/oans.git
+Rules-Requires-Root: no
+
+Package: oans
+Architecture: linux-any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Provides: duperemove
+Conflicts: duperemove
+Replaces: duperemove
+Description: fast, safe deduplication for btrfs and XFS (a duperemove fork)
+ oans finds files and extents with identical content and asks the kernel to
+ share their storage through the FIDEDUPERANGE ioctl, which compares the bytes
+ itself and is atomic, so a run cannot lose data. It is a fork of duperemove
+ tuned for re-running on a large, mostly unchanged tree: hashes are kept in a
+ SQLite hashfile, so a later run rehashes only the files that changed.
+ .
+ The package installs a duperemove compatibility symlink and the oans@.service
+ and oans@.timer template units for a scheduled run; neither unit is enabled.

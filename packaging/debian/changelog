@@ -1,0 +1,5 @@
+oans (1.15.0-1) unstable; urgency=medium
+
+  * Initial packaging, for the Launchpad PPA ppa:martinus/oans.
+
+ -- martinus <martin.ankerl@gmail.com>  Fri, 11 Dec 2026 09:30:00 +0100
