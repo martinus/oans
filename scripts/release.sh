@@ -4,10 +4,11 @@
 # .claude/skills/release/SKILL.md.
 #
 # The version lives only in git tags (the Makefile derives it from
-# `git describe`), plus a human-facing string in the two man pages and the top
-# entry of packaging/debian/changelog. A release is therefore: bump those, land
-# them on main via a PR, then tag main and publish a GitHub release. Merging a
-# PR is a human decision, so this is two phases:
+# `git describe`), plus a human-facing string in the two man pages, the
+# Fedora spec's Version: (packaging/fedora/README.md) and the top entry of
+# packaging/debian/changelog. A release is therefore: bump those, land them on
+# main via a PR, then tag main and publish a GitHub release. Merging a PR is a
+# human decision, so this is two phases:
 #
 #   scripts/release.sh prepare X.Y.Z        # bump versions, verify, open the PR
 #   <review & merge the "Bump version to X.Y.Z" PR>
@@ -31,6 +32,7 @@ set -euo pipefail
 REPO=martinus/oans
 MAN8=docs/man/oans.8
 MANMD=docs/man/oans.md
+SPEC=packaging/fedora/oans.spec
 DEBCHANGELOG=packaging/debian/changelog
 
 cd "$(dirname "$0")/.."
@@ -72,19 +74,39 @@ prepare)
 
 	git checkout -q -B "release/v$ver" "$remote/main"
 
-	# Bump the two man-page version strings. Fail loudly if the expected
-	# pattern is missing (format drift) rather than silently producing no change.
+	# Check every pattern before the first edit: a die after an edit would
+	# leave this branch dirty, and a re-run refuses a dirty tree. Fail loudly
+	# if an expected pattern is missing (format drift) rather than silently
+	# producing no change.
 	grep -Eq '"oans [0-9]+\.[0-9]+\.[0-9]+"' "$MAN8" || die "no version string in $MAN8"
 	grep -Eq '^footer: oans [0-9]+\.[0-9]+\.[0-9]+' "$MANMD" || die "no footer version in $MANMD"
+	# The Fedora spec gets Version: X.Y.Z, Release: 1 and a %changelog entry.
+	# Copr builds the spec as it is at the tag, and .copr/Makefile refuses a
+	# tag other than v plus the spec's Version:, so a stale Version: would
+	# fail the release's Copr build.
+	grep -Eq '^Version:[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+$' "$SPEC" || die "no Version: line in $SPEC"
+	grep -Eq '^Release:[[:space:]]+[0-9]+%\{\?dist\}$' "$SPEC" || die "no Release: line in $SPEC"
+	grep -q '^%changelog$' "$SPEC" || die "no %changelog line in $SPEC"
+	grep -Eq "^Version:[[:space:]]+$ver\$" "$SPEC" && die "$SPEC is already at $ver"
+	name=$(git config user.name || :)
+	email=$(git config user.email || :)
+	[[ -n $name && -n $email ]] \
+		|| die "git config user.name and user.email are needed for the spec's %changelog"
+	maint=$(sed -n 's/^ -- \(.*>\)  .*/\1/p' "$DEBCHANGELOG" | head -n1)
+	[[ -n $maint ]] || die "no maintainer trailer in $DEBCHANGELOG"
+
 	sed -i -E "s/\"oans [0-9]+\.[0-9]+\.[0-9]+\"/\"oans $ver\"/" "$MAN8"
 	sed -i -E "s/^footer: oans [0-9]+\.[0-9]+\.[0-9]+/footer: oans $ver/" "$MANMD"
 	git diff --quiet -- "$MAN8" "$MANMD" \
 		&& die "man pages are already at $ver - nothing to bump"
+	sed -i -E -e "s/^(Version:[[:space:]]+)[0-9]+\.[0-9]+\.[0-9]+$/\1$ver/" \
+		-e 's/^(Release:[[:space:]]+)[0-9]+(%\{\?dist\})$/\11\2/' "$SPEC"
+	ENTRY="* $(LC_ALL=C date +'%a %b %d %Y') $name <$email> - $ver-1"$'\n'"- Update to $ver"$'\n' \
+		awk '{ print } /^%changelog$/ { print ENVIRON["ENTRY"] }' "$SPEC" > "$SPEC.new"
+	mv "$SPEC.new" "$SPEC"
 
 	# A new top entry in the Debian changelog: scripts/ppa-upload.sh takes
 	# the release from it. Same maintainer as the entry before.
-	maint=$(sed -n 's/^ -- \(.*>\)  .*/\1/p' "$DEBCHANGELOG" | head -n1)
-	[[ -n $maint ]] || die "no maintainer trailer in $DEBCHANGELOG"
 	{
 		printf 'oans (%s-1) unstable; urgency=medium\n\n' "$ver"
 		printf '  * New upstream release:\n'
@@ -97,11 +119,11 @@ prepare)
 	echo "==> verifying (build + tests + valgrind smoke)"
 	bash scripts/verify.sh
 
-	git commit -q -m "Bump version to $ver" -- "$MAN8" "$MANMD" "$DEBCHANGELOG"
+	git commit -q -m "Bump version to $ver" -- "$MAN8" "$MANMD" "$SPEC" "$DEBCHANGELOG"
 	git push -q -u "$remote" "release/v$ver"
 	gh pr create --repo "$REPO" --base main --head "release/v$ver" \
 		--title "Bump version to $ver" \
-		--body "Release prep for oans $ver. Bumps the man-page version string and adds the Debian changelog entry; full notes go on the GitHub release."
+		--body "Release prep for oans $ver. Bumps the man-page version strings and the Fedora spec, and adds the Debian changelog entry; full notes go on the GitHub release."
 	echo
 	echo "Prepared v$ver. Review & merge the PR above, then:"
 	echo "    scripts/release.sh publish $ver [NOTES_FILE]"

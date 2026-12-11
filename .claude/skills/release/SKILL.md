@@ -11,7 +11,7 @@ argument-hint: "X.Y.Z"
 - `scripts/release.sh` has two phases; merging the bump PR is a human step:
 
 ```sh
-scripts/release.sh prepare X.Y.Z          # bump man pages + Debian changelog, run verify.sh, open the PR
+scripts/release.sh prepare X.Y.Z          # bump man pages + Fedora spec + Debian changelog, run verify.sh, open the PR
 #   → review & merge the "Bump version to X.Y.Z" PR
 scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged main + create the GH release
 ```
@@ -27,6 +27,10 @@ scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged main + create the GH 
   `oans-X.Y.Z-linux-x86_64.tar.gz` + `.sha256` (built on Ubuntu 22.04 for a
   low glibc floor). `workflow_dispatch` with a `tag` input backfills assets
   for an existing release.
+- The tag push also fires Copr's webhook, which builds the Fedora RPM from
+  the tagged commit with the spec's `Version:` (`packaging/fedora/README.md`).
+  Check the build at copr.fedorainfracloud.org/coprs/martinus/oans; a failed
+  one is never fixed by moving the tag (that README, "When a Copr build fails").
 - Incremental semver: feature batches are a minor bump (`1.1.1`→`1.2.0`):
   the CLI is a superset of duperemove's and hashfiles auto-rebuild. Major only
   for a real break.
