@@ -163,9 +163,9 @@ containers on x86_64:
 
 - the srpm target in a container without git, `dnf builddep`,
   `rpmbuild --rebuild` with `%check`, and rpmlint;
-- installing the RPM in a fresh container: `oans --version` and
-  `duperemove --version`, the man page link, the conflict with Fedora's
-  `duperemove`, `systemd-analyze verify` of the units, and that removing the
+- installing the RPM in a fresh container: `oans --version`, Fedora's
+  `duperemove` installed beside it (its own binary at `/usr/bin/duperemove`),
+  `systemd-analyze verify` of the units, and that removing the
   package disables an enabled `oans@NAME.timer`;
 - with systemd running as PID 1 (`podman run --systemd=always`, `/sbin/init`):
   an upgrade with an enabled, active `oans@media.timer` prints no scriptlet
