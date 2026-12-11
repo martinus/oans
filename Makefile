@@ -389,18 +389,32 @@ check-all:
 	@echo
 	@echo "check-all: all 5 legs passed"
 
-# Install oans plus a backward-compatible 'duperemove' symlink, the man page,
-# and the zsh completion. `install -D` creates the target directories.
+# oans 1.15.0 and older installed `duperemove` and `duperemove.8` as links to
+# oans. Remove such a leftover link, and only that: a real duperemove (a file,
+# or a link pointing elsewhere) in the same prefix stays.
+OLD_LINKS = $(DESTDIR)$(BINDIR)/duperemove=oans \
+	    $(DESTDIR)$(MANDIR)/duperemove.8=oans.8
+define remove_old_links
+	@for l in $(OLD_LINKS); do \
+		f=$${l%=*}; \
+		if [ -L "$$f" ] && [ "$$(readlink "$$f")" = "$${l#*=}" ]; then \
+			echo "removing the old link $$f"; rm -f "$$f"; \
+		fi; \
+	done
+endef
+
+# Install oans, the man page and the zsh completion. `install -D` creates the
+# target directories. No `duperemove` name: that stays the real duperemove's.
 install: oans $(MANPAGE) $(COMPLETION)
 	install -D -m 0755 oans $(DESTDIR)$(BINDIR)/oans
-	ln -sf oans $(DESTDIR)$(BINDIR)/duperemove
 	install -D -m 0644 $(MANPAGE) $(DESTDIR)$(MANDIR)/oans.8
-	ln -sf oans.8 $(DESTDIR)$(MANDIR)/duperemove.8
 	install -D -m 0644 $(COMPLETION) $(DESTDIR)$(ZSHDIR)/_oans
+	$(remove_old_links)
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/oans $(DESTDIR)$(BINDIR)/duperemove
-	rm -f $(DESTDIR)$(MANDIR)/oans.8 $(DESTDIR)$(MANDIR)/duperemove.8
+	rm -f $(DESTDIR)$(BINDIR)/oans
+	rm -f $(DESTDIR)$(MANDIR)/oans.8
+	$(remove_old_links)
 	rm -f $(DESTDIR)$(ZSHDIR)/_oans
 
 # Optional: the systemd@ template units for scheduled dedupe (see

@@ -46,7 +46,7 @@ Then build and install:
 
 ```sh
 make
-sudo make install            # installs the oans binary (+ duperemove symlink)
+sudo make install            # installs the oans binary, man page and zsh completion
 sudo make install-systemd    # installs the oans@ timer/service templates
 ```
 

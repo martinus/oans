@@ -27,8 +27,9 @@ copies it in as `debian/` (without this README) when it builds a source package.
   have. `DEB_BUILD_OPTIONS=nocheck` skips them.
 - The package installs `oans`, its man page, the zsh completion and the
   `oans@.service`/`oans@.timer` template units, which it never enables
-  (`systemd/README.md` sets one up). `rules` removes the `duperemove` links
-  `make install` adds, so Ubuntu's `duperemove` installs beside it.
+  (`systemd/README.md` sets one up). It has no `duperemove` name, so
+  Ubuntu's `duperemove` installs beside it; `rules` deletes the links
+  `make install` of 1.15.0 and older still adds.
 - `xxhash` (used with `XXH_INLINE_ALL`) and `libbsd` (only `<bsd/sys/queue.h>`)
   are build dependencies only; `${shlibs:Depends}` finds the runtime ones.
 

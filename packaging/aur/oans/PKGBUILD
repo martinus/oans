@@ -1,7 +1,7 @@
 # Maintainer: martinus <martin.ankerl@gmail.com>
 pkgname=oans
 pkgver=1.13.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Fast, safe filesystem deduplication for btrfs & xfs — a duperemove fork"
 arch=('x86_64')
 url="https://github.com/martinus/oans"
@@ -11,8 +11,6 @@ license=('GPL-2.0-only')
 # trio and nothing else. They are build-time only.
 depends=('glib2' 'sqlite' 'util-linux-libs')
 makedepends=('pkgconf' 'xxhash' 'libbsd')
-provides=('duperemove')
-conflicts=('duperemove')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('3346cb83b53e912744a12b14652979b50d5be92fc0cf008e69d400b63c1e134d')
 
@@ -41,5 +39,8 @@ package() {
   cd "$pkgname-$pkgver"
   _make install DESTDIR="$pkgdir" PREFIX=/usr
   _make install-systemd DESTDIR="$pkgdir" PREFIX=/usr
+  # make install of 1.15.0 and older adds duperemove links; the package leaves
+  # that name to Arch's duperemove. Drop this once pkgver is past 1.15.0.
+  rm -f "$pkgdir/usr/bin/duperemove" "$pkgdir/usr/share/man/man8/duperemove.8"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

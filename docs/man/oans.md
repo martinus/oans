@@ -43,8 +43,8 @@ already shared. The hashfile is **self-describing** — it records the options,
 paths, and excludes of each run — so a scheduled job need only name it (see
 **\--hashfile** and the *EXAMPLES*).
 
-`oans` is a fork of `duperemove`; `make install` also installs a `duperemove`
-symlink so existing scripts keep working. Its hashfiles are branded and are not
+`oans` is a fork of `duperemove` and installs only under its own name, so the
+two can be installed side by side. Its hashfiles are branded and are not
 interchangeable with upstream duperemove's (each rebuilds its own; they are only
 caches, so nothing is lost).
 

@@ -57,10 +57,9 @@ done
 
 [ $# -gt 0 ] || die "no duperemove arguments given; put them after '--'. See --help."
 
-# Resolve the binary. ./oans first: this repo builds that name, and `make
-# install` puts a `duperemove` compatibility symlink on PATH, so preferring the
-# PATH lookup silently profiles whatever duperemove is installed - which on a
-# dev box is usually *upstream*, not your build. Falling back that far is worth
+# Resolve the binary. ./oans first: this repo builds that name, and a
+# `duperemove` on PATH is usually *upstream* (oans 1.15.0 and older also
+# installed one as a link to oans), not your build. Falling back that far is worth
 # a warning rather than a silent substitution.
 if [ -z "$BINARY" ]; then
 	if [ -x ./oans ]; then BINARY=./oans

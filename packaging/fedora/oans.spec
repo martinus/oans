@@ -59,10 +59,9 @@ cp -p systemd/README.md README.systemd.md
 
 %install
 %make_install %{oans_make} install-systemd
-# make install adds duperemove compatibility links; the package leaves that
-# name to Fedora's duperemove, so both install side by side. rm without -f:
-# a moved link fails the build instead of shipping.
-rm %{buildroot}%{_bindir}/duperemove %{buildroot}%{_mandir}/man8/duperemove.8
+# make install of 1.15.0 and older adds duperemove links; the package leaves
+# that name to Fedora's duperemove. Drop this once Version is past 1.15.0.
+rm -f %{buildroot}%{_bindir}/duperemove %{buildroot}%{_mandir}/man8/duperemove.8
 
 %check
 # Unit tests only: the integration suite needs a reflink filesystem and the

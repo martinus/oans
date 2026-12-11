@@ -55,7 +55,7 @@ Summary
 | 📊 **Observability** | `--stats` shows what a hashfile holds and how much is duplicated; `--history` shows space actually reclaimed over time; `--json` exports metrics for dashboards; `--progress=json` streams live per-phase progress for monitoring scheduled runs. |
 | 🎯 **Honest reporting** | A clean, colorful live progress display (rate + ETA) and a summary that reports the disk space *actually freed* — not an inflated shared-extents figure. |
 | 🔒 **Hardened** | Fixes a data-loss-adjacent upstream bug (hardlinks could silently empty the hashfile), read-only report modes that are safe while a dedupe runs, and an integration suite CI runs against a real btrfs and XFS. |
-| 🤝 **Drop-in compatible** | The CLI is a close superset of duperemove's, and `make install` provides a `duperemove` compatibility symlink. |
+| 🤝 **Drop-in compatible** | The CLI is a close superset of duperemove's, so a script switches by calling `oans` instead. oans installs only under its own name and sits beside an installed duperemove. |
 
 ## Quick start
 
@@ -326,8 +326,8 @@ commands and comparison binary are documented in the
   (stat-based), then VACUUM when a build or prune left it worth it.
 - **Branded hashfile** (SQLite `application_id`, format 5.0) so oans and
   duperemove never misread each other's caches.
-- **Drop-in compatibility:** `make install` adds a `duperemove` symlink and keeps
-  the stable `net change in shared extents` output line.
+- **Drop-in compatibility:** a close superset of duperemove's CLI, and the
+  stable `net change in shared extents` output line.
 - **Packaging & release:** prebuilt x86_64 tarball attached to each GitHub
   release (`scripts/release.sh`), AUR `PKGBUILD`s, and a hand-drawn logo +
   scripted demo GIF.
@@ -382,9 +382,9 @@ Differences to know about:
   `--min-filesize`, `--walk-threads`/`--hash-threads`/`--dedupe-threads`/
   `--search-threads`, `--no-color`, `-q`), a few legacy/testing
   options removed.
-- Scripts that expect the `duperemove` binary keep working via the installed
-  compatibility symlink, including the stable
-  `net change in shared extents` output line.
+- Scripts written for duperemove work with `oans` in its place, including the
+  stable `net change in shared extents` output line. oans installs no
+  `duperemove` name, so both can be installed side by side.
 
 ## Links
 
