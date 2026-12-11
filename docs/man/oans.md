@@ -2,7 +2,7 @@
 title: oans
 section: 8
 header: System Manager’s Manual
-footer: oans 1.16.0
+footer: oans 1.16.1
 date: July 2026
 ---
 

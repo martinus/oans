@@ -1,5 +1,5 @@
 Name:           oans
-Version:        1.16.0
+Version:        1.16.1
 Release:        1%{?dist}
 Summary:        Fast, safe file system deduplication for Btrfs and XFS
 
@@ -90,6 +90,9 @@ rm -f %{buildroot}%{_bindir}/duperemove %{buildroot}%{_mandir}/man8/duperemove.8
 %{_unitdir}/oans@.timer
 
 %changelog
+* Fri Dec 11 2026 Martin Leitner-Ankerl <martin.ankerl@gmail.com> - 1.16.1-1
+- Update to 1.16.1
+
 * Fri Dec 11 2026 Martin Leitner-Ankerl <martin.ankerl@gmail.com> - 1.16.0-1
 - Update to 1.16.0
 
