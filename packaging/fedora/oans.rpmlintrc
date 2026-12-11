@@ -1,7 +1,7 @@
 # rpmlint filters for oans: rpmlint -r packaging/fedora/oans.rpmlintrc <files>
 # Each filter is a warning checked and kept on purpose.
 
-# duperemove is the package oans replaces and links to, not a misspelling.
+# duperemove is the program oans is a fork of, not a misspelling.
 addFilter(r"spelling-error .*'duperemove'")
 
 # LICENSE is the GPL-2.0 text as distributed in 1991, postal address
