@@ -655,12 +655,27 @@ MU_TEST(test_dbfile_a_lookup_runs_in_the_handles_lookaside)
 {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(file_cleanup) struct file f = {0};
-	int cur = 0, hit = 0, full = -1;
+	int cur = 0, hit = 0, full = -1, used_peak = 0;
 
 	if (file_set_filename(&f, "/tree/lookaside"))
 		abort();
 	f.ino = 4510; f.subvol = 4511; f.size = 1; f.mtime = 2;
 	mu_check(dbfile_store_file_info(db, &f) > 0);
+
+	/*
+	 * Ubuntu 22.04's SQLite (3.37.2) never hands out lookaside memory, not
+	 * even with its defaults: no slot was ever used after preparing and
+	 * running the store, so there is nothing to check (the PPA's jammy
+	 * build failed here). Elsewhere the store alone uses slots, with or
+	 * without the handle's own lookaside.
+	 */
+	sqlite3_db_status(db->db, SQLITE_DBSTATUS_LOOKASIDE_USED, &cur,
+			  &used_peak, 0);
+	if (used_peak == 0) {
+		printf("\n[skipped: SQLite %s hands out no lookaside memory]\n",
+		       sqlite3_libversion());
+		return;
+	}
 
 	sqlite3_db_status(db->db, SQLITE_DBSTATUS_LOOKASIDE_MISS_FULL, &cur,
 			  &full, 1);
