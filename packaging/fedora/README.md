@@ -15,12 +15,13 @@ Once the Copr project exists, users install with:
 
 ```sh
 sudo dnf copr enable martinus/oans
-sudo dnf install oans            # or, with duperemove installed: sudo dnf swap duperemove oans
+sudo dnf install oans
 ```
 
-The package installs `/usr/bin/duperemove` and `duperemove.8` as links to
-oans, like the AUR package, so it `Provides` and `Conflicts` with Fedora's
-`duperemove`.
+The package installs only the `oans` name. `make install` also adds
+`/usr/bin/duperemove` and `duperemove.8` as links to oans; the spec removes
+them, so Fedora's `duperemove` package installs beside oans without a
+conflict.
 
 ## One-off Copr setup
 
@@ -145,8 +146,9 @@ podman run --rm -v ~/.itest-scratch/oans-rpm:/w:Z registry.fedoraproject.org/fed
       /w/srpm/*.src.rpm /w/rpmbuild/RPMS/*/*.rpm'
 ```
 
-Then install `oans-*.x86_64.rpm` in a fresh container: `oans --version` and
-`duperemove --version` print `oans vX.Y.Z`, not `oans unknown`. To build from
+Then install `oans-*.x86_64.rpm` in a fresh container: `oans --version`
+prints `oans vX.Y.Z`, not `oans unknown`, and `dnf install duperemove` still
+works beside it. To build from
 the release tarball instead, `spectool -g` (rpmdevtools) downloads `Source0`
 and `rpmbuild -ba` builds it. With mock, `mock -r fedora-rawhide-x86_64
 --rebuild <srpm>` does the build step.
@@ -161,9 +163,9 @@ containers on x86_64:
 
 - the srpm target in a container without git, `dnf builddep`,
   `rpmbuild --rebuild` with `%check`, and rpmlint;
-- installing the RPM in a fresh container: `oans --version` and
-  `duperemove --version`, the man page link, the conflict with Fedora's
-  `duperemove`, `systemd-analyze verify` of the units, and that removing the
+- installing the RPM in a fresh container: `oans --version`, Fedora's
+  `duperemove` installed beside it (its own binary at `/usr/bin/duperemove`),
+  `systemd-analyze verify` of the units, and that removing the
   package disables an enabled `oans@NAME.timer`;
 - with systemd running as PID 1 (`podman run --systemd=always`, `/sbin/init`):
   an upgrade with an enabled, active `oans@media.timer` prints no scriptlet

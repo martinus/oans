@@ -25,10 +25,10 @@ copies it in as `debian/` (without this README) when it builds a source package.
 - The build runs the C unit tests (`make test`) and nothing else: the
   integration suite needs a reflink filesystem, which a build machine does not
   have. `DEB_BUILD_OPTIONS=nocheck` skips them.
-- The package installs `oans`, the `duperemove` symlink and man page, the zsh
-  completion and the `oans@.service`/`oans@.timer` template units, which it
-  never enables (`systemd/README.md` sets one up). For the symlink it
-  `Provides`, `Conflicts` with and `Replaces` Ubuntu's `duperemove`.
+- The package installs `oans`, its man page, the zsh completion and the
+  `oans@.service`/`oans@.timer` template units, which it never enables
+  (`systemd/README.md` sets one up). `rules` removes the `duperemove` links
+  `make install` adds, so Ubuntu's `duperemove` installs beside it.
 - `xxhash` (used with `XXH_INLINE_ALL`) and `libbsd` (only `<bsd/sys/queue.h>`)
   are build dependencies only; `${shlibs:Depends}` finds the runtime ones.
 

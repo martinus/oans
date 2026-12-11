@@ -28,12 +28,6 @@ BuildRequires:  xxhash-static
 BuildRequires:  libbsd-devel
 # No pandoc: docs/man/oans.8 is committed.
 
-# oans installs /usr/bin/duperemove and duperemove.8 as links to itself, and
-# its command line is a superset of duperemove's, so it stands in for it. The
-# two packages own the same paths and cannot be installed together.
-Provides:       duperemove = %{version}-%{release}
-Conflicts:      duperemove
-
 # The tarball has no .git and no version file, so the Makefile would report
 # "oans unknown". VERSION goes to every make call: the Makefile rebuilds when
 # the version string changes, so one call without it would rebuild the binary
@@ -49,8 +43,8 @@ oans finds duplicate extents on Btrfs and XFS file systems and deduplicates
 them with the FIDEDUPERANGE ioctl: the kernel compares the bytes itself and
 shares the extents atomically, so a crash or Ctrl-C never corrupts data. Block
 hashes are kept in a SQLite database, so a re-run only reads files that
-changed. oans is a fork of duperemove and installs a duperemove compatibility
-link.
+changed. oans is a fork of duperemove; this package installs only the oans
+name, so Fedora's duperemove package can be installed beside it.
 
 Optional timer units (oans@.service, oans@.timer) rerun a stored
 deduplication job on a schedule; the package enables none of them.
@@ -65,6 +59,10 @@ cp -p systemd/README.md README.systemd.md
 
 %install
 %make_install %{oans_make} install-systemd
+# make install adds duperemove compatibility links; the package leaves that
+# name to Fedora's duperemove, so both install side by side. rm without -f:
+# a moved link fails the build instead of shipping.
+rm %{buildroot}%{_bindir}/duperemove %{buildroot}%{_mandir}/man8/duperemove.8
 
 %check
 # Unit tests only: the integration suite needs a reflink filesystem and the
@@ -87,9 +85,7 @@ cp -p systemd/README.md README.systemd.md
 %license LICENSE
 %doc README.md README.systemd.md
 %{_bindir}/oans
-%{_bindir}/duperemove
 %{_mandir}/man8/oans.8*
-%{_mandir}/man8/duperemove.8*
 %{_datadir}/zsh/site-functions/_oans
 %{_unitdir}/oans@.service
 %{_unitdir}/oans@.timer

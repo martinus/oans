@@ -41,8 +41,8 @@
 #   --check       per series, in clean podman containers of that series: build
 #                 the binary package from the source package, run lintian on
 #                 the .dsc, .changes and .deb, install the .deb and run
-#                 `oans --version` and `duperemove --version` (must name the
-#                 release). The check before an upload; amd64 only. Implies
+#                 `oans --version` (must name the release), and check that
+#                 the package left the duperemove name alone. The check before an upload; amd64 only. Implies
 #                 --no-upload: Launchpad never takes a version back, so a
 #                 failed check after an upload would cost a --rev.
 #   --rev N       the trailing N of ~ubuntuNN.NN.N (default 1)
@@ -289,11 +289,14 @@ for s in "${built[@]}"; do
 			apt-get update -qq
 			apt-get install -y -qq /build/oans_*.deb >/dev/null
 			oans --version
-			duperemove --version
+			if command -v duperemove >/dev/null; then
+				echo "duperemove is installed by the oans package"
+				exit 1
+			fi
 		') || { echo "$s: install FAILED" >&2; status=1; continue; }
 	echo "$got"
-	if [[ $(grep -c "^oans v$upstream\$" <<<"$got") -ne 2 ]]; then
-		echo "$s: --version does not print 'oans v$upstream' for both names" >&2
+	if [[ $(grep -c "^oans v$upstream\$" <<<"$got") -ne 1 ]]; then
+		echo "$s: --version does not print 'oans v$upstream'" >&2
 		status=1
 	fi
 done

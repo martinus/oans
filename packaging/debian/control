@@ -20,9 +20,6 @@ Rules-Requires-Root: no
 Package: oans
 Architecture: linux-any
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Provides: duperemove
-Conflicts: duperemove
-Replaces: duperemove
 Description: fast, safe deduplication for btrfs and XFS (a duperemove fork)
  oans finds files and extents with identical content and asks the kernel to
  share their storage through the FIDEDUPERANGE ioctl, which compares the bytes
@@ -30,5 +27,6 @@ Description: fast, safe deduplication for btrfs and XFS (a duperemove fork)
  tuned for re-running on a large, mostly unchanged tree: hashes are kept in a
  SQLite hashfile, so a later run rehashes only the files that changed.
  .
- The package installs a duperemove compatibility symlink and the oans@.service
- and oans@.timer template units for a scheduled run; neither unit is enabled.
+ The package installs only the oans name, so Ubuntu's duperemove package can
+ be installed beside it, and the oans@.service and oans@.timer template units
+ for a scheduled run; neither unit is enabled.
