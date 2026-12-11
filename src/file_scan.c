@@ -671,7 +671,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 
 	if (fs_lock_get(&fs->lock)->is_btrfs &&
 	    !subvol_cache_get(&fs->subvols, st->dev, &dbfile.subvol)) {
-		_cleanup_(closefd) int fd;
+		_cleanup_(closefd) int fd = -1;
 		bool not_regular;
 
 		fd = open_listed_file(path, &not_regular);
