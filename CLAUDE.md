@@ -60,6 +60,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | did this exact tree already pass? | `scripts/gates.sh --status` |
 | refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
 | performance A/B against a git ref; its scan-stats counters, any tree, a saved hashfile's rerun, the NAS | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf`; `--stats`, `--tree`, `--hashfile`, `--host` (`performance.md`) |
+| oans vs upstream duperemove (a release tag) on a real tree, cold: first run, re-run, dedupe of a copy; time, RSS, disk I/O, report, errors | `scripts/bench-upstream.py --tree DIR` or `--dedupe SRC` (`performance.md`) |
 | the live progress block as frames on a pty (HTML for the user to approve, text to read), at 120x50 and 80x24 | `scripts/live-block-capture.py --html out.html --text -- -dr <tree under ~/.itest-scratch>` (`live-block.md`) |
 | peak RSS of a run, and which phase sets it | `scripts/rss-trace.py -- ./oans ...` (`performance.md`, Memory) |
 | where a session's subagents spent their time (tool kinds, waits, slowest and repeated calls), and its churn (agents without a report, fix rounds, gate reruns, failed calls by cause, main-thread idle, compactions, hand-rolled patterns) | `scripts/agent-timing.py <session-id>` |

@@ -48,7 +48,7 @@ Summary
 
 | Feature | What you get |
 |---|---|
-| ⚡ **Fast where it counts** | Re-runs skip everything already hashed *and* already shared — rescanning a deduped 2M-file / 230 GiB tree takes **~92 s vs ~11 min for duperemove 0.15.2** (~7×), and a 5.5M-file / 722 GiB tree re-runs in **~13 s cold, in ~150 MB of RAM** ([benchmark](docs/benchmarks.md#re-runs-of-a-55m-file-tree-release-to-release)). And when the tree is **larger than RAM** (the usual NAS/backup case), even a first-run dedupe is **~13× faster** (14 s vs 180 s): oans prefetches the data the kernel re-reads cold — [benchmark](docs/benchmarks.md#larger-than-ram-dedupe). |
+| ⚡ **Fast where it counts** | On a real 5.4M-file / 722 GiB home directory, cold, against duperemove 0.15.2: the first run takes **6.2 min instead of 35 min** (5.8×) and a re-run **92 s instead of 11 min** (7.3×), with **~40 % less peak memory** on the first run and **~63 % less** on re-runs ([benchmark](docs/benchmarks.md#oans-vs-duperemove-0152-on-a-real-home-directory)). Without the duplicate listing (`-q`) the re-run takes **~13 s, in ~150 MB of RAM**. And when the tree is **larger than RAM** (the usual NAS/backup case), even a first-run dedupe is **~13× faster** (14 s vs 180 s): oans prefetches the data the kernel re-reads cold — [benchmark](docs/benchmarks.md#larger-than-ram-dedupe). |
 | 📸 **Snapshots are close to free** | Hashing N snapshots of a subvolume used to read N× the data. Two files whose physical layout is identical are backed by the same stored bytes, so the second one's hashes are **copied instead of recomputed** — a 4-snapshot tree scans **2.36 s → 0.65 s** cold (3.6×, against a ceiling of 4×). The digest still means the same thing — the hash of the file's bytes — so no existing hashfile is invalidated, and a copy only happens after three independent checks agree. Trees without snapshots are unaffected. |
 | 🪄 **Zero-config re-runs** | The hashfile remembers your options, paths and excludes. After the first run, `oans --hashfile=FILE` — nothing else — replays it incrementally. |
 | ⏰ **Scheduling built in** | `sudo make install-systemd`, then `systemctl enable --now oans@data.timer`. Weekly dedupe at idle I/O priority, no cron scripts. |
@@ -151,9 +151,10 @@ tree is larger than RAM, an upstream data-loss-adjacent hashfile bug is fixed, a
 you get real observability (`--stats`, `--history`, `--json`, `--progress=json`)
 plus set-and-forget scheduling.
 
-The headline speedups come from three benchmarks: a **warm re-run** on a real btrfs
-tree (2.07M files, ~230 GiB), **re-runs of a 5.5M-file tree** (722 GiB) release
-to release, and a **larger-than-RAM** dedupe (a ~10.5 GiB tree
+The headline speedups come from four benchmarks: **oans vs duperemove 0.15.2 on a
+real home directory** (5.4M files, 722 GiB: first run and re-run, cold), a **warm
+re-run** on a real btrfs tree (2.07M files, ~230 GiB), **re-runs of the 5.5M-entry
+tree** release to release, and a **larger-than-RAM** dedupe (a ~10.5 GiB tree
 with the page cache capped to 4 GiB — the normal case for a NAS or backup
 target). Your mileage depends on your data and filesystem; the exact trees,
 commands and comparison binary are documented in the
@@ -161,6 +162,7 @@ commands and comparison binary are documented in the
 
 | Change | Effect |
 |---|---|
+| All of it, vs duperemove 0.15.2 on a real home directory (5.4M files, 722 GiB, cold) | First run **35 min → 6.2 min** (5.8×), re-run **11 min → 92 s** (7.3×); peak RSS **2.2–2.6 GiB → 1.5 GiB** and **430 → 160 MiB**; 3.4× less written to disk. duperemove left 2,809 files ending in a hole unhashed — [details](docs/benchmarks.md#oans-vs-duperemove-0152-on-a-real-home-directory) |
 | Skip already-shared files up front | Warm re-run **~11 min → ~92 s** vs upstream (best case; cold first runs gain less) |
 | Copy hashes when a file's physical layout is one already hashed | Snapshot tree scan **2.36 s → 0.65 s (3.6×)** on 4 snapshots of 7.5 GiB, cold; the ceiling is the number of copies. Flat on trees without snapshots |
 | Streaming dedupe pipeline + page-cache prefetch | Larger-than-RAM dedupe **179.7 s → 13.8 s (~13×)** at **~2× lower peak RSS**, doing byte-for-byte identical work — [details](docs/benchmarks.md#larger-than-ram-dedupe) |
@@ -196,7 +198,10 @@ commands and comparison binary are documented in the
   fix the infinite loop on NoCOW files (upstream #376), and skip members whose
   size changed since the scan.
 - **Sparse-file fixes:** handle files with a trailing hole (upstream #374); hash
-  the actual block, not a stale zero check.
+  the actual block, not a stale zero check. On a real home directory duperemove
+  0.15.2 reported 2,809 files ending in a hole as "changed" and never hashed them
+  (33.8 GiB, 623 of them with a duplicate); oans hashes them all
+  ([benchmark](docs/benchmarks.md#errors-and-warnings)).
 - **Uninitialised-memory fix** in UUID config load, with a committed valgrind
   suppressions file for the one library false-positive.
 - **In-memory (no `--hashfile`) “database table is locked” fixed** (shared-cache
@@ -350,8 +355,9 @@ undo. oans needs no dedupe table and no permanent RAM cost — you run it when y
 want, on the btrfs/XFS you already have.
 
 **vs. upstream duperemove:** the same engine, tuned for *re-running regularly*
-and for trees **larger than RAM** — where its dedupe phase measures
-[~13× faster](docs/benchmarks.md#larger-than-ram-dedupe). See
+and for trees **larger than RAM**: on a real 5.4M-file home directory a first
+run is [5.8× and a re-run 7.3× faster](docs/benchmarks.md#oans-vs-duperemove-0152-on-a-real-home-directory),
+and a larger-than-RAM dedupe [~13× faster](docs/benchmarks.md#larger-than-ram-dedupe). See
 [What the fork changes](#what-the-fork-changes) above, and the
 attribution below.
 
