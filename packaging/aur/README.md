@@ -13,7 +13,17 @@ package.
 publishing is a copy rather than a regeneration on a machine that may not have
 `makepkg`.
 
+## Building without the AUR
+
+Until the packages are on the AUR, `cd packaging/aur/oans && makepkg -si`
+builds and installs the release package (`oans-git` for `main`). makepkg
+downloads the release tarball itself; the rest of the checkout is not used.
+
 ## First-time publishing
+
+AUR account registration has been closed since about August 2026 (malicious
+uploads, aur-general list); the push below waits until it reopens.
+
 
 One-off, and it needs a human: an AUR account with an SSH key uploaded at
 <https://aur.archlinux.org/account>.
@@ -22,7 +32,7 @@ One-off, and it needs a human: an AUR account with an SSH key uploaded at
 git clone ssh://aur@aur.archlinux.org/oans.git aur-oans   # empty on first use
 cp packaging/aur/oans/{PKGBUILD,.SRCINFO} aur-oans/
 cd aur-oans && git add PKGBUILD .SRCINFO
-git commit -m "Initial import: oans 1.13.0" && git push origin master
+git commit -m "Initial import: oans 1.15.0" && git push origin master
 ```
 
 Repeat with `oans-git`. The push is what creates the package; there is no

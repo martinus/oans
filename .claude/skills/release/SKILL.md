@@ -19,6 +19,10 @@ scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged main + create the GH 
 - After publishing, the Ubuntu PPA upload needs the maintainer's GPG key, so
   the user runs it: `scripts/ppa-upload.sh` (`packaging/debian/README.md`).
   `--no-sign --check` builds and tests every series without the key.
+- After publishing, bump `packaging/aur/oans` (pkgver, pkgrel=1, sha256 of the
+  tag archive, `.SRCINFO`) in a PR, and the user pushes both files to the AUR
+  (`packaging/aur/README.md`, "On a new release"); the tarball exists only
+  once the tag does, so `prepare` cannot do it.
 
 - `prepare` refuses on a dirty tree or an existing tag. `publish` refuses
   until the bump is on `origin/main`, then tags and releases; without a
