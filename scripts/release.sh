@@ -4,14 +4,15 @@
 # .claude/skills/release/SKILL.md.
 #
 # The version lives only in git tags (the Makefile derives it from
-# `git describe`), plus a human-facing string in the two man pages. A release is
-# therefore: bump those two strings, land them on main via a PR, then tag
-# main and publish a GitHub release. Merging a PR is a human decision, so this
+# `git describe`), plus a human-facing string in the two man pages and the top
+# entry of packaging/debian/changelog. A release is therefore: bump those, land
+# them on main via a PR, then tag main and publish a GitHub release. Merging a PR is a human decision, so this
 # is two phases:
 #
 #   scripts/release.sh prepare X.Y.Z        # bump man pages, verify, open the PR
 #   <review & merge the "Bump version to X.Y.Z" PR>
 #   scripts/release.sh publish X.Y.Z [NOTES_FILE]   # tag main, create the release
+#   scripts/ppa-upload.sh                    # Ubuntu PPA; needs the GPG key
 #
 # publish refuses to run until that PR is on main. With no NOTES_FILE it seeds
 # the release body from the commit log since the previous tag (edit on GitHub
@@ -30,6 +31,7 @@ set -euo pipefail
 REPO=martinus/oans
 MAN8=docs/man/oans.8
 MANMD=docs/man/oans.md
+DEBCHANGELOG=packaging/debian/changelog
 
 cd "$(dirname "$0")/.."
 die() { echo "release: $*" >&2; exit 1; }
@@ -79,14 +81,27 @@ prepare)
 	git diff --quiet -- "$MAN8" "$MANMD" \
 		&& die "man pages are already at $ver - nothing to bump"
 
+	# A new top entry in the Debian changelog: scripts/ppa-upload.sh takes
+	# the release from it. Same maintainer as the entry before.
+	maint=$(sed -n 's/^ -- \(.*>\)  .*/\1/p' "$DEBCHANGELOG" | head -n1)
+	[[ -n $maint ]] || die "no maintainer trailer in $DEBCHANGELOG"
+	{
+		printf 'oans (%s-1) unstable; urgency=medium\n\n' "$ver"
+		printf '  * New upstream release:\n'
+		printf '    https://github.com/%s/releases/tag/v%s\n\n' "$REPO" "$ver"
+		printf ' -- %s  %s\n\n' "$maint" "$(date -R)"
+		cat "$DEBCHANGELOG"
+	} > "$DEBCHANGELOG.new"
+	mv "$DEBCHANGELOG.new" "$DEBCHANGELOG"
+
 	echo "==> verifying (build + tests + valgrind smoke)"
 	bash scripts/verify.sh
 
-	git commit -q -m "Bump version to $ver" -- "$MAN8" "$MANMD"
+	git commit -q -m "Bump version to $ver" -- "$MAN8" "$MANMD" "$DEBCHANGELOG"
 	git push -q -u "$remote" "release/v$ver"
 	gh pr create --repo "$REPO" --base main --head "release/v$ver" \
 		--title "Bump version to $ver" \
-		--body "Release prep for oans $ver. Bumps the man-page version string; full notes go on the GitHub release."
+		--body "Release prep for oans $ver. Bumps the man-page version string and adds the Debian changelog entry; full notes go on the GitHub release."
 	echo
 	echo "Prepared v$ver. Review & merge the PR above, then:"
 	echo "    scripts/release.sh publish $ver [NOTES_FILE]"
@@ -130,6 +145,8 @@ publish)
 	# lightweight tag of its own on the default branch.
 	gh release create "v$ver" --repo "$REPO" --verify-tag --title "oans v$ver" --notes-file "$notes_file"
 	echo "Published https://github.com/$REPO/releases/tag/v$ver"
+	echo "Ubuntu PPA (needs the GPG key, packaging/debian/README.md):"
+	echo "    scripts/ppa-upload.sh --no-sign --check && scripts/ppa-upload.sh"
 	;;
 *)
 	die "usage: release.sh {prepare|publish} X.Y.Z [NOTES_FILE]"

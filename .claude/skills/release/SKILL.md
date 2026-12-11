@@ -11,10 +11,14 @@ argument-hint: "X.Y.Z"
 - `scripts/release.sh` has two phases; merging the bump PR is a human step:
 
 ```sh
-scripts/release.sh prepare X.Y.Z          # bump man pages, run verify.sh, open the PR
+scripts/release.sh prepare X.Y.Z          # bump man pages + Debian changelog, run verify.sh, open the PR
 #   → review & merge the "Bump version to X.Y.Z" PR
 scripts/release.sh publish X.Y.Z [NOTES]  # tag the merged main + create the GH release
 ```
+
+- After publishing, the Ubuntu PPA upload needs the maintainer's GPG key, so
+  the user runs it: `scripts/ppa-upload.sh` (`packaging/debian/README.md`).
+  `--no-sign --check` builds and tests every series without the key.
 
 - `prepare` refuses on a dirty tree or an existing tag. `publish` refuses
   until the bump is on `origin/main`, then tags and releases; without a
