@@ -59,6 +59,22 @@ Summary
 
 ## Quick start
 
+> **Fedora** 44, 45 and rawhide (x86_64, aarch64), from
+> [Copr](https://copr.fedorainfracloud.org/coprs/martinus/oans/):
+>
+> ```sh
+> sudo dnf copr enable martinus/oans
+> sudo dnf install oans
+> ```
+
+> **Ubuntu** 22.04, 24.04, 26.04 and 26.10 (amd64, arm64), from the
+> [PPA](https://launchpad.net/~martin-ankerl/+archive/ubuntu/oans):
+>
+> ```sh
+> sudo add-apt-repository ppa:martin-ankerl/oans
+> sudo apt install oans
+> ```
+
 > **Prefer a prebuilt binary?** Grab the latest
 > `oans-*-linux-x86_64.tar.gz` from the
 > [releases page](https://github.com/martinus/oans/releases) — no build step;

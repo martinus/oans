@@ -11,7 +11,7 @@ alongside the code, and built by [Copr](https://copr.fedorainfracloud.org):
 - [`../../.copr/Makefile`](../../.copr/Makefile): builds the source RPM for
   Copr's `make srpm` method from the checked-out commit.
 
-Once the Copr project exists, users install with:
+Users install with (Fedora 44, 45, rawhide; x86_64 and aarch64):
 
 ```sh
 sudo dnf copr enable martinus/oans
