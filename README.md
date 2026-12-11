@@ -93,8 +93,14 @@ make && sudo make install
 `make TEST_HOOKS=0` builds without the `DUPEREMOVE_*` environment hooks the test
 suite uses to steer a run; `oans --version` then says so.
 
-> **Arch Linux:** `PKGBUILD`s live in [`packaging/aur/`](packaging/aur) (`oans`
-> for releases, `oans-git` for `main`).
+> **Arch Linux:** not on the AUR yet (AUR sign-ups are closed). Build the
+> package from the in-tree `PKGBUILD` ([`packaging/aur/`](packaging/aur):
+> `oans` for releases, `oans-git` for `main`):
+>
+> ```sh
+> git clone https://github.com/martinus/oans && cd oans/packaging/aur/oans
+> makepkg -si
+> ```
 
 ```sh
 # 1. First run: hash the tree and deduplicate it (-r recurse, -d dedupe)

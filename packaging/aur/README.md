@@ -13,7 +13,17 @@ package.
 publishing is a copy rather than a regeneration on a machine that may not have
 `makepkg`.
 
+## Building without the AUR
+
+Until the packages are on the AUR, `cd packaging/aur/oans && makepkg -si`
+builds and installs the release package (`oans-git` for `main`). makepkg
+downloads the release tarball itself; the rest of the checkout is not used.
+
 ## First-time publishing
+
+AUR account registration has been closed since about August 2026 (malicious
+uploads, aur-general list); the push below waits until it reopens.
+
 
 One-off, and it needs a human: an AUR account with an SSH key uploaded at
 <https://aur.archlinux.org/account>.
