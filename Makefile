@@ -11,8 +11,12 @@ endif
 endif
 
 CC ?= gcc
-CFLAGS ?= -Wall -Wextra -Wno-unused-parameter -ggdb -std=gnu11 \
-	-Werror=strict-prototypes -MMD -MP
+# The default flags a packager's CFLAGS replace: warnings and debug info. What
+# the build needs whatever the caller passes (the C dialect, the dependency
+# files) is added by the `override CFLAGS +=` below, so a distro build (rpm's
+# %{optflags}, dpkg-buildflags) still compiles as gnu11.
+CFLAGS ?= -Wall -Wextra -Wno-unused-parameter -ggdb \
+	-Werror=strict-prototypes
 PKG_CONFIG ?= pkg-config
 
 # Which flag variables the caller set (a packager's CFLAGS, say), taken before
@@ -143,7 +147,7 @@ else
 	LIBRARY_FLAGS += -Wl,-z,relro -Wl,-z,now
 endif
 
-override CFLAGS += $(WARN_EXTRA) -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE \
+override CFLAGS += -std=gnu11 -MMD -MP $(WARN_EXTRA) -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE \
 	-DVERSTRING=\"$(VERSION)\" $(EXTRA_CFLAGS) $(DEBUG_FLAGS)
 LIBRARY_FLAGS += -Wl,--as-needed -latomic -lm $(EXTRA_LIBS)
 
