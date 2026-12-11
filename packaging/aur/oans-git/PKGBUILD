@@ -1,11 +1,12 @@
 # Maintainer: martinus <martin.ankerl@gmail.com>
 pkgname=oans-git
-pkgver=1.11.1.r0.g0000000
+pkgver=1.15.0.r34.g01f10c2
 pkgrel=1
 pkgdesc="Fast, safe filesystem deduplication for btrfs & xfs — a duperemove fork (VCS)"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://github.com/martinus/oans"
-license=('GPL-2.0-only')
+# See the license note in ../oans/PKGBUILD.
+license=('GPL-2.0-only' 'GPL-2.0-or-later')
 # Build-time only; see the note in ../oans/PKGBUILD.
 depends=('glib2' 'sqlite' 'util-linux-libs')
 makedepends=('git' 'pkgconf' 'xxhash' 'libbsd')
@@ -21,11 +22,18 @@ pkgver() {
 
 build() {
   cd oans
-  make
+  # OPT= HARDENING= leave the -O level and fortify to makepkg's CFLAGS.
+  make OPT= HARDENING=
+}
+
+check() {
+  cd oans
+  make OPT= HARDENING= test
 }
 
 package() {
   cd oans
-  make install DESTDIR="$pkgdir" PREFIX=/usr
-  make install-systemd DESTDIR="$pkgdir" PREFIX=/usr
+  make OPT= HARDENING= install DESTDIR="$pkgdir" PREFIX=/usr
+  make OPT= HARDENING= install-systemd DESTDIR="$pkgdir" PREFIX=/usr
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

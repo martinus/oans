@@ -1,26 +1,29 @@
 # Maintainer: martinus <martin.ankerl@gmail.com>
 pkgname=oans
-pkgver=1.13.0
-pkgrel=2
+pkgver=1.15.0
+pkgrel=1
 pkgdesc="Fast, safe filesystem deduplication for btrfs & xfs — a duperemove fork"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://github.com/martinus/oans"
-license=('GPL-2.0-only')
+# GPL-2.0-or-later: src/rbtree.c, from the Linux kernel. The BSD code compiled
+# in from the xxhash and libbsd headers is not listed: namcap then wants their
+# license texts, which only those packages ship.
+license=('GPL-2.0-only' 'GPL-2.0-or-later')
 # xxhash is used with XXH_INLINE_ALL and libbsd only for <bsd/sys/queue.h>, so
 # neither is linked against - `ldd oans` shows glib, sqlite and the util-linux
 # trio and nothing else. They are build-time only.
 depends=('glib2' 'sqlite' 'util-linux-libs')
 makedepends=('pkgconf' 'xxhash' 'libbsd')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('3346cb83b53e912744a12b14652979b50d5be92fc0cf008e69d400b63c1e134d')
+sha256sums=('cb76ff86c5f827f41225f89c0c4a38227b91456c9a1a9f79453eb71464c8d42d')
 
 # The Makefile derives VERSION from `git describe`, which a release tarball has
 # no metadata for - without this the binary reports "oans unknown". It must be
 # passed to *every* make invocation: the Makefile rebuilds when VERSTRING
 # changes, so an unset VERSION in package() would quietly rebuild it back to
-# "unknown".
+# "unknown". OPT= HARDENING= leave the -O level and fortify to makepkg's CFLAGS.
 _make() {
-  make VERSION="v$pkgver" "$@"
+  make VERSION="v$pkgver" OPT= HARDENING= "$@"
 }
 
 build() {
