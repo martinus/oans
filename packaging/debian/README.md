@@ -91,12 +91,22 @@ scripts/ppa-upload.sh --simulate          # signs; dput checks, uploads nothing
 scripts/ppa-upload.sh                     # signs and uploads every series
 ```
 
-- The default series are the supported LTS releases and the latest release
-  (`ubuntu-distro-info --supported`, minus the one in development): in December
-  2026 `jammy noble resolute stonking`. Name series to override.
+- `--check` never uploads, signed or not: Launchpad never takes a version back,
+  so a check that failed after an upload would cost a `--rev`. It fails on a
+  lintian error, a failed build or install, or a wrong `--version`.
+- An upload refuses uncommitted changes under `packaging/debian`, prints the
+  commit it builds from and warns when that commit is not on `origin/main`.
+
+- The default series are every supported release except the one in development
+  (`ubuntu-distro-info --supported` minus `--devel`): the supported LTS releases
+  plus whichever interim releases are still in support, in December 2026
+  `jammy noble resolute stonking`. Name series to override.
 - The Debian tools run in a podman container when the host has none; it signs
   through the host's `gpg-agent` (its restricted extra socket), so the secret key
-  stays on the host.
+  stays on the host. The script points the agent's passphrase prompt at the
+  terminal it runs in (`gpg-connect-agent updatestartuptty`). Only a key without
+  a passphrase (a throwaway ed25519 key) was tested through the socket; the
+  prompt for a protected key is untested.
 - Launchpad mails acceptance per series, then builds amd64 and arm64; the
   packages are installable a few minutes after the builds finish. Watch
   <https://launchpad.net/~martinus/+archive/ubuntu/oans/+packages>.
@@ -104,6 +114,11 @@ scripts/ppa-upload.sh                     # signs and uploads every series
   series a new version. Launchpad refuses an `orig.tar.gz` of the same name with
   different bytes, so the script keeps the first download in
   `~/.cache/oans-ppa/X.Y.Z` and reuses it.
+- An upload that stopped part way (network, a rejected series): re-run naming
+  only the series that did not go up, e.g. `scripts/ppa-upload.sh resolute
+  stonking`. Each run rebuilds a series' directory from scratch, which drops the
+  `.upload` log dput keeps to refuse a second upload, and Launchpad rejects a
+  version it already holds.
 
 ## Expected warnings and lintian tags
 
@@ -113,7 +128,7 @@ series' `check/` directory has the explanations. No errors. What stays:
 
 | Tag | Series | Why it stays |
 | --- | --- | --- |
-| W `binary-nmu-debian-revision-in-source` | all | The check is for Debian's obsolete binary-NMU form `-1.0.1`; the per-series `~ubuntu24.04.1` suffix has three dot parts too. It is the form Launchpad's upload guide recommends. |
+| W `binary-nmu-debian-revision-in-source` | all | The check is for Debian's obsolete binary-NMU form `-1.0.1`; the per-series `~ubuntu24.04.1` suffix has three dot parts too. Launchpad's upload guide recommends `~ppa1~ubuntu24.04.1`, which ends the same way; the script drops the `~ppaN` part (its header says why). |
 | W `newer-standards-version` | jammy, noble | Their lintian knows policy 4.6.0.1 and 4.6.2; the package follows 4.7.4. |
 | W `elf-error ... Unable to find program interpreter name` on `oans-dbgsym` | jammy | The detached `.debug` file keeps the program headers but not the interpreter string; jammy's lintian reports that, later ones do not. |
 | I `older-debian-watch-file-standard 4` | resolute, stonking | `watch` version 5 is unknown to the uscan of jammy and noble. |

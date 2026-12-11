@@ -6,20 +6,27 @@ Source: https://github.com/martinus/oans
 Files: *
 Copyright: 2013-2016 SUSE
            2013-2025 duperemove contributors
-           2025-2026 Martin Leitner-Ankerl <martin.ankerl@gmail.com>
+           2026 Martin Leitner-Ankerl <martin.ankerl@gmail.com>
 License: GPL-2
 
-Files: src/util.c
+Files: src/btrfs-util.c
        src/term.c
-Copyright: 2014 SUSE
+       src/util.c
+       src/util.h
+Copyright: 2014-2016 SUSE
            2007 Oracle
            2008 Morey Roof
+           the btrfs-progs contributors
 License: GPL-2
-Comment: Parts are taken from btrfs-progs.
+Comment: Parts are taken from btrfs-progs. util.c and term.c name Oracle and
+ Morey Roof as the holders of that code; btrfs-util.c and util.h name none.
 
 Files: src/kernel.h
-Copyright: 2016 the Linux kernel contributors
+       src/list.h
+Copyright: the Linux kernel contributors
 License: GPL-2
+Comment: Taken from the Linux kernel. kernel.h says GPL-2; list.h carries no
+ notice of its own.
 
 Files: src/rbtree.c
        src/rbtree.h

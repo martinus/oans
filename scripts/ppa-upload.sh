@@ -6,11 +6,12 @@
 #
 #   scripts/ppa-upload.sh [options] [SERIES...]
 #
-# For each Ubuntu series (default: the supported LTS releases and the latest
-# release, from ubuntu-distro-info) it unpacks the release's orig tarball,
+# For each Ubuntu series (default: every supported release except the one in
+# development, from ubuntu-distro-info) it unpacks the release's orig tarball,
 # copies packaging/debian in as debian/, sets the top changelog entry's version
-# and distribution to that series and builds a signed source package; then `dput ppa:martinus/oans`.
-# Launchpad builds the binaries itself, for every architecture the PPA enables.
+# and distribution to that series and builds a signed source package; then it
+# runs `dput ppa:martinus/oans`. Launchpad builds the binaries itself, for
+# every architecture the PPA enables.
 #
 # The release comes from the top entry of packaging/debian/changelog, which
 # `scripts/release.sh prepare` writes: oans (X.Y.Z-R) gives the tag vX.Y.Z,
@@ -27,8 +28,10 @@
 #     X.Y.Z-R from Debian or Ubuntu proper.
 #   - The last number (--rev) is for a rebuild of the same release; raise it
 #     and every series' build stays above its previous one while the series
-#     order is kept. Launchpad's guide puts a ~ppaN first instead, which breaks
-#     that order once one series is rebuilt and another is not.
+#     order is kept. Launchpad's upload guide recommends
+#     X.Y.Z-R~ppaN~ubuntuNN.NN.1 and raising N for a rebuild; that breaks the
+#     series order once one series is rebuilt and another is not, so this
+#     drops the ~ppaN part.
 #
 # Options:
 #   --no-upload   build (and sign) the source packages, do not dput them
@@ -39,7 +42,9 @@
 #                 the binary package from the source package, run lintian on
 #                 the .dsc, .changes and .deb, install the .deb and run
 #                 `oans --version` and `duperemove --version` (must name the
-#                 release). The check before a first upload; amd64 only.
+#                 release). The check before an upload; amd64 only. Implies
+#                 --no-upload: Launchpad never takes a version back, so a
+#                 failed check after an upload would cost a --rev.
 #   --rev N       the trailing N of ~ubuntuNN.NN.N (default 1)
 #   --key KEYID   OpenPGP key to sign with (default: the changelog's email)
 #   --out DIR     working and output directory (default
@@ -47,6 +52,10 @@
 #                 reused: Launchpad rejects a second orig.tar.gz of the same
 #                 name with different bytes.
 #   -h, --help    this text
+#
+# Uploading (no --no-upload, --no-sign or --check) refuses a checkout whose
+# packaging/debian has uncommitted changes, logs the commit it builds from and
+# warns when that commit is not on origin/main.
 #
 # The Debian tools (dpkg-buildpackage, debhelper, dput, ubuntu-distro-info,
 # lintian) run on the host when it has them all, else in a podman container
@@ -77,7 +86,7 @@ while [[ $# -gt 0 ]]; do
 	--no-upload) upload=0 ;;
 	--no-sign) sign=0 upload=0 ;;
 	--simulate) simulate=1 ;;
-	--check) check=1 ;;
+	--check) check=1 upload=0 ;;
 	--rev) rev=${2:?--rev needs a number}; shift ;;
 	--key) key=${2:?--key needs a key id}; shift ;;
 	--out) out=${2:?--out needs a directory}; shift ;;
@@ -104,6 +113,8 @@ maint=$(sed -n 's/^ -- \(.*>\)  .*/\1/p' "$changelog" | head -n1)
 [[ -n $maint ]] || die "no maintainer trailer in $changelog"
 if [[ -z $key ]]; then key=${maint##*<}; key=${key%>}; fi
 out=${out:-${XDG_CACHE_HOME:-$HOME/.cache}/oans-ppa/$upstream}
+# Absolute: podman reads a relative -v source as the name of a volume.
+mkdir -p "$out" && out=$(cd "$out" && pwd)
 
 # --- the tools part: series list, source packages, dput -------------------------
 # Runs on the host or, with --inside, in the tools container. Prints the series
@@ -174,7 +185,14 @@ if [[ $inside -eq 1 ]]; then
 fi
 
 # --- host: run the tools part here or in the container --------------------------
-mkdir -p "$out"
+if [[ $upload -eq 1 ]]; then
+	git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "$src is not a git checkout"
+	[[ -z $(git -C "$src" status --porcelain -- packaging/debian) ]] \
+		|| die "packaging/debian has uncommitted changes; an upload builds from a commit"
+	echo "==> packaging from commit $(git -C "$src" rev-parse HEAD)"
+	git -C "$src" merge-base --is-ancestor HEAD origin/main 2>/dev/null \
+		|| echo "ppa-upload: warning: HEAD is not on origin/main" >&2
+fi
 have_tools=1
 for t in dpkg-buildpackage dh dput ubuntu-distro-info; do
 	command -v "$t" >/dev/null 2>&1 || have_tools=0
@@ -183,6 +201,11 @@ done
 if [[ $sign -eq 1 ]]; then
 	gpg --list-secret-keys "$key" >/dev/null 2>&1 \
 		|| die "no secret key for '$key' in gpg (pass --key, or --no-sign to test)"
+	# A passphrase prompt (pinentry) goes to the agent's startup tty, which
+	# may be another terminal's; point it at this one.
+	GPG_TTY=$(tty 2>/dev/null || true)
+	export GPG_TTY
+	gpg-connect-agent updatestartuptty /bye >/dev/null 2>&1 || true
 fi
 
 if [[ $have_tools -eq 1 ]]; then
@@ -208,7 +231,6 @@ else
 		# The agent's extra socket: it signs, but cannot export keys or change
 		# the agent's setup. The container gets only the public key, trusted
 		# as the host trusts its own key, or dput calls the signature invalid.
-		gpg-connect-agent /bye >/dev/null 2>&1 || true
 		sock=$(gpgconf --list-dirs agent-extra-socket)
 		[[ -S $sock ]] || die "no gpg-agent extra socket at $sock"
 		pub=$(mktemp)
@@ -250,12 +272,14 @@ for s in "${built[@]}"; do
 			(cd src && dpkg-buildpackage -b -us -uc) > binary-build.log 2>&1 \
 				|| { tail -n 40 binary-build.log; exit 1; }
 			dpkg -c oans_*.deb > contents.txt
-			# All tags, explained, in lintian.txt; the tag lines here.
+			# All tags, explained, in lintian.txt; the tag lines here. Its
+			# exit status also counts warnings, so the E: lines decide.
 			lintian --info --display-info --display-experimental --pedantic \
 				oans_*.dsc oans_*.changes oans_*.deb > lintian.txt 2>&1 || true
 			sed -n "/^[EWIPX]: /p" lintian.txt | sort -u
+			if grep -q "^E: " lintian.txt; then exit 3; fi
 		'; then
-		echo "$s: binary build FAILED (log in $dir/check)" >&2
+		echo "$s: binary build or lintian FAILED (logs in $dir/check)" >&2
 		status=1
 		continue
 	fi

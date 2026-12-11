@@ -6,10 +6,10 @@
 # The version lives only in git tags (the Makefile derives it from
 # `git describe`), plus a human-facing string in the two man pages and the top
 # entry of packaging/debian/changelog. A release is therefore: bump those, land
-# them on main via a PR, then tag main and publish a GitHub release. Merging a PR is a human decision, so this
-# is two phases:
+# them on main via a PR, then tag main and publish a GitHub release. Merging a
+# PR is a human decision, so this is two phases:
 #
-#   scripts/release.sh prepare X.Y.Z        # bump man pages, verify, open the PR
+#   scripts/release.sh prepare X.Y.Z        # bump versions, verify, open the PR
 #   <review & merge the "Bump version to X.Y.Z" PR>
 #   scripts/release.sh publish X.Y.Z [NOTES_FILE]   # tag main, create the release
 #   scripts/ppa-upload.sh                    # Ubuntu PPA; needs the GPG key
