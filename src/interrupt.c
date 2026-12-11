@@ -167,7 +167,8 @@ static void hold_until_interrupted(unsigned int ms)
 {
 	unsigned int waited;
 
-	if (!hold_mid_file)
+	/* A constant without hooks, so this is provably dead there (#295). */
+	if (!OANS_TEST_HOOKS || !hold_mid_file)
 		return;
 	for (waited = 0; !interrupted(); waited++) {
 		if (waited == ms) {

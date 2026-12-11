@@ -141,11 +141,11 @@
 # 10 s in an ordinary run, at each pass, for a signal nobody sends. Caught by
 # test_a_held_worker_waits_for_the_interrupt ("held with the hook unset").
 <<<
-	if (!hold_mid_file)
+	if (!OANS_TEST_HOOKS || !hold_mid_file)
 		return;
-	for (waited = 0;
 ===
-	for (waited = 0;
+	if (!OANS_TEST_HOOKS)
+		return;
 >>>
 
 # the hold hook is never read
