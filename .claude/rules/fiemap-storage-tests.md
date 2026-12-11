@@ -21,6 +21,7 @@ paths:
 - Probe the filesystem: tmpfs (`/tmp`) has no `->fiemap` (`EOPNOTSUPP`). The fixture prefers `DUPEREMOVE_TEST_DIR`, probes `FS_IOC_FIEMAP` and skips by name (at `/dev/shm`: five named skips, suite green).
   - Every fixture skips when `FS_IOC_FIEMAP` fails, never aborts: an `abort()` on it in `adj_try()` made `DUPEREMOVE_TEST_DIR=/dev/shm/x ./test` exit 134.
   - Make holes with `fallocate(FALLOC_FL_PUNCH_HOLE)` + `ftruncate`, never by seeking: XFS preallocation (`xfs_iomap_prealloc_size`) reports a seeked gap as `DELALLOC`.
+  - The fixtures need a working `fsync`. A rootless podman container's overlay root mounts with `fsync=volatile`, so the data stayed in delalloc and the count and map passes disagreed (`test_fiemap_maps_a_real_file`; `test_fiemap_map_never_claims_more_than_it_holds`: 3 counted, 6 mapped) in an RPM build there; on a btrfs bind mount it passed (`packaging/fedora/README.md`).
   - A negative assertion needs the map to exist: `fiemap_count_shared()` returns early on NULL, so "shares nothing" passed with `fiemap_count_extents()` stubbed to `0`. Assert the precondition first.
 
 ## storage
