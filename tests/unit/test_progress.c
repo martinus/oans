@@ -143,6 +143,12 @@ MU_TEST(test_claim_for_points_the_slot_at_its_work) {
 	struct pscan_thread *old = pscan_claim_slot(4242, thread_deduping);
 	struct pscan_thread *reused, *fresh;
 
+	/*
+	 * Never NULL (a claim aborts rather), but gcc 13 with -flto reads
+	 * pscan_set_file()'s NULL test as "old may be NULL" and warns about
+	 * the store below (-Wstringop-overflow, #445). The check tells it.
+	 */
+	mu_check(old != NULL);
 	pscan_set_file(old, "/tree/last", 4096);
 	old->file_scanned_bytes = 4096;
 	pscan_slot_idle(old);			/* parked, its bytes left over */
