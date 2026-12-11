@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # ppa-upload.sh - build oans source packages for Ubuntu and upload them to the
-# Launchpad PPA ppa:martinus/oans (packaging/debian/README.md has the one-off
+# Launchpad PPA ppa:martin-ankerl/oans (packaging/debian/README.md has the one-off
 # Launchpad setup and the per-release steps).
 #
 #   scripts/ppa-upload.sh [options] [SERIES...]
@@ -10,7 +10,7 @@
 # development, from ubuntu-distro-info) it unpacks the release's orig tarball,
 # copies packaging/debian in as debian/, sets the top changelog entry's version
 # and distribution to that series and builds a signed source package; then it
-# runs `dput ppa:martinus/oans`. Launchpad builds the binaries itself, for
+# runs `dput ppa:martin-ankerl/oans`. Launchpad builds the binaries itself, for
 # every architecture the PPA enables.
 #
 # The release comes from the top entry of packaging/debian/changelog, which
@@ -70,7 +70,7 @@
 #   scripts/ppa-upload.sh --rev 2 noble              # a rebuild for one series
 set -euo pipefail
 
-PPA=ppa:martinus/oans
+PPA=ppa:martin-ankerl/oans
 REPO_URL=https://github.com/martinus/oans
 TOOLS_IMAGE=localhost/oans-ppa-tools
 TOOLS_PKGS="ca-certificates curl debhelper devscripts distro-info dpkg-dev dput gnupg lintian"

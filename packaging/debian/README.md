@@ -1,10 +1,10 @@
 # Debian/Ubuntu packaging and the Launchpad PPA
 
 The `debian/` directory of the oans package, kept in-tree so it versions with the
-code, and the Launchpad PPA `ppa:martinus/oans` built from it:
+code, and the Launchpad PPA `ppa:martin-ankerl/oans` built from it:
 
 ```sh
-sudo add-apt-repository ppa:martinus/oans
+sudo add-apt-repository ppa:martin-ankerl/oans
 sudo apt install oans
 ```
 
@@ -71,7 +71,7 @@ Needs the maintainer; checked against Launchpad's documentation
    nothing about the Code of Conduct. If the activation page asks for it, sign
    it at <https://launchpad.net/codeofconduct> (it needs the key from step 3).
 5. Create the PPA: on <https://launchpad.net/~>, "Create a new PPA", name `oans`
-   (the name, not the display name, is what `ppa:martinus/oans` uses), tick the
+   (the name, not the display name, is what `ppa:martin-ankerl/oans` uses), tick the
    Terms of Use, "Activate".
 6. Enable arm64: Launchpad builds only amd64 by default. On the PPA's page,
    "Change details", tick `arm64` under Processors, save.
@@ -110,7 +110,7 @@ scripts/ppa-upload.sh                     # signs and uploads every series
   prompt for a protected key is untested.
 - Launchpad mails acceptance per series, then builds amd64 and arm64; the
   packages are installable a few minutes after the builds finish. Watch
-  <https://launchpad.net/~martinus/+archive/ubuntu/oans/+packages>.
+  <https://launchpad.net/~martin-ankerl/+archive/ubuntu/oans/+packages>.
 - A packaging fix for the same release: `--rev 2` (then 3, ...) gives every
   series a new version. Launchpad refuses an `orig.tar.gz` of the same name with
   different bytes, so the script keeps the first download in
