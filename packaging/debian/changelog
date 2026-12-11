@@ -1,3 +1,10 @@
+oans (1.16.0-1) unstable; urgency=medium
+
+  * New upstream release:
+    https://github.com/martinus/oans/releases/tag/v1.16.0
+
+ -- martinus <martin.ankerl@gmail.com>  Fri, 11 Dec 2026 13:52:57 +0100
+
 oans (1.15.0-1) unstable; urgency=medium
 
   * Initial packaging, for the Launchpad PPA ppa:martin-ankerl/oans.
