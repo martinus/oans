@@ -1,6 +1,6 @@
 ---
 name: issues
-description: Works every open GitHub issue to done, grouped into PRs by subject, each merged when CI is green, re-reading the issue list after every merge. Use when the reader says "do the issues", "work the issues", or asks to keep going until nothing is left.
+description: Works every open GitHub issue to done, grouped into PRs by subject, each merged when CI is green, re-reading the issue list after every merge. Use when the user says "do the issues", "work the issues", or asks to keep going until nothing is left.
 argument-hint: "[optional: an issue number or subject to start with]"
 ---
 
