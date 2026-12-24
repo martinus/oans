@@ -50,3 +50,20 @@ class PartialReportTest(DuperemoveTest):
         self.assertIn(f'0\t"{a}"', self.out)
         self.assertIn(f'0\t"{b}"', self.out)
         self.assertNotIn(c, self.out)
+
+    def test_every_copy_is_listed_whatever_was_loaded_before(self):
+        """A file of an extent group is loaded before the blocks are. Here it is
+        the last of more copies of a block than the search looks at, and has to
+        be matched after them all the same."""
+        same, tail = os.urandom(4 * KiB), os.urandom(64 * KiB)
+        files = [self.contiguous(f"tree/{i:02}", same + os.urandom(4 * KiB),
+                                 max_extents=1) for i in range(69)]
+        files.append(self.head_and_tail("tree/69", same + os.urandom(4 * KiB),
+                                        tail))
+        files.append(self.contiguous("tree/tail", tail, max_extents=1))
+        self.dm("-b", "4K", "--dedupe-options=partial", *files, quiet=False)
+        self.assertDmOk("partial-mode report failed")
+        self.assertIn(f"Showing 2 identical extents of length {64 * KiB} ",
+                      self.out)
+        self.assertIn(f"Showing 70 identical extents of length {4 * KiB} ",
+                      self.out)

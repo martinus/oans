@@ -303,7 +303,8 @@ static int report_duplicates(const struct options *cfg, struct dbhandle *db,
 						     seq_hi))
 				failed = true;
 			else
-				failed |= find_additional_dedupe(&res, seq_lo);
+				failed |= find_additional_dedupe(&dups_tree, &res,
+								 seq_lo);
 		}
 
 		print_dupes_table(&res, false);
@@ -417,22 +418,29 @@ static void stream_load_batch(struct dedupe_driver *dd,
 }
 
 /*
- * Load one generation window's duplicate blocks into a batch of their own,
- * search them (--dedupe-options=partial) and submit what is found.
+ * Load one generation window's duplicate blocks, search them
+ * (--dedupe-options=partial) and submit what is found, as the window's second
+ * batch. False if the run was interrupted before that batch began.
  *
- * The search walks the global filerec list, so that must hold only this
- * window's files: the caller reaped every earlier batch before it began this
- * one, and the filerecs no batch held were freed at the end of the previous
- * search (below).
+ * A block onto which the search moves others must stay where it is, and one in
+ * a member of a whole-file or extent group does so only once that group is
+ * deduped. Hence the drain.
  */
-static void stream_search_blocks(struct dedupe_driver *dd,
+static bool stream_search_blocks(struct dedupe_driver *dd,
 				 struct dbhandle *pdb, bool inmem,
 				 struct dedupe_phase *ph,
-				 struct dedupe_batch *batch,
 				 unsigned int seq_lo, unsigned int seq_hi)
 {
 	struct hash_tree dups_tree;
+	struct dedupe_batch *batch;
 	int ret;
+
+	dedupe_drain(ph);
+	if (interrupted()) {
+		interrupt_report();
+		return false;
+	}
+	batch = dedupe_begin_batch(ph, seq_hi);
 
 	init_hash_tree(&dups_tree);
 	pdedupe_set_activity("loading duplicate blocks");
@@ -444,7 +452,8 @@ static void stream_search_blocks(struct dedupe_driver *dd,
 			"(%u, %u]; partial dedupe may be incomplete\n",
 			seq_lo, seq_hi);
 		load_failed(dd, seq_lo);
-	} else if (find_additional_dedupe(dedupe_batch_extents(batch), seq_lo)) {
+	} else if (find_additional_dedupe(&dups_tree, dedupe_batch_extents(batch),
+					  seq_lo)) {
 		eprintf("Error searching the blocks of generations "
 			"(%u, %u]; deduping what was found\n",
 			seq_lo, seq_hi);
@@ -455,12 +464,13 @@ static void stream_search_blocks(struct dedupe_driver *dd,
 
 	/*
 	 * A file with a duplicate block that the search matched to nothing is
-	 * in no group, so no batch holds it. Left on the global list, every
-	 * later window's search would walk it again, and the list would grow
-	 * for the whole run. Every filerec this batch references holds its ref
-	 * now that it is pushed.
+	 * in no group, so no batch holds it, and the filerecs would pile up for
+	 * the whole run. Every filerec this batch references holds its ref now
+	 * that it is pushed.
 	 */
 	filerec_free_unreferenced();
+	dedupe_seal_batch(ph, batch);
+	return true;
 }
 
 /*
@@ -638,9 +648,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 		/*
 		 * Partial mode gives up the overlap of two windows: the block
-		 * search's batch below may be loaded only once this window's
-		 * other groups are deduped, and this window's only once the
-		 * previous search's are.
+		 * search moves blocks onto others, which this window's groups
+		 * must not move away meanwhile.
 		 *
 		 * A drain has to come before the batch it makes room for is
 		 * begun: reaping drops the refs that keep filerecs alive, and a
@@ -661,22 +670,9 @@ static int stream_duplicates(struct dedupe_driver *dd,
 				  first_seq);
 		dedupe_seal_batch(&phase, batch);
 
-		/*
-		 * A block onto which the search moves others must stay where
-		 * it is. One in a member of a whole-file or extent group does
-		 * so only once that group is deduped.
-		 */
-		if (cfg->do_block_hash) {
-			dedupe_drain(&phase);
-			if (interrupted()) {
-				interrupt_report();
-				break;
-			}
-			batch = dedupe_begin_batch(&phase, hi);
-			stream_search_blocks(dd, pdb, inmem, &phase, batch, lo,
-					     hi);
-			dedupe_seal_batch(&phase, batch);
-		}
+		if (cfg->do_block_hash &&
+		    !stream_search_blocks(dd, pdb, inmem, &phase, lo, hi))
+			break;
 		interrupt_test_batch_tick();
 	}
 	if (more < 0)

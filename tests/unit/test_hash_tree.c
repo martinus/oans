@@ -193,6 +193,50 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 }
 
 /*
+ * A tree lists the files that have a block in it, in the order in which their
+ * first ones came. The order of the filerecs, which others create too, is
+ * another one.
+ */
+MU_TEST(test_the_hash_tree_lists_its_files_in_block_order) {
+	struct hash_tree tree;
+	struct filerec *f[3], *first, *last;
+	unsigned char digest[DIGEST_LEN];
+
+	free_all_filerecs();
+	for (unsigned int i = 0; i < ARRAY_SIZE(f); i++) {
+		g_autofree char *name = g_strdup_printf("/f%u", i);
+
+		f[i] = filerec_new(name, i + 1, 8192);
+		if (!f[i])
+			abort();
+	}
+	init_hash_tree(&tree);
+	digest_of(digest, 1);
+	/* f[1] has no block; the second one of f[2] is no second entry. */
+	if (insert_hashed_block(&tree, digest, f[2], 0) ||
+	    insert_hashed_block(&tree, digest, f[0], 0) ||
+	    insert_hashed_block(&tree, digest, f[2], 4096))
+		abort();
+	mu_assert_int_eq(2, (int)tree.num_files);
+	first = list_entry(tree.files.next, struct filerec, block_files);
+	last = list_entry(tree.files.prev, struct filerec, block_files);
+	mu_check(first == f[2] && last == f[0]);
+
+	/* It leaves the list with its last block. */
+	remove_hashed_block(&tree, first_filerec_block_from(f[2], 0));
+	mu_assert_int_eq(2, (int)tree.num_files);
+	remove_hashed_block(&tree, first_filerec_block_from(f[2], 0));
+	mu_assert_int_eq(1, (int)tree.num_files);
+	first = list_entry(tree.files.next, struct filerec, block_files);
+	mu_check(first == f[0]);
+
+	free_hash_tree(&tree);
+	mu_assert_int_eq(0, (int)tree.num_files);
+	mu_check(list_empty(&tree.files));
+	free_all_filerecs();
+}
+
+/*
  * find_dupes walks a file's blocks in increasing offset order, stepping with
  * rb_next() through filerec->block_tree (next_block() and its callers), and
  * reads a block's digest from b_parent. The blocks reach the tree in whatever

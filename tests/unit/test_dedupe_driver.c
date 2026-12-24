@@ -909,7 +909,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	struct dedupe_sink_hashfile hs;
 	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
-	struct dedupe_batch *batch;
+	bool searched;
 	struct block_csum block = { .loff = 0 };
 	struct extent_csum ext = { .loff = 0, .len = 8192 };
 	int saved_q = quiet, reported;
@@ -938,9 +938,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	capture_start(&c);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, &dd, &dedupe_io_sys,
 			   &sink, 1);
-	batch = dedupe_begin_batch(&phase, 1);
-	stream_search_blocks(&dd, db, false, &phase, batch, 0, 1);
-	dedupe_seal_batch(&phase, batch);
+	searched = stream_search_blocks(&dd, db, false, &phase, 0, 1);
 	dedupe_phase_end(&phase);
 	capture_stop(&c, &out, &err);
 
@@ -965,7 +963,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	scratch_remove(dir);
 	g_free(path);
 
-	mu_check(dd.load_failed_any);
+	mu_check(searched && dd.load_failed_any);
 	mu_assert_int_eq(0, (int)dd.load_failed_at);
 	mu_assert_int_eq(0, (int)stored);
 	mu_check(strstr(err, "Error searching the blocks of generations (0, 1]"));

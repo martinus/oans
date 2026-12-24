@@ -61,6 +61,8 @@ struct filerec {
 
 	uint64_t		size;
 	struct rb_root		block_tree;	/* root for hash blocks tree */
+	struct list_head	block_files;	/* hash_tree->files, while
+						 * block_tree has a block */
 
 	struct list_head	rec_list;	/* all filerecs */
 };

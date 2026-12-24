@@ -29,6 +29,10 @@ struct hash_tree {
 	struct rb_root	root;
 	uint64_t	num_blocks;
 	uint64_t	num_hashes;
+	struct list_head	files;	/* filerecs that have a block here, by
+					 * filerec->block_files; the order in
+					 * which their first one came */
+	uint64_t	num_files;
 };
 
 struct dupe_blocks_list {
@@ -50,9 +54,8 @@ struct file_block {
 	 * the state to BLOCK_TODO; the rest is the producer's, after them.
 	 */
 	enum block_state {
-		BLOCK_FIXED = 0,	/* never moves, may be a source */
+		BLOCK_STAYS = 0,	/* for good, may be a source */
 		BLOCK_TODO,		/* not decided yet */
-		BLOCK_KEPT,		/* stays, may be a source */
 		BLOCK_MOVED,		/* in a recorded run, onto another */
 	} __attribute__((packed)) b_state;
 	uint8_t		b_uses;		/* as a source of area b_used_by */

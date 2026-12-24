@@ -164,12 +164,16 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
 	e->b_file = file;
 	e->b_loff = loff;
 	e->b_parent = d;
-	e->b_state = BLOCK_FIXED;
+	e->b_state = BLOCK_STAYS;
 	e->b_uses = 0;
 	e->b_used_by = 0;
 
 	rb_init_node(&e->b_file_next);
 
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
+		list_add_tail(&file->block_files, &tree->files);
+		tree->num_files++;
+	}
 	insert_block_into_filerec(file, e);
 
 	d->dl_num_elem++;
@@ -189,6 +193,10 @@ int remove_hashed_block(struct hash_tree *tree,
 	abort_on(blocklist->dl_num_elem == 0);
 
 	rb_erase(&block->b_file_next, &file->block_tree);
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
+		list_del(&file->block_files);
+		tree->num_files--;
+	}
 	list_del(&block->b_list);
 
 	abort_on(blocklist->dl_num_elem == 0);
@@ -209,7 +217,8 @@ int remove_hashed_block(struct hash_tree *tree,
 void init_hash_tree(struct hash_tree *tree)
 {
 	tree->root = RB_ROOT;
-	tree->num_blocks = tree->num_hashes = 0;
+	tree->num_blocks = tree->num_hashes = tree->num_files = 0;
+	INIT_LIST_HEAD(&tree->files);
 }
 
 void free_hash_tree(struct hash_tree *tree)

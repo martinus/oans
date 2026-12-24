@@ -23,20 +23,11 @@
 # where its source no longer is, and stays behind there. Caught by
 # test_prop_a_block_moves_once_and_onto_one_that_stays.
 <<<
-	if (b->b_state != BLOCK_FIXED && b->b_state != BLOCK_KEPT)
+	if (b->b_state != BLOCK_STAYS)
 		return false;
 ===
 	if (b->b_state == BLOCK_TODO)
 		return false;
->>>
-
-# a block of an extent that has a duplicate is no source
-# The search looked only at pairs where one side searched the other. Caught by
-# test_prop_a_block_moves_once_and_onto_one_that_stays.
-<<<
-	if (b->b_state != BLOCK_FIXED && b->b_state != BLOCK_KEPT)
-===
-	if (b->b_state != BLOCK_KEPT)
 >>>
 
 # two runs of equal content and different sources are one group
@@ -57,14 +48,17 @@
 	struct file_block *start[2] = { x, src }, *end[2] = { x, src };
 >>>
 
-# the files are settled newest first
-# filerec_head is, and the copy lists are oldest first: with more versions of a
-# file than copies are looked at, the one that stays is not among them. Caught
-# by test_the_first_of_many_versions_is_the_source.
+# the files are settled in the order they were loaded in
+# The report loads those of whole-file and extent groups first: the last of 70
+# files with the same block was settled before all others, found no source and
+# was not listed. Caught by
+# test_the_files_are_settled_in_the_order_of_their_blocks.
 <<<
-	list_for_each_entry_reverse(file, &filerec_head, rec_list) {
+	list_for_each_entry(file, &tree->files, block_files) {
+		struct file_block *b
 ===
-	list_for_each_entry(file, &filerec_head, rec_list) {
+	list_for_each_entry_reverse(file, &filerec_head, rec_list) {
+		struct file_block *b
 >>>
 
 # ---------------------------------------------------------------- within a file
@@ -102,7 +96,7 @@
 # Caught by test_the_start_of_a_large_area_is_a_source.
 <<<
 	for (; best.keep; best.keep--) {
-		x->b_state = BLOCK_KEPT;
+		x->b_state = BLOCK_STAYS;
 ===
 	for (; best.keep; best.keep--) {
 >>>
@@ -156,17 +150,17 @@
 # Its own blocks are not among the first copies in the list. Caught by
 # test_a_large_area_moves_onto_its_start.
 <<<
-	if (!best.src && search.params.same_file)
-		before = same_block_before(x);
+	if (!best.move && search.params.same_file) {
 ===
+	if (false) {
 >>>
 
 # an area moves onto itself without same-file matching
 # Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
 <<<
-	if (!best.src && search.params.same_file)
+	if (!best.move && search.params.same_file) {
 ===
-	if (!best.src)
+	if (!best.move) {
 >>>
 
 # ---------------------------------------------------------------- what may move
@@ -245,34 +239,6 @@
 <<<
 	threads_pool_wait_idle(&search.pool);
 ===
->>>
-
-# an empty file is skipped without being counted as processed
-# The progress total is the whole filerec list, so a skip that forgets to
-# count leaves the search reading as permanently unfinished. Note that
-# deleting the *whole* branch rather than just this line is equivalent and is
-# deliberately not listed: the file then goes to the pool, whose worker counts
-# it instead, and nothing downstream can tell the two apart.
-<<<
-		if (file->size == 0) {
-			psearch_update_processed_count(1);
-			continue;
-===
-		if (file->size == 0) {
-			continue;
->>>
-
-# a file with no duplicate block is skipped without being counted
-# The same contract for the second skip: a filerec the search passes over
-# because nothing in its block_tree can match still counts as processed, or
-# the search progress never reaches its total.
-<<<
-		if (RB_EMPTY_ROOT(&file->block_tree)) {
-			psearch_update_processed_count(1);
-			continue;
-===
-		if (RB_EMPTY_ROOT(&file->block_tree)) {
-			continue;
 >>>
 
 # a search worker without a database handle only prints a message

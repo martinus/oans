@@ -59,6 +59,16 @@
 		}
 >>>
 
+# not shipped: the files are listed newest first
+# The block search settles them in this order and counts on the first entry of
+# a copy list being settled. Caught by
+# test_the_hash_tree_lists_its_files_in_block_order.
+<<<
+		list_add_tail(&file->block_files, &tree->files);
+===
+		list_add(&file->block_files, &tree->files);
+>>>
+
 # ---------------------------------------------------------------- filerecs
 
 # ---------------------------------------------------------------- L4
@@ -77,7 +87,7 @@
 # Caught by test_prop_the_hash_tree_counts_what_it_holds.
 <<<
 	rb_erase(&block->b_file_next, &file->block_tree);
-	list_del(&block->b_list);
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
 ===
-	list_del(&block->b_list);
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
 >>>

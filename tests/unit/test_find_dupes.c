@@ -132,7 +132,7 @@ static void fd_settle(struct fd_fixture *f, bool same_file)
 	bool saved = search.params.same_file;
 
 	search.params.same_file = same_file;
-	settle_blocks(&f->res);
+	settle_blocks(&f->tree, &f->res);
 	search.params.same_file = saved;
 }
 
@@ -505,20 +505,17 @@ MU_TEST(test_a_run_never_overlaps_its_source) {
  * blocks do not count. The next area starts from zero.
  */
 MU_TEST(test_a_source_is_used_a_limited_number_of_times_per_area) {
-	static unsigned int zeroes[SEARCH_MAX_USES * 2];
-	static const unsigned int one[] = { 1 }, three[] = { 1, 1, 1 };
+	static const unsigned int zeroes[SEARCH_MAX_USES * 2];
 	const uint64_t left = FD_BLOCK * SEARCH_MAX_USES;
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(zeroes); i++)
-		zeroes[i] = 1;
 	for (unsigned int same = 0; same < 2; same++) {
 		_cleanup_(fd_end) struct fd_fixture f;
 		struct filerec *a, *b, *c;
 
 		fd_begin(&f);
-		a = fd_file(&f, 1, one, 1, 0);
+		a = fd_file(&f, 1, zeroes, 1, 0);
 		b = fd_file(&f, 2, zeroes, ARRAY_SIZE(zeroes), 0);
-		c = fd_file(&f, 3, three, 3, 0);
+		c = fd_file(&f, 3, zeroes, 3, 0);
 		fd_mark(b, 0, b->size);
 		fd_mark(c, 0, c->size);
 		fd_settle(&f, same);
@@ -548,12 +545,10 @@ MU_TEST(test_a_source_is_used_a_limited_number_of_times_per_area) {
 MU_TEST(test_a_large_area_moves_onto_its_start) {
 	_cleanup_(fd_end) struct fd_fixture f;
 	enum { FULL = SEARCH_MAX_COPIES * SEARCH_MAX_USES, AREA = FULL + 100 };
-	static unsigned int zeroes[AREA];
+	static const unsigned int zeroes[AREA];
 	static uint64_t offs[SEARCH_MAX_COPIES];
 	struct filerec *b;
 
-	for (unsigned int i = 0; i < AREA; i++)
-		zeroes[i] = 1;
 	for (unsigned int i = 0; i < ARRAY_SIZE(offs); i++)
 		offs[i] = FD_BLOCK * 2 * i;	/* no two adjacent */
 	fd_begin(&f);
@@ -574,7 +569,7 @@ MU_TEST(test_how_much_of_an_area_stays) {
 	static const struct {
 		unsigned int blocks, stay;
 	} cases[] = { { 2, 1 }, { 17, 1 }, { 18, 2 }, { 34, 2 }, { 35, 3 } };
-	static const unsigned int zeroes[35] = { 0 };
+	static const unsigned int zeroes[35];
 
 	for (unsigned int c = 0; c < ARRAY_SIZE(cases); c++) {
 		_cleanup_(fd_end) struct fd_fixture f;
@@ -587,7 +582,7 @@ MU_TEST(test_how_much_of_an_area_stays) {
 		fd_settle(&f, true);
 		for (struct file_block *b = first_filerec_block_from(a, 0); b;
 		     b = next_block(b))
-			stay += b->b_state == BLOCK_KEPT;
+			stay += b->b_state == BLOCK_STAYS;
 		mu_assert_int_eq((int)cases[c].stay, (int)stay);
 	}
 }
@@ -595,11 +590,9 @@ MU_TEST(test_how_much_of_an_area_stays) {
 /* What stays of a large area is the source of the next file's, too. */
 MU_TEST(test_the_start_of_a_large_area_is_a_source) {
 	_cleanup_(fd_end) struct fd_fixture f;
-	static unsigned int zeroes[100];
+	static const unsigned int zeroes[100];
 	struct filerec *a, *b;
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(zeroes); i++)
-		zeroes[i] = 1;
 	fd_begin(&f);
 	a = fd_file(&f, 1, zeroes, ARRAY_SIZE(zeroes), 0);
 	b = fd_file(&f, 2, zeroes, 6, 0);
@@ -612,20 +605,18 @@ MU_TEST(test_the_start_of_a_large_area_is_a_source) {
 /* Equal blocks that are no neighbours are areas of their own. */
 MU_TEST(test_single_blocks_all_move_onto_the_first) {
 	_cleanup_(fd_end) struct fd_fixture f;
-	static unsigned int many[SEARCH_MAX_USES * SEARCH_MAX_COPIES];
-	static uint64_t offs[ARRAY_SIZE(many)];
+	static const unsigned int zeroes[SEARCH_MAX_USES * SEARCH_MAX_COPIES];
+	static uint64_t offs[ARRAY_SIZE(zeroes)];
 	struct filerec *a;
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(many); i++) {
-		many[i] = 1;
+	for (unsigned int i = 0; i < ARRAY_SIZE(offs); i++)
 		offs[i] = FD_BLOCK * 2 * i;
-	}
 	fd_begin(&f);
-	a = fd_file_at(&f, 1, many, offs, ARRAY_SIZE(many), 0);
+	a = fd_file_at(&f, 1, zeroes, offs, ARRAY_SIZE(zeroes), 0);
 	fd_mark(a, 0, a->size);
 	fd_settle(&f, true);
 	mu_check(fd_source_is(only_group(&f.res), a, 0, FD_BLOCK));
-	mu_check(only_group(&f.res)->de_num_dupes == ARRAY_SIZE(many));
+	mu_check(only_group(&f.res)->de_num_dupes == ARRAY_SIZE(zeroes));
 }
 
 /*
@@ -649,6 +640,35 @@ MU_TEST(test_the_first_of_many_versions_is_the_source) {
 	fd_settle(&f, true);
 	mu_check(fd_source_is(only_group(&f.res), first, 0, FD_BLOCK * 2));
 	mu_check(only_group(&f.res)->de_num_dupes == SEARCH_MAX_COPIES * 2);
+}
+
+/*
+ * That order is the blocks', not the one the files were loaded in: in the
+ * report, the files of whole-file and extent groups are loaded before all
+ * others. One of those that came last in the list was settled first, when none
+ * of the copies looked at was a source yet, and stayed.
+ */
+MU_TEST(test_the_files_are_settled_in_the_order_of_their_blocks) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	static const unsigned int dg[] = { 1 };
+	unsigned char digest[DIGEST_LEN];
+	struct filerec *early;
+
+	fd_begin(&f);
+	early = filerec_new("/tree/early", 1000, FD_BLOCK);
+	if (!early)
+		abort();
+	for (unsigned int i = 0; i < SEARCH_MAX_COPIES; i++) {
+		struct filerec *file = fd_file(&f, i + 1, dg, 1, 0);
+
+		fd_mark(file, 0, file->size);
+	}
+	digest_of(digest, dg[0]);
+	if (insert_hashed_block(&f.tree, digest, early, 0))
+		abort();
+	fd_mark(early, 0, early->size);
+	fd_settle(&f, true);
+	mu_check(only_group(&f.res)->de_num_dupes == SEARCH_MAX_COPIES + 1);
 }
 
 /* ... and a longer run past that many copies is not found. */
@@ -730,10 +750,10 @@ MU_TEST(test_a_short_final_block_shortens_the_recorded_run) {
 /*
  * The search driven the way the dedupe phase drives it.
  *
- * This is `--dedupe-options=partial`: a thread pool over the global filerec
- * list, each worker asking the hashfile which of its file's extents nothing
- * else shares, then searching those block by block for matches the extent pass
- * could not see.
+ * This is `--dedupe-options=partial`: a thread pool over the files that have a
+ * block, each worker asking the hashfile which of its file's extents nothing
+ * else shares, then the search of those, block by block, for matches the extent
+ * pass could not see.
  *
  * **One test, several scenarios, and that is not laziness.** The pool must be
  * created once per process, because search_file_extents() caches its database
@@ -819,7 +839,7 @@ static void search_reset(struct search_fixture *s, struct dbhandle *db)
  *
  * The row's name and the filerec's differ, deliberately and harmlessly: only
  * the row is looked up by name, and fd_file() names the in-memory file after
- * its id. poff is zero because nothing under test reads it - search_extent()
+ * its id. poff is zero because nothing under test reads it - mark_blocks()
  * takes only loff and len, and the rest reaches a dprintf.
  */
 static void search_file(struct search_fixture *s, struct dbhandle *db,
@@ -848,7 +868,7 @@ static bool search_fails(struct search_fixture *s)
 	int ret;
 
 	capture_start(&c);
-	ret = find_additional_dedupe(&s->fd.res, 0);
+	ret = find_additional_dedupe(&s->fd.tree, &s->fd.res, 0);
 	capture_stop(&c, &out, &err);
 	return ret != 0;
 }
@@ -880,7 +900,7 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	search.params.hashfile = NULL;
 
 	/* Both are of generation 1: none moves in a window that starts there. */
-	mu_check(find_additional_dedupe(&s.fd.res, 1) == 0);
+	mu_check(find_additional_dedupe(&s.fd.tree, &s.fd.res, 1) == 0);
 	mu_check(s.fd.res.num_dupes == 0);
 
 	/*
@@ -900,7 +920,7 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	 * hang timeout.
 	 */
 	search_delay_us = 300000;
-	mu_check(find_additional_dedupe(&s.fd.res, 0) == 0);
+	mu_check(find_additional_dedupe(&s.fd.tree, &s.fd.res, 0) == 0);
 	search_delay_us = 0;
 	mu_assert(s.fd.res.num_dupes == 1, "a block-level match was not found");
 	d = only_group(&s.fd.res);
@@ -909,7 +929,7 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 
 	/*
 	 * The search is idle by the time it returns, which is #123 rather than
-	 * tidiness: each worker holds a filerec from the global list, and the
+	 * tidiness: each worker holds a filerec, and the
 	 * caller goes straight back to reaping batches - which frees them.
 	 * Returning with work in flight lets a worker read a freed filerec.
 	 * That reproduced in about one memcheck run in twenty.
@@ -922,46 +942,19 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	mu_check(search_fails(&s));
 	exec(db, "drop table extents; alter table kept rename to extents");
 
-	/* A file of no bytes is skipped rather than handed to the pool, and the
-	 * two real files still find each other. */
+	/* A file with no duplicate block in this window, a whole-file or extent
+	 * group's member, say, is not searched: that would cost a query to find
+	 * nothing. The two that have some still find each other. */
 	search_reset(&s, db);
-	search_file(&s, db, "/tree/c", 3, 43, blocks, ARRAY_SIZE(blocks));
-	search_file(&s, db, "/tree/d", 4, 44, blocks, ARRAY_SIZE(blocks));
-	if (!filerec_new("/tree/empty", 99, 0))
-		abort();
-
-	mu_check(find_additional_dedupe(&s.fd.res, 0) == 0);
-	mu_assert(s.fd.res.num_dupes == 1, "an empty file disturbed the search");
-	mu_check(extents_search_idle());
-	/*
-	 * The results tree cannot see the skip at all: a worker handed the
-	 * empty file would find no extent rows for it and return without
-	 * touching the tree, so `num_dupes == 1` holds either way. What the
-	 * branch uniquely does is count the file as processed itself, so that
-	 * is what is asserted - three files, all accounted for. Deleting the
-	 * count gives two; deleting the `continue` gives four, because the
-	 * worker counts it as well.
-	 */
-	mu_assert(pstate.search_processed == 3,
-		  "an empty file was not counted as processed exactly once");
-
-	/*
-	 * A file with bytes but no duplicate block in this window - a whole-file
-	 * or extent group member, say - is skipped the same way (it would cost a
-	 * get_nondupe_extents query to find nothing), and must be counted the
-	 * same way, or the search bar never reaches its total.
-	 */
-	search_reset(&s, db);
-	search_file(&s, db, "/tree/e", 5, 45, blocks, ARRAY_SIZE(blocks));
-	search_file(&s, db, "/tree/f", 6, 46, blocks, ARRAY_SIZE(blocks));
 	if (!filerec_new("/tree/noblocks", 98, FD_BLOCK))
 		abort();
+	search_file(&s, db, "/tree/c", 3, 43, blocks, ARRAY_SIZE(blocks));
+	search_file(&s, db, "/tree/d", 4, 44, blocks, ARRAY_SIZE(blocks));
 
-	mu_check(find_additional_dedupe(&s.fd.res, 0) == 0);
+	mu_check(find_additional_dedupe(&s.fd.tree, &s.fd.res, 0) == 0);
 	mu_assert(s.fd.res.num_dupes == 1, "a blockless file disturbed the search");
 	mu_check(extents_search_idle());
-	mu_assert(pstate.search_processed == 3,
-		  "a file with no duplicate block was not counted as processed");
+	mu_check(pstate.search_processed == 2);
 
 	/*
 	 * Two halves of one file are not matched against each other unless
@@ -973,13 +966,13 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 		static const unsigned int twice[] = { 61, 62, 61, 62 };
 
 		search_file(&s, db, "/tree/self", 5, 45, twice, ARRAY_SIZE(twice));
-		mu_check(find_additional_dedupe(&s.fd.res, 0) == 0);
+		mu_check(find_additional_dedupe(&s.fd.tree, &s.fd.res, 0) == 0);
 		mu_assert(s.fd.res.num_dupes == 0,
 			  "a file was matched against itself by default");
 
 		/* ...and does when it is asked. */
 		search.params.same_file = true;
-		mu_check(find_additional_dedupe(&s.fd.res, 0) == 0);
+		mu_check(find_additional_dedupe(&s.fd.tree, &s.fd.res, 0) == 0);
 		mu_assert(s.fd.res.num_dupes == 1,
 			  "dedupe_same_file did not enable a self match");
 		/* And it is the right group: blocks 0-1 matched against 2-3.

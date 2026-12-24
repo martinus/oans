@@ -191,9 +191,9 @@
 # a failed block search is not reported without -d
 # Caught by test_dedupe_driver_a_failed_search_is_a_failed_window.
 <<<
-				failed |= find_additional_dedupe(&res, seq_lo);
+				failed |= find_additional_dedupe(&dups_tree, &res,
 ===
-				find_additional_dedupe(&res, seq_lo);
+				find_additional_dedupe(&dups_tree, &res,
 >>>
 
 # ---------------------------------------------------------------- unmounted roots

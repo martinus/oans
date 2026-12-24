@@ -221,6 +221,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_every_filerec_is_findable_by_its_own_id);
 	MU_RUN(test_prop_the_hash_tree_counts_what_it_holds);
 	MU_RUN(test_prop_removing_every_block_empties_the_hash_tree);
+	MU_RUN(test_the_hash_tree_lists_its_files_in_block_order);
 	MU_RUN(test_prop_a_files_blocks_walk_in_offset_order);
 	MU_RUN(test_prop_a_dup_group_counts_its_own_members);
 	MU_RUN(test_removing_an_extent_collapses_a_group_of_one);
@@ -264,6 +265,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_start_of_a_large_area_is_a_source);
 	MU_RUN(test_single_blocks_all_move_onto_the_first);
 	MU_RUN(test_the_first_of_many_versions_is_the_source);
+	MU_RUN(test_the_files_are_settled_in_the_order_of_their_blocks);
 	MU_RUN(test_the_copies_looked_at_are_limited);
 	MU_RUN(test_equal_runs_with_two_sources_are_two_groups);
 	MU_RUN(test_a_short_final_block_shortens_the_recorded_run);

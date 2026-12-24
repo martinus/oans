@@ -1,16 +1,19 @@
 ---
 paths:
   - "src/find_dupes.{c,h}"
+  - "src/hash-tree.h"
+  - "scripts/mutate/bugs/find_dupes.txt"
   - "tests/unit/test_find_dupes.c"
+  - "tests/integration/test_partial_*.py"
 ---
 
 `find_dupes.c` (`--dedupe-options=partial`): the search threads only ask which extents of a file nothing else shares and mark their blocks (`mark_blocks()`); then the producer alone decides for each of those blocks whether it stays or moves (`settle_blocks()`), taking the longest run among its copies.
 
 - A block moves at most once, and only onto one that stays for good (`enum block_state`, `hash-tree.h`). So the order in which the workers dedupe the groups does not matter, and every run ends up once. Matching each file against each other one instead, whichever thread got there first, moved a source away under the copies already shared with it.
-  - What stays from the start (`BLOCK_FIXED`): blocks of an extent that has a duplicate, of a whole-file member, of a file of an older generation, of a file whose query failed. They are sources only.
+  - What stays from the start (`BLOCK_STAYS` is 0): blocks of an extent that has a duplicate, of a whole-file member, of a file of an older generation, of a file whose query failed. They are sources only.
   - Those of the window's own whole-file and extent groups stay only once their group is deduped, so `stream_duplicates()` drains before it pushes the search's groups (`dedupe-pipeline.md`).
   - A group is one source, its first member, and what moves onto it. The digest covers where the source is: two sources of equal content in one group would move onto each other.
-- The files are settled in the order of the copy lists (`filerec_head` backwards), or the copy that stays is not among the first `SEARCH_MAX_COPIES`.
+- The files are settled in the order of the copy lists (`hash_tree.files`, the order the block loader brought them in), or the copy that stays is not among the first `SEARCH_MAX_COPIES`. Not that of `filerec_head`: without `-d` the filerecs of whole-file and extent groups come first there, and the report missed such a file with 70 copies of a block.
 - Within a file a run must not overlap its source: `FIDEDUPERANGE` refuses the request whole. `use_run()` moves it in steps of the distance; of an area that repeats more often (zeroes) as much stays as the source of `SEARCH_MAX_USES` steps, about 1/17.
 - Limits, each needed: `SEARCH_MAX_COPIES` copies are compared per run (a block of zeroes has millions), and a block is the source of at most `SEARCH_MAX_USES` blocks of one area of equal neighbours. A run costs its length per copy, so the search is linear in the blocks.
   - The second one counts per area, not per file: per file, files where every second block is zeroes freed 1 MiB instead of 32.
