@@ -81,16 +81,16 @@ class Patched(unittest.TestCase):
     def setUp(self):
         saved = (mutate._core_baseline, mutate._core_evaluate,
                  mutate_core.baseline, mutate_core.evaluate,
-                 list(mutate.skipped_survivors), list(mutate.unmeant_compiler))
+                 list(mutate.skipped_survivors), list(mutate.compiler_blocks))
 
         def restore():
             (mutate._core_baseline, mutate._core_evaluate,
              mutate_core.baseline, mutate_core.evaluate) = saved[:4]
             mutate.skipped_survivors[:] = saved[4]
-            mutate.unmeant_compiler[:] = saved[5]
+            mutate.compiler_blocks[:] = saved[5]
         self.addCleanup(restore)
         mutate.skipped_survivors.clear()
-        mutate.unmeant_compiler.clear()
+        mutate.compiler_blocks.clear()
         self.args = types.SimpleNamespace(test_timeout=20)
         # The notes the wrappers print would read as real ones in make lint.
         quiet = contextlib.redirect_stdout(io.StringIO())
@@ -201,67 +201,23 @@ class Wiring(Patched):
         self.assertEqual(mutate.exit_status(2), 2)
 
 
-BUG_FILE = """# file: src/x.c
-
-# caught by a test
-<<<
-a
-===
-b
->>>
-
-# refused on purpose
-# compiler-only: the prototype is the guard
-<<<
-# compiler-only: quoted code is no comment
-===
-d
->>>
-
-# after it
-<<<
-# compiler-only: neither is this
-===
-f
->>>
-"""
-
-
 class CompilerOnly(Patched):
     """Every bug block once scored `compiler` (gcc 16 refused the pre-filter's
     -MP) and the replay passed without having run a test."""
 
-    def setUp(self):
-        super().setUp()
-        f = tempfile.NamedTemporaryFile("w", suffix=".txt")
-        self.addCleanup(f.close)
-        f.write(BUG_FILE)
-        f.flush()
-        self.path = f.name
-
-    def evaluate(self, name, bugs):
+    def evaluate(self, bugs):
         mutate._core_evaluate = lambda *a: ("compiler", [])
         self.args.bugs = bugs
-        return mutate.evaluate(Lane(), {"name": name}, self.args, "")[0]
-
-    def test_a_block_says_it_is_meant_in_its_comment(self):
-        self.assertEqual(mutate.compiler_only_blocks(self.path),
-                         {"refused on purpose"})
-        self.assertEqual([b["name"] for b in mutate_core.parse_bug_file(self.path)],
-                         ["caught by a test", "refused on purpose", "after it"])
+        return mutate.evaluate(Lane(), {"name": "m"}, self.args, "")[0]
 
     def test_a_block_only_the_compiler_refused_fails_the_run(self):
-        self.assertEqual(self.evaluate("caught by a test", self.path), "compiler")
-        self.assertEqual(mutate.unmeant_compiler, ["caught by a test"])
+        self.assertEqual(self.evaluate("bugs.txt"), "compiler")
+        self.assertEqual(mutate.compiler_blocks, ["m"])
         self.assertEqual(mutate.exit_status(0), 1)
         self.assertEqual(mutate.exit_status(2), 2)
 
-    def test_a_block_that_says_so_does_not(self):
-        self.evaluate("refused on purpose", self.path)
-        self.assertEqual(mutate.exit_status(0), 0)
-
     def test_a_sweep_expects_invalid_mutants(self):
-        self.evaluate("x.c:1: delete", None)
+        self.evaluate(None)
         self.assertEqual(mutate.exit_status(0), 0)
 
 

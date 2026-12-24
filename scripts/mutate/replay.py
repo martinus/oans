@@ -20,8 +20,8 @@ Verdicts are mutate_core's own (`evaluate`, `baseline`, `report`), through
 mutate.py's wrappers: a survivor whose run skipped a test the baseline ran is
 rerun, and `error` if it never runs without a skip that comes and goes. Only
 the scheduling is oans's. The run fails when a block survives, when the tool
-could not score one (`error`), when only the compiler refused one that has no
-`# compiler-only: why` line, or when a target is not compiled into ./test.
+could not score one (`error`), when only the compiler refused one
+(`compiler`), or when a target is not compiled into ./test.
 
 Lanes default to twice the cores: a caught mutant often sleeps rather than
 computes (a walk that never ends waits out its test's alarm, a lock never
@@ -260,9 +260,6 @@ def main(argv=None):
     # Per bug file, in the core's own words.
     failed = bool(problems)
     harness = project.harness
-    meant = {p: mutate.compiler_only_blocks(p) for p, _, _, _ in jobs}
-    for r in sorted(results, key=lambda r: r["k"]):
-        failed |= mutate.note_compiler(r["name"], r["verdict"], meant[r["path"]])
     for path in sorted({r["path"] for r in results}):
         mine = sorted((r for r in results if r["path"] == path),
                       key=lambda r: r["k"])
@@ -271,8 +268,10 @@ def main(argv=None):
         original = next(o for p, _, o, _ in jobs if p == path)
         print("\n=== %s ===" % path, end="")
         counts = mutate_core.report(mine, a, original, harness)
-        failed |= bool(counts["survived"] or counts["error"])
-    mutate.report_compiler()
+        failed |= bool(counts["survived"] or counts["error"] or
+                       counts["compiler"])
+    mutate.report_compiler([r["name"] for r in results
+                            if r["verdict"] == "compiler"])
     for p in problems:
         print("\nreplay: %s" % p)
     print("\nreplay: %d blocks in %.0fs%s"

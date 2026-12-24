@@ -74,35 +74,6 @@ def bug_file_target(path):
     return m.group(1) if m else None
 
 
-#: `# compiler-only: why`, among the comments above a block's fence.
-COMPILER_ONLY = re.compile(r"^#\s*compiler-only:\s*\S")
-
-
-def compiler_only_blocks(path):
-    """The names of the blocks that say only the compiler is to refuse them.
-
-    A block the compiler refuses never reached the suite, so it proves nothing
-    about the tests. The core counts it as caught; `unmeant_compiler` does not,
-    unless the block says so. Names as parse_bug_file reads them: the first
-    line of the comment run above the fence."""
-    names, name, meant, fenced = set(), None, False, False
-    with open(path, encoding="utf-8") as f:
-        for line in map(str.strip, f):
-            if fenced:
-                if line == ">>>":
-                    name, meant, fenced = None, False, False
-            elif line.split()[:1] == ["<<<"]:
-                fenced = True
-                if meant:
-                    names.add(name)
-            elif not line:
-                name, meant = None, False
-            elif line.startswith("#"):
-                name = name or line.lstrip("#").strip()
-                meant = meant or bool(COMPILER_ONLY.match(line))
-    return names
-
-
 #: What a lane compiles with, unless the caller says otherwise.
 #:
 #: A mutant is one compile of `tests/unit/main.c`, which `#include`s 23 sources
@@ -212,19 +183,11 @@ class OansHarness(mutate_core.MinunitHarness):
 
 _core_baseline = mutate_core.baseline
 _core_evaluate = mutate_core.evaluate
-_core_syntax_command = mutate_core.Lane._syntax_command
 
-
-def syntax_command(lane):
-    """mutate_core's pre-filter command, without the makefile's -MP.
-
-    The core drops -MD and -MMD and keeps -MP, which gcc 16 refuses alone
-    ("you must specify either '-M' or '-MM'"): the filter failed for every
-    mutant, and every bug block scored `compiler` while the run passed."""
-    cmd = _core_syntax_command(lane)
-    if cmd:
-        cmd["argv"] = [a for a in cmd["argv"] if a != "-MP"]
-    return cmd
+#: The core drops -MD and -MMD from the pre-filter's command and keeps -MP,
+#: which gcc 16 refuses alone ("you must specify either '-M' or '-MM'"): the
+#: filter failed for every mutant, and every bug block scored `compiler`.
+mutate_core.LINK_ONLY += ("-MP",)
 
 
 def check_syntax_filter(lane, args):
@@ -237,6 +200,7 @@ def check_syntax_filter(lane, args):
         why = "it timed out" if proc is None else proc.stderr.strip()[-500:]
         raise RuntimeError("the -fsyntax-only pre-filter refuses the unmutated "
                            "%s: %s" % (lane.target, why))
+
 
 #: Green runs a skip must repeat in to count as the environment's.
 BASELINE_SKIP_RUNS = 3
@@ -285,27 +249,18 @@ def baseline(lane, args, log):
 #: `error`, so `exit_status` fails the run for these itself.
 skipped_survivors = []
 
-#: Bug blocks only the compiler refused and that do not say it is meant.
+#: Bug blocks only the compiler refused. The core counts them as caught;
 #: `exit_status` fails the run for these too.
-unmeant_compiler = []
+compiler_blocks = []
 
 
-def note_compiler(name, verdict, meant):
-    """Record a bug block that never reached the suite; True if it did not."""
-    unmeant = verdict == "compiler" and name not in meant
-    if unmeant:
-        unmeant_compiler.append(name)
-    return unmeant
-
-
-def report_compiler():
+def report_compiler(names):
     """Say which blocks only the compiler refused."""
-    if unmeant_compiler:
-        n = len(unmeant_compiler)
-        print("\nmutate: only the compiler refused %d block%s (or its build "
-              "timed out), so no test was asked:\n  %s\nMake each one compile, or give it a "
-              "`# compiler-only: why` line."
-              % (n, "" if n == 1 else "s", "\n  ".join(unmeant_compiler)))
+    if names:
+        print("\nmutate: only the compiler refused these (or the build timed "
+              "out), so no test was asked; make each one compile:\n  %s"
+              % "\n  ".join(names))
+
 
 def evaluate(lane, mutant, args, original):
     """mutate_core.evaluate, telling a skip by chance from one the mutant causes.
@@ -317,9 +272,9 @@ def evaluate(lane, mutant, args, original):
     are `error`: whatever skipped might have caught it."""
     harness = lane.project.harness
     verdict, caught_by = _core_evaluate(lane, mutant, args, original)
-    if getattr(args, "bugs", None):     # a sweep's invalid mutants are expected
-        note_compiler(mutant.get("name"), verdict,
-                      compiler_only_blocks(args.bugs))
+    # A sweep's invalid mutants are expected.
+    if verdict == "compiler" and getattr(args, "bugs", None):
+        compiler_blocks.append(mutant.get("name"))
     skips = harness.unexpected_skips() if verdict == "survived" else {}
     if not skips:
         return verdict, caught_by
@@ -341,10 +296,6 @@ def evaluate(lane, mutant, args, original):
     return "error", ["survived while a test skipped: %s" % "; ".join(lines)]
 
 
-#: Here and not in install_checks(): replay.py makes lanes without calling it.
-mutate_core.Lane._syntax_command = syntax_command
-
-
 def install_checks():
     """Make the core run `baseline` and `evaluate` above. Its run() calls them
     by their module names and offers no hook; replay.py calls them directly."""
@@ -355,8 +306,8 @@ def install_checks():
 def exit_status(code):
     """The core's exit status, failing a run it passed with skip errors or with
     blocks only the compiler refused."""
-    report_compiler()
-    if code in (0, None) and unmeant_compiler:
+    report_compiler(compiler_blocks)
+    if code in (0, None) and compiler_blocks:
         code = 1
     if code in (0, None) and skipped_survivors:
         n = len(skipped_survivors)
