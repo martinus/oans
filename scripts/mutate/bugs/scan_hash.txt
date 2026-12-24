@@ -270,3 +270,14 @@
 ===
 		.flags = FILE_SCAN_CHECKED |
 >>>
+
+# a file stopped midway is credited whole
+# The cleanup for a finished file topped up what the run gave up on, so an
+# interrupted scan's last hashing record read 100%. Caught by
+# test_a_file_stopped_midway_credits_only_what_was_read.
+<<<
+		finish = NULL;
+		return;
+===
+		return;
+>>>

@@ -16,6 +16,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -302,7 +303,36 @@ void free_all_filerecs(void)
 	}
 }
 
-/* Won't show error if file does not exist and quiet is true */
+/*
+ * Open the scanned file for reading: the same file, or FILEREC_REPLACED. The
+ * dedupe may run long after the scan, so dedupe_open_listed(), and the inode
+ * number catches the rest, a directory above it swapped for a symlink included.
+ * O_NONBLOCK stays set: it means nothing on a regular file. Returns 0 and *fd,
+ * or an errno.
+ */
+static int open_scanned(const struct filerec *file,
+			const struct dedupe_io_ops *io, int *fd)
+{
+	struct stat st;
+	bool not_regular;
+
+	*fd = dedupe_open_listed(io, file->filename, O_RDONLY, &st,
+				 &not_regular);
+	if (*fd == -1)
+		/* ELOOP: a symlink; ENXIO: a socket. */
+		return not_regular || errno == ELOOP || errno == ENXIO ?
+		       FILEREC_REPLACED : errno;
+	if (file->ino && st.st_ino != file->ino) {
+		io->close(*fd);
+		return FILEREC_REPLACED;
+	}
+	return 0;
+}
+
+/*
+ * Won't show error if quiet is true and the file does not exist, or is not the
+ * one scanned any more
+ */
 int filerec_open(struct filerec *file, bool quiet,
 		 const struct dedupe_io_ops *io)
 {
@@ -313,10 +343,10 @@ int filerec_open(struct filerec *file, bool quiet,
 	if (file->fd_refs == 0) {
 		abort_on(file->fd != -1);
 
-		fd = io->longpath_open(file->filename, O_RDONLY);
-		if (fd == -1) {
-			ret = errno;
-			if (ret != ENOENT || !quiet) {
+		ret = open_scanned(file, io, &fd);
+		if (ret) {
+			if ((ret != ENOENT && ret != FILEREC_REPLACED) ||
+			    !quiet) {
 				declare_display_path(disp, file->filename);
 
 				eprintf("Error %d: %s while opening \"%s\"\n",

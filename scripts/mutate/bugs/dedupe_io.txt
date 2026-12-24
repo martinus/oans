@@ -1,0 +1,50 @@
+# Bugs in the open of a name listed earlier, for scripts/mutate/mutate.py.
+# file: src/dedupe_io.c
+#
+# The dedupe phase shipped without all four of the scan's precautions, each
+# below as one bug. The scan's own open goes through the same function.
+
+# the dedupe phase opens a name as it finds it
+# Without O_NONBLOCK a FIFO put at a scanned name hangs the run for good, in an
+# uninterruptible phase. Caught by
+# test_filerec_open_takes_only_the_file_that_was_scanned (its alarm).
+<<<
+	const int flags = mode | O_NOFOLLOW | O_NONBLOCK;
+===
+	const int flags = mode | O_NOFOLLOW;
+>>>
+
+# a symlink put at a scanned name is followed
+# To a file outside the tree, which is then deduped and rewritten. Caught by
+# test_filerec_open_takes_only_the_file_that_was_scanned.
+<<<
+	const int flags = mode | O_NOFOLLOW | O_NONBLOCK;
+===
+	const int flags = mode | O_NONBLOCK;
+>>>
+
+# a FIFO or a directory is taken
+# (not shipped.) Its inode number may agree with the scanned file's: xfs uses one
+# again soon. Caught by test_filerec_open_takes_only_the_file_that_was_scanned.
+<<<
+	*not_regular = !err && !S_ISREG(st->st_mode);
+===
+>>>
+
+# every member's access time is updated
+# The scan reads with O_NOATIME, and then the prefetch stamped each file it
+# deduped. Caught by test_filerec_open_asks_for_noatime_and_falls_back.
+<<<
+	int fd = io->longpath_open(path, flags | O_NOATIME);
+===
+	int fd = io->longpath_open(path, flags);
+>>>
+
+# a file of another user is not opened, since O_NOATIME is refused
+# (not shipped: the fix above without its fallback.) Caught by
+# test_filerec_open_asks_for_noatime_and_falls_back.
+<<<
+	if (fd == -1 && errno == EPERM)
+		fd = io->longpath_open(path, flags);
+===
+>>>

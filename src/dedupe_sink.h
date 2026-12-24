@@ -29,13 +29,22 @@ struct dedupe_sink_row {
 	int64_t		fileid;
 	uint64_t	loff;	/* extent groups: the extent's logical offset */
 	uint64_t	poff;	/* and its physical offset, rescanned after */
+	/* The kernel took the file (struct filerec's `refused`), which it
+	 * refused in an earlier run. */
+	bool		accepted;
+};
+
+/* A file for the next run to try again. */
+struct dedupe_sink_retry {
+	int64_t		fileid;
+	bool		refused;	/* by the kernel, as a destination */
 };
 
 /* A deduped group's update, members in the group's order. */
 struct dedupe_sink_group {
 	/*
-	 * Whole-file: drop every row's extent hashes (only fileid is read):
-	 * the kernel may have remapped them. Extent: store each row's rescanned
+	 * Whole-file: drop every row's extent hashes (no offset is read): the
+	 * kernel may have remapped them. Extent: store each row's rescanned
 	 * poff; a member whose rescan failed has no row.
 	 */
 	bool				whole_file;
@@ -50,7 +59,8 @@ struct dedupe_sink_group {
 };
 
 struct dedupe_sink_ops {
-	/* A member is gone (ENOENT at open): forget its file. */
+	/* A member is gone (ENOENT at open), or its name or size is no longer
+	 * what the scan stored: forget its file. */
 	void	(*remove_file)(void *arg, const char *filename);
 	/*
 	 * One group, after its dedupe: called with the group's rows, every one
@@ -61,6 +71,16 @@ struct dedupe_sink_ops {
 	 * DEDUPE_COMMIT_AGE_NS old).
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
+	/*
+	 * Files of the group with digest `digest` whose dedupe did not finish
+	 * (an error, or the group's target failed), for the next run to load
+	 * again though they do not change: called before the group's
+	 * commit_group(), only when there are any; a file may repeat. The
+	 * hashfile sink keeps them until the phase is over.
+	 */
+	void	(*retry_files)(void *arg, const unsigned char *digest,
+			       const struct dedupe_sink_retry *files,
+			       unsigned int n);
 	/*
 	 * Commit whatever commit_group() and remove_file() left waiting. The
 	 * phase calls it as it reaps each batch, before the batch's generations

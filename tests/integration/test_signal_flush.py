@@ -104,9 +104,7 @@ class SignalFlushTest(DuperemoveTest):
         # And the work is merely deferred - the next complete run does it.
         self.dm("-rd", tree, quiet=False)
         self.assertDmOk("run after an interrupted scan")
-        summary = self.reclaimed_summary()
-        self.assertTrue(summary and summary[0] != "0 B",
-                        f"the follow-up run found nothing to do; got {summary}")
+        self.assertReclaimed("the follow-up run found nothing to do")
 
     def test_resuming_matches_one_straight_through_scan(self):
         """The property that matters: an interrupted-then-resumed hashfile is
@@ -204,10 +202,8 @@ class SignalFlushTest(DuperemoveTest):
         # of what was actually deduped.
         self.dm("-rd", tree, quiet=False)
         self.assertDmOk("run after an interrupted dedupe phase")
-        summary = self.reclaimed_summary()
-        self.assertTrue(summary and summary[0] != "0 B",
-                        "the interrupted run advanced dedupe_seq past "
-                        f"generations it never processed; got {summary}")
+        self.assertReclaimed("the interrupted run advanced dedupe_seq past "
+                             "generations it never processed")
 
         # And the tree has converged.
         self.dm("-rd", tree, quiet=False)

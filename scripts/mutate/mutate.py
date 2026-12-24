@@ -184,6 +184,24 @@ class OansHarness(mutate_core.MinunitHarness):
 _core_baseline = mutate_core.baseline
 _core_evaluate = mutate_core.evaluate
 
+#: The core drops -MD and -MMD from the pre-filter's command and keeps -MP,
+#: which gcc 16 refuses alone ("you must specify either '-M' or '-MM'"): the
+#: filter failed for every mutant, and every bug block scored `compiler`.
+mutate_core.LINK_ONLY += ("-MP",)
+
+
+def check_syntax_filter(lane, args):
+    """Refuse a pre-filter that rejects the unmutated source: it would reject
+    every mutant too, each a `compiler` nothing had tested."""
+    if not (getattr(args, "quick_reject", False) and lane.syntax_cmd):
+        return
+    proc = lane.run_syntax_check(args.build_timeout)
+    if proc is None or proc.returncode != 0:
+        why = "it timed out" if proc is None else proc.stderr.strip()[-500:]
+        raise RuntimeError("the -fsyntax-only pre-filter refuses the unmutated "
+                           "%s: %s" % (lane.target, why))
+
+
 #: Green runs a skip must repeat in to count as the environment's.
 BASELINE_SKIP_RUNS = 3
 #: Reruns of a survivor whose run skipped a test the baseline ran.
@@ -202,6 +220,7 @@ def baseline(lane, args, log):
     harness.expected, harness.baseline_runs = {}, []
     try:
         slowest = _core_baseline(lane, args, log)
+        check_syntax_filter(lane, args)
         runs = harness.baseline_runs
         timeout = args.test_timeout or max(20, int(6 * slowest))
         while runs and runs[-1] and len(runs) < BASELINE_SKIP_RUNS:
@@ -230,6 +249,18 @@ def baseline(lane, args, log):
 #: `error`, so `exit_status` fails the run for these itself.
 skipped_survivors = []
 
+#: Bug blocks only the compiler refused. The core counts them as caught;
+#: `exit_status` fails the run for these too.
+compiler_blocks = []
+
+
+def report_compiler(names):
+    """Say which blocks only the compiler refused."""
+    if names:
+        print("\nmutate: only the compiler refused these (or the build timed "
+              "out), so no test was asked; make each one compile:\n  %s"
+              % "\n  ".join(names))
+
 
 def evaluate(lane, mutant, args, original):
     """mutate_core.evaluate, telling a skip by chance from one the mutant causes.
@@ -241,6 +272,9 @@ def evaluate(lane, mutant, args, original):
     are `error`: whatever skipped might have caught it."""
     harness = lane.project.harness
     verdict, caught_by = _core_evaluate(lane, mutant, args, original)
+    # A sweep's invalid mutants are expected.
+    if verdict == "compiler" and getattr(args, "bugs", None):
+        compiler_blocks.append(mutant.get("name"))
     skips = harness.unexpected_skips() if verdict == "survived" else {}
     if not skips:
         return verdict, caught_by
@@ -262,7 +296,7 @@ def evaluate(lane, mutant, args, original):
     return "error", ["survived while a test skipped: %s" % "; ".join(lines)]
 
 
-def install_skip_check():
+def install_checks():
     """Make the core run `baseline` and `evaluate` above. Its run() calls them
     by their module names and offers no hook; replay.py calls them directly."""
     mutate_core.baseline = baseline
@@ -270,7 +304,11 @@ def install_skip_check():
 
 
 def exit_status(code):
-    """The core's exit status, failing a run it passed with skip errors."""
+    """The core's exit status, failing a run it passed with skip errors or with
+    blocks only the compiler refused."""
+    report_compiler(compiler_blocks)
+    if code in (0, None) and compiler_blocks:
+        code = 1
     if code in (0, None) and skipped_survivors:
         n = len(skipped_survivors)
         print("\nmutate: %d mutant%s survived while a test skipped; failing "
@@ -519,7 +557,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if os.environ.get(SEED_ENV):
         use_seed(os.path.abspath(os.environ[SEED_ENV]), sys.argv[1:])
-    install_skip_check()
+    install_checks()
     try:
         mutate_core.run(Oans(), __doc__)
     except SystemExit as e:

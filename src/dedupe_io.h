@@ -1,6 +1,7 @@
 #ifndef	__DEDUPE_IO_H__
 #define	__DEDUPE_IO_H__
 
+#include <stdbool.h>
 #include <sys/types.h>
 
 struct stat;
@@ -37,5 +38,20 @@ struct dedupe_io_ops {
 
 /* The real system calls. */
 extern const struct dedupe_io_ops dedupe_io_sys;
+
+/*
+ * Open a file that was listed as regular a while ago, in access mode `mode`.
+ * Anything may be at the name by now, so the open neither waits (O_NONBLOCK: a
+ * FIFO without a writer, for good) nor follows a symlink (O_NOFOLLOW: to a file
+ * outside the tree), and what it opened must be a regular file. O_NOATIME, so
+ * that reading does not stamp every file; only the owner (or CAP_FOWNER) may
+ * ask, which is decided per file, so an EPERM is retried without it rather than
+ * remembered.
+ *
+ * Returns the descriptor, still O_NONBLOCK, with its fstat in *st, or -1 with
+ * errno set, or with *not_regular set instead.
+ */
+int dedupe_open_listed(const struct dedupe_io_ops *io, const char *path,
+		       int mode, struct stat *st, bool *not_regular);
 
 #endif	/* __DEDUPE_IO_H__ */

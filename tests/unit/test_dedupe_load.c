@@ -40,7 +40,7 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	 * a claim about the election rather than about insertion order. */
 	put_dupe(db, "/tree/a", 1, 7, 8192, 1, 0, 4);
 	put_dupe(db, "/tree/b", 2, 7, 8192, 1, 0, 1);
-	put_dupe(db, "/tree/c", 3, 7, 8192, 1, 0, 6);
+	put_dupe(db, "/tree/c", 3, 7, 8192, 1, FILE_DEDUPE_REFUSED, 6);
 	/* A file of the same size but a different digest is not a duplicate. */
 	put_dupe(db, "/tree/d", 4, 8, 8192, 1, 0, 1);
 	/* ...and neither is one of the same digest at a different size. */
@@ -57,6 +57,11 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	list_for_each_entry(e, &d->de_extents, e_list) {
 		mu_check(e->e_loff == 0);
 		mu_check(e->e_poff == 0);	/* no fiemap here, and #186 */
+		/* /tree/a, b and c are inodes 1, 2 and 3: the open compares. */
+		mu_check(e->e_file->ino ==
+			 (uint64_t)(e->e_file->filename[6] - 'a') + 1);
+		mu_check(e->e_file->refused ==
+			 (e->e_file->filename[6] == 'c'));
 		n++;
 	}
 	mu_check(n == 3);
@@ -265,13 +270,16 @@ MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
 	int64_t id;
 
 	free_all_filerecs();
-	id = put_dupe(db, "/tree/only", 1, 7, 12288, 1, 0, 1);
+	id = put_dupe(db, "/tree/only", 31, 7, 12288, 1, FILE_DEDUPE_REFUSED,
+		      1);
 
 	mu_check(dedupe_load_one_filerec(db, id, &f) == 0);
 	mu_check(f != NULL);
 	mu_assert_string_eq("/tree/only", f->filename);
 	mu_check(f->fileid == id);
 	mu_check(f->size == 12288);		/* the row's size, not a default */
+	mu_check(f->ino == 31);			/* and its inode */
+	mu_check(f->refused);
 
 	/* Absent: success, and the caller's pointer cleared rather than left
 	 * holding whatever it had. */

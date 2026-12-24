@@ -11,19 +11,29 @@ import os
 import subprocess
 import unittest
 
-from harness import DuperemoveTest, requires_reflink, DUPEREMOVE
+from harness import (DuperemoveTest, requires_reflink, DUPEREMOVE,
+                     skip_without_hooks)
 
 
 class ProgressJsonTest(DuperemoveTest):
-    def _run(self, *args):
+    def _run(self, *args, env=None, hashfile=None):
         """Run oans with --progress=json, stdout/stderr captured separately."""
-        cmd = [DUPEREMOVE, "-q", "--io-threads=4", "--hashfile", self.hf,
-               "--progress=json", *args]
+        skip_without_hooks(env)
+        cmd = [DUPEREMOVE, "-q", "--io-threads=4", "--hashfile",
+               hashfile or self.hf, "--progress=json", *args]
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True)
-        # Every non-blank stderr line must be a JSON object.
-        events = [json.loads(ln) for ln in p.stderr.splitlines() if ln.strip()]
+                           text=True, env=dict(os.environ, **(env or {})))
+        # Every non-blank stderr line must be a JSON object, except that a run
+        # that did not succeed says there why.
+        events = [json.loads(ln) for ln in p.stderr.splitlines()
+                  if ln.strip() and (p.returncode == 0 or ln.startswith("{"))]
         return p, events
+
+    def _last_hashing(self, events):
+        """(files, files_total, bytes, bytes_total) of the scan's last record."""
+        last = [e for e in events if e.get("phase") == "hashing"][-1]
+        return (last["files"], last["files_total"], last["bytes"],
+                last["bytes_total"])
 
     def _dupe_tree(self, n=8, size=200_000):
         for i in range(n):
@@ -107,6 +117,80 @@ class ProgressJsonTest(DuperemoveTest):
         done = [e for e in events if e.get("event") == "done"]
         self.assertEqual(len(done), 1)
         self.assertEqual(done[0]["files_scanned"], 3)
+
+    def _ends_with_done(self, *args, env=None, hashfile=None):
+        """Run a run that need not succeed; its one done event, checked to be
+        the last line and to carry the status the process exited with."""
+        p, events = self._run("--hash-threads=2", *args, env=env,
+                              hashfile=hashfile)
+        self.assertEqual(1, sum(e.get("event") == "done" for e in events),
+                         p.stderr)
+        done = json.loads(p.stderr.splitlines()[-1])
+        self.assertEqual("done", done["event"])
+        self.assertEqual(p.returncode, done["exit_status"], p.stderr)
+        for k in ("elapsed_sec", "files_scanned", "groups_deduped",
+                  "reclaimed_bytes"):
+            self.assertIn(k, done)
+        return done
+
+    def test_every_run_ends_with_one_done_event(self):
+        """A monitor waits for the done line, so a run that failed or was
+        stopped must print it too, and say how it ended: a failed scan ended
+        the stream without one."""
+        for i in range(20):
+            self.write(f"tree/f{i}", os.urandom(65536))
+        self.sync()
+        d = self.path("tree")
+
+        self.assertEqual(0, self._ends_with_done("-r", d)["exit_status"])
+        # A root that is not there: complete, but less than asked.
+        self.assertEqual(
+            2, self._ends_with_done("-r", d, self.path("no"))["exit_status"])
+        # The scan fails: /proc is no filesystem oans can dedupe.
+        done = self._ends_with_done("-r", "/proc/self",
+                                    hashfile=self.path("other.db"))
+        self.assertEqual((1, 0), (done["exit_status"], done["files_scanned"]))
+        # It fails before the scan: the hashfile cannot be created.
+        done = self._ends_with_done("-r", d, hashfile="/nonexistent/x.db")
+        self.assertEqual(1, done["exit_status"])
+
+    def test_an_interrupted_run_counts_the_files_it_hashed(self):
+        """Not the ones it queued: a run stopped after a few files said it had
+        scanned them all."""
+        n = 200
+        for i in range(n):
+            self.write(f"tree/f{i}", os.urandom(4096))
+        self.sync()
+        done = self._ends_with_done("-r", self.path("tree"),
+                                    env={"DUPEREMOVE_INTERRUPT_AFTER": "3"})
+        self.assertEqual(130, done["exit_status"])
+        hashed = self.hf_scalar(
+            "select count(*) from files where digest is not null")
+        self.assertEqual(hashed, done["files_scanned"])
+        self.assertGreaterEqual(hashed, 3)
+        self.assertLess(hashed, n)
+
+    def test_a_scan_stopped_inside_a_file_does_not_end_at_100_percent(self):
+        """big is held after its first 1 MiB until small's end has raised the
+        signal (test_interrupt_resume.py); its unread rest was credited."""
+        big = self.write("big", os.urandom(8 << 20))
+        small = self.write("small", os.urandom(65536))
+        self.sync()
+        p, events = self._run("--hash-threads=2", big, small,
+                              env={"DUPEREMOVE_INTERRUPT_AFTER": "1",
+                                   "DUPEREMOVE_INTERRUPT_HOLD": "1"})
+        self.assertEqual(130, p.returncode, p.stderr)
+        self.assertEqual((1, 2, (1 << 20) + 65536, (8 << 20) + 65536),
+                         self._last_hashing(events))
+        self.assertEqual(1, events[-1]["files_scanned"])
+
+    def test_the_last_hashing_record_is_complete(self):
+        for i in range(8):
+            self.write(f"tree/f{i}", os.urandom(65536))
+        self.sync()
+        _p, events = self._run("-r", self.path("tree"))
+        self.assertEqual((8, 8, 8 * 65536, 8 * 65536),
+                         self._last_hashing(events))
 
     @requires_reflink
     def test_tty_stdout_has_no_progress_block(self):

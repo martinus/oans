@@ -129,27 +129,6 @@ static void dbfile_stamp_application_id(sqlite3 *db)
 	sqlite3_exec(db, sql, NULL, NULL, NULL);
 }
 
-/*
- * One integer from `sql`, or 0 when it returns no row. Unlike
- * dbfile_query_u64(), a failure is an error rather than a 0: "no such table"
- * and "file is not a database" must not read as "empty".
- */
-static int query_i64(sqlite3 *db, const char *sql, int64_t *out)
-{
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-
-	*out = 0;
-	if (ret)
-		return ret;
-	ret = sqlite3_step(stmt);
-	if (ret == SQLITE_ROW) {
-		*out = sqlite3_column_int64(stmt, 0);
-		return 0;
-	}
-	return ret == SQLITE_DONE ? 0 : ret;
-}
-
 enum hashfile_kind {
 	HASHFILE_NEW,		/* empty: no schema, no brand */
 	HASHFILE_OURS,		/* carries the oans brand */
@@ -176,7 +155,7 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	int ret;
 
 	*kind = HASHFILE_FOREIGN;
-	ret = query_i64(db, "PRAGMA application_id;", app_id);
+	ret = dbfile_query_i64(db, "PRAGMA application_id;", app_id);
 	if (ret)
 		return ret == SQLITE_NOTADB ? 0 : ret;
 	if (*app_id == OANS_APP_ID) {
@@ -186,18 +165,18 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	if (*app_id != 0)
 		return 0;
 
-	ret = query_i64(db, "select count(*) from sqlite_master;", &v);
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master;", &v);
 	if (ret || v == 0) {
 		if (!ret)
 			*kind = HASHFILE_NEW;
 		return ret;
 	}
 
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type = 'table' and name = 'config';", &v);
 	if (ret || v == 0)
 		return ret;
-	ret = query_i64(db, "select count(*) from config where "
+	ret = dbfile_query_i64(db, "select count(*) from config where "
 			"keyname = 'version_major';", &v);
 	if (!ret && v)
 		*kind = HASHFILE_OLD;
@@ -223,7 +202,7 @@ static int shadow_run_history(sqlite3 *db)
 	unsigned int missing = 0;
 	int ret;
 
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type = 'table' and name = 'run_history';", &table);
 	if (ret)
 		return ret;
@@ -236,7 +215,7 @@ static int shadow_run_history(sqlite3 *db)
 			"pragma_table_info('run_history') where name = %Q;",
 			cols[i]);
 
-		ret = q ? query_i64(db, q, &have) : SQLITE_NOMEM;
+		ret = q ? dbfile_query_i64(db, q, &have) : SQLITE_NOMEM;
 		sqlite3_free(q);
 		if (ret)
 			goto out;
@@ -959,7 +938,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 	dbfile_prepare_stmt(remove_extent_hashes, REMOVE_EXTENT_HASHES);
 
 #define LOAD_FILEREC							\
-"select filename, size from files where id = ?1;"
+"select filename, size, ino, flags from files where id = ?1;"
 	dbfile_prepare_stmt(load_filerec, LOAD_FILEREC);
 
 /*
@@ -1150,7 +1129,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 "		and (m.dedupe_seq <= ?3 "				\
 "		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
 "select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
-"       (f.id = t.fileid) as is_target "					\
+"       (f.id = t.fileid) as is_target, f.ino, f.flags "		\
 "from files f join tgt t on t.digest = f.digest and t.size = f.size "	\
 "where not (f.flags & 1) and ( "					\
 "	(f.dedupe_seq > ?1 and f.dedupe_seq <= ?2) or f.id = t.fileid "	\
@@ -1234,9 +1213,21 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 #define UPDATE_DEDUPE_SEQ "update files set dedupe_seq = ?2 where id = ?1;"
 	dbfile_prepare_stmt(update_dedupe_seq, UPDATE_DEDUPE_SEQ);
 
+	/* A file the dedupe failed on, from at or below the watermark ?3 to
+	 * generation ?2 above it, with the flags ?4 added. */
+#define REQUEUE_FILE							\
+"update files set flags = flags | ?4, "					\
+"dedupe_seq = case when dedupe_seq <= ?3 then ?2 else dedupe_seq end "	\
+"where id = ?1;"
+	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
+
 	/* Mark an up-to-date row as rechecked (#273). */
 #define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
+
+#define CLEAR_FILE_FLAGS						\
+"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
+	dbfile_prepare_stmt(clear_file_flags, CLEAR_FILE_FLAGS);
 
 	/* Snapshot-aware scan (#206). The donor's stored extent rows are the
 	 * record array its fiemap reported, so they double as the exact
@@ -1289,10 +1280,20 @@ struct dbhandle *dbfile_open_scan_writer(char *filename)
  * run concurrently with a deduping oans (no WAL write-lock contention) and
  * never modifies or recreates the file. Returns NULL if the file is missing or
  * is not an oans hashfile.
+ *
+ * Everything read through the handle is one snapshot: a report's figures come
+ * from several statements, and a scan committing between two of them made --json
+ * report more files hashed than tracked. The transaction ends with the handle.
  */
 struct dbhandle *dbfile_open_handle_ro(char *filename)
 {
-	return open_handle(filename, true, 0);
+	struct dbhandle *db = open_handle(filename, true, 0);
+
+	if (db && dbfile_snapshot_begin(db)) {
+		dbfile_close_handle(db);
+		return NULL;
+	}
+	return db;
 }
 
 /*

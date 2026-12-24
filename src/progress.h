@@ -64,8 +64,13 @@ void progress_copy_path(char *dst, size_t cap, const char *src);
  */
 void progress_set_json(bool on);
 
-/* Emit the terminal {"event":"done", ...} line (no-op unless JSON is enabled). */
-void pscan_json_done(uint64_t files_scanned, uint64_t groups, uint64_t reclaimed);
+/*
+ * Emit the terminal {"event":"done", ...} line (no-op unless JSON is enabled):
+ * the last thing a run prints, once, however it ended. `exit_status` is what
+ * the process exits with.
+ */
+void pscan_json_done(uint64_t files_scanned, uint64_t groups,
+		     uint64_t reclaimed, int exit_status);
 
 /*
  * Set the storage class for the scan ETA's per-file work weight (rotational

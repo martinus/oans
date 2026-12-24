@@ -13,6 +13,8 @@
 /* The scan's counters, #included so scripts/mutate/bugs/scan_stats.txt can
  * replay; test_scan_stats.c (tu_plain.c) reaches them through the header. */
 #include "scan_stats.c"
+/* Likewise, for scripts/mutate/bugs/layout_copy.txt. */
+#include "layout_copy.c"
 
 /*
  * Seams for test_scan_hash.c: scan_hash.c's calls of these name the test's

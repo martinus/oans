@@ -131,7 +131,8 @@ file is recorded once.
     individually missing paths are skipped with a warning.
 
     When deduping from a hashfile, files that have not changed since they were
-    last deduped are skipped.
+    last deduped are skipped. Files that could not be deduped, because they
+    could not be opened or the kernel refused, are tried again by the next run.
 
 ## Scan tuning
 
@@ -482,8 +483,18 @@ to, a replay included.
     (computed exactly up front) and `work_done_bytes` counts up to it; these
     drive the smooth dedupe progress bar and are emitted raw (never clamped
     backwards), so `work_done_bytes` is non-decreasing and reaches
-    `work_total_bytes` on the last dedupe line. The final line is
-    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...}`.
+    `work_total_bytes` on the last dedupe line. A file whose hashes were taken
+    over from one with the same extent layout counts in `bytes` like one that
+    was read, so a scan that ran to its end finishes with a hashing line whose
+    `bytes` equals `bytes_total`. The final line is
+    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...,"exit_status":...}`.
+    A scan or dedupe run ends with it also when it failed or was interrupted:
+    `exit_status` is what `oans` exits with (see *EXIT STATUS*), and the other
+    fields say what was done until then: `files_scanned` is the files that
+    needed hashing, or of a scan that was cut short the ones it had hashed. A
+    run killed outright prints none, by a second Ctrl-C or by **SIGPIPE** when
+    the reader of its output is gone; nor does a command line that `oans`
+    refuses, or a report mode such as **\--json**.
     Fields that are not yet known (an ETA, a rate) are omitted; a consumer
     reading a line at a time can ignore any line that is not valid JSON.
     Diagnostics share standard error with the stream (an unreadable file, a
@@ -569,9 +580,11 @@ duplicated counts towards it — a copy already sharing part of the target's
 storage contributes just the remainder, so a run over an already-deduplicated
 tree reports `0 B` rather than the volume it re-examined. **Already shared**
 counts files skipped entirely because their storage was already shared. If some
-destinations could not be deduped (their data changed since the scan, or the
-kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
-for detail.
+destinations could not be deduped (the file changed or was replaced since the
+scan, or the kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
+for detail. The next run tries the failed ones again. The kernel shares nothing
+between files with and without data checksums (btrfs **nodatacow**, **chattr
++C**), so identical copies of both kinds are deduplicated within each kind.
 
 When standard output is not a terminal, or under **-q**, `oans` also prints a
 stable machine-readable line:
@@ -680,7 +693,11 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
     replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
-    seconds with it. The next run hashes those files again.
+    seconds with it. The next run hashes those files again. Also when standard
+    output could not be written (a full disk, a closed descriptor), so that a
+    lost report is not taken for a good one; a scan or dedupe has done its work
+    nevertheless. A reader that stops early, as in `oans ... | head`, is not an
+    error.
 
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named

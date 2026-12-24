@@ -39,7 +39,7 @@ static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 #define	RS_MAX_GROUPS	8
 #define	RS_MAX_ROWS	256
 #define	RS_MAX_GONE	8
-#define	RS_MAX_FILES	64
+#define	RS_MAX_FILES	256	/* of the fake filesystem */
 
 struct rs_group {
 	bool			whole_file;
@@ -62,12 +62,39 @@ static struct {
 	unsigned int	ngone;
 	char		gone[RS_MAX_GONE][16];
 	unsigned int	flushes;
+	/* The fake's files handed to retry_files(), how many entries, and how
+	 * many groups were committed at the last call. */
+	bool		retry[RS_MAX_FILES];
+	bool		refused[RS_MAX_FILES];	/* ... as refused */
+	unsigned int	retry_calls, retry_entries, retry_groups;
+	unsigned char	retry_digest;		/* its first byte */
+	bool		accepted[RS_MAX_FILES];	/* rows with `accepted` */
 	/* The seq_hi of the batch the fake's file i is loaded into, set by
 	 * the test (rs_set_seq()); 0 counts the group under every watermark. */
 	unsigned int	seq_of[RS_MAX_FILES];
 } rs;
 
 static unsigned int fk_fiemaps(void);
+
+/* The fake's file i has this id plus i. */
+#define	FK_FILEID	70000
+
+/* Which of the fake's files `fileid` is; -1 for none. */
+static int fk_index(int64_t fileid)
+{
+	return fileid >= FK_FILEID && fileid < FK_FILEID + RS_MAX_FILES ?
+	       (int)(fileid - FK_FILEID) : -1;
+}
+
+/* Add the fake's file `fileid` to `set`. Lock held. */
+static void rs_set_add(bool *set, int64_t fileid)
+{
+	int f = fk_index(fileid);
+
+	if (f < 0)
+		abort();
+	set[f] = true;
+}
 
 static void rs_reset(void)
 {
@@ -76,6 +103,11 @@ static void rs_reset(void)
 	memset(rs.groups, 0, sizeof(rs.groups));
 	memset(rs.seq_of, 0, sizeof(rs.seq_of));
 	memset(rs.gone, 0, sizeof(rs.gone));
+	memset(rs.retry, 0, sizeof(rs.retry));
+	memset(rs.refused, 0, sizeof(rs.refused));
+	memset(rs.accepted, 0, sizeof(rs.accepted));
+	rs.retry_digest = 0;
+	rs.retry_calls = rs.retry_entries = rs.retry_groups = 0;
 	g_mutex_unlock(&rs.lock);
 }
 
@@ -96,6 +128,7 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 			    const struct dedupe_sink_group *g)
 {
 	struct pscan_thread *slot = g->ctx;
+	int first = g->n ? fk_index(g->rows[0].fileid) : -1;
 	struct rs_group *r;
 
 	g_mutex_lock(&rs.lock);
@@ -106,15 +139,59 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 	r->n = g->n;
 	for (unsigned int i = 0; i < g->n && i < RS_MAX_ROWS; i++)
 		r->rows[i] = g->rows[i];
+	for (unsigned int i = 0; i < g->n; i++)
+		if (g->rows[i].accepted)
+			rs_set_add(rs.accepted, g->rows[i].fileid);
 	r->fiemaps = fk_fiemaps();
 	r->flushed = false;
-	r->seq = g->n && g->rows[0].fileid >= 70000 &&
-		 g->rows[0].fileid < 70000 + RS_MAX_FILES ?
-		 rs.seq_of[g->rows[0].fileid - 70000] : 0;
+	r->seq = first < 0 ? 0 : rs.seq_of[first];
 	r->before = slot->status;
 	g->locked(g->ctx);
 	r->after = slot->status;
 	g_mutex_unlock(&rs.lock);
+}
+
+static void rs_retry_files(void *arg [[maybe_unused]],
+			   const unsigned char *digest,
+			   const struct dedupe_sink_retry *files,
+			   unsigned int n)
+{
+	g_mutex_lock(&rs.lock);
+	rs.retry_calls++;
+	rs.retry_entries += n;
+	rs.retry_groups = rs.ngroups;
+	rs.retry_digest = digest[0];
+	for (unsigned int i = 0; i < n; i++) {
+		rs_set_add(rs.retry, files[i].fileid);
+		if (files[i].refused)
+			rs_set_add(rs.refused, files[i].fileid);
+	}
+	g_mutex_unlock(&rs.lock);
+}
+
+/* `set` holds exactly the fake's files idx[0..n). */
+static bool rs_set_is(const bool *set, const int *idx, unsigned int n)
+{
+	unsigned int all = 0;
+
+	for (unsigned int i = 0; i < RS_MAX_FILES; i++)
+		all += set[i];
+	for (unsigned int i = 0; i < n; i++)
+		if (!set[idx[i]])
+			return false;
+	return all == n;
+}
+
+/* Exactly the fake's files idx[0..n) are to be tried again next run. */
+static bool rs_retries_are(const int *idx, unsigned int n)
+{
+	return rs_set_is(rs.retry, idx, n);
+}
+
+/* And those of them the kernel refused. */
+static bool rs_refused_are(const int *idx, unsigned int n)
+{
+	return rs_set_is(rs.refused, idx, n);
 }
 
 static void rs_flush(void *arg [[maybe_unused]])
@@ -155,6 +232,7 @@ static void rs_set_seq(const int *idx, unsigned int n, unsigned int seq)
 static const struct dedupe_sink_ops rs_sink = {
 	.remove_file	= rs_remove_file,
 	.commit_group	= rs_commit_group,
+	.retry_files	= rs_retry_files,
 	.flush		= rs_flush,
 };
 
@@ -165,7 +243,7 @@ static bool rs_row_at(unsigned int k, unsigned int i, int f, uint64_t loff,
 	const struct dedupe_sink_row *r = &rs.groups[k].rows[i];
 
 	return k < rs.ngroups && i < rs.groups[k].n &&
-	       r->fileid == 70000 + f && r->loff == loff && r->poff == poff;
+	       r->fileid == FK_FILEID + f && r->loff == loff && r->poff == poff;
 }
 
 /* The same, for an extent at offset 0, as fk_group() loads them. */
@@ -365,8 +443,10 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
  *     DIFFERS or SAME by comparing tokens, and SAME points the destination's
  *     blocks at the source's storage. Planted failures: one destination from
  *     the Nth call on, the whole call at the Nth, a NODATASUM mismatch
- *     (-EINVAL whatever is asked).
- *   - fstat (st_size), fstatfs (4 KiB), pread (a count, no bytes: only the
+ *     (-EINVAL whatever is asked), a destination that gets at most so many
+ *     bytes per call. A pair the kernel keeps apart: -EXDEV across `dev`,
+ *     -EINVAL between a `nocow` file and one that is not.
+ *   - fstat (st_size, st_ino), fstatfs (4 KiB), pread (a count, no bytes: only the
  *     prefetch reads, and it discards them; each file adds up the bytes it
  *     was asked for, so a test sees what was prefetched).
  *   - A file whose FIEMAP fails (EOPNOTSUPP), as on a filesystem without it.
@@ -390,7 +470,9 @@ struct fk_file {
 	uint64_t	nblocks;
 	uint64_t	*tok;		/* content of each block */
 	uint64_t	*phys;		/* storage of each block */
+	uint64_t	ino;		/* what fstat() answers */
 	bool		gone;		/* open() answers ENOENT */
+	bool		refused;	/* loaded as refused in an earlier run */
 	bool		open;
 	unsigned int	attempts;	/* open() calls, failed ones included */
 	unsigned int	opened;
@@ -400,6 +482,9 @@ struct fk_file {
 	unsigned int	fail_call;	/* as a destination, from this call on */
 	int		fail_errno;
 	bool		nodatasum;	/* -EINVAL whatever is asked */
+	uint64_t	call_max;	/* a call shares at most this; 0 all */
+	bool		nocow;		/* -EINVAL against a file that is not */
+	int		dev;		/* -EXDEV against another one's */
 	bool		fiemap_fails;	/* FS_IOC_FIEMAP: EOPNOTSUPP */
 	uint64_t	read_bytes;	/* what pread() returned, summed */
 };
@@ -442,6 +527,13 @@ static void fk_reset(void)
 	fk.bs = FK_BS;
 }
 
+/* The inode the scan recorded for file `i`; a test that replaces the file
+ * changes fk.files[i].ino. */
+static uint64_t fk_scanned_ino(int i)
+{
+	return 500 + (uint64_t)i;
+}
+
 /* A new file of `size` bytes; files with the same `content` are identical. */
 static int fk_add(uint64_t size, uint64_t content)
 {
@@ -452,6 +544,7 @@ static int fk_add(uint64_t size, uint64_t content)
 		abort();	/* the fixture, not a finding */
 	snprintf(f->path, sizeof(f->path), "/fk/%d", i);
 	f->size = size;
+	f->ino = fk_scanned_ino(i);
 	f->nblocks = (size + FK_BS - 1) / FK_BS;
 	f->tok = calloc(f->nblocks, sizeof(*f->tok));
 	f->phys = calloc(f->nblocks, sizeof(*f->phys));
@@ -550,6 +643,7 @@ static int fk_fstat(int fd, struct stat *st)
 		memset(st, 0, sizeof(*st));
 		st->st_mode = S_IFREG | 0644;
 		st->st_size = (off_t)f->size;
+		st->st_ino = f->ino;
 		st->st_blksize = (blksize_t)fk.bs;
 	}
 	g_mutex_unlock(&fk.lock);
@@ -634,7 +728,7 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 			  struct file_dedupe_range_info *info)
 {
 	struct fk_file *d = fk_fd((int)info->dest_fd);
-	const uint64_t asked = len;
+	uint64_t asked = len;
 	uint64_t nb;
 
 	info->bytes_deduped = 0;
@@ -646,11 +740,18 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 		info->status = -d->fail_errno;
 		return;
 	}
-	if (d->nodatasum || soff % fk.bs || info->dest_offset % fk.bs ||
+	if (d->dev != s->dev) {
+		info->status = -EXDEV;
+		return;
+	}
+	if (d->nodatasum || d->nocow != s->nocow || soff % fk.bs ||
+	    info->dest_offset % fk.bs ||
 	    info->dest_offset + len > d->size) {
 		info->status = -EINVAL;
 		return;
 	}
+	if (d->call_max && len > d->call_max)
+		asked = len = d->call_max;
 	if (len % fk.bs && (soff + len != s->size ||
 			    info->dest_offset + len != d->size))
 		len -= len % fk.bs;
@@ -797,6 +898,21 @@ static struct dedupe_report fk_end(struct rd_run *run)
 	return r;
 }
 
+/* The filerec of the fake's file i as the loaders make it, or the one it has. */
+static struct filerec *fk_rec(int i)
+{
+	const struct fk_file *f = &fk.files[i];
+	struct filerec *rec = filerec_find(FK_FILEID + i);
+
+	if (!rec)
+		rec = filerec_new(f->path, FK_FILEID + i, f->size);
+	if (!rec)
+		abort();
+	rec->ino = fk_scanned_ino(i);
+	rec->refused = f->refused;
+	return rec;
+}
+
 /*
  * Load fake files idx[0..n) into batch `b` as one group, idx[0] first (the
  * target): whole-file with poff 0 as GET_DUPLICATE_FILES loads them, or an
@@ -813,11 +929,9 @@ static void fk_group(struct dedupe_batch *b, bool whole_file,
 
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
-		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
-						  f->size);
 
-		if (!rec || insert_one_result(res, digest, rec, 0, len,
-					      whole_file ? 0 : f->phys[0]))
+		if (insert_one_result(res, digest, fk_rec(idx[i]), 0, len,
+				      whole_file ? 0 : f->phys[0]))
 			abort();
 	}
 }
@@ -980,6 +1094,103 @@ MU_TEST(test_dedupe_io_counts_members_a_target_reopen_failure_drops) {
 	mu_check(strstr(rd_log, "/fk/0: Could not re-open as target") != NULL);
 	mu_check(strstr(rd_log, "2 remaining duplicates") != NULL);
 	mu_check(!fk_same_storage(N - 1, 0, 2 * FK_BS));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A target that is gone, or another file, when it is opened for the second call
+ * is counted as that, not as a failure with "Stale file handle". The members
+ * left are deduped with one of those already on its storage, so the group still
+ * ends on one copy; the next run gets it all, for the other windows.
+ */
+MU_TEST(test_dedupe_io_goes_on_when_the_target_is_replaced) {
+	enum { N = FK_PER_CALL + 3 };
+	const uint64_t len = 2 * FK_BS;
+	int idx[N];
+	struct dedupe_report r;
+
+	for (int gone = 0; gone < 2; gone++) {
+		fk_copies(idx, N, len);
+		fk.files[0].open_fail_from = 2;
+		fk.files[0].open_errno = gone ? ENOENT : ELOOP;
+		r = fk_dedupe_group(true, idx, N, len);
+
+		mu_assert_int_eq(2, fk.ncalls);
+		mu_check(fk_call_is(1, FK_PER_CALL, 0, len,
+				    idx + FK_PER_CALL + 1, 2));
+		mu_check(fk_same_storage(N - 1, 0, len));
+		mu_check(r.dest_deduped == N - 1);
+		mu_check(r.reclaimed == (N - 1) * len);
+		mu_check(r.dest_errors == 0);
+		mu_check(r.dest_changed == !gone);
+		mu_assert_int_eq(1, rs.ngone);
+		mu_assert_string_eq("/fk/0", rs.gone[0]);
+		mu_check(rs_retries_are(idx, N));
+		mu_check(strstr(rd_log, "re-open") == NULL);
+		mu_check(fk_all_closed());
+	}
+}
+
+/*
+ * With no member on its storage, or that one gone as well, the members left
+ * elect their own.
+ */
+MU_TEST(test_dedupe_io_elects_among_the_rest_without_a_copy_of_the_target) {
+	enum { N = FK_PER_CALL + 4 };
+	const uint64_t len = 2 * FK_BS;
+	int idx[N];
+	struct dedupe_report r;
+
+	for (int none = 0; none < 2; none++) {
+		fk_copies(idx, N, len);
+		fk.files[0].open_fail_from = 2;
+		fk.files[0].open_errno = ENOENT;
+		if (none) {
+			for (int i = 1; i <= FK_PER_CALL; i++)
+				fk.files[i].tok[0]++;
+		} else {
+			fk.files[FK_PER_CALL].open_fail_from = 2;
+			fk.files[FK_PER_CALL].open_errno = ENOENT;
+		}
+		r = fk_dedupe_group(true, idx, N, len);
+
+		mu_assert_int_eq(2, fk.ncalls);
+		mu_check(fk_call_is(1, FK_PER_CALL + 1, 0, len,
+				    idx + FK_PER_CALL + 2, 2));
+		mu_check(r.dest_errors == 0);
+		mu_check(rs_retries_are(idx, N));
+		mu_check(fk_all_closed());
+	}
+}
+
+/*
+ * The target of the refused members is replaced before it took one: the members
+ * left elect their own, and do not go to a copy of the first target, which they
+ * were refused for. Files: a normal pair, then the NOCOW ones, of which only
+ * the first and the last two have the group's content.
+ */
+MU_TEST(test_dedupe_io_replaces_a_later_target_by_one_of_its_kind) {
+	enum { FIRST = 2, N = FIRST + 1 + FK_PER_CALL + 2 };
+	const uint64_t len = 2 * FK_BS;
+	int idx[N];
+	struct dedupe_report r;
+
+	fk_copies(idx, N, len);
+	for (int i = FIRST; i < N; i++) {
+		fk.files[i].nocow = true;
+		if (i > FIRST && i < N - 2)
+			fk.files[i].tok[0]++;
+	}
+	fk.files[FIRST].open_fail_from = 3;
+	fk.files[FIRST].open_errno = ENOENT;
+	r = fk_dedupe_group(true, idx, N, len);
+
+	mu_assert_int_eq(4, fk.ncalls);
+	mu_check(fk_call_is(3, N - 2, 0, len, idx + N - 1, 1));
+	mu_check(fk_same_storage(1, 0, len));
+	mu_check(fk_same_storage(N - 1, N - 2, len));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_errors == 0);
 	mu_check(fk_all_closed());
 }
 
@@ -1167,6 +1378,453 @@ MU_TEST(test_dedupe_io_counts_each_way_a_destination_is_left_alone) {
 	mu_check(r.reclaimed == len);
 	mu_check(fk_same_storage(good, t, len));
 	mu_check(!fk_same_storage(differs, t, len));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A name that no longer holds the scanned file (another inode; a FIFO or a
+ * symlink, test_filerec.c) is a member that changed, not a failure: it is
+ * neither read nor written, and -v says why. As the target too. Its row goes:
+ * it names no file any more, and the scan may never look there again.
+ */
+MU_TEST(test_dedupe_io_skips_a_member_that_is_another_file) {
+	const uint64_t len = 4 * FK_BS;
+	int saved_verbose = verbose;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	fk.files[idx[0]].ino++;
+	fk.files[idx[2]].ino++;
+	verbose = 1;
+	r = fk_dedupe_group(true, idx, 4, len);
+	verbose = saved_verbose;
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[1], 0, len, idx + 3, 1));
+	mu_check(r.dest_changed == 2);
+	mu_check(r.dest_errors == 0);
+	mu_check(r.dest_deduped == 1);
+	mu_assert_int_eq(2, rs.ngone);
+	mu_assert_string_eq("/fk/0", rs.gone[0]);
+	mu_assert_string_eq("/fk/2", rs.gone[1]);
+	mu_check(strstr(rd_log, "/fk/2: no longer the file that was scanned.")
+		 != NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * The kernel shares nothing between a NOCOW file and a normal one, so the
+ * target the loader ranked first leaves the other kind out. Those are deduped
+ * among themselves, against the first of them, and are no failures; they are
+ * tried again next run, where a new copy of their kind must meet them. A second
+ * run over the same files finds them shared and reclaims nothing.
+ */
+MU_TEST(test_dedupe_io_dedupes_refused_members_among_themselves) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[5];
+	struct dedupe_report r;
+
+	fk_copies(idx, 5, len);
+	fk.files[idx[0]].nocow = fk.files[idx[3]].nocow = true;
+	r = fk_dedupe_group(true, idx, 5, len);
+
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 4));
+	mu_check(fk_call_is(1, idx[1], 0, len, (int[]){ idx[2], idx[4] }, 2));
+	mu_check(fk_same_storage(idx[3], idx[0], len));
+	mu_check(fk_same_storage(idx[2], idx[1], len));
+	mu_check(fk_same_storage(idx[4], idx[1], len));
+	mu_check(r.dest_deduped == 3);
+	mu_check(r.dest_errors == 0);
+	mu_check(r.reclaimed == 3 * len);
+	mu_check(rs_retries_are((int[]){ idx[1], idx[2], idx[4] }, 3));
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(fk_all_closed());
+
+	r = fk_dedupe_group(true, idx, 5, len);
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(r.dest_deduped == 0);
+	mu_check(r.dest_errors == 0);
+	mu_check(r.dest_already_shared == 3);
+	mu_check(r.reclaimed == 0);
+	mu_check(rs_retries_are((int[]){ idx[1], idx[2], idx[4] }, 3));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * #280 with it: an unaligned length is first asked again in whole blocks, and
+ * only a member refused then too is left to another target - which is asked for
+ * the whole length again, so the tail block is shared.
+ */
+MU_TEST(test_dedupe_io_retries_whole_blocks_before_another_target) {
+	const uint64_t len = 2 * FK_BS + 1808;
+	int idx[3];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, len);
+	fk.files[idx[0]].nocow = true;
+	r = fk_dedupe_group(true, idx, 3, len);
+
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 2));
+	mu_check(fk_call_is(1, idx[0], 0, 2 * FK_BS, idx + 1, 2));
+	mu_check(fk_call_is(2, idx[1], 0, len, idx + 2, 1));
+	mu_check(fk_same_storage(idx[2], idx[1], len));
+	mu_check(r.dest_deduped == 1);
+	mu_check(r.dest_errors == 0);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A target on a filesystem that cannot dedupe at all fails the call as a whole
+ * (EOPNOTSUPP). The members may be on another one, so they are not given up.
+ */
+MU_TEST(test_dedupe_io_leaves_a_target_that_cannot_dedupe) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	fk.fail_call = 1;
+	fk.fail_errno = EOPNOTSUPP;
+	r = fk_dedupe_group(true, idx, 4, len);
+
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(1, idx[1], 0, len, idx + 2, 2));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_errors == 0);
+	mu_check(rs_retries_are(idx + 1, 3));
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A refused member nobody can take is a failure, counted once: left alone by
+ * the refusal; tried as a target for others that turn it down too; or left
+ * alone because the others cannot be opened any more.
+ */
+MU_TEST(test_dedupe_io_counts_a_refused_member_left_alone_once) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, len);
+	fk.files[idx[1]].nocow = true;
+	r = fk_dedupe_group(true, idx, 3, len);
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(r.dest_deduped == 1 && r.dest_errors == 1);
+	mu_assert_int_eq(1, fk.files[idx[1]].attempts);
+	mu_check(rs_retries_are(idx + 1, 1));
+	mu_check(fk_all_closed());
+
+	/* 1 is on a filesystem of its own, 2 and 3 are a pair. */
+	fk_copies(idx, 4, len);
+	fk.files[idx[1]].dev = 1;
+	fk.files[idx[2]].dev = fk.files[idx[3]].dev = 2;
+	r = fk_dedupe_group(true, idx, 4, len);
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(1, idx[1], 0, len, idx + 2, 2));
+	mu_check(fk_call_is(2, idx[2], 0, len, idx + 3, 1));
+	mu_check(r.dest_deduped == 1 && r.dest_errors == 1);
+	mu_check(rs_retries_are(idx + 1, 3));
+	mu_check(fk_all_closed());
+
+	/* The second target's only member fails, or the first of the two that
+	 * would have been it: both failed, either way. */
+	for (int gone = 1; gone <= 2; gone++) {
+		fk_copies(idx, 3, len);
+		fk.files[idx[0]].nocow = true;
+		fk.files[idx[gone]].open_fail_from = 2;
+		fk.files[idx[gone]].open_errno = EIO;
+		r = fk_dedupe_group(true, idx, 3, len);
+		mu_assert_int_eq(1, fk.ncalls);
+		mu_check(r.dest_deduped == 0 && r.dest_errors == 2);
+		mu_check(rs_retries_are(idx + 1, 2));
+		mu_check(fk_all_closed());
+	}
+}
+
+/*
+ * Targets nobody shares with are tried MAX_FRUITLESS_TARGETS times in a row
+ * and no more: each costs a call for all that are left. A target that took a
+ * member starts the count again, so any number of kinds is worked through.
+ */
+MU_TEST(test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair) {
+	enum { LONE = MAX_FRUITLESS_TARGETS + 4, KINDS = LONE - 1 };
+	const uint64_t len = 2 * FK_BS;
+	int idx[2 * KINDS];
+	struct dedupe_report r;
+
+	fk_copies(idx, LONE, len);
+	for (int i = 0; i < LONE; i++)
+		fk.files[idx[i]].dev = i;
+	r = fk_dedupe_group(true, idx, LONE, len);
+	mu_assert_int_eq(MAX_FRUITLESS_TARGETS, fk.ncalls);
+	mu_check(r.dest_errors == LONE - 1);	/* all but the target */
+	mu_check(rs_retries_are(idx + 1, LONE - 1));
+	mu_assert_int_eq(LONE - 1, rs.retry_entries);	/* not per target */
+	mu_check(fk_all_closed());
+
+	fk_copies(idx, 2 * KINDS, len);
+	for (int i = 0; i < 2 * KINDS; i++)
+		fk.files[idx[i]].dev = i % KINDS;
+	r = fk_dedupe_group(true, idx, 2 * KINDS, len);
+	mu_assert_int_eq(KINDS, fk.ncalls);
+	mu_check(r.dest_deduped == KINDS);
+	mu_check(r.dest_errors == 0);
+	mu_check(fk_all_closed());
+
+	/* A pair, one fruitless target less than the bound, and a pair. */
+	fk_copies(idx, LONE - 1, len);
+	for (int i = 0; i < LONE - 1; i++)
+		fk.files[idx[i]].dev = i == 0 ? 1 : i == LONE - 2 ? LONE - 3 : i;
+	r = fk_dedupe_group(true, idx, LONE - 1, len);
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(fk_same_storage(idx[LONE - 2], idx[LONE - 3], len));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_errors == MAX_FRUITLESS_TARGETS - 1);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * More refused members than a call takes: the second target works through them
+ * in batches as the first one did, re-opened for each.
+ */
+MU_TEST(test_dedupe_io_batches_the_refused_members_too) {
+	enum { N = FK_PER_CALL + 12 };
+	const uint64_t len = 2 * FK_BS;
+	int idx[N];
+	struct dedupe_report r;
+
+	fk_copies(idx, N, len);
+	fk.files[idx[0]].nocow = true;
+	r = fk_dedupe_group(true, idx, N, len);
+
+	mu_assert_int_eq(4, fk.ncalls);
+	mu_check(fk_call_is(2, idx[1], 0, len, idx + 2, FK_PER_CALL));
+	mu_check(fk_call_is(3, idx[1], 0, len, idx + 2 + FK_PER_CALL,
+			    N - 2 - FK_PER_CALL));
+	mu_check(r.dest_deduped == N - 2);
+	mu_check(r.dest_errors == 0);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * What the next run tries again though it does not change: each member an
+ * error kept from being deduped, and the whole group when its target failed -
+ * the members then went to another one than those of other windows, and only a
+ * run that loads them all brings them together. So too when the target changed,
+ * is gone, or is another file now; any other member like that is left to the
+ * next scan. The sink hears it once, before the group's rows.
+ */
+MU_TEST(test_dedupe_io_reports_the_files_to_try_again) {
+	const uint64_t len = 4 * FK_BS;
+	enum { N = FK_PER_CALL + 3 };
+	int saved_verbose = verbose;
+	int idx[N];
+
+	/* Will not open; fails in the ioctl; the rest are no errors. */
+	fk_copies(idx, 7, len);
+	fk.files[idx[1]].open_fail_from = 1;
+	fk.files[idx[1]].open_errno = EACCES;
+	fk.files[idx[2]].fail_call = 1;
+	fk.files[idx[2]].fail_errno = EROFS;
+	fk.files[idx[3]].tok[0]++;			/* DIFFERS */
+	fk.files[idx[4]].gone = true;
+	fk.files[idx[5]].ino++;
+	verbose = 1;
+	fk_dedupe_group(true, idx, 7, len);
+	verbose = saved_verbose;
+	mu_check(strstr(rd_log, "\"/fk/2\" had status (-30) "
+			"\"Read-only file system\"") != NULL);
+	mu_check(rs_retries_are(idx + 1, 2));
+	mu_check(rs_refused_are(idx + 2, 1));	/* one never got asked */
+	mu_assert_int_eq(1, rs.retry_calls);
+	mu_assert_int_eq(0, rs.retry_groups);
+	mu_assert_int_eq(1, rs.retry_digest);	/* fk_dedupe_group()'s */
+	mu_check(fk_same_storage(idx[6], idx[0], len));
+
+	/* The call as a whole. */
+	fk_copies(idx, 3, len);
+	fk.fail_call = 1;
+	fk.fail_errno = EIO;
+	fk_dedupe_group(true, idx, 3, len);
+	mu_check(rs_retries_are(idx + 1, 2));
+
+	/* The target will not open, or not again for the second batch. */
+	fk_copies(idx, 4, len);
+	fk.files[idx[0]].open_fail_from = 1;
+	fk.files[idx[0]].open_errno = EACCES;
+	fk_dedupe_group(true, idx, 4, len);
+	mu_check(rs_retries_are(idx, 4));
+
+	fk_copies(idx, N, len);
+	fk.files[idx[0]].open_fail_from = 2;
+	fk.files[idx[0]].open_errno = EIO;
+	fk_dedupe_group(true, idx, N, len);
+	mu_check(rs_retries_are(idx, N));
+	mu_check(rs_refused_are(NULL, 0));
+
+	/* Nor does what the next one was refused for keep the group apart. */
+	fk_copies(idx, 5, len);
+	fk.files[idx[0]].open_fail_from = 1;
+	fk.files[idx[0]].open_errno = EACCES;
+	fk.files[idx[3]].nocow = fk.files[idx[4]].nocow = true;
+	fk_dedupe_group(true, idx, 5, len);
+	mu_check(fk_same_storage(idx[4], idx[3], len));
+	mu_check(rs_retries_are(idx, 5));
+	mu_check(rs_refused_are(idx + 3, 2));
+
+	/* The target is gone, another file, or has another size. */
+	for (int i = 0; i < 3; i++) {
+		struct dedupe_report r;
+
+		fk_copies(idx, 4, len);
+		if (i == 0)
+			fk.files[idx[0]].gone = true;
+		else if (i == 1)
+			fk.files[idx[0]].ino++;
+		else
+			fk.files[idx[0]].size = len - 1;
+		r = fk_dedupe_group(true, idx, 4, len);
+		mu_check(rs_retries_are(idx, 4));
+		mu_assert_int_eq(1, rs.ngone);
+		mu_assert_string_eq("/fk/0", rs.gone[0]);
+		mu_check(r.dest_changed == (i > 0));
+		mu_check(r.dest_errors == 0);
+		mu_check(fk_same_storage(idx[3], idx[1], len));
+	}
+
+	/* Nothing failed. */
+	fk_copies(idx, 3, len);
+	fk_dedupe_group(true, idx, 3, len);
+	mu_assert_int_eq(0, rs.retry_calls);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A destination that got bytes and then EINVAL was not refused by the target,
+ * which shared with it: it is a failure at once, and no other target is tried
+ * on what is already shared.
+ */
+MU_TEST(test_dedupe_io_tries_no_other_target_after_a_partial_dedupe) {
+	const uint64_t round = 32 * FK_MIB, len = 2 * round;
+	int idx[3];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, len);
+	for (int i = 1; i < 3; i++) {
+		fk.files[idx[i]].fail_call = 2;
+		fk.files[idx[i]].fail_errno = EINVAL;
+	}
+	r = fk_dedupe_group(true, idx, 3, len);
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(r.dest_errors == 2);
+	mu_check(r.reclaimed == 2 * round);
+	mu_check(rs_retries_are(idx + 1, 2));
+	mu_check(rs_refused_are(NULL, 0));	/* it did take some */
+	mu_check(fk_all_closed());
+}
+
+/*
+ * A member the kernel refused in an earlier run is asked for one block before it
+ * is queued, and while it is refused again nothing of it is read: it used to
+ * cost up to 32 MiB per run. The others go on as ever, their unaligned tail
+ * included: an EINVAL to the probe is no reason to cut their length. With no
+ * others, the target is not read either.
+ */
+MU_TEST(test_dedupe_io_reads_nothing_of_a_member_refused_again) {
+	const uint64_t len = 4 * FK_BS + 100;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	fk.files[idx[1]].nocow = true;
+	fk.files[idx[2]].fail_call = 1;
+	fk.files[idx[2]].fail_errno = EPERM;
+	fk.files[idx[1]].refused = fk.files[idx[2]].refused = true;
+	r = fk_dedupe_group(true, idx, 4, len);
+
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS, idx + 1, 1));
+	mu_check(fk_call_is(1, idx[0], 0, FK_BS, idx + 2, 1));
+	mu_check(fk_call_is(2, idx[0], 0, len, idx + 3, 1));
+	mu_check(fk.files[idx[0]].read_bytes == len);
+	mu_check(fk.files[idx[1]].read_bytes == 0);
+	mu_check(fk.files[idx[2]].read_bytes == 0);
+	mu_check(fk.files[idx[3]].read_bytes == len);
+	mu_check(fk_same_storage(idx[3], idx[0], len));
+	mu_check(r.dest_deduped == 1);
+	mu_check(r.dest_errors == 2);
+	mu_check(rs_refused_are(idx + 1, 2));
+	mu_check(rs_set_is(rs.accepted, NULL, 0));
+	mu_check(fk_all_closed());
+
+	r = fk_dedupe_group(true, idx, 3, len);
+	mu_assert_int_eq(5, fk.ncalls);
+	mu_check(fk.files[idx[0]].read_bytes == len);	/* as before */
+	mu_check(fk_all_closed());
+}
+
+/*
+ * One that is not refused any more is deduped whole in that run, its first
+ * block with the rest, and is forgiven. One found on the target's storage is
+ * too. A member the first block tells apart is no failure. The block is cut at
+ * the source's EOF, which an extent's length may pass: the kernel fails such a
+ * call, and the member looked refused for good.
+ */
+MU_TEST(test_dedupe_io_forgives_a_member_the_kernel_takes_again) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	fk_reflink(idx[2], idx[0]);
+	fk.files[idx[3]].tok[0]++;
+	for (int i = 1; i < 4; i++)
+		fk.files[idx[i]].refused = true;
+	r = fk_dedupe_group(true, idx, 4, len);
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS, idx + 1, 1));
+	mu_check(fk_call_is(1, idx[0], 0, FK_BS, idx + 3, 1));
+	mu_check(fk_call_is(2, idx[0], 0, len, idx + 1, 1));
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(r.dest_deduped == 1);
+	mu_check(r.dest_already_shared == 1);
+	mu_check(r.dest_differs == 1);
+	mu_check(r.dest_errors == 0);
+	mu_check(r.reclaimed == len);
+	mu_check(rs_set_is(rs.accepted, idx + 1, 2));
+	mu_assert_int_eq(0, rs.retry_calls);
+	mu_check(fk_all_closed());
+
+	fk_copies(idx, 2, FK_BS - 100);
+	fk.files[idx[1]].refused = true;
+	r = fk_dedupe_group(false, idx, 2, FK_BS);
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS - 100, idx + 1, 1));
+	mu_check(fk_same_storage(idx[1], idx[0], FK_BS));
+	mu_check(r.dest_deduped == 1);
+	mu_check(r.dest_errors == 0);
+	mu_check(rs_set_is(rs.accepted, idx + 1, 1));
+}
+
+/*
+ * Taken by another target of the same group is not forgiven: the elected one
+ * was refused for it in this very run, and will be again.
+ */
+MU_TEST(test_dedupe_io_does_not_forgive_a_member_another_target_took) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+
+	fk_copies(idx, 4, len);
+	fk_reflink(idx[2], idx[1]);
+	for (int i = 1; i < 4; i++)
+		fk.files[idx[i]].nocow = fk.files[idx[i]].refused = true;
+	fk_dedupe_group(true, idx, 4, len);
+	mu_check(fk_same_storage(idx[3], idx[1], len));
+	mu_check(rs_refused_are(idx + 1, 3));
+	mu_check(rs_set_is(rs.accepted, NULL, 0));
 	mu_check(fk_all_closed());
 }
 
@@ -1396,6 +2054,8 @@ static void pl_fk_group(struct pl_group *g, bool whole_file, const int *idx,
 		poff[i] = whole_file ? 0 : fk.files[idx[i]].phys[0];
 	}
 	pl_group_of(g, names, poff, n, len);
+	for (unsigned int i = 0; i < n; i++)
+		g->rec[i]->ino = fk_scanned_ino(idx[i]);
 }
 
 /* Member i (0-based, list order) of the group, or NULL past its end. */
@@ -1698,7 +2358,7 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	dedupe_ctxt_end(&ctxt);
 	filerec_close_open_list(&open_files);
 
-	mu_check(reopen_target(&plan, g.dext, next));
+	mu_check(reopen_target(&plan, g.dext, &next, &gp));
 	ctxt = new_batch(&plan, g.dext->de_num_dupes, &gp);
 	mu_check(ctxt != NULL);
 	mu_assert_int_eq(0, fill_batch(&plan, ctxt, g.dext, &next, &gp));
@@ -1756,7 +2416,7 @@ static struct dedupe_ctxt *ri_request(struct filerec *t, struct filerec *d,
 	ctxt->progress_fn = ri_tick;
 	ri_nticks = 0;
 	for (unsigned int k = 0; k < n; k++)
-		if (add_extent_to_dedupe(ctxt, k * len, d, len) < 0)
+		if (add_extent_to_dedupe(ctxt, k * len, d, len, d) < 0)
 			abort();
 	return ctxt;
 }
@@ -1778,14 +2438,14 @@ static void ri_file_end(struct filerec **f)
 
 /* Pop the next result and check it. */
 static bool ri_result_is(struct dedupe_ctxt *ctxt, int status, uint64_t freed,
-			 uint64_t done, struct filerec *file)
+			 uint64_t done, const void *tag)
 {
 	int st;
 	uint64_t fr, dn;
-	struct filerec *f;
+	void *t;
 
-	pop_one_dedupe_result(ctxt, &st, &fr, &dn, &f);
-	return st == status && fr == freed && dn == done && f == file;
+	pop_one_dedupe_result(ctxt, &st, &fr, &dn, &t);
+	return st == status && fr == freed && dn == done && t == tag;
 }
 
 /*
@@ -1847,7 +2507,7 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 	d->fd = 8;
 	mu_check(ctxt != NULL);
 	for (unsigned int k = 0; k < FK_PER_CALL; k++)
-		rc = add_extent_to_dedupe(ctxt, k * FK_BS, d, FK_BS);
+		rc = add_extent_to_dedupe(ctxt, k * FK_BS, d, FK_BS, d);
 	mu_assert_int_eq(0, rc);
 	mu_check(dedupe_round_next(ctxt));
 	mu_assert_int_eq(FK_PER_CALL, ctxt->same->dest_count);
@@ -1860,8 +2520,8 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 
 	ctxt = new_dedupe_ctxt(3, 0, FK_BS, t, &ri_io);
 	mu_check(ctxt != NULL);
-	mu_assert_int_eq(1, add_extent_to_dedupe(ctxt, 0, d, FK_BS));
-	mu_assert_int_eq(0, add_extent_to_dedupe(ctxt, FK_BS, d, FK_BS));
+	mu_assert_int_eq(1, add_extent_to_dedupe(ctxt, 0, d, FK_BS, d));
+	mu_assert_int_eq(0, add_extent_to_dedupe(ctxt, FK_BS, d, FK_BS, d));
 }
 
 /*
@@ -1918,6 +2578,142 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	mu_check(ri_result_is(ctxt, 0, 0, 0, d));
 	dedupe_ctxt_end(&ctxt);
 
+}
+
+/* Answer destination `i` of the call set up with `bytes` and no error. */
+static void ri_answer_one(struct dedupe_ctxt *ctxt, unsigned int i,
+			  uint64_t bytes)
+{
+	ctxt->same->info[i].bytes_deduped = bytes;
+	ctxt->same->info[i].status = 0;
+}
+
+/* The call set up asks `n` destinations, the first for `dest_off`, for `len`
+ * bytes at `off` of the source. */
+static bool ri_call_is(const struct dedupe_ctxt *ctxt, uint64_t off,
+		       uint64_t len, unsigned int n, uint64_t dest_off)
+{
+	return ctxt->same->src_offset == off && ctxt->same->src_length == len &&
+	       ctxt->same->dest_count == n &&
+	       ctxt->same->info[0].dest_offset == dest_off;
+}
+
+/*
+ * A call may share less for one destination than for another. Each goes on from
+ * where it stands itself: the ones furthest behind are asked first, up to the
+ * next one's offset, and from there on together. Three destinations at offsets
+ * 0, 8 and 16 blocks got 4, 2 and all 8 blocks.
+ */
+MU_TEST(test_dedupe_round_next_continues_each_destination_where_it_stands) {
+	const uint64_t len = 8 * FK_BS;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, 3 * len);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+
+	t->fd = 7;
+	d->fd = 8;
+	ctxt = ri_request(t, d, 4, 3, len);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 0, len, 3, 0));
+	ri_answer_one(ctxt, 0, 4 * FK_BS);
+	ri_answer_one(ctxt, 1, 2 * FK_BS);
+	ri_answer_one(ctxt, 2, len);
+	dedupe_round_done(ctxt);
+
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 2 * FK_BS, 2 * FK_BS, 1, len + 2 * FK_BS));
+	ri_answer_one(ctxt, 0, 2 * FK_BS);
+	dedupe_round_done(ctxt);
+
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 4 * FK_BS, 4 * FK_BS, 2, 4 * FK_BS));
+	mu_check(ctxt->same->info[1].dest_offset == len + 4 * FK_BS);
+	ri_answer(ctxt, 4 * FK_BS, 0);
+	dedupe_round_done(ctxt);
+
+	mu_check(!dedupe_round_next(ctxt));
+	mu_check(ri_nticks == 3);
+	mu_check(ri_ticks[0] == 14 * FK_BS);
+	for (unsigned int i = 0; i < 3; i++)
+		mu_check(ri_result_is(ctxt, 0, len, len, d));
+}
+
+/*
+ * What ends a request ends it per destination too: one that got nothing, with
+ * no error, is not asked the same again while another goes on; and one with
+ * less than a block left of a request cut to whole blocks is done, however far
+ * the other one is.
+ */
+MU_TEST(test_dedupe_round_next_ends_each_destination_on_its_own) {
+	const uint64_t whole = 2 * FK_BS, len = whole + 1808;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, 8 * FK_BS);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+
+	t->fd = 7;
+	d->fd = 8;
+	ctxt = ri_request(t, d, 3, 2, whole);
+	mu_check(dedupe_round_next(ctxt));
+	ri_answer_one(ctxt, 0, 0);
+	ri_answer_one(ctxt, 1, FK_BS);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, FK_BS, FK_BS, 1, whole + FK_BS));
+	ri_answer(ctxt, FK_BS, 0);
+	dedupe_round_done(ctxt);
+	mu_check(!dedupe_round_next(ctxt));
+	mu_check(ri_result_is(ctxt, 0, 0, 0, d));
+	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
+	dedupe_ctxt_end(&ctxt);
+
+	/* Refused unaligned, so asked again in whole blocks. */
+	ctxt = ri_request(t, d, 3, 2, len);
+	mu_check(dedupe_round_next(ctxt));
+	ri_answer(ctxt, 0, -EINVAL);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ctxt->same->src_length == whole);
+	ri_answer_one(ctxt, 0, whole);
+	ri_answer_one(ctxt, 1, FK_BS);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, FK_BS, FK_BS, 1, len + FK_BS));
+	ri_answer(ctxt, FK_BS, 0);
+	dedupe_round_done(ctxt);
+	mu_check(!dedupe_round_next(ctxt));
+	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
+	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
+}
+
+/*
+ * The same through the workers: a destination that gets 3 of its 8 blocks per
+ * call is shared whole, beside one that gets all at once. Moved on by the
+ * largest answer instead, it was compared with the wrong part of the source and
+ * left where it was.
+ */
+MU_TEST(test_dedupe_io_finishes_a_destination_shared_piecemeal) {
+	const uint64_t len = 8 * FK_BS;
+	int idx[3];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, len);
+	fk.files[idx[1]].call_max = 3 * FK_BS;
+	r = fk_dedupe_group(true, idx, 3, len);
+
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 2));
+	mu_check(fk_call_is(1, idx[0], 3 * FK_BS, 5 * FK_BS, idx + 1, 1));
+	mu_check(fk_call_is(2, idx[0], 6 * FK_BS, 2 * FK_BS, idx + 1, 1));
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(fk_same_storage(idx[2], idx[0], len));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_differs == 0 && r.dest_errors == 0);
+	mu_check(r.reclaimed == 2 * len);
+	mu_check(fk_all_closed());
 }
 
 /*
@@ -2128,6 +2924,31 @@ MU_TEST(test_dedupe_io_debug_output_escapes_names) {
 }
 
 /*
+ * --debug names the file each destination of a call is in. A request waiting
+ * for a later call keeps its index of an earlier one, and was named instead:
+ * here /fk/1, first in the first call, got further than /fk/2, which the second
+ * call asks alone.
+ */
+MU_TEST(test_dedupe_io_debug_output_names_the_files_of_the_call) {
+	const uint64_t len = 8 * FK_BS;
+	int saved_debug = debug;
+	int idx[3];
+
+	fk_copies(idx, 3, len);
+	fk.files[idx[1]].call_max = 4 * FK_BS;
+	fk.files[idx[2]].call_max = 2 * FK_BS;
+	debug = 1;
+	fk_dedupe_group(true, idx, 3, len);
+	debug = saved_debug;
+
+	mu_check(fk_call_is(1, idx[0], 2 * FK_BS, 2 * FK_BS, idx + 2, 1));
+	mu_check(strstr(rd_log, "logical_offset: 8192, length: 8192, "
+			"dest_count: 1\n(dedupe) info[0]: name: \"/fk/2\"")
+		 != NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
  * What the workers report for the hashfile (step 4.5), through the recording
  * sink rs. A whole-file group drops every member's extent hashes, whether or
  * not it was deduped: the kernel may have remapped them. The worker's line
@@ -2148,7 +2969,7 @@ MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
 	mu_check(rs.groups[0].whole_file);
 	mu_assert_int_eq(3, rs.groups[0].n);
 	for (unsigned int i = 0; i < 3; i++)
-		mu_check(rs.groups[0].rows[i].fileid == 70000 + idx[i]);
+		mu_check(rs.groups[0].rows[i].fileid == FK_FILEID + idx[i]);
 	mu_assert_int_eq(0, rs.ngone);
 	mu_check(rs.groups[0].before == thread_waiting_lock);
 	mu_check(rs.groups[0].after == thread_committing);
@@ -2278,11 +3099,9 @@ static void fk_group_at(struct dedupe_batch *b, const int *idx,
 
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
-		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
-						  f->size);
 
-		if (!rec || insert_one_result(res, digest, rec, loff[i], len,
-					      f->phys[loff[i] / FK_BS]))
+		if (insert_one_result(res, digest, fk_rec(idx[i]), loff[i], len,
+				      f->phys[loff[i] / FK_BS]))
 			abort();
 	}
 }
@@ -2335,6 +3154,45 @@ MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
 	mu_check(rs_row_at(0, 1, m, 2 * FK_BS, tgt_phys));
 	mu_check(rs_row_at(0, 2, f, 0, f_phys));
 	mu_check(f_phys != tgt_phys);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * One file can be in an extent group twice. A result names the member by its
+ * offset too: with the file's first extent taken for both, the second one
+ * would never be offered to another target.
+ */
+MU_TEST(test_dedupe_io_tells_two_extents_of_one_refused_file_apart) {
+	const uint64_t len = 4 * FK_BS;
+	int t, m, n;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+
+	fk_reset();
+	t = fk_add(len, 1);
+	fk.files[t].nocow = true;
+	m = fk_add(2 * len, 2);
+	n = fk_add(len, 1);
+	for (uint64_t k = 0; k < 8; k++)
+		fk.files[m].tok[k] = fk.files[t].tok[k % 4];
+
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	fk_group_at(b, (int[]){ t, m, m, n }, (uint64_t[]){ 0, 0, len, 0 }, 4,
+		    len);
+	fk_push_seal(b);
+	r = fk_end(&run);
+
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk.calls[1].src == m && fk.calls[1].src_off == 0);
+	mu_assert_int_eq(2, fk.calls[1].ndest);
+	mu_check(fk.calls[1].dest[0] == m && fk.calls[1].dest_off[0] == len);
+	mu_check(fk.calls[1].dest[1] == n && fk.calls[1].dest_off[1] == 0);
+	mu_check(fk.files[m].phys[4] == fk.files[m].phys[0]);
+	mu_check(fk_same_storage(n, m, len));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_errors == 0);
 	mu_check(fk_all_closed());
 }
 
@@ -2685,14 +3543,12 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 	mu_assert_int_eq(1, rd_nheld);
 
 	b = dedupe_begin_batch(&rd_phase, 2);
-	anchor = filerec_find(70000 + t);	/* loaded again, as the anchor */
+	anchor = filerec_find(FK_FILEID + t);	/* loaded again, as the anchor */
 	mu_check(anchor != NULL && anchor->refs == 1);
 	mu_check(insert_one_result(dedupe_batch_files(b), digest, anchor, 0,
 				   4 * FK_BS, 0) == 0);
-	mu_check(insert_one_result(dedupe_batch_files(b), digest,
-				   filerec_new(fk.files[y].path, 70000 + y,
-					       4 * FK_BS),
-				   0, 4 * FK_BS, 0) == 0);
+	mu_check(insert_one_result(dedupe_batch_files(b), digest, fk_rec(y), 0,
+				   4 * FK_BS, 0) == 0);
 
 	/* A's group runs and finishes; A is complete but not reaped. */
 	rd_release_held();

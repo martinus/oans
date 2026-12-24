@@ -126,6 +126,17 @@ static void release_scan_memory(void)
 #endif
 }
 
+/*
+ * The run's file count: what was queued for hashing, or, for a scan cut short,
+ * the files that got their hashes, read or copied.
+ */
+static uint64_t files_done(uint64_t queued, const struct scan_totals *scan,
+			   const struct layout_copy_stats *copied,
+			   bool cut_short)
+{
+	return cut_short ? scan->hashed_files + copied->files : queued;
+}
+
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
@@ -208,12 +219,19 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 		pscan_join(dedupe_live);
 	}
 
+	/* What the dedupe summary's first rows say the scan covered. */
+	filescan_get_totals(filescan_stats(fs), &dd->scanned);
+
 	/*
 	 * Latch the per-run file count here, while the scan owns the progress
 	 * counters: the dedupe phase reuses them, so a later read would be 0.
 	 */
-	if (files_scanned)
-		*files_scanned = pscan_files_scanned();
+	if (files_scanned) {
+		struct layout_copy_stats copied = filescan_layout_copied(fs);
+
+		*files_scanned = files_done(pscan_files_scanned(), &dd->scanned,
+					    &copied, ret || interrupted());
+	}
 
 	/*
 	 * Same latch point, same reason (#145): read the walk's skip counters
@@ -221,8 +239,6 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 */
 	if (skips)
 		filescan_get_skips(filescan_stats(fs), skips);
-	/* What the dedupe summary's first rows say the scan covered. */
-	filescan_get_totals(filescan_stats(fs), &dd->scanned);
 
 	report_scan_stats(fs, cfg->scan_stats);
 
@@ -317,6 +333,12 @@ out:
  * flush); a worker of a later batch may have opened the sink's transaction
  * again since, and then this write commits with that transaction: later, never
  * before the rows it covers.
+ *
+ * Once a file has to be tried again by the next run, the stored watermark
+ * stays where it is until the phase's end stores both (stream_duplicates()):
+ * moved past that file's generation, a run killed before its end, or one that
+ * cannot store them, would forget it, where now the next one goes over the
+ * generations since and finds them shared.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
@@ -328,6 +350,8 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 		return;
 	dd->config.dedupe_seq = seq_hi;
 	dd->config.blocksize = blocksize;
+	if (dedupe_sink_hashfile_retries(dd->sink))
+		return;
 	dbfile_lock();
 	dbfile_sync_config(dd->write_db, &dd->config);
 	dbfile_unlock();
@@ -520,6 +544,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
 	unsigned int pass = 0;
+	int ret = 0;
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -535,6 +560,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_for_run(&hs, db, cfg);
+	dd->sink = &hs;
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
@@ -586,6 +612,14 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	*report = dedupe_phase_end(&phase);
+	/* On an error the next run gets to them too (dedupe_advance_seq()). */
+	if (dedupe_sink_hashfile_retries(&hs) &&
+	    dedupe_sink_hashfile_requeue(&hs, cfg->batch_size,
+					 &dd->config)) {
+		eprintf("Error storing the files to try again; the next run "
+			"repeats this one's dedupe\n");
+		ret = -1;
+	}
 	dedupe_sink_hashfile_end(&hs);
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, &dd->scanned, elapsed_seconds());
@@ -595,7 +629,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	if (!inmem)
 		dbfile_close_handle(pdb);
 	/* A database error while loading is a failed run (#288). */
-	return dd->load_failed_any ? -1 : 0;
+	return dd->load_failed_any ? -1 : ret;
 }
 
 /*

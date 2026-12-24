@@ -42,3 +42,26 @@
 ===
 			elapsed, ps->scan.files_examined, ps->files_scanned);
 >>>
+
+# the done record does not say how the run ended
+# With a done record for a failed run too, only exit_status tells it from a run
+# that found nothing. Not shipped: written with the field. Caught by
+# test_progress_json_done_record_carries_the_exit_status.
+<<<
+		elapsed_seconds(), files_scanned, groups, reclaimed,
+		exit_status);
+===
+		elapsed_seconds(), files_scanned, groups, reclaimed,
+		0);
+>>>
+
+# a run without --progress=json prints the done record
+# Not shipped. main() calls it for every run. Caught by
+# test_progress_json_done_record_carries_the_exit_status.
+<<<
+	if (!ps->json)
+		return;
+	fprintf(stderr, "{\"event\":\"done\",\"elapsed_sec\":%.2f,"
+===
+	fprintf(stderr, "{\"event\":\"done\",\"elapsed_sec\":%.2f,"
+>>>

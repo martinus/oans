@@ -148,3 +148,33 @@
 		s->max_groups = 1;
 ===
 >>>
+
+# ------------------------------------------------- files to try again
+
+# the watermark is stored past a file that has to be tried again
+# A run killed before the phase ends then leaves the file below the watermark,
+# and no run loads it again. Not shipped: the files are only given a generation
+# since they are tried again at all. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	if (dedupe_sink_hashfile_retries(dd->sink))
+		return;
+===
+>>>
+
+# an interrupted run says it scanned what it queued
+# Caught by test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed.
+<<<
+	return cut_short ? scan->hashed_files + copied->files : queued;
+===
+	return queued;
+>>>
+
+# a scan cut short forgets the copied files
+# Not a shipped bug: written with files_done(). Caught by
+# test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed.
+<<<
+	return cut_short ? scan->hashed_files + copied->files : queued;
+===
+	return cut_short ? scan->hashed_files : queued;
+>>>
