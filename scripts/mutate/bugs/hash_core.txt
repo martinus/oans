@@ -118,6 +118,18 @@
 	       filesize) {
 >>>
 
+# ---------------------------------------------------------------- checkpoints
+
+# a checkpoint within a block is resumed by waiting for the whole block
+# With -b 96K a run without block digests leaves one at 1 MiB. A partial-mode
+# run that resumes it, with a run of zeroes behind that block, reads up to the
+# run and never has a whole block: it spun for ever.
+<<<
+	pos = (bsize - hc->off % bsize) % bsize;
+===
+	pos = 0;
+>>>
+
 # ---------------------------------------------------------------- #134
 
 # is_area_ignored() rescans the extent array from index 0 on every call

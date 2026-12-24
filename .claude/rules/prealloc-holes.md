@@ -24,6 +24,7 @@ paths:
   - Long runs are hashed in steps of `ZERO_STEP`, with `hash_sink.pass` between them (interrupt, checkpoint).
   - A run starts only on the block grid. A read ends off it when `-b` does not divide `READ_BUF_LEN` (`-b 96K`); a descriptor there held an offset that depended on the extents before it.
 - A run ends on the hash-block grid or at EOF. Past EOF (an extent `fallocate -n` left there) or floored before an unaligned one (#152), the file is skipped as changed on every run; off the grid (`-b 96K` does not divide the 1 MiB buffer), the blocks after it match nothing.
+- `process_blocks()` must consume something whenever the read is capped, or the core loops for ever. A checkpoint of a run without block digests can lie within a block (`-b 96K`): one with them skips the rest of that block.
 - An inline extent is data although it is in `FIEMAP_SKIP_FLAGS`; that set means "nothing to dedupe here". Taken for zeroes, small files grown by `truncate()` to 1 MiB and more got one digest whatever they held.
 - `is_area_ignored()` only decides which blocks get no block digest; it must hold for the whole block (#273), or data beside a preallocated extent loses its row.
 - An extent's digest excludes the hole before it. A partial-block hole is read as zeroes and `get_extent()` answers the next extent, whose row says `fe_logical`/`fe_length`; `process_extents()` steps over the gap.

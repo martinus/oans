@@ -79,6 +79,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones);
 	MU_RUN(test_hash_core_old_hole_digests_hash_the_read_hole_into_the_extent);
 	MU_RUN(test_hash_core_starts_a_descriptor_on_the_block_grid);
+	MU_RUN(test_hash_core_resumes_within_a_block);
 	MU_RUN(test_hash_core_passes_within_a_long_run_of_zeroes);
 	MU_RUN(test_hash_core_old_digests_describe_each_hole);
 	MU_RUN(test_hash_core_keeps_a_96k_grid_across_a_preallocated_run);

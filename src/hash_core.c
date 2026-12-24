@@ -530,16 +530,20 @@ static int process_block(struct hash_core *hc, char *buf, unsigned int bsize,
 
 /*
  * Processes entire blocks from buffer.
- * Partial blocks are ignored: the buffer needs to be refilled.
+ * Partial blocks are ignored: the buffer needs to be refilled. Except one that
+ * hc->off lies within, where a run without block digests left a checkpoint: its
+ * start is not here to be hashed, so it gets no digest and its rest counts as
+ * processed. Refilling may not complete it either, up to a run without data.
  * Sets *done to the total of bytes processed; returns 0 or the error.
  */
 static int process_blocks(struct hash_core *hc, size_t *done)
 {
 	struct hash_buffer *buffer = hc->buffer;
 	unsigned int bsize = hc->p.blocksize;
-	int ret = 0;
-	unsigned int nb_blocks = buffer->dl_len / bsize;
-	size_t curr_file_off = hc->off;
+	/* Its own: process_extents() starts over at hc->off. */
+	unsigned int cursor = hc->extent_cursor;
+	size_t pos;
+	int ret;
 
 	/* We do not actually need to process the blocks */
 	if (!hc->p.block_hashes) {
@@ -547,21 +551,22 @@ static int process_blocks(struct hash_core *hc, size_t *done)
 		return 0;
 	}
 
-	for (unsigned int i = 0; i < nb_blocks; i++) {
-		if (!is_area_ignored(hc->fiemap, curr_file_off, bsize,
-				     &hc->extent_cursor) &&
-		    !(hc->p.skip_zeroes &&
-		      is_block_zeroed(buffer->buf + i * bsize, bsize))) {
-			ret = process_block(hc, buffer->buf + i * bsize,
-					    bsize, curr_file_off);
-			if (ret)
-				return ret;
-		}
-
-		curr_file_off += bsize;
+	pos = (bsize - hc->off % bsize) % bsize;
+	if (pos > buffer->dl_len)
+		pos = buffer->dl_len;
+	for (; buffer->dl_len - pos >= bsize; pos += bsize) {
+		if (is_area_ignored(hc->fiemap, hc->off + pos, bsize, &cursor))
+			continue;
+		if (hc->p.skip_zeroes &&
+		    is_block_zeroed(buffer->buf + pos, bsize))
+			continue;
+		ret = process_block(hc, buffer->buf + pos, bsize,
+				    hc->off + pos);
+		if (ret)
+			return ret;
 	}
 
-	*done = (size_t)nb_blocks * bsize;
+	*done = pos;
 	return 0;
 }
 

@@ -130,7 +130,9 @@ static int rec_pass(void *arg, struct hash_core *hc)
 	struct hc_out *o = arg;
 	size_t len = running_checksum_state_size();
 
-	o->passes++;
+	/* A core that makes no progress would pass here for ever. */
+	if (++o->passes > 1000)
+		return 1;
 	if (o->take_at && !o->taken && hc->off >= o->take_at) {
 		take_rows(o, &hc->rows);
 		o->taken = true;
@@ -161,8 +163,8 @@ static struct hash_params hc_params(void)
 }
 
 /*
- * Set up a core for `f` laid out as `recs`, resuming at `resume_off` with the
- * checksums in `from` (a stopped run's hc_out) when that is not NULL.
+ * Set up a core that hashes `f`, laid out as `recs`, from the start and records
+ * in `o`; hc_resume() goes on from there.
  */
 static void hc_setup(struct hash_core *hc, struct hash_buffer *buf,
 		     const struct hash_params *p, struct mem_file *f,
@@ -210,6 +212,34 @@ static void hc_run(const struct hash_params *p, struct mem_file *f,
 	hc_setup(&hc, &buf, p, f, o, recs, n);
 	o->res = hash_core_run(&hc);
 	hc_finish(&hc, &buf, o);
+}
+
+/*
+ * Go on from the checkpoint a run with stop_at left in `o`, to the end, and add
+ * what this run hands out to it.
+ */
+static void hc_resume(const struct hash_params *p, struct mem_file *f,
+		      const struct fm_rec *recs, unsigned int n,
+		      struct hc_out *o)
+{
+	const size_t len = running_checksum_state_size();
+	struct running_checksum *ec = NULL;
+	struct hash_core hc;
+	struct hash_buffer buf;
+
+	if (o->res != HASH_STOPPED)	/* the caller's checks fail on it */
+		return;
+	if (o->ext.saved)
+		ec = running_checksum_restore(o->ext_state, len);
+	o->stop_at = 0;
+	hc_setup(&hc, &buf, p, f, o, recs, n);
+	hash_core_resume(&hc, running_checksum_restore(o->file_state, len), ec,
+			 o->stopped_at);
+	o->res = hash_core_run(&hc);
+	hc_finish(&hc, &buf, o);
+	free(o->file_state);
+	free(o->ext_state);
+	o->file_state = o->ext_state = NULL;
 }
 
 /* A segment of the stream the file digest takes. */
@@ -450,8 +480,6 @@ MU_TEST(test_hash_core_starts_a_descriptor_on_the_block_grid) {
 	struct hash_params p = hc_params();
 	unsigned char want[DIGEST_LEN];
 	struct hc_out o[2] = {0}, old = {0}, part = { .stop_at = 1 };
-	struct hash_buffer buf;
-	struct hash_core hc;
 	struct fiemap *fm;
 	bool changed;
 
@@ -464,17 +492,7 @@ MU_TEST(test_hash_core_starts_a_descriptor_on_the_block_grid) {
 
 	/* A checkpoint within that block goes on to the same digest. */
 	hc_run(&p, &f, recs[0], 2, &part);
-	if (part.res == HASH_STOPPED) {
-		part.stop_at = 0;
-		hc_setup(&hc, &buf, &p, &f, &part, recs[0], 2);
-		hash_core_resume(&hc, running_checksum_restore(part.file_state,
-					running_checksum_state_size()), NULL,
-				 part.stopped_at);
-		part.res = hash_core_run(&hc);
-		hc_finish(&hc, &buf, &part);
-	}
-	free(part.file_state);
-	free(part.ext_state);
+	hc_resume(&p, &f, recs[0], 2, &part);
 	p.old_digests = 2;
 	hc_run(&p, &f, recs[0], 2, &old);
 	free(data);
@@ -494,6 +512,56 @@ MU_TEST(test_hash_core_starts_a_descriptor_on_the_block_grid) {
 }
 
 /*
+ * The same checkpoint resumed by a run with block digests. The block it lies in
+ * gets none, half of it was never read here; the later ones are on the grid,
+ * and the run comes to an end: capped at the run of zeroes behind that block,
+ * the buffer never held a whole one, and the core waited for it for ever.
+ */
+MU_TEST(test_hash_core_resumes_within_a_block) {
+	const unsigned int bs = 96 * HC_K;
+	const size_t size = 5 * HC_M;
+	const struct fm_rec holes[] = {
+		{ 0, HC_M, 1000 * HC_K, 0 },
+		{ 4 * HC_M, 8 * HC_M, HC_M, FIEMAP_EXTENT_LAST } };
+	const struct fm_rec dense[] = {
+		{ 0, HC_M, size, FIEMAP_EXTENT_LAST } };
+	const struct { const struct fm_rec *recs; unsigned int n, first; }
+	cases[] = {
+		{ holes, 2, 4 * HC_M / bs },	/* the block data starts in */
+		{ dense, 1, 11 },		/* the one after 1 MiB */
+	};
+
+	for (unsigned int i = 0; i < 2; i++) {
+		const unsigned int n = cases[i].n, first = cases[i].first;
+		char *data = hc_file(size, cases[i].recs, n);
+		struct mem_file f = { .data = data, .size = size };
+		struct hash_params p = hc_params();
+		struct hc_out o = { .stop_at = 1 };
+		unsigned char want[DIGEST_LEN];
+		uint64_t blocks[64];
+		size_t at;
+
+		p.blocksize = bs;
+		p.block_hashes = false;
+		hc_run(&p, &f, cases[i].recs, n, &o);
+		at = o.stopped_at;
+		p.block_hashes = true;
+		hc_resume(&p, &f, cases[i].recs, n, &o);
+		want_file_digest(data, (struct hc_seg[]){ { 0, size, false } },
+				 1, want);
+
+		mu_assert_int_eq(HC_M, at);
+		mu_check(o.res == HASH_DONE && o.off == size);
+		mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+		for (unsigned int b = first; b * bs < size; b++)
+			blocks[b - first] = b * bs;
+		mu_check(blocks_are(&o, data, size, blocks,
+				    (size + bs - 1) / bs - first, bs));
+		free(data);
+	}
+}
+
+/*
  * A long run of zeroes is hashed in steps with a pass between them, so an
  * interrupt is noticed within it. Stopped there and resumed, the file gets the
  * digest of one straight run. A run that goes in as a descriptor is one step.
@@ -506,33 +574,18 @@ MU_TEST(test_hash_core_passes_within_a_long_run_of_zeroes) {
 	struct hash_params p = hc_params();
 	struct hc_out o = { .stop_at = 1 }, desc = {0};
 	unsigned char want[DIGEST_LEN];
-	struct hash_buffer buf;
-	struct hash_core hc;
-	enum hash_result stopped;
 	size_t at;
 
 	p.blocksize = bs;
 	hc_run(&p, &f, NULL, 0, &o);
-	stopped = o.res;
 	at = o.stopped_at;
-	if (stopped == HASH_STOPPED) {
-		o.stop_at = 0;
-		hc_setup(&hc, &buf, &p, &f, &o, NULL, 0);
-		hash_core_resume(&hc, running_checksum_restore(o.file_state,
-					running_checksum_state_size()), NULL,
-				 at);
-		o.res = hash_core_run(&hc);
-		hc_finish(&hc, &buf, &o);
-	}
-	free(o.file_state);
-	free(o.ext_state);
+	hc_resume(&p, &f, NULL, 0, &o);
 	p.zero_max = 0;
 	hc_run(&p, &f, NULL, 0, &desc);
 	want_file_digest(data, (struct hc_seg[]){ { 0, size, false } }, 1,
 			 want);
 	free(data);
 
-	mu_check(stopped == HASH_STOPPED);
 	mu_check(at > 0 && at <= 16 * HC_M && at % bs == 0);
 	mu_check(o.res == HASH_DONE && o.off == size);
 	mu_check(o.passes == 2 && f.reads == 0 && o.progress == size);
@@ -706,10 +759,6 @@ MU_TEST(test_hash_core_resumes_a_checkpoint_to_the_same_digests) {
 	for (unsigned int s = 0; s < 2; s++) {
 		struct mem_file f = { .data = data, .size = size };
 		struct hc_out o = { .stop_at = stops[s] };
-		size_t len = running_checksum_state_size();
-		struct hash_core hc;
-		struct hash_buffer buf;
-		struct running_checksum *fc, *ec;
 
 		hc_run(&p, &f, recs, 2, &o);
 		mu_check(o.res == HASH_STOPPED);
@@ -717,15 +766,8 @@ MU_TEST(test_hash_core_resumes_a_checkpoint_to_the_same_digests) {
 		mu_check(o.ext.saved && o.ext.loff == stop_ext[s]);
 		mu_check(o.ext.len == recs[s].len);
 
-		fc = running_checksum_restore(o.file_state, len);
-		ec = running_checksum_restore(o.ext_state, len);
-		mu_check(fc && ec);
-		o.stop_at = 0;
 		f.bytes_read = 0;
-		hc_setup(&hc, &buf, &p, &f, &o, recs, 2);
-		hash_core_resume(&hc, fc, ec, o.stopped_at);
-		o.res = hash_core_run(&hc);
-		hc_finish(&hc, &buf, &o);
+		hc_resume(&p, &f, recs, 2, &o);
 
 		mu_check(o.res == HASH_DONE && o.off == size);
 		mu_check(f.bytes_read == size - o.stopped_at);
@@ -735,8 +777,6 @@ MU_TEST(test_hash_core_resumes_a_checkpoint_to_the_same_digests) {
 		mu_check(extent_is(&o, 1, e1, 8 * HC_M, 4 * HC_M - e1, data,
 				   size - e1));
 		mu_check(blocks_are(&o, data, size, blocks, 32, HC_B));
-		free(o.file_state);
-		free(o.ext_state);
 	}
 	free(data);
 }
