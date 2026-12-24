@@ -50,11 +50,9 @@
 # what tells them apart, and one printed with -d stored is noise. Caught by
 # test_scan_config_a_replay_without_d_prints_the_whole_command.
 <<<
-	if (!sc->run_dedupe) {
-		struct scan_config with_d = *sc;
+	if (!replay->run_dedupe)
 ===
-	if (sc->run_dedupe) {
-		struct scan_config with_d = *sc;
+	if (replay->run_dedupe)
 >>>
 
 # the replay hint's command drops the stored excludes
@@ -63,13 +61,54 @@
 # the job was set up to skip. Caught by
 # test_scan_config_a_replay_without_d_prints_the_whole_command.
 <<<
-		for (i = 0; i < sc->nexcludes; i++) {
-			gchar *q = g_shell_quote(sc->excludes[i]);
-
-			g_string_append_printf(cmd, " --exclude=%s", q);
-			g_free(q);
-		}
+		g_string_append_printf(cmd, " --exclude=%s", q);
 ===
+		(void)q;
+>>>
+
+# the replay hint escapes a root for reading, not for the shell
+# The root was path_for_display()'s text in quotes, so a name with a control
+# byte in it named another file. Caught by
+# test_scan_config_a_replay_without_d_prints_the_whole_command.
+<<<
+		_cleanup_(freep) char *q = shell_quote(sc->roots[i]);
+===
+		_cleanup_(freep) char *disp = path_for_display(sc->roots[i]);
+		_cleanup_(freep) char *q = shell_quote(disp);
+>>>
+
+# the replay hint prints the hashfile unquoted
+# A space in its name, and the pasted command scanned the second half. Caught
+# by test_scan_config_a_replay_without_d_prints_the_whole_command.
+<<<
+	g_string_append_printf(cmd, "oans %s --hashfile=%s", opts, hf);
+===
+	g_string_append_printf(cmd, "oans %s --hashfile=%s", opts, hashfile);
+	(void)hf;
+>>>
+
+# the replay hint is printed before the missing roots are dropped
+# The pasted command then exits 2, and stores a config that has silently lost
+# the root. Caught by
+# test_scan_config_the_printed_command_leaves_out_missing_roots.
+<<<
+	live = drop_missing_roots(replay, dropped);
+===
+	if (!replay->run_dedupe)
+		print_rerun_hint(replay, o->hashfile, 0);
+	live = drop_missing_roots(replay,
+				  dropped);
+>>>
+
+# the replay hint says nothing of the roots it leaves out
+# Not a shipped bug: written with the hint's new place. Caught by
+# test_scan_config_the_printed_command_leaves_out_missing_roots.
+<<<
+	if (dropped)
+		eprintf("         It leaves
+===
+	if (0)
+		eprintf("         It leaves
 >>>
 
 # the replay hint's command drops --skip-zeroes

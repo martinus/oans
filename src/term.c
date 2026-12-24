@@ -23,6 +23,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <glib.h>
+
 #include "term.h"
 #include "util.h"
 
@@ -236,4 +238,43 @@ char *path_for_display(const char *path)
 	if (out)
 		sanitize_ctrl(path, out, sz);
 	return out;
+}
+
+/* Characters no shell gives a meaning, anywhere in a word. */
+static bool shell_plain(const char *s)
+{
+	return *s && !s[strspn(s, "abcdefghijklmnopqrstuvwxyz"
+				  "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+				  "0123456789_@%+=:,./-")];
+}
+
+char *shell_quote(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	bool ansi = has_ctrl(s);
+	unsigned char cp;
+	GString *q;
+
+	if (shell_plain(s))
+		return strdup(s);
+
+	q = g_string_new(ansi ? "$'" : "'");
+	while (*p) {
+		size_t ctrl = ctrl_seq_len(p, &cp);
+
+		/* Three octal digits, so a digit after it is not part of it. */
+		for (size_t i = 0; i < ctrl; i++)
+			g_string_append_printf(q, "\\%03o", *p++);
+		if (ctrl)
+			continue;
+		if (*p == '\'')
+			g_string_append(q, ansi ? "\\'" : "'\\''");
+		else if (*p == '\\' && ansi)
+			g_string_append(q, "\\\\");
+		else
+			g_string_append_c(q, (char)*p);
+		p++;
+	}
+	g_string_append_c(q, '\'');
+	return g_string_free(q, FALSE);
 }

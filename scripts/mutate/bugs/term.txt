@@ -86,3 +86,35 @@
 ===
 	return strdup(path);
 >>>
+
+# a word with nothing but a tilde or a star in it is printed bare
+# shell_plain()'s list is what no shell touches; an empty word needs quotes
+# too. Not a shipped bug. Caught by test_shell_quote.
+<<<
+	if (shell_plain(s))
+		return strdup(s);
+===
+	if (!strpbrk(s, " '\\") && !ansi)
+		return strdup(s);
+>>>
+
+# a control byte goes into the printed command raw
+# g_shell_quote() did that with a stored exclude, whose escape sequences then
+# reached the terminal. Caught by test_shell_quote.
+<<<
+		size_t ctrl = ctrl_seq_len(p, &cp);
+
+		/* Three
+===
+		size_t ctrl = 0; (void)cp;
+
+		/* Three
+>>>
+
+# a C1 control is spelled with one of its two bytes
+# Not a shipped bug: written with shell_quote(). Caught by test_shell_quote.
+<<<
+		for (size_t i = 0; i < ctrl; i++)
+===
+		for (size_t i = ctrl - (ctrl > 0); i < ctrl; i++)
+>>>

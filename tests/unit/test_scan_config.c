@@ -236,66 +236,152 @@ MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
 	}
 }
 
+/* What a stored config's replay leaves behind, for the hint's two tests. */
+struct sc_replayed {
+	struct options	o;
+	int		ret;
+	char		*out, *err;	/* g_free() */
+};
+
+/* Store `sc` in a fresh hashfile `path` and replay it. */
+static void sc_store_and_replay(struct scan_config *sc, char *path,
+				struct sc_replayed *r)
+{
+	struct scan_config replay = {0};
+	struct dbhandle *db = dbfile_open_handle(path);
+	struct capture c;
+	int dropped = 0, saved_q = quiet;
+
+	if (!db || dbfile_store_scan_config(db, sc))
+		abort();
+	memset(r, 0, sizeof(*r));
+	r->o.hashfile = path;
+	quiet = 1;
+	exclude_free();
+	capture_start(&c);
+	r->ret = replay_scan_config(db, &r->o, &replay, &dropped);
+	capture_stop(&c, &r->out, &r->err);
+	quiet = saved_q;
+	dbfile_close_handle(db);
+	scan_config_free(&replay);
+}
+
 /*
  * A stored config without -d replays as a hash-only job, which looks like a
  * healthy one forever (#169), so the replay says so with the command that
- * fixes it - carrying every stored setting, the excludes shell-quoted and
- * the roots escaped and quoted (#285). With -d stored it says nothing. The
- * options land in the run's config either way.
+ * fixes it - carrying every stored setting (#285), each word quoted for the
+ * shell it is pasted into. With -d stored it says nothing. The options land in
+ * the run's config either way.
  */
 MU_TEST(test_scan_config_a_replay_without_d_prints_the_whole_command) {
-	char *roots[] = { "/data/x", "/r\x1bX" };
-	char *excludes[] = { "*.tmp", "a b" };
+	char dir[PATH_MAX], root_a[PATH_MAX], root_b[PATH_MAX], *path, *want;
+	char *roots[] = { root_a, root_b };
+	char *excludes[] = { "*.tmp", "a b", "e\x1b" "c" };
 	struct scan_config sc = {
 		.recurse = 1, .min_filesize = 4096, .dedupe_same_file = 1,
 		.roots = roots, .nroots = 2,
-		.excludes = excludes, .nexcludes = 2,
+		.excludes = excludes, .nexcludes = 3,
 	};
-	struct options o = { .hashfile = "/h.db", .dedupe_same_file = true,
-			     .min_filesize = 1 };
-	struct options o_d = { .hashfile = "/h.db" };
-	char *out[2], *err[2];
+	struct sc_replayed r, r_d;
 	bool excluded, excluded_spaced;
-	struct capture c;
-	int ret[2];
 
-	exclude_free();
-	capture_start(&c);
-	ret[0] = apply_scan_config(&o, &sc);
-	capture_stop(&c, &out[0], &err[0]);
+	scratch_make(dir, "scancfg");
+	scratch_file(dir, "x", 1, 'a', root_a);
+	scratch_file(dir, "r\x1bX\n", 1, 'b', root_b);
+	path = g_strdup_printf("%s/h f.db", dir);
+
+	sc_store_and_replay(&sc, path, &r);
 	exclude_compile();
 	excluded = is_excluded("/data/x/f.tmp", false);
 	excluded_spaced = is_excluded("/data/x/a b", false);
-	exclude_free();
 	sc.run_dedupe = 1;
-	capture_start(&c);
-	ret[1] = apply_scan_config(&o_d, &sc);
-	capture_stop(&c, &out[1], &err[1]);
+	sc_store_and_replay(&sc, path, &r_d);
 	exclude_free();
+	scratch_remove(dir);
 
-	mu_assert_int_eq(0, ret[0]);
-	mu_assert_string_eq("", out[0]);
-	mu_assert_string_eq(
-		"WARNING: the stored configuration for /h.db has no -d, so this "
-		"run will hash but not deduplicate.\n"
+	want = g_strdup_printf(
+		"WARNING: the stored configuration for %1$s/h f.db has no -d, "
+		"so this run will hash but not deduplicate.\n"
 		"         Re-run once with -d and the paths to update it:\n"
-		"           oans -r -d --min-filesize=4096 --hashfile=/h.db "
-		"--exclude='*.tmp' --exclude='a b' '/data/x' '/r\\x1bX'\n",
-		err[0]);
-	mu_check(o.recurse_dirs);
-	mu_check(o.min_filesize == 4096);
-	mu_assert_int_eq(0, o.run_dedupe);
+		"           oans -r -d --min-filesize=4096 "
+		"--hashfile='%1$s/h f.db' --exclude='*.tmp' --exclude='a b' "
+		"--exclude=$'e\\033c' %1$s/x $'%1$s/r\\033X\\012'\n", dir);
+	mu_assert_int_eq(0, r.ret);
+	mu_assert_string_eq("", r.out);
+	mu_assert_string_eq(want, r.err);
+	mu_check(r.o.recurse_dirs);
+	mu_check(r.o.min_filesize == 4096);
+	mu_assert_int_eq(0, r.o.run_dedupe);
 	mu_check(excluded);
 	mu_check(excluded_spaced);
 
-	mu_assert_int_eq(0, ret[1]);
-	mu_assert_string_eq("", out[1]);
-	mu_assert_string_eq("", err[1]);
-	mu_assert_int_eq(1, o_d.run_dedupe);
-	for (int i = 0; i < 2; i++) {
-		g_free(out[i]);
-		g_free(err[i]);
+	mu_assert_int_eq(0, r_d.ret);
+	mu_assert_string_eq("", r_d.out);
+	mu_assert_string_eq("", r_d.err);
+	mu_assert_int_eq(1, r_d.o.run_dedupe);
+	g_free(want);
+	g_free(path);
+	g_free(r.out);
+	g_free(r.err);
+	g_free(r_d.out);
+	g_free(r_d.err);
+}
+
+/*
+ * The printed command names only roots that are there: with a missing one it
+ * exited 2 and stored a config without that root, unsaid. The hint says so
+ * instead, and with no root left there is no command to print.
+ */
+MU_TEST(test_scan_config_the_printed_command_leaves_out_missing_roots) {
+	char dir[PATH_MAX], root[PATH_MAX], *path, *want;
+	char *gone, *gone2;
+	struct scan_config sc = { .recurse = 1, .min_filesize = 1,
+				  .dedupe_same_file = 1 };
+	struct sc_replayed one, two, all;
+
+	scratch_make(dir, "scancfg");
+	scratch_file(dir, "x", 1, 'a', root);
+	gone = g_strdup_printf("%s/gone", dir);
+	gone2 = g_strdup_printf("%s/gone2", dir);
+	path = g_strdup_printf("%s/h.db", dir);
+	{
+		char *r1[] = { gone, root }, *r2[] = { gone, root, gone2 };
+
+		sc.roots = r1;
+		sc.nroots = 2;
+		sc_store_and_replay(&sc, path, &one);
+		sc.roots = r2;
+		sc.nroots = 3;
+		sc_store_and_replay(&sc, path, &two);
+		sc.nroots = 1;
+		sc_store_and_replay(&sc, path, &all);
 	}
+	exclude_free();
+	scratch_remove(dir);
+
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/x\n         It leaves out 1 stored path that no longer "
+		"exists; to keep it, wait until it is back.\n", dir);
+	mu_assert_int_eq(0, one.ret);
+	mu_check(g_str_has_suffix(one.err, want));
+	g_free(want);
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/x\n         It leaves out 2 stored paths that no longer "
+		"exist; to keep them, wait until they are back.\n", dir);
+	mu_assert_int_eq(0, two.ret);
+	mu_check(g_str_has_suffix(two.err, want));
+	g_free(want);
+	mu_assert_int_eq(1, all.ret);
+	mu_check(!strstr(all.err, "Re-run once"));
+	g_free(gone);
+	g_free(gone2);
+	g_free(path);
+	g_free(one.out);
+	g_free(one.err);
+	g_free(two.out);
+	g_free(two.err);
+	g_free(all.out);
+	g_free(all.err);
 }
 
 /* A stored pattern that no longer parses stops the replay: this is the
