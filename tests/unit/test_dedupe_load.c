@@ -1399,16 +1399,22 @@ MU_TEST(test_dedupe_sink_hashfile_drops_before_it_keeps_one) {
 	struct sink_locked_probe probe;
 	int64_t id[3];
 
-	sink_fixture(db, id);
-	exec(db, "update files set flags = 64 | 2048 "
-		 "where filename = '/sink/b'");
-	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
-			sink_row(id[2], SINK_HASHES_KEEP, false),
-			sink_row(id[0], SINK_HASHES_KEEP_ONE, false),
-			sink_row(id[1], SINK_HASHES_DROP, false) }, 3, &probe);
-	sink.flush(sink.arg);
-	mu_check(sink_kept(db, id[0]) && sink_kept(db, id[2]));
-	mu_check(sink_dropped(db, id[1]));
+	/* Reported in either order. */
+	for (int i = 0; i < 2; i++) {
+		struct dedupe_sink_row rows[3];
+
+		exec(db, "delete from files where filename like '/sink/%'");
+		sink_fixture(db, id);
+		exec(db, "update files set flags = 64 | 2048 "
+			 "where filename = '/sink/b'");
+		rows[0] = sink_row(id[2], SINK_HASHES_KEEP, false);
+		rows[1 + i] = sink_row(id[0], SINK_HASHES_KEEP_ONE, false);
+		rows[2 - i] = sink_row(id[1], SINK_HASHES_DROP, false);
+		sink_commit(&sink, db, true, rows, 3, &probe);
+		sink.flush(sink.arg);
+		mu_check(sink_kept(db, id[0]) && sink_kept(db, id[2]));
+		mu_check(sink_dropped(db, id[1]));
+	}
 }
 
 /*

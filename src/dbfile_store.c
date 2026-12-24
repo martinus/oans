@@ -176,7 +176,6 @@ int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.select_layout;
 	unsigned char digest[DIGEST_LEN];
 	struct running_checksum c;
-	bool any = false;
 	int ret = sqlite3_bind_int64(stmt, 1, fileid);
 
 	if (ret) {
@@ -184,18 +183,17 @@ int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
 		return -1;
 	}
 	running_checksum_init(&c);
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		any = true;
+	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW)
 		layout_digest_add(&c, sqlite3_column_int64(stmt, 0),
 				  sqlite3_column_int64(stmt, 1),
 				  sqlite3_column_int64(stmt, 2));
-	}
 	if (ret != SQLITE_DONE) {
 		perror_sqlite(ret, "reading a file's extent layout");
 		return -1;
 	}
 	running_checksum_digest(&c, digest);
-	return any && !memcmp(digest, layout, DIGEST_LEN);
+	/* No row at all matches none: fiemap_layout_digest() refuses that. */
+	return !memcmp(digest, layout, DIGEST_LEN);
 }
 
 int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff)

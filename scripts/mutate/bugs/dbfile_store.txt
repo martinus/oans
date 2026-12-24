@@ -242,12 +242,3 @@ int dbfile_clear_file_flags(
 ===
 	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
 >>>
-
-# a file without extent rows is taken for one whose rows are right
-# Then it is current for ever without any. Caught by
-# test_dedupe_sink_hashfile_keeps_no_stale_rows.
-<<<
-	return any && !memcmp(digest, layout, DIGEST_LEN);
-===
-	return !any || !memcmp(digest, layout, DIGEST_LEN);
->>>
