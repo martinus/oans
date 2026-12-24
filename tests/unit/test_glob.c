@@ -329,7 +329,7 @@ MU_TEST(test_glob_every_matching_pattern_counts) {
 
 /*
  * The search for the other patterns that match an excluded path ends once it
- * has cost max_tries: a pattern that never matches was tried on every such
+ * has cost OVERLAP_TRIES_MAX: a pattern that never matches was tried on every such
  * path. The path is excluded as before, and a pattern then passed over is not
  * said to have matched nothing, where one before the hit was still tried.
  */
@@ -338,25 +338,24 @@ MU_TEST(test_glob_the_search_for_overlapping_patterns_ends) {
 	bool within[ARRAY_SIZE(pats)], past[ARRAY_SIZE(pats)], hit = true;
 	struct glob_set *gs = glob_set_new();
 	const char *pat, *which = NULL;
-	unsigned int tries, tries_after;
+	unsigned int start = OVERLAP_TRIES_MAX - 3, tries, tries_after;
 	char *err = NULL;
 
 	for (size_t i = 0; i < ARRAY_SIZE(pats); i++)
 		mu_check(glob_set_add(gs, pats[i], &err) == 0);
 	glob_set_compile(gs);
-	mu_check(gs->max_tries == OVERLAP_TRIES_MAX);
 	/* Two tries for each path, typo2 and x*, so the second runs over. */
-	gs->max_tries = 3;
+	gs->tries = start;
 	hit &= glob_set_match(gs, "/d/a.o", false, NULL);
 	hit &= glob_set_match(gs, "/d/b.o", false, NULL);
 	for (unsigned int i = 0; i < ARRAY_SIZE(pats); i++)
 		mu_check(glob_set_stat(gs, i, &pat, &within[i]));
-	tries = gs->tries;
+	tries = gs->tries - start;
 	hit &= glob_set_match(gs, "/d/x.o", false, &which);
 	hit &= !glob_set_match(gs, "/d/other", false, NULL);
 	for (unsigned int i = 0; i < ARRAY_SIZE(pats); i++)
 		mu_check(glob_set_stat(gs, i, &pat, &past[i]));
-	tries_after = gs->tries;
+	tries_after = gs->tries - start;
 
 	mu_check(hit);
 	mu_assert_string_eq("*.o", which);
@@ -380,6 +379,11 @@ MU_TEST(test_glob_the_search_for_overlapping_patterns_ends) {
  * short patterns aborted the run.
  */
 MU_TEST(test_glob_any_number_of_patterns_works) {
+	/* Both ends and both sides of where halving 1,600 splits them, and some
+	 * between: all 1,600 took a third of the suite's time under memcheck. */
+	static const unsigned int sample[] = {
+		0, 199, 200, 399, 400, 599, 799, 800, 1000, 1199, 1200, 1599,
+	};
 	struct glob_set *few = glob_set_new(), *many = glob_set_new();
 	char *err = NULL;
 	unsigned int missed = 0, missed_raw = 0;
@@ -405,20 +409,19 @@ MU_TEST(test_glob_any_number_of_patterns_works) {
 	mu_check(many->re->len > 1);
 	mu_check(many->re->len < 16);
 	mu_check(many->re_raw->len > 1);
-	for (unsigned int i = 0; i < 1600; i++) {
+	for (size_t i = 0; i < ARRAY_SIZE(sample); i++) {
 		/* Zeroed: PCRE2's JIT code reads whole vectors, past the NUL,
 		 * which memcheck reports for bytes never written. */
 		char path[64] = "";
 
-		/* The joined regexes for all of them; the whole match tries
-		 * every pattern for a path, so only for some. */
-		snprintf(path, sizeof(path), "/d/nomatch%ux", i);
+		snprintf(path, sizeof(path), "/d/nomatch%ux", sample[i]);
 		missed += !any_matches(many->re, path);
-		if (i % 500 == 499)
+		/* Tries every pattern for a path, so only for some. */
+		if (i % 5 == 0)
 			missed += !glob_set_match(many, path, false, NULL);
-		snprintf(path, sizeof(path), "/d/nomatch%u\xe9", i);
+		snprintf(path, sizeof(path), "/d/nomatch%u\xe9", sample[i]);
 		missed_raw += !any_matches(many->re_raw, path);
-		if (i % 500 == 499)
+		if (i % 5 == 0)
 			missed_raw += !glob_set_match(many, path, false, NULL);
 	}
 	mu_check(missed == 0);

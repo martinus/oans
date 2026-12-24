@@ -63,7 +63,6 @@ struct glob_set {
 	GPtrArray	*re;
 	GPtrArray	*re_raw;	/* the same, compiled over bytes */
 	/* attribute()'s search for overlapping patterns; see OVERLAP_TRIES_MAX. */
-	unsigned int	max_tries;
 	_Atomic unsigned int tries;
 	/* Patterns from this index on were not tried on every excluded path. */
 	_Atomic unsigned int unchecked;
@@ -102,7 +101,6 @@ struct glob_set *glob_set_new(void)
 	gs->re = g_ptr_array_new_with_free_func(regex_free);
 	gs->re_raw = g_ptr_array_new_with_free_func(regex_free);
 	gs->literals = g_hash_table_new(g_str_hash, g_str_equal);
-	gs->max_tries = OVERLAP_TRIES_MAX;
 	gs->unchecked = UINT_MAX;
 	return gs;
 }
@@ -390,8 +388,8 @@ int glob_set_add(struct glob_set *gs, const char *pattern, char **err)
 	return 0;
 }
 
-/* One alternation of all of `res` (GRegex *), or NULL with *gerr set. */
-static GRegex *join(GRegex *const *res, unsigned int n, bool raw, GError **gerr)
+/* One alternation of all of `res`, or NULL when PCRE2 refuses it. */
+static GRegex *join(GRegex *const *res, unsigned int n, bool raw)
 {
 	GString *all = g_string_new(NULL);
 	GRegex *joined;
@@ -400,7 +398,7 @@ static GRegex *join(GRegex *const *res, unsigned int n, bool raw, GError **gerr)
 		g_string_append_printf(all, "%s(?:%s)", i ? "|" : "",
 				       g_regex_get_pattern(res[i]));
 	joined = g_regex_new(all->str, GLOB_REGEX_FLAGS |
-			     (raw ? G_REGEX_RAW : 0), 0, gerr);
+			     (raw ? G_REGEX_RAW : 0), 0, NULL);
 	g_string_free(all, TRUE);
 	return joined;
 }
@@ -420,7 +418,7 @@ static void join_split(GRegex *const *res, unsigned int n, bool raw,
 		g_ptr_array_add(out, g_regex_ref(res[0]));
 		return;
 	}
-	joined = join(res, n, raw, NULL);
+	joined = join(res, n, raw);
 	if (joined) {
 		g_ptr_array_add(out, joined);
 		return;
@@ -517,24 +515,25 @@ static struct glob_pat *attribute(struct glob_set *gs, const char *path,
 				  bool is_dir, bool raw, struct glob_pat *found)
 {
 	bool spent = atomic_load_explicit(&gs->tries, memory_order_relaxed) >=
-		     gs->max_tries;
+		     OVERLAP_TRIES_MAX;
 	unsigned int extra = 0;
 
 	for (unsigned int i = 0; i < gs->pats->len; i++) {
 		struct glob_pat *gp = g_ptr_array_index(gs->pats, i);
 		GRegex *re = raw ? gp->re_raw : gp->re;
 
-		if (found && spent) {
-			mark_unchecked(gs, i);
-			break;
-		}
 		if (!re || (gp->dir_only && !is_dir))
 			continue;
-		if (found && atomic_load_explicit(&gp->matched,
-						  memory_order_relaxed))
-			continue;
-		if (found)
+		if (found) {
+			if (spent) {
+				mark_unchecked(gs, i);
+				break;
+			}
+			if (atomic_load_explicit(&gp->matched,
+						 memory_order_relaxed))
+				continue;
 			extra++;
+		}
 		if (!g_regex_match(re, path, 0, NULL))
 			continue;
 		mark_matched(gp);
