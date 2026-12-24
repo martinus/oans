@@ -127,7 +127,7 @@ static void cull_by_poff(struct dupe_extents **ret_dext,
 			declare_display_path(disp, extent->e_file->filename);
 
 			dprintf("Remove extent (\"%s\", %"PRIu64", %"PRIu64")\n",
-				disp, extent_poff(extent), extent_plen(extent));
+				disp, extent_poff(extent), extent_len(extent));
 		}
 
 		/* Cascades to a full free once fewer than two members remain;
