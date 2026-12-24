@@ -12,6 +12,7 @@
 
 #include "csum.h"
 #include "debug.h"
+#include "fiemap.h"
 #include "file_flags.h"
 #include "term.h"
 #include "util.h"
@@ -142,7 +143,59 @@ int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid)
 
 	if (ret)
 		return ret;
-	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
+						   FILE_EXTENTS_KEPT);
+}
+
+int dbfile_keep_extent_hashes(struct dbhandle *db, int64_t fileid)
+{
+	return dbfile_add_file_flags(db, fileid, FILE_EXTENT_HASHES |
+						 FILE_EXTENTS_KEPT);
+}
+
+int dbfile_copy_keeps_extents(struct dbhandle *db, int64_t fileid,
+			      int64_t target)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.copy_keeps_extents;
+	int ret = sqlite3_bind_int64(stmt, 1, fileid);
+
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 2, target);
+	if (!ret)
+		ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "looking for a copy with extent hashes");
+		return -1;
+	}
+	return sqlite3_column_int(stmt, 0);
+}
+
+int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
+			     const unsigned char *layout)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.select_layout;
+	unsigned char digest[DIGEST_LEN];
+	struct running_checksum c;
+	bool any = false;
+	int ret = sqlite3_bind_int64(stmt, 1, fileid);
+
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return -1;
+	}
+	running_checksum_init(&c);
+	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
+		any = true;
+		layout_digest_add(&c, sqlite3_column_int64(stmt, 0),
+				  sqlite3_column_int64(stmt, 1),
+				  sqlite3_column_int64(stmt, 2));
+	}
+	if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "reading a file's extent layout");
+		return -1;
+	}
+	running_checksum_digest(&c, digest);
+	return any && !memcmp(digest, layout, DIGEST_LEN);
 }
 
 int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff)

@@ -21,7 +21,8 @@
 # registry's owner check in the first test whose worker runs on the pool,
 # test_dedupe_push_reads_no_group_after_pushing_it among them.
 <<< additive
-	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno,
+				 whole_file_dedup ? &keep : NULL);
 ===
 	{
 		struct extent *pin;
@@ -29,7 +30,8 @@
 		list_for_each_entry(pin, &dext->de_extents, e_list)
 			filerec_get(pin->e_file);
 	}
-	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno,
+				 whole_file_dedup ? &keep : NULL);
 >>>
 
 # ---------------------------------------------------------------- the sink (step 4.5)
@@ -76,7 +78,6 @@
 			.poff	= extent->e_poff,
 			.accepted = extent->e_accepted,
 		};
-	}
 ===
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
 		uint64_t loaded = extent->e_poff;
@@ -89,7 +90,6 @@
 			.poff	= loaded,
 			.accepted = extent->e_accepted,
 		};
-	}
 >>>
 
 # a member the kernel took again is not named to the sink
@@ -210,4 +210,29 @@
 		q->env->sink->flush(q->env->sink->arg);
 	if (q->batch_complete_cb && !q->watermark_frozen)
 		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# the target's rows go like a moved member's
+# When the last snapshot goes, the whole tree is read again. Caught by
+# test_dedupe_sink_is_told_whose_hashes_may_stay.
+<<<
+		if (extent == keep.target.member)
+			keep_hashes(&rows[n - 1], SINK_HASHES_KEEP,
+				    keep.target.layout);
+		else if (extent == keep.second.member)
+===
+		if (extent == keep.second.member)
+>>>
+
+# ... and so do those of the live file on its storage
+# Caught by the same test.
+<<<
+			keep_hashes(&rows[n - 1], SINK_HASHES_KEEP_ONE,
+				    keep.second.layout);
+===
+			;
 >>>

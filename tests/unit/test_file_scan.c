@@ -870,6 +870,67 @@ MU_TEST(test_an_older_binarys_deduped_file_is_treated_as_this_ones) {
 }
 
 /*
+ * A file that kept its extent rows needs no hashing once it is alone: a new
+ * generation has the next dedupe look at them. With a copy it stays as it is,
+ * and one whose rows an older binary deleted is hashed again.
+ */
+MU_TEST(test_a_lone_file_that_kept_its_extents_is_not_hashed) {
+	enum { KEPT, NO_ROWS, PAIR1, PAIR2, N };
+	static const unsigned char group[N] = { 1, 2, 3, 3 };
+	const unsigned int bits = FILE_EXTENT_HASHES | FILE_EXTENTS_KEPT;
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	g_autofree char *path = NULL;
+	struct extent_csum ext = { .poff = 40960, .len = 4096 };
+	struct walk_stat st[N];
+	struct file row[N] = {0};
+	const uint64_t ino = 911010;
+	const char *kept, *pair;
+	int walked, hashed;
+
+	scratch_make(dir, "kept");
+	path = g_strdup_printf("%s/hashfile", dir);
+	db = dbfile_open_handle(path);
+	if (!db || dbfile_create_search_indexes(db))
+		abort();
+	for (int i = 0; i < N; i++) {
+		unsigned char digest[DIGEST_LEN];
+
+		st[i] = kinds_row(db, dir, ino + i, 0, &row[i]);
+		digest_of(digest, 220 + group[i]);
+		if (dbfile_update_scanned_file(db, row[i].id, digest,
+				FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN |
+				(i == PAIR2 ? 0 : bits), 1) ||
+		    (i != NO_ROWS &&
+		     dbfile_store_extent_hashes(db, row[i].id, 1, &ext)))
+			abort();
+	}
+	rb_init(&fs);
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(path);
+	fs.params.hash.extent_hashes = true;
+	fs.watermark = 7;
+	for (int i = 0; i < N; i++) {
+		__scan_file(&fs, row[i].filename, db, &st[i]);
+		file_cleanup(&row[i]);
+	}
+	walked = (int)fs.rows.n;
+	rehash_lone_files(&fs, db);
+	hashed = (int)fs.rows.n;
+	mu_assert_int_eq(0, walked);
+	mu_assert_int_eq(1, hashed);
+	mu_check(fs.rows.rows[0].f.ino == ino + NO_ROWS);
+	scan_read_flush(&fs);
+	kept = "select dedupe_seq = 8 and flags & (64 | 2048) = 64 "
+	       "from files where ino = 911010";
+	pair = "select dedupe_seq < 8 and flags & (64 | 2048) = (64 | 2048) "
+	       "from files where ino = 911012";
+	mu_check(dbfile_query_u64(db->db, kept) == 1);
+	mu_check(dbfile_query_u64(db->db, pair) == 1);
+}
+
+/*
  * ... and is hashed again by the run that finds it alone, on disk too, where
  * the listing's snapshot does not show what the writer noted of its hashes.
  */

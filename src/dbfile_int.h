@@ -51,6 +51,7 @@ struct stmts {
 	sqlite3_stmt *set_file_flags;
 	sqlite3_stmt *stored_hash_kinds;
 	sqlite3_stmt *may_have_copy;
+	sqlite3_stmt *copy_keeps_extents;
 	sqlite3_stmt *clear_file_flags;
 	sqlite3_stmt *select_layout;
 	sqlite3_stmt *copy_extent_hashes;
@@ -81,8 +82,9 @@ struct dbhandle {
 /*
  * True when file F is a member of a whole-file dup group (scanned, same
  * digest+size, >1 member) - the same membership GET_DUPLICATE_FILES tests.
- * Whole-file dedupe remaps/removes their extents, so both the extent loader
- * (GET_DUPLICATE_EXTENTS) and the pending-work byte count
+ * Whole-file dedupe remaps their extents, and leaves the rows of some of them
+ * in place for the day they have no copy (FILE_EXTENTS_KEPT), so both the extent
+ * loader (GET_DUPLICATE_EXTENTS) and the pending-work byte count
  * (dbfile_count_dupe_work) must exclude them. Defined once so the loader and
  * the progress total can't silently drift.
  *

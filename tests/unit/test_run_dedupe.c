@@ -498,6 +498,7 @@ struct fk_file {
 	bool		gone;		/* open() answers ENOENT */
 	bool		refused;	/* loaded as refused in an earlier run */
 	bool		has_hole;	/* loaded as a file with a hole */
+	bool		may_keep;	/* loaded as worth keeping hashes of */
 	bool		open;
 	unsigned int	attempts;	/* open() calls, failed ones included */
 	unsigned int	opened;
@@ -1010,6 +1011,7 @@ static struct filerec *fk_rec(int i)
 	rec->ino = fk_scanned_ino(i);
 	rec->refused = f->refused;
 	rec->has_hole = f->has_hole;
+	rec->may_keep = f->may_keep;
 	return rec;
 }
 
@@ -3899,6 +3901,90 @@ MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
 	mu_check(rs.groups[0].before == thread_waiting_lock);
 	mu_check(rs.groups[0].after == thread_committing);
 	mu_check(fk_all_closed());
+}
+
+/* Row `i` of the group reported is to be dropped, kept, ... */
+static bool rs_hashes_are(unsigned int i, enum dedupe_sink_hashes hashes)
+{
+	return i < rs.groups[0].n && rs.groups[0].rows[i].hashes == hashes;
+}
+
+/* It comes with the layout of a file with one extent of `len` at `poff`. */
+static bool rs_layout_is(unsigned int i, uint64_t poff, uint64_t len)
+{
+	unsigned char digest[DIGEST_LEN];
+	struct running_checksum c;
+
+	running_checksum_init(&c);
+	layout_digest_add(&c, 0, poff, len);
+	running_checksum_digest(&c, digest);
+	return !memcmp(digest, rs.groups[0].rows[i].layout, DIGEST_LEN);
+}
+
+/*
+ * The extent hashes of a whole-file group's target may stay, and those of the
+ * first member found on its storage that is worth it: nothing moved either. A
+ * member that was moved or that failed says nothing of the sort, and an extent
+ * group's rows are updated, not kept.
+ */
+MU_TEST(test_dedupe_sink_is_told_whose_hashes_may_stay) {
+	const uint64_t len = 2 * FK_BS;
+	uint64_t poff;
+	int idx[6];
+
+	fk_copies(idx, 6, len);
+	for (int i = 2; i < 5; i++)
+		fk_reflink(idx[i], idx[0]);
+	for (int i = 0; i < 6; i++)
+		fk.files[idx[i]].may_keep = i != 2;
+	fk.files[idx[5]].fail_call = 1;
+	fk.files[idx[5]].fail_errno = EIO;
+	poff = fk.files[idx[0]].phys[0];
+	fk_dedupe_group(true, idx, 6, len);
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(rs_hashes_are(0, SINK_HASHES_KEEP));
+	mu_check(rs_layout_is(0, poff, len));
+	mu_check(rs_hashes_are(1, SINK_HASHES_DROP));		/* moved */
+	mu_check(rs_hashes_are(2, SINK_HASHES_DROP));		/* a snapshot */
+	mu_check(rs_hashes_are(3, SINK_HASHES_KEEP_ONE));
+	mu_check(rs_layout_is(3, poff, len));
+	mu_check(rs_hashes_are(4, SINK_HASHES_DROP));		/* one is enough */
+	mu_check(rs_hashes_are(5, SINK_HASHES_DROP));		/* failed */
+
+	fk_copies(idx, 3, len);
+	fk_reflink(idx[2], idx[0]);
+	fk.files[idx[2]].may_keep = true;
+	fk_dedupe_group(false, idx, 3, len);
+	for (unsigned int i = 0; i < rs.groups[0].n; i++)
+		mu_check(rs_hashes_are(i, SINK_HASHES_DROP));
+}
+
+/*
+ * A target that is not the group's first member is one for this run only: the
+ * next run's moves it. So neither its hashes stay nor those of a member on its
+ * storage. The first one's do, if it was looked at before it took nobody.
+ */
+MU_TEST(test_dedupe_sink_keeps_no_hashes_of_a_stand_in_target) {
+	const uint64_t len = 2 * FK_BS;
+	int idx[4];
+
+	fk_two_classes(idx, len);
+	for (int i = 0; i < 3; i++)
+		fk.files[idx[i]].may_keep = true;
+	fk.files[idx[1]].nocow = fk.files[idx[2]].nocow = true;
+	fk_dedupe_group(true, idx, 3, len);
+	mu_check(rs_hashes_are(0, SINK_HASHES_KEEP));
+	mu_check(rs_hashes_are(1, SINK_HASHES_DROP));
+	mu_check(rs_hashes_are(2, SINK_HASHES_DROP));
+
+	fk_two_classes(idx, len);
+	for (int i = 0; i < 3; i++)
+		fk.files[idx[i]].may_keep = true;
+	fk.files[idx[0]].open_fail_from = 1;
+	fk.files[idx[0]].open_errno = EACCES;
+	fk_dedupe_group(true, idx, 3, len);
+	for (unsigned int i = 0; i < 3; i++)
+		mu_check(rs_hashes_are(i, SINK_HASHES_DROP));
 }
 
 /*

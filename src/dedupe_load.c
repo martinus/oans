@@ -32,6 +32,9 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 	(*file)->ino = row->ino;
 	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
 	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
+	(*file)->may_keep = !(row->flags & FILE_RO_SUBVOL) &&
+			    (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
+			     row->flags & FILE_EXTENT_HASHES);
 	return 0;
 }
 
@@ -250,9 +253,29 @@ static gpointer sink_timer(gpointer arg)
 
 /* One of a whole-file group's members, waiting for sink_flush(). */
 struct sink_member {
-	int64_t		fileid;		/* first: sorted by it */
-	bool		accepted;
+	int64_t			fileid;
+	int64_t			target;	/* the group's */
+	enum dedupe_sink_hashes	hashes;
+	bool			accepted;
+	unsigned char		layout[DIGEST_LEN];
 };
+
+/*
+ * By file, but each group's one of SINK_HASHES_KEEP_ONE after everything else:
+ * whether another member has kept its rows is only known once those that lose
+ * them have. A file two windows report is dropped if one of them says so, in
+ * either order: rows that are gone match no layout.
+ */
+static int cmp_sink_member(const void *a, const void *b)
+{
+	const struct sink_member *x = a, *y = b;
+	bool x_one = x->hashes == SINK_HASHES_KEEP_ONE;
+	bool y_one = y->hashes == SINK_HASHES_KEEP_ONE;
+
+	if (x_one != y_one)
+		return x_one - y_one;
+	return (x->fileid > y->fileid) - (x->fileid < y->fileid);
+}
 
 /* Keep a whole-file group's members for sink_flush(). */
 static void sink_collect_members(struct dedupe_sink_hashfile *s,
@@ -261,21 +284,49 @@ static void sink_collect_members(struct dedupe_sink_hashfile *s,
 	g_mutex_lock(&s->mu);
 	g->locked(g->ctx);
 	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
 		struct sink_member m = {
-			.fileid = g->rows[i].fileid,
-			.accepted = g->rows[i].accepted,
+			.fileid = r->fileid,
+			.target = g->rows[0].fileid,
+			.hashes = r->hashes,
+			.accepted = r->accepted,
 		};
 
+		memcpy(m.layout, r->layout, sizeof(m.layout));
 		g_array_append_val(s->members, m);
 	}
 	g_mutex_unlock(&s->mu);
 	atomic_fetch_add(&s->groups, 1);
 }
 
+/*
+ * Whether a member's extent rows stay: 1, 0, or negative on an error. They were
+ * written by its scan. Everything since then that could have moved the file, a
+ * killed run's dedupe or somebody else's, shows in the layout the dedupe just
+ * found: rows that name another one are never kept.
+ */
+static int sink_member_keeps(struct dbhandle *db, const struct sink_member *m)
+{
+	int ret;
+
+	if (m->hashes == SINK_HASHES_DROP)
+		return 0;
+	if (m->hashes == SINK_HASHES_KEEP_ONE) {
+		ret = dbfile_copy_keeps_extents(db, m->fileid, m->target);
+		if (ret)
+			return ret < 0 ? ret : 0;
+	}
+	return dbfile_rows_match_layout(db, m->fileid, m->layout);
+}
+
 static int sink_settle_member(struct dbhandle *db, const struct sink_member *m)
 {
-	int ret = dbfile_remove_extent_hashes(db, m->fileid);
+	int ret = sink_member_keeps(db, m);
 
+	if (ret < 0)
+		return ret;
+	ret = ret ? dbfile_keep_extent_hashes(db, m->fileid) :
+		    dbfile_remove_extent_hashes(db, m->fileid);
 	if (!ret && m->accepted)
 		ret = dbfile_clear_file_flags(db, m->fileid,
 					      FILE_DEDUPE_REFUSED);
@@ -331,7 +382,7 @@ static void sink_write_members(struct dedupe_sink_hashfile *s)
 	s->members = g_array_new(FALSE, FALSE, sizeof(struct sink_member));
 	g_mutex_unlock(&s->mu);
 
-	g_array_sort(members, cmp_u64);
+	g_array_sort(members, cmp_sink_member);
 	m = (const struct sink_member *)(const void *)members->data;
 	for (unsigned int i = 0; i < members->len; i += s->max_files)
 		if (!sink_commit_members(s, &m[i],

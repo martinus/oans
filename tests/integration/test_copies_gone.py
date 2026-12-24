@@ -1,25 +1,30 @@
 """A file whose whole-file copies are gone is deduped by its extents again (#469).
 
-The dedupe of a whole-file group deletes the extent rows of its members, which no
-extent pass looks at. The member left when the others were deleted or rewritten
-did not change, so it was never hashed again, and an extent it shares with
-another file was never found.
+No extent pass looks at the members of a whole-file group, and the dedupe deletes
+the extent rows of those it moved. The member left when the others were deleted
+or rewritten did not change, so it was never hashed again, and an extent it shares
+with another file was never found. The target, and one member that was on its
+storage already, keep their rows and need no hashing.
 """
 
 import os
+import subprocess
 
-from harness import DuperemoveTest, FILE_FLAGS, requires_reflink
+from harness import (DuperemoveTest, FILE_FLAGS, requires_btrfs,
+                     requires_reflink)
 
 KiB, MiB = 1 << 10, 1 << 20
 EXTENTS = FILE_FLAGS["FILE_EXTENT_HASHES"]
 KIND_FLAGS = (EXTENTS | FILE_FLAGS["FILE_BLOCK_HASHES"] |
               FILE_FLAGS["FILE_HASH_KINDS_KNOWN"])
+KEPT = FILE_FLAGS["FILE_EXTENTS_KEPT"]
 PARTIAL = "--dedupe-options=partial"
 WHOLE = "--dedupe-options=only_whole_files"
 
 
 class DedupedPairTest(DuperemoveTest):
-    """a and b, deduped as whole files, and what a run does to their rows."""
+    """a and b, deduped as whole files, and what a run does to their rows: a is
+    the target, b was moved."""
 
     def setUp(self):
         super().setUp()
@@ -30,7 +35,7 @@ class DedupedPairTest(DuperemoveTest):
         self.sync()
         self.run_dedupe()
         self.assertShared(self.a, self.b)
-        self.assertEqual({"a": 0, "b": 0}, self.extent_rows())
+        self.assertEqual({"a": 2, "b": 0}, self.extent_rows())
 
     def copy(self, name, head):
         """`head`, a hole, and the extent every file here has."""
@@ -60,31 +65,70 @@ class DedupedPairTest(DuperemoveTest):
         self.assertEqual(before, self.rows(), "hashed again")
         self.assertEqual(freed, self.reclaimed_bytes())
 
-    def assertTailShared(self, c):
-        """c's shared extent, behind its own head, is a's."""
-        self.assertShared(self.a, c)
+    def assertTailShared(self, c, left=None):
+        """c's shared extent, behind its own head, is that of the file left."""
+        self.assertShared(left or self.a, c)
 
 
 @requires_reflink
 class CopiesGoneTest(DedupedPairTest):
     def test_the_rows_say_what_they_have(self):
-        self.assertFalse(self.claims_extents(self.a))
+        self.assertTrue(self.claims_extents(self.a))
+        self.assertFalse(self.claims_extents(self.b))
         self.assertSettled()
 
-    def test_a_copy_is_deleted(self):
-        """The prune drops b's row after the scan, so the run after it hashes
-        a."""
-        os.unlink(self.b)
+    def one_left(self, gone, left):
+        """`gone` is deleted. The prune drops its row after the scan: a file left
+        that has its rows is in that run's extent pass, any other is hashed by
+        the next. Returns whether it was hashed."""
+        os.unlink(gone)
         c = self.copy("t/c", os.urandom(128 * KiB))
         self.sync()
         self.run_dedupe()
-        freed = self.reclaimed_bytes()
-        self.assertNotShared(self.a, c)
+        before = self.rows()
+        kept = self.claims_extents(left)
+        (self.assertShared if kept else self.assertNotShared)(left, c)
         self.run_dedupe()
-        self.assertTailShared(c)
-        self.assertGreaterEqual(self.reclaimed_bytes() - freed, len(self.shared))
-        self.assertTrue(self.claims_extents(self.a))
+        self.assertTailShared(c, left)
+        self.assertTrue(self.claims_extents(left))
+        hashed = before[left] != self.rows()[left]
         self.assertSettled()
+        return hashed
+
+    def test_the_target_is_left(self):
+        self.assertFalse(self.one_left(self.b, self.a))
+
+    def test_the_moved_copy_is_left(self):
+        self.assertTrue(self.one_left(self.a, self.b))
+
+    def test_the_target_is_left_in_partial_mode(self):
+        """The hashes of its blocks were there all the time."""
+        self.run_dedupe(PARTIAL)
+        os.unlink(self.b)
+        self.run_dedupe(PARTIAL)
+        before = self.rows()
+        self.run_dedupe(PARTIAL)
+        self.assertEqual(before, self.rows())
+        self.assertSettled(PARTIAL)
+
+    def test_a_kept_file_moved_by_somebody_else(self):
+        """Its rows name the old place. A dedupe of the group finds that out and
+        drops them: kept, they would have an extent culled as shared that is
+        not."""
+        other = self.path("other")
+        self.write("other", b"")
+        with open(self.a, "rb") as f, open(other, "wb") as g:
+            g.write(f.read())
+        self.sync()
+        st = os.stat(self.a)
+        subprocess.run(["cp", "--reflink=always", "--no-preserve=all", other,
+                        self.a], check=True)
+        os.utime(self.a, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.write("t/b2", open(other, "rb").read())
+        self.sync()
+        self.run_dedupe()
+        self.assertFalse(self.claims_extents(self.a))
+        self.assertEqual(0, self.extent_rows()["a"])
 
     def test_a_copy_is_rewritten(self):
         """With nothing of a's: what b kept, c would be deduped onto."""
@@ -173,20 +217,115 @@ class CopiesGoneTest(DedupedPairTest):
         os.unlink(self.b)
         self.run_dedupe(WHOLE)
         self.assertSettled(WHOLE)
-        self.assertFalse(self.claims_extents(self.a))
+        before = self.rows()
         self.run_dedupe()
-        self.assertTrue(self.claims_extents(self.a))
+        self.assertEqual(before, self.rows())
+        self.assertFalse(self.kept(self.a))
         self.assertSettled()
+
+    def kept(self, path):
+        return bool(self.hf_scalar("select flags from files where filename = ?",
+                                   (path,)) & KEPT)
+
+
+@requires_btrfs
+class SnapshotsTest(DuperemoveTest):
+    """Snapshots are scanned by default, so every file in one is a member of a
+    whole-file group. Those that go must not have the live tree read again."""
+
+    N = 4
+
+    def setUp(self):
+        super().setUp()
+        self.live = self.subvol("live")
+        self.shared = os.urandom(MiB)
+        for i in range(self.N):
+            with open(os.path.join(self.live, f"f{i}"), "wb") as f:
+                f.write(os.urandom(MiB + i * 4096))
+        for name in ("tail", "tail2"):
+            self.with_tail(name)
+        self.sync()
+
+    def with_tail(self, name):
+        self.head_and_tail(f"live/{name}", os.urandom(128 * KiB), self.shared,
+                           hole=128 * KiB)
+
+    def snap(self, i):
+        return self.snapshot(self.live, f"snap{i}", readonly=True)
+
+    def drop(self, path):
+        self.delete_subvol(path)
+        self.assertFalse(os.path.exists(path))
+
+    def live_rows(self):
+        return dict(self.hf_query("select filename, id from files where "
+                                  "filename like ?", (self.live + "/%",)))
+
+    def sets_of_rows(self):
+        """The most files of one content that have extent rows."""
+        return self.hf_scalar(
+            "select max(n) from (select count(distinct f.id) as n from files f "
+            "join extents e on e.fileid = f.id group by f.digest)")
+
+    def run_dedupe(self):
+        self.dm("-dr", self.work)
+        self.assertDmOk()
+
+    def test_a_snapshot_each_day_and_then_none(self):
+        """The live files are hashed once, by the first run, whichever snapshots
+        come and go, and no group keeps more than two sets of rows. When the
+        last snapshot is gone their extents are looked at."""
+        self.run_dedupe()
+        ids = self.live_rows()
+        self.assertEqual(self.N + 2, len(ids))
+        snaps = []
+        for day in range(5):
+            snaps.append(self.snap(day))
+            if len(snaps) > 2:
+                self.drop(snaps.pop(0))
+            self.run_dedupe()
+            self.assertEqual(ids, self.live_rows(), f"hashed on day {day}")
+            self.assertLessEqual(self.sets_of_rows(), 2)
+        for path in snaps:
+            self.drop(path)
+        self.with_tail("new")
+        self.sync()
+        for _ in range(3):
+            self.run_dedupe()
+            rows = self.live_rows()
+            rows.pop(os.path.join(self.live, "new"))
+            self.assertEqual(ids, rows)
+        self.assertEqual(0, self.hf_scalar(
+            f"select count(*) from files where flags & {KEPT}"))
+
+    def test_the_first_run_has_a_snapshot(self):
+        """Its copy of a file is the target, the live one on its storage. What
+        two live files share is found once the snapshot is gone."""
+        snap = self.snap(0)
+        self.run_dedupe()
+        ids = self.live_rows()
+        self.assertEqual(2, self.sets_of_rows())
+        self.drop(snap)
+        tails = [os.path.join(self.live, n) for n in ("tail", "tail2")]
+        self.assertNotShared(*tails)
+        for _ in range(3):
+            self.run_dedupe()
+        self.assertEqual(ids, self.live_rows())
+        self.assertShared(*tails)
 
 
 @requires_reflink
 class OlderReleaseTest(DedupedPairTest):
     """The same rows without the bits that say which hashes they have, which
-    1.16.1 and older did not know. (test_hashfile_compat.py has the same from
-    hashfiles such releases wrote.)"""
+    1.16.1 and older did not know, and without the target's extent rows, which
+    those deleted too. (test_hashfile_compat.py has the same from hashfiles such
+    releases wrote.)"""
 
     def forget_kinds(self):
-        self.hf_exec(f"update files set flags = flags & ~{KIND_FLAGS}")
+        self.hf_exec("delete from extents where fileid in "
+                     f"(select id from files where flags & {KEPT})")
+        self.hf_exec("update files set flags = flags & "
+                     f"~{KIND_FLAGS | KEPT}")
 
     def hashed(self, *opts):
         """The names of the files a run hashes."""
@@ -221,6 +360,7 @@ class OlderReleaseTest(DedupedPairTest):
 
     def test_a_copy_the_older_release_forgot(self):
         """Its row is gone at the upgrade: the first run hashes a."""
+        self.forget_kinds()
         os.unlink(self.b)
         c = self.copy("t/c", os.urandom(128 * KiB))
         self.sync()

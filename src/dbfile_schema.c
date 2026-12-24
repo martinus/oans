@@ -1175,11 +1175,9 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  *
  * Extents whose file is a whole-file dup-group member (FILEDUP_MEMBER) are
  * excluded *statically*, everywhere `extents` is read. The whole-file pass
- * deletes exactly those rows (dbfile_remove_extent_hashes) for every member it
- * processes, so the end state is identical to relying on that deletion having
- * happened first - but the static exclusion means the extent load no longer
- * depends on the whole-file pass finishing, which is what lets the two passes
- * pipeline.
+ * deletes the rows of the members it moved, but some keep theirs for good
+ * (FILE_EXTENTS_KEPT), and the extent load must not depend on that pass having
+ * finished: that is what lets the two passes pipeline.
  */
 #define GET_DUPLICATE_EXTENTS						\
 "with g0(digest, len, cnt, anchor) as ( "				\
@@ -1297,11 +1295,10 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * The extents of file ?1, if it is newer than generation ?2, in no extent
  * group: what the partial-mode block search may move (find_dupes.c), in the
  * order of their offsets. Whole-file group members are left out on both
- * sides, as GET_DUPLICATE_EXTENTS leaves them out: the whole-file dedupe drops
- * their extent rows when it commits. The answer must not depend on whether it
- * has (#357): with -d it is done when the window is searched, but a group that
- * failed keeps its rows, and without -d all are there. A member itself has no
- * rows once committed, so it never moves.
+ * sides, as GET_DUPLICATE_EXTENTS leaves them out: the whole-file dedupe sees to
+ * them, and drops the extent rows of those it moved when it commits. The answer
+ * must not depend on whether it has (#357), nor on which members keep theirs
+ * (FILE_EXTENTS_KEPT). So a member itself never moves.
  */
 #define GET_NONDUPE_EXTENTS						\
 "select extents.loff, len, poff "					\
@@ -1379,7 +1376,8 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
 
 	/* Mark an up-to-date row as rechecked (#273). */
-#define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
+#define ADD_FILE_FLAGS							\
+"update files set flags = flags | ?2 where id = ?1 and flags & ?2 <> ?2;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
 
 #define SET_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
@@ -1397,6 +1395,15 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "		where u.digest is null and u.size = f.size) else 0 end "	\
 "from files f where f.id = ?1 and f.digest is not null;"
 	dbfile_prepare_stmt(may_have_copy, MAY_HAVE_COPY);
+
+#define COPY_KEEPS_EXTENTS						\
+"select exists (select 1 from files f join files c "			\
+"	on c.digest = f.digest and c.size = f.size "			\
+"	where f.id = ?1 and c.id not in (?1, ?2) "			\
+"	and c.flags & 2048 and not (c.flags & 1));"
+	_Static_assert(FILE_EXTENTS_KEPT == 2048,
+		       "COPY_KEEPS_EXTENTS spells the flag as a number");
+	dbfile_prepare_stmt(copy_keeps_extents, COPY_KEEPS_EXTENTS);
 
 	/* (extents, blocks) for dbfile_stored_hash_kinds(). */
 #define STORED_HASH_KINDS						\

@@ -393,12 +393,10 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 
 	/*
 	 * Extent work, excluding extents whose file is a whole-file dup-group
-	 * member: the whole-file pass deletes those extent rows
-	 * (dbfile_remove_extent_hashes) before the extent loader runs in the
-	 * same pass, so counting them would double-count. GET_DUPLICATE_EXTENTS
-	 * excludes them statically too, so the group count gets the exclusion
-	 * for free by sharing this query - it used to over-count them (400k vs
-	 * 200k groups on a 2M-extent hashfile).
+	 * member: GET_DUPLICATE_EXTENTS excludes them, since the whole-file pass
+	 * sees to such a file, so counting them would double-count. The group
+	 * count gets the exclusion for free by sharing this query - it used to
+	 * over-count them (400k vs 200k groups on a 2M-extent hashfile).
 	 */
 	if (!whole_file_only)
 		dbfile_query_2u64_arg(db->db, seq_lo ?

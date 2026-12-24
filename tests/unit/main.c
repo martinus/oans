@@ -129,6 +129,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_row_lacking_a_needed_kind_is_not_up_to_date);
 	MU_RUN(test_a_deduped_file_left_alone_is_hashed_again);
 	MU_RUN(test_an_older_binarys_deduped_file_is_treated_as_this_ones);
+	MU_RUN(test_a_lone_file_that_kept_its_extents_is_not_hashed);
 	MU_RUN(test_an_older_row_is_looked_at_in_the_run_that_marks_it);
 	MU_RUN(test_a_file_whose_copy_waits_to_be_hashed_is_left_alone);
 	MU_RUN(test_an_only_whole_files_run_leaves_a_deduped_file_alone);
@@ -138,6 +139,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_has_hole);
 	MU_RUN(test_fiemap_layout_key);
+	MU_RUN(test_fiemap_layout_digest_is_of_the_stored_records);
 	MU_RUN(test_fiemap_maps_share);
 	MU_RUN(test_fiemap_maps_share_by_address);
 	MU_RUN(test_fiemap_maps_share_by_compressed_extent);
@@ -262,6 +264,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_every_window_elects_the_same_whole_file_target);
 	MU_RUN(test_an_inlined_file_is_never_loaded_as_a_duplicate);
 	MU_RUN(test_loading_one_filerec_treats_a_missing_id_as_success);
+	MU_RUN(test_a_loaded_file_says_whether_its_hashes_are_worth_keeping);
 	MU_RUN(test_block_hashes_load_into_the_tree_in_offset_order);
 	MU_RUN(test_extent_hashes_load_as_groups_carrying_their_offsets);
 	MU_RUN(test_block_groups_spanning_passes_load_with_their_older_member);
@@ -575,6 +578,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_debug_output_escapes_names);
 	MU_RUN(test_dedupe_io_debug_output_names_the_files_of_the_call);
 	MU_RUN(test_dedupe_sink_drops_every_whole_file_members_hashes);
+	MU_RUN(test_dedupe_sink_is_told_whose_hashes_may_stay);
+	MU_RUN(test_dedupe_sink_keeps_no_hashes_of_a_stand_in_target);
 	MU_RUN(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member);
 	MU_RUN(test_dedupe_io_finishes_an_extent_that_failed_half_way);
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
@@ -586,6 +591,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts);
 	MU_RUN(test_dedupe_sink_hashfile_undoes_a_part_that_fails);
+	MU_RUN(test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group);
+	MU_RUN(test_dedupe_sink_hashfile_drops_before_it_keeps_one);
+	MU_RUN(test_dedupe_sink_hashfile_keeps_no_stale_rows);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
 	MU_RUN(test_dedupe_sink_hashfile_records_every_failed_write);
 	MU_RUN(test_dedupe_sink_hashfile_writes_the_holes_at_the_end);

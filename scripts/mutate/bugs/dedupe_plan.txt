@@ -454,7 +454,7 @@
 <<<
 	plan->tgt_mapped = false;
 ===
-	plan->tgt_mapped = plan->only != NULL;
+	plan->tgt_mapped = plan->refused != NULL;
 >>>
 
 # a result names its member by file alone
@@ -746,4 +746,50 @@
 	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
 ===
 	if (!plan->tgt_map || member->e_loff ||
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# a member on a stand-in target's storage keeps its rows
+# The next run elects the group's own target and moves it. Caught by
+# test_dedupe_sink_keeps_no_hashes_of_a_stand_in_target.
+<<<
+		if (plan->keep && file->may_keep && target_is_elected(plan))
+===
+		if (plan->keep && file->may_keep)
+>>>
+
+# ... and so does the stand-in
+# Caught by the same test.
+<<<
+	if (plan->keep && plan->target && target_is_elected(plan))
+===
+	if (plan->keep && plan->target)
+>>>
+
+# the target of the first round is judged by the second one's members
+# It was never moved, but its rows go. Caught by the same test.
+<<<
+	/* First: it asks what the target was elected from. */
+	group_plan_drop_target(plan);
+	g_clear_pointer(&plan->only, g_hash_table_unref);
+	plan->only = plan->refused;
+	plan->refused = NULL;
+	plan->took = false;
+===
+	g_clear_pointer(&plan->only, g_hash_table_unref);
+	plan->only = plan->refused;
+	plan->refused = NULL;
+	plan->took = false;
+	group_plan_drop_target(plan);
+>>>
+
+# any member on the target's storage will do
+# A snapshot's, say. Caught by test_dedupe_sink_is_told_whose_hashes_may_stay.
+<<<
+		if (plan->keep && file->may_keep && target_is_elected(plan))
+===
+		if (plan->keep && target_is_elected(plan))
 >>>

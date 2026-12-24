@@ -58,6 +58,9 @@ struct filerec {
 	bool			refused;
 	/* Part of it is a hole (FILE_HAS_HOLE), as of the load; likewise. */
 	bool			has_hole;
+	/* Its extent hashes are worth keeping when a dedupe finds the file on
+	 * the target's storage: it has some, and is no snapshot's; likewise. */
+	bool			may_keep;
 
 	struct rb_node		fileid_node;
 

@@ -80,17 +80,21 @@
 <<<
 	for (unsigned int i = 0; i < g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
+		int ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
 ===
 	for (unsigned int i = 0; i <= g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
+		int ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
 >>>
 
 # ... and so does a whole-file group's
 <<<
 	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
 		struct sink_member m = {
 ===
 	for (unsigned int i = 0; i <= g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
 		struct sink_member m = {
 >>>
 
@@ -115,7 +119,7 @@
 # groups of 4 took 5.0 s instead of 3.5 s. Caught by
 # test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts.
 <<<
-	g_array_sort(members, cmp_u64);
+	g_array_sort(members, cmp_sink_member);
 ===
 >>>
 
@@ -542,4 +546,46 @@ static void sink_flush(void *arg)
 <<<
 	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
 ===
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# a member keeps its rows although another one has
+# A snapshot a day, and each day's live copies add a set. Caught by
+# test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group.
+<<<
+	if (m->hashes == SINK_HASHES_KEEP_ONE) {
+===
+	if (false) {
+>>>
+
+# rows are kept that name another place
+# An extent pass culls by the address: what is on no shared storage is taken for
+# shared, for good. Caught by test_dedupe_sink_hashfile_keeps_no_stale_rows.
+<<<
+	return dbfile_rows_match_layout(db, m->fileid, m->layout);
+===
+	return 1;
+>>>
+
+# whether a member may keep its rows is asked before others lost theirs
+# Then none has any. Caught by
+# test_dedupe_sink_hashfile_drops_before_it_keeps_one.
+<<<
+	if (x_one != y_one)
+		return x_one - y_one;
+===
+	(void)x_one, (void)y_one;
+>>>
+
+# a snapshot's copy is taken for the member worth keeping
+# It goes before the live file does, whose rows are then deleted. Caught by
+# test_a_loaded_file_says_whether_its_hashes_are_worth_keeping.
+<<<
+	(*file)->may_keep = !(row->flags & FILE_RO_SUBVOL) &&
+			    (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
+===
+	(*file)->may_keep = (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
 >>>

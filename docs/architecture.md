@@ -444,6 +444,14 @@ order, the watermark moves up. A second run over an unchanged tree therefore
 has nothing above the watermark and dedupes nothing, and a run stopped
 half-way resumes at the first unfinished generation.
 
+Extent groups leave out every file that has a whole-file copy, so the dedupe
+deletes the extent rows of the members it moved: their addresses are out of
+date. The target keeps its rows, and so does one member that was on the target's
+storage already, usually the live file beside its snapshots
+(`FILE_EXTENTS_KEPT`). When the last copy of a file is gone, the scan puts a file
+that kept its rows into a new generation, and hashes any other one again
+(`rehash_lone_files()`, [`file_scan.c`](../src/file_scan.c)).
+
 A file the dedupe failed on (it would not open, or the kernel refused it) must
 not be passed like that. At the end of the phase such files get generations just
 above the final watermark, in the transaction that stores the watermark, so the

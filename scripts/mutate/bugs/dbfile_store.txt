@@ -180,7 +180,8 @@
 # without a row for the extent pass to find it by. Caught by
 # test_dbfile_removing_extent_hashes_clears_their_flag.
 <<<
-	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
+						   FILE_EXTENTS_KEPT);
 ===
 	return 0;
 >>>
@@ -227,4 +228,26 @@ int dbfile_clear_file_flags(
 	return run_with_numbers(forget, (uint64_t[]){ fileid, loff, len }, 3);
 ===
 	return 0;
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# rows that were deleted are said to be kept
+# Caught by test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group.
+<<<
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
+						   FILE_EXTENTS_KEPT);
+===
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
+>>>
+
+# a file without extent rows is taken for one whose rows are right
+# Then it is current for ever without any. Caught by
+# test_dedupe_sink_hashfile_keeps_no_stale_rows.
+<<<
+	return any && !memcmp(digest, layout, DIGEST_LEN);
+===
+	return !any || !memcmp(digest, layout, DIGEST_LEN);
 >>>

@@ -22,9 +22,11 @@
 
 #include <glib.h>
 
+#include "csum.h"
 #include "range_set.h"
 
 struct dupe_extents;
+struct extent;
 struct results_tree;
 struct pscan_thread;
 struct dedupe_io_ops;
@@ -121,10 +123,27 @@ void slot_show_group(struct pscan_thread *slot, struct dupe_extents *dext);
 /* The group's first member's path: the provisional target a row shows. */
 const char *dext_first_path(struct dupe_extents *dext);
 
+/*
+ * The members of a whole-file group that the dedupe left where they were, and
+ * whose extent hashes may therefore stay (enum dedupe_sink_hashes), each with
+ * the digest of its extent map: the target, if it is the group's first member,
+ * the one every window elects, and the first member found on its storage.
+ */
+struct dedupe_kept {
+	const struct extent	*member;	/* NULL: none */
+	unsigned char		layout[DIGEST_LEN];
+};
+struct dedupe_keep {
+	struct dedupe_kept	target;
+	struct dedupe_kept	second;
+};
+
 #define	DEDUPE_EXTENTS_CLEANED	(-1)
+/* `keep` is NULL for an extent group, else zeroed. */
 int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
 		       struct group_progress *gp,
 		       struct results_tree *res,
-		       uint64_t *fiemap_bytes, unsigned long long passno);
+		       uint64_t *fiemap_bytes, unsigned long long passno,
+		       struct dedupe_keep *keep);
 
 #endif	/* __DEDUPE_PLAN_H__ */

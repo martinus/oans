@@ -702,12 +702,14 @@ static unsigned int row_kinds(struct dbhandle *db, const struct file *row)
 
 /*
  * Whether the row, which has the kinds `has` (row_kinds()), is of a hashed file
- * without extent hashes, as the dedupe leaves the members of a whole-file group
- * (dbfile_remove_extent_hashes()). An only_whole_files run stores none either.
+ * as the dedupe leaves the members of a whole-file group: without extent hashes
+ * (dbfile_remove_extent_hashes()), or with those it kept, which no extent pass
+ * looks at. An only_whole_files run stores none either.
  */
 static bool row_was_deduped(const struct file *row, unsigned int has)
 {
-	return row->digest_valid && !(has & (FILE_EXTENT_HASHES | FILE_INLINED));
+	return row->digest_valid && !(has & FILE_INLINED) &&
+	       (!(has & FILE_EXTENT_HASHES) || has & FILE_EXTENTS_KEPT);
 }
 
 /*
@@ -758,6 +760,17 @@ static int seq_work(struct dbhandle *wdb, void *arg)
 }
 static const struct scanw_ops seq_ops = { .work = seq_work,
 					  .name = "resume-seq" };
+
+/* Have the next dedupe look at a file's extent hashes (rehash_lone_files()). */
+static int unkeep_work(struct dbhandle *wdb, void *arg)
+{
+	struct seq_unit *u = arg;
+
+	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq) ||
+	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
+}
+static const struct scanw_ops unkeep_ops = { .work = unkeep_work,
+					     .name = "unkeep" };
 
 /*
  * Returns nonzero on fatal errors only
@@ -947,13 +960,14 @@ static int __scan_file(struct filescan *fs, const char *path,
 }
 
 /*
- * A file with whole-file copies does without extent hashes: the dedupe deleted
- * them, and no extent pass looks at it. Once its copies are gone it needs them
- * again, or what its extents share with other files is never found (#469). So
- * after the walk, hash again each file it saw no copy of (scan_seen_deduped())
- * and the hashfile knows none of. Its new row has the extent hashes' bit, also
- * when there was no extent to store (preallocated ones only), so this happens
- * once.
+ * No extent pass looks at a file with whole-file copies, and the dedupe deleted
+ * the extent hashes of those it moved. Once a file's copies are gone it needs
+ * that pass, or what its extents share with other files is never found (#469).
+ * So after the walk, take each file it saw no copy of (scan_seen_deduped()) and
+ * the hashfile knows none of. One that kept its hashes (FILE_EXTENTS_KEPT) goes
+ * into this run's generation as it is. Any other is hashed again; its new row has
+ * the extent hashes' bit, also when there was no extent to store (preallocated
+ * ones only). Either way this happens once.
  *
  * A copy deleted or rewritten since the last run still has its old row here, or
  * was just seen with it: the rows are settled only after the scan, by the prune
@@ -990,6 +1004,13 @@ static void rehash_lone_files(struct filescan *fs, struct dbhandle *db)
 		    !row_was_deduped(&row, row_kinds(db, &row)) ||
 		    dbfile_may_have_copy(db, row.id))
 			continue;
+		/* An older binary deletes the rows and leaves the bit. */
+		if (row.flags & FILE_EXTENTS_KEPT &&
+		    dbfile_stored_hash_kinds(db, row.id) & FILE_EXTENT_HASHES) {
+			scanw_unit(fs->writer, &unkeep_ops, &(struct seq_unit){
+					row.id, scan_next_seq(fs) });
+			continue;
+		}
 		/* Keeps what it has when it cannot be read. That is no skip,
 		 * and not worth a line on every run: its row is up to date. */
 		fd = open_listed_file(row.filename, &not_regular);

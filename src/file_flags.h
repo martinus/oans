@@ -82,6 +82,18 @@
  */
 #define FILE_HAS_HOLE		0x0400
 
+/*
+ * A member of a deduped whole-file group whose extent hashes stayed, because the
+ * dedupe did not move it: the group's target, and one member that was on its
+ * storage already. Set with FILE_EXTENT_HASHES. No extent pass looks at a member
+ * (FILEDUP_MEMBER), so once its copies are gone the scan puts the file in a new
+ * generation, clears this, and the next pass matches its extents without the file
+ * being read (rehash_lone_files()). What deletes the rows clears it; a scan of
+ * the file rewrites all flags. An older oans deletes the rows and leaves the bit:
+ * the file is then hashed again.
+ */
+#define FILE_EXTENTS_KEPT	0x0800
+
 /* Every recheck bit: a row with all of them needs no fiemap. */
 #define FILE_SCAN_CHECKED	(FILE_UNWRITTEN_CHECKED | FILE_EOF_EXTENT_CHECKED | \
 				 FILE_HOLE_EXTENT_CHECKED | FILE_ZERO_RUN_CHECKED)
@@ -92,8 +104,8 @@
  * --prune-block-hashes since) hashes the file again, once. A flag, because the
  * rows alone cannot tell: a file of zeroes under --skip-zeroes has no block
  * rows, one of preallocated extents no extent rows. What deletes a file's rows
- * of a kind clears its bit: whole-file dedupe does so with its members' extent
- * hashes, which they need again only once their copies are gone. On a row with a
+ * of a kind clears its bit: whole-file dedupe does so with the extent hashes of
+ * the members it moved, which need them again only once their copies are gone. On a row with a
  * checkpoint and no digest they say what the interrupted run computed.
  */
 #define FILE_EXTENT_HASHES	0x0040

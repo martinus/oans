@@ -469,9 +469,22 @@ int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 typedef void (*iter_files_func)(char *filename, char *ino, char *subvol);
 int dbfile_iter_files(struct dbhandle *db, iter_files_func func);
 
-/* Delete a file's extent rows, and FILE_EXTENT_HASHES with them: the row says
- * what it has. Two statements, in the caller's transaction. */
+/* Delete a file's extent rows, and FILE_EXTENT_HASHES and FILE_EXTENTS_KEPT with
+ * them: the row says what it has. Two statements, in the caller's transaction. */
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid);
+/*
+ * The other choice for a member of a deduped whole-file group: its extent rows
+ * stay (FILE_EXTENTS_KEPT), if they match the layout the file had during the
+ * dedupe (fiemap_layout_digest()). 1 when they do, 0 when they do not or there
+ * are none, negative on an error.
+ */
+int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
+			     const unsigned char *layout);
+int dbfile_keep_extent_hashes(struct dbhandle *db, int64_t fileid);
+/* Whether a copy of the file other than `target` kept its extent rows: 1 or 0,
+ * negative on an error. */
+int dbfile_copy_keeps_extents(struct dbhandle *db, int64_t fileid,
+			      int64_t target);
 int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
@@ -576,10 +589,10 @@ int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
 /*
  * The kinds of hashes a file has, as FILE_EXTENT_HASHES and FILE_BLOCK_HASHES,
  * read from its rows: for a row without FILE_HASH_KINDS_KNOWN. An inlined file
- * has both, as no run stores rows for it. A deduped member of a whole-file group
- * has no extent hashes: that phase deleted them, and the scan looks whether it
- * still has a copy before it hashes it again (rehash_lone_files()). 0 on error,
- * which costs hashing the file again.
+ * has both, as no run stores rows for it. A member of a whole-file group that the
+ * dedupe moved has no extent hashes: that phase deleted them, and the scan looks
+ * whether it still has a copy before it hashes it again (rehash_lone_files()). 0
+ * on error, which costs hashing the file again.
  */
 unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
 
@@ -618,7 +631,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  * *bytes is exact and matches what the loaders (GET_DUPLICATE_FILES /
  * GET_DUPLICATE_EXTENTS) will hand the workers: de_len * (de_num_dupes - 1)
  * summed over every group, with the extent part excluding extents owned by
- * whole-file dup-group members (the whole-file pass deletes those rows first).
+ * whole-file dup-group members (the whole-file pass sees to those files).
  */
 void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 			    bool whole_file_only, uint64_t *groups,

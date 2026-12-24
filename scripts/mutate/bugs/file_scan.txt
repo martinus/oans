@@ -496,3 +496,43 @@
 		    !(row.flags & FILE_HASH_KINDS_KNOWN) ||
 		    !row_was_deduped(&row, row.flags) ||
 >>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# a lone file that has its extent rows is hashed again
+# After the last snapshot went, the whole tree. Caught by
+# test_a_lone_file_that_kept_its_extents_is_not_hashed.
+<<<
+		if (row.flags & FILE_EXTENTS_KEPT &&
+		    dbfile_stored_hash_kinds(db, row.id) & FILE_EXTENT_HASHES) {
+===
+		if (false) {
+>>>
+
+# ... is not looked at because it has them
+# What two such files share is never found. Caught by the same test.
+<<<
+	       (!(has & FILE_EXTENT_HASHES) || has & FILE_EXTENTS_KEPT);
+===
+	       !(has & FILE_EXTENT_HASHES);
+>>>
+
+# ... goes into a new generation in every run
+# Caught by the same test.
+<<<
+	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq) ||
+	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
+===
+	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq);
+>>>
+
+# one whose rows an older binary deleted is taken at its word
+# Caught by the same test.
+<<<
+		if (row.flags & FILE_EXTENTS_KEPT &&
+		    dbfile_stored_hash_kinds(db, row.id) & FILE_EXTENT_HASHES) {
+===
+		if (row.flags & FILE_EXTENTS_KEPT) {
+>>>

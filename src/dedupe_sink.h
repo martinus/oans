@@ -17,12 +17,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "csum.h"
+
 /*
  * What a worker reports to the hashfile, as rows: the workers make no SQL call
  * and take no hashfile lock themselves. The phase takes the table in
  * dedupe_phase_begin(), like the dedupe_io_ops; oans passes
  * dedupe_sink_hashfile (dedupe_load.h), the unit suite a recorder.
  */
+
+/* What becomes of the extent hashes of a whole-file group's member. */
+enum dedupe_sink_hashes {
+	/* They go: the kernel may have moved the file. */
+	SINK_HASHES_DROP,
+	/* The group's target, which is never moved: they stay. */
+	SINK_HASHES_KEEP,
+	/* A member that was on the target's storage already, and was not
+	 * touched: they stay unless another member but the target kept its. */
+	SINK_HASHES_KEEP_ONE,
+};
 
 /* One member of a deduped group. */
 struct dedupe_sink_row {
@@ -33,6 +46,10 @@ struct dedupe_sink_row {
 	/* The kernel took the file (struct filerec's `refused`), which it
 	 * refused in an earlier run. */
 	bool		accepted;
+	/* Whole-file groups. To stay, the hashes have to be those of the layout
+	 * the dedupe found (fiemap_layout_digest()); else they go too. */
+	enum dedupe_sink_hashes	hashes;
+	unsigned char	layout[DIGEST_LEN];
 };
 
 /* A file for the next run to try again. */
@@ -44,8 +61,8 @@ struct dedupe_sink_retry {
 /* A deduped group's update, members in the group's order. */
 struct dedupe_sink_group {
 	/*
-	 * Whole-file: drop every row's extent hashes (no offset is read): the
-	 * kernel may have remapped them. Extent: `len` bytes from each row's
+	 * Whole-file: each row's `hashes` (no offset is read); the first is the
+	 * group's target. Extent: `len` bytes from each row's
 	 * loff are at its poff now. For a group of the block search that is
 	 * only part of the extent the hashfile has.
 	 */

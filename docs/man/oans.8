@@ -183,6 +183,11 @@ When deduping from a hashfile, files that have not changed since they
 were last deduped are skipped.
 Files that could not be deduped, because they could not be opened or the
 kernel refused, are tried again by the next run.
+A file that was deduplicated as a copy of another one may be read once
+more after all its copies are gone, to compare its extents with those of
+other files.
+Files of which only snapshots go are not, except once with a hashfile
+last written by version 1.16.1 or older.
 .RE
 .SS Scan tuning
 .TP

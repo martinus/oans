@@ -139,8 +139,8 @@ struct dedupe_sink_hashfile {
  * A transaction SQLite rolls back (disk full, I/O error) or whose COMMIT fails
  * loses the rows of every group in it, at most DEDUPE_COMMIT_GROUPS; the next
  * group begins a new one. A transaction of members is undone when any write of
- * it fails: their rows and the flags that name them never disagree. `s` is set up here
- * and must outlive the ops; end it with dedupe_sink_hashfile_end().
+ * it fails: their rows and the flags that name them never disagree. `s` is set
+ * up here and must outlive the ops; end it with dedupe_sink_hashfile_end().
  *
  * Files to try again are only collected here: their generation decides what
  * the phase's own windows load, so it may not change before the last of them.

@@ -428,14 +428,7 @@ class DuperemoveTest(unittest.TestCase):
     def tearDown(self):
         # Innermost first: a snapshot must go before the subvolume it lives in.
         for path in reversed(self._subvols):
-            if btrfs_ok("subvolume", "delete", path):
-                continue
-            # Unprivileged, the delete fails with EPERM unless the fs is
-            # mounted user_subvol_rm_allowed, and rmtree cannot unlink inside
-            # a read-only snapshot - so they piled up in the scratch dir. The
-            # owner may clear the flag, and an emptied subvolume rmdir()s.
-            btrfs_ok("property", "set", "-ts", path, "ro", "false")
-            shutil.rmtree(path, ignore_errors=True)
+            self.delete_subvol(path)
         shutil.rmtree(self.work, ignore_errors=True)
 
     # -- running oans ------------------------------------------------
@@ -841,6 +834,17 @@ class DuperemoveTest(unittest.TestCase):
             self.skipTest("cannot create a btrfs subvolume here")
         self._subvols.append(p)
         return p
+
+    def delete_subvol(self, path):
+        """Delete what subvol() or snapshot() made; tearDown does the rest."""
+        if btrfs_ok("subvolume", "delete", path):
+            return
+        # Unprivileged, the delete fails with EPERM unless the fs is mounted
+        # user_subvol_rm_allowed, and rmtree cannot unlink inside a read-only
+        # snapshot - so they piled up in the scratch dir. The owner may clear
+        # the flag, and an emptied subvolume rmdir()s.
+        btrfs_ok("property", "set", "-ts", path, "ro", "false")
+        shutil.rmtree(path, ignore_errors=True)
 
     def snapshot(self, src, name, readonly=True):
         """Snapshot `src` to `name`; read-only by default."""
