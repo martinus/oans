@@ -8,8 +8,8 @@ by definition.
 """
 
 import os
-from harness import (DuperemoveTest, fiemap_extents, preallocate_past_eof,
-                     punch_hole, requires_reflink)
+from harness import (DuperemoveTest, FILE_FLAGS, fiemap_extents,
+                     preallocate_past_eof, punch_hole, requires_reflink)
 
 FIEMAP_EXTENT_UNWRITTEN = 0x0800
 
@@ -173,15 +173,20 @@ class ZeroRunTest(_Prealloc):
         self.assertEqual(1, len(set(digests.values())), digests)
 
     def test_rows_with_a_hole_in_their_digest_are_rehashed_once(self):
-        """A row without FILE_ZERO_RUN_CHECKED (0x200) is rehashed if the file
-        has a whole block of hole, and only marked otherwise."""
+        """An older binary's row is rehashed if the file has a whole block of
+        hole, and only marked otherwise. Either way it says afterwards what a
+        new one says, which hashes it has included."""
         names = self.zero_run_twins()
         self.scan(self.path("tree"))
         self.assertDmOk()
         right = self.digest("dense")
         wrong = "00" * 16
-        self.hf_exec("update files set flags = flags & ~512, "
-                     f"digest = x'{wrong}'")
+        flags = "select filename, flags from files order by 1"
+        new = self.hf_query(flags)
+        older = (FILE_FLAGS["FILE_UNWRITTEN_CHECKED"] |
+                 FILE_FLAGS["FILE_EOF_EXTENT_CHECKED"] |
+                 FILE_FLAGS["FILE_HOLE_EXTENT_CHECKED"])
+        self.hf_exec(f"update files set flags = {older}, digest = x'{wrong}'")
         self.scan(self.path("tree"))
         self.assertDmOk()
         self.assertEqual(
@@ -189,9 +194,8 @@ class ZeroRunTest(_Prealloc):
              for n in names},
             {n: self.digest(n) for n in names},
             "only the files with a hole were hashed again")
-        self.assertEqual(0, self.hf_scalar(
-            "select count(*) from files where not (flags & 512)"),
-            "every row is marked, so the next run asks nothing")
+        self.assertEqual(new, self.hf_query(flags),
+                         "every row is marked, so the next run asks nothing")
 
 
 @requires_reflink

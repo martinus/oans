@@ -15,12 +15,12 @@
 # legitimate within one build and meaningless across two. A distro upgrade is
 # what actually delivers this bug.
 <<<
-	if (!state_version(hdr.magic) ||
+	if (hdr.magic != CSUM_STATE_MAGIC ||
 	    hdr.xxh_version != XXH_versionNumber() ||
 	    hdr.state_size != sizeof(XXH3_state_t))
 		return NULL;
 ===
-	if (!state_version(hdr.magic))
+	if (hdr.magic != CSUM_STATE_MAGIC)
 		return NULL;
 >>>
 
@@ -70,39 +70,22 @@
 ===
 >>>
 
-# a state an older binary saved reads as one this binary saved
-# The version is how the scan tells an extent state that may hold the zeroes
-# of a hole it read from one that cannot; read as current, such a state is
-# resumed and its wrong digest kept for good.
+# a state of another generation is restored
+# "OANSCSM1" and "OANSCSM2" are from binaries that hashed a hole into their
+# digests; resumed, the wrong digest is kept for good. Caught by
+# test_running_checksum_refuses_another_generation.
 <<<
-	return v;
+	if (hdr.magic != CSUM_STATE_MAGIC ||
+	    hdr.xxh_version
 ===
-	return v == 1 ? CSUM_STATE_VERSION : v;
->>>
-
-# the same for version 2, whose file digest holds a hole's offset and length
-<<<
-	return v;
-===
-	return v == 2 ? CSUM_STATE_VERSION : v;
->>>
-
-# a state is saved with the older binaries' version
-# Every checkpoint this binary writes is then taken for one an older binary
-# wrote, and an interrupted extent behind a hole starts over on every run.
-<<<
-		.magic		= state_magic[old ? old : CSUM_STATE_VERSION],
-===
-		.magic		= state_magic[1],
+	if (hdr.xxh_version
 >>>
 
 # ---------------------------------------------------------------- not shipped
 
-# Not shipped: the first spelling of version 3.
-
-# two versions' magics are one flipped bit apart
-# "3" is one bit from "2": a damaged header reads as another version, whose
-# digests of holes the scan then trusts.
+# this binary's magic is one flipped bit from the older ones
+# "3" is one bit from "1" and "2": a damaged header reads as a state of this
+# binary, whose digests hold no hole.
 <<<
 #define CSUM_STATE_MAGIC	0x4f414e5343534d34ULL	/* "OANSCSM4" */
 ===

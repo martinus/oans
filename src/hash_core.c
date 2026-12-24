@@ -180,12 +180,12 @@ static bool hole_read_before(const struct fiemap *fiemap, unsigned int i,
 }
 
 bool hash_core_extent_digests_changed(const struct fiemap *fiemap,
-				      unsigned int bsize, uint64_t upto)
+				      unsigned int bsize, size_t filesize)
 {
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
 		const struct fiemap_extent *e = &fiemap->fm_extents[i];
 
-		if (e->fe_logical >= upto)
+		if (e->fe_logical >= filesize)
 			break;
 		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS) &&
 		    hole_read_before(fiemap, i, bsize))
@@ -194,10 +194,23 @@ bool hash_core_extent_digests_changed(const struct fiemap *fiemap,
 	return false;
 }
 
-unsigned int hash_core_row_flags(const struct fiemap *fiemap, size_t filesize)
+unsigned int hash_core_kinds(const struct hash_params *p)
+{
+	return FILE_HASH_KINDS_KNOWN |
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+	       (p->block_hashes ? FILE_BLOCK_HASHES : 0);
+}
+
+unsigned int hash_core_map_flags(const struct fiemap *fiemap, size_t filesize)
 {
 	return FILE_SCAN_CHECKED |
 	       (fiemap_has_hole(fiemap, filesize) ? FILE_HAS_HOLE : 0);
+}
+
+unsigned int hash_core_row_flags(const struct hash_params *p,
+				 const struct fiemap *fiemap, size_t filesize)
+{
+	return hash_core_map_flags(fiemap, filesize) | hash_core_kinds(p);
 }
 
 /* Check if the block starting at buf is full of zeroes */
@@ -432,8 +445,7 @@ static bool too_many_zeroes(const struct fiemap *fiemap, size_t filesize,
  * an inline extent followed by a hole was hashed as zeroes, its data included.
  */
 bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
-				 unsigned int bsize, uint64_t zero_max,
-				 uint64_t upto)
+				 unsigned int bsize, uint64_t zero_max)
 {
 	bool as_desc = too_many_zeroes(fiemap, filesize, zero_max);
 	unsigned int cursor = 0;
@@ -448,7 +460,7 @@ bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
 	}
 
 	while ((off = next_zero_run(fiemap, filesize, bsize, off, cursor)) <
-	       MIN(upto, filesize)) {
+	       filesize) {
 		struct zero_run run = zero_run_at(fiemap, filesize, bsize, off,
 						  &cursor);
 
@@ -652,7 +664,7 @@ static int process_extents(struct hash_core *hc, size_t bytes)
 		 * extent a different digest behind every hole size, and the
 		 * extent pass never matched it (#315). Step over the gap.
 		 */
-		if (file_off < extent->fe_logical && hc->p.old_digests != 1) {
+		if (file_off < extent->fe_logical && !hc->p.old_digests) {
 			size_t gap = extent->fe_logical - file_off;
 
 			if (gap > bytes - buf_off)

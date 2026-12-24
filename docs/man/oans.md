@@ -113,7 +113,11 @@ file is recorded once.
     path can name another program's data. If it exists, `oans` compares the
     stored size/mtime of each recorded path and re-hashes only what changed.
     Paths that no longer exist on disk are pruned automatically (by existence,
-    so files merely outside the paths scanned this run are kept); the database
+    so files merely outside the paths scanned this run are kept). Files inside
+    those paths that this run's options leave out (**\--exclude**, the size
+    limits, **\--skip-readonly-subvols**), or that are no regular files any
+    more, are dropped as well, so they take no part in deduplication; a later
+    run that lets them in again re-hashes them. The database
     is compacted once enough of it is free.
 
     New files are added to the hashfile only when they are reachable from the
@@ -167,6 +171,8 @@ file is recorded once.
   ~ Skip regular files smaller than *SIZE* bytes (suffixes `K`/`M`/`G`
     accepted). Trees full of tiny files scan much faster this way, since such
     files rarely dedupe usefully. Default **1**, which skips only empty files.
+    Skipped files already in the hashfile are dropped from it, so lowering the
+    limit later means re-hashing them.
 
 <!-- Keep the blank line between this term and its `~` body below: without it
      pandoc >=3.9 collapses this multi-paragraph definition into a single block. -->
@@ -181,10 +187,9 @@ file is recorded once.
 
     <!-- -->
 
-    Like **\--min-filesize**, this shapes only what is *scanned*. A file hashed
-    by an earlier run and excluded by a later **\--max-filesize** keeps its rows
-    until it is deleted from disk — pruning is by existence, not by whether a
-    run covered the file — so it is simply not re-scanned, and never re-deduped.
+    Like **\--min-filesize**, this drops the skipped files an earlier run stored
+    in the hashfile, so they are never deduped; raising or removing the limit
+    later means re-hashing them.
 
 **\--skip-zeroes**
   ~ Detect and skip all-zero blocks while reading. Speeds up scanning of sparse
@@ -234,6 +239,13 @@ file is recorded once.
 
     <!-- -->
 
+    Files an earlier run stored in the hashfile and this run excludes are
+    dropped from it, so they are not deduped either. That includes a pattern
+    given only once, on top of a replay. Removing the pattern later means
+    re-hashing them.
+
+    <!-- -->
+
     A pattern that matches nothing during the scan is reported as a warning
     (when a very large number of paths is excluded, only if it was checked
     against all of them); a
@@ -262,12 +274,15 @@ file is recorded once.
         dedupe that pure extent matching misses. Powerful but CPU-intensive and
         larger on disk. Default
         **off**. (This path is under active development and its semantics may
-        change.)
+        change.) With a hashfile, the first run with it re-hashes every file an
+        earlier run hashed without it.
 
     **[no]only_whole_files**
       ~ Restrict dedupe to entire, byte-identical files, disabling both extent-
         and block-level matching. The hashfile is smaller and some steps are
-        faster, but less duplication is found. Default **off**.
+        faster, but less duplication is found. Default **off**. The first run
+        without it re-hashes the files hashed with it, whose extents were not
+        recorded.
 
 ## Threads
 
@@ -394,7 +409,8 @@ to, a replay included.
 
     **\--stats** flags them when the stored scan configuration no longer uses
     partial matching. Pruning is explicit rather than automatic because a later
-    **\--dedupe-options=partial** run must re-hash the tree to rebuild them.
+    **\--dedupe-options=partial** run re-hashes the tree, once, to rebuild
+    them.
 
 <!-- -->
 
@@ -445,7 +461,9 @@ to, a replay included.
     Detection is by property (the subvolume's read-only flag), not by directory
     name, so it never fires on a writable directory that merely happens to be
     called `.snapshots`. The number skipped is reported in the run summary and
-    in **\--json**; the choice is stored in the hashfile and replayed.
+    in **\--json**; the choice is stored in the hashfile and replayed. Snapshot
+    files an earlier run stored in the hashfile are dropped from it, so nothing
+    is deduped against them; turning the option off later means re-hashing them.
 
     A whole-file group with a member in a read-only subvolume prefers it as the
     dedupe **target**, so the writable copies are rewritten to point at it rather
@@ -848,6 +866,9 @@ once. `SIGKILL` still discards the batch, as it must. An interrupted run is
 deliberately **not** added to **\--history**: it covered whatever part of the
 tree it reached, and recording it would make a partial scan read as a complete
 one.
+
+A checkpoint left by an older version is not used: the file is hashed from the
+start, once.
 
 A checkpoint is only used if the file's size and modification time are still
 what they were, which is the same test `oans` applies to every file in a

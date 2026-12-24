@@ -17,7 +17,7 @@ import os
 import stat
 import unittest
 
-from harness import DuperemoveTest
+from harness import DuperemoveTest, FILE_FLAGS
 
 
 class ScanSkipsTest(DuperemoveTest):
@@ -110,7 +110,8 @@ class ScanSkipsTest(DuperemoveTest):
         self.mkrand("tree/a.bin", 200000)
         self.scan(self.path("tree"))
         digest = self.hf_scalar("select hex(digest) from files")
-        self.hf_exec("update files set flags = flags & ~512")
+        zero_run = FILE_FLAGS["FILE_ZERO_RUN_CHECKED"]
+        self.hf_exec(f"update files set flags = flags & ~{zero_run}")
         self.dm("-r", "-v", self.path("tree"),
                 env={"DUPEREMOVE_FIEMAP_UNSTABLE": "1"})
 
@@ -118,7 +119,7 @@ class ScanSkipsTest(DuperemoveTest):
                       self.out)
         self.assertNotIn("Unable to map", self.out)
         self.assertEqual([(digest, 0)], self.hf_query(
-            "select hex(digest), flags & 512 from files"),
+            f"select hex(digest), flags & {zero_run} from files"),
             "the row stays, and the next run asks again")
 
     def test_history_marks_a_degraded_run(self):

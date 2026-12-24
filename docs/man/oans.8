@@ -134,8 +134,13 @@ Any other existing database is refused and left untouched (exit status
 If it exists, \f[CR]oans\f[R] compares the stored size/mtime of each
 recorded path and re\-hashes only what changed.
 Paths that no longer exist on disk are pruned automatically (by
-existence, so files merely outside the paths scanned this run are kept);
-the database is compacted once enough of it is free.
+existence, so files merely outside the paths scanned this run are kept).
+Files inside those paths that this run\(cqs options leave out
+(\f[B]\-\-exclude\f[R], the size limits,
+\f[B]\-\-skip\-readonly\-subvols\f[R]), or that are no regular files any
+more, are dropped as well, so they take no part in deduplication; a
+later run that lets them in again re\-hashes them.
+The database is compacted once enough of it is free.
 .PP
 New files are added to the hashfile only when they are reachable from
 the \f[I]file\f[R] arguments, so normally you pass the same paths and
@@ -206,6 +211,8 @@ Skip regular files smaller than \f[I]SIZE\f[R] bytes (suffixes
 Trees full of tiny files scan much faster this way, since such files
 rarely dedupe usefully.
 Default \f[B]1\f[R], which skips only empty files.
+Skipped files already in the hashfile are dropped from it, so lowering
+the limit later means re\-hashing them.
 .TP
 \f[B]\-\-max\-filesize\f[R]=\f[I]SIZE\f[R]
 Skip regular files larger than \f[I]SIZE\f[R] bytes (suffixes
@@ -218,12 +225,9 @@ It is an error to give a \f[I]SIZE\f[R] below
 \f[B]\-\-min\-filesize\f[R], since nothing could then be scanned.
 .RS
 .PP
-Like \f[B]\-\-min\-filesize\f[R], this shapes only what is
-\f[I]scanned\f[R].
-A file hashed by an earlier run and excluded by a later
-\f[B]\-\-max\-filesize\f[R] keeps its rows until it is deleted from disk
-\(em pruning is by existence, not by whether a run covered the file \(em
-so it is simply not re\-scanned, and never re\-deduped.
+Like \f[B]\-\-min\-filesize\f[R], this drops the skipped files an
+earlier run stored in the hashfile, so they are never deduped; raising
+or removing the limit later means re\-hashing them.
 .RE
 .TP
 \f[B]\-\-skip\-zeroes\f[R]
@@ -285,6 +289,11 @@ excluded directory, since naming it is explicit; the patterns still
 apply to that path itself and to everything below it.
 Negation (\f[CR]!\f[R]) is not supported.
 .PP
+Files an earlier run stored in the hashfile and this run excludes are
+dropped from it, so they are not deduped either.
+That includes a pattern given only once, on top of a replay.
+Removing the pattern later means re\-hashing them.
+.PP
 A pattern that matches nothing during the scan is reported as a warning
 (when a very large number of paths is excluded, only if it was checked
 against all of them); a malformed one (an unterminated \f[CR][\f[R], or
@@ -315,6 +324,8 @@ finding dedupe that pure extent matching misses.
 Powerful but CPU\-intensive and larger on disk.
 Default \f[B]off\f[R].
 (This path is under active development and its semantics may change.)
+With a hashfile, the first run with it re\-hashes every file an earlier
+run hashed without it.
 .TP
 \f[B][no]only_whole_files\f[R]
 Restrict dedupe to entire, byte\-identical files, disabling both
@@ -322,6 +333,8 @@ extent\- and block\-level matching.
 The hashfile is smaller and some steps are faster, but less duplication
 is found.
 Default \f[B]off\f[R].
+The first run without it re\-hashes the files hashed with it, whose
+extents were not recorded.
 .RE
 .SS Threads
 Each pool of worker threads has its own option.
@@ -476,7 +489,7 @@ block digests.
 \f[B]\-\-stats\f[R] flags them when the stored scan configuration no
 longer uses partial matching.
 Pruning is explicit rather than automatic because a later
-\f[B]\-\-dedupe\-options=partial\f[R] run must re\-hash the tree to
+\f[B]\-\-dedupe\-options=partial\f[R] run re\-hashes the tree, once, to
 rebuild them.
 .RE
 .TP
@@ -535,6 +548,9 @@ directory name, so it never fires on a writable directory that merely
 happens to be called \f[CR].snapshots\f[R].
 The number skipped is reported in the run summary and in
 \f[B]\-\-json\f[R]; the choice is stored in the hashfile and replayed.
+Snapshot files an earlier run stored in the hashfile are dropped from
+it, so nothing is deduped against them; turning the option off later
+means re\-hashing them.
 .PP
 A whole\-file group with a member in a read\-only subvolume prefers it
 as the dedupe \f[B]target\f[R], so the writable copies are rewritten to
@@ -993,6 +1009,9 @@ A second signal is not trapped and kills at once.
 An interrupted run is deliberately \f[B]not\f[R] added to
 \f[B]\-\-history\f[R]: it covered whatever part of the tree it reached,
 and recording it would make a partial scan read as a complete one.
+.PP
+A checkpoint left by an older version is not used: the file is hashed
+from the start, once.
 .PP
 A checkpoint is only used if the file\(cqs size and modification time
 are still what they were, which is the same test \f[CR]oans\f[R] applies

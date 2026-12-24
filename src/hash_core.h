@@ -130,15 +130,12 @@ struct hash_params {
 	bool extent_hashes;		/* digest every extent (not only_whole_files) */
 	uint64_t zero_max;		/* HASH_ZERO_MAX, or a test's */
 	/*
-	 * DUPEREMOVE_OLD_HOLE_DIGESTS: hash as the binaries did that saved
-	 * checksum states of this version (running_checksum_old_version());
-	 * 0, the default, hashes as this one does.
-	 * 1 (before FILE_HOLE_EXTENT_CHECKED): a hole the scan reads goes into
-	 *   the next extent's digest, and everything 2 does.
-	 * 2 (before FILE_ZERO_RUN_CHECKED): a run of whole blocks of hole goes
-	 *   into the file digest as a descriptor however short it is.
+	 * DUPEREMOVE_OLD_HOLE_DIGESTS: hash holes as the binaries before
+	 * FILE_HOLE_EXTENT_CHECKED did. One the scan reads goes into the next
+	 * extent's digest, and a run of whole blocks into the file digest as a
+	 * descriptor however short it is (FILE_ZERO_RUN_CHECKED).
 	 */
-	unsigned int old_digests;
+	bool old_digests;
 };
 
 /* Where the bytes come from. */
@@ -279,25 +276,34 @@ void hash_rows_free(struct hash_rows *rows);
 /* Take over the staged rows; `hc` holds none after, so frees none. */
 struct hash_rows hash_core_take_rows(struct hash_core *hc);
 
-/* The files.flags bits that hashing a file with this map, or rechecking its row
- * against it, earns: FILE_SCAN_CHECKED, and FILE_HAS_HOLE if it has one. */
-unsigned int hash_core_row_flags(const struct fiemap *fiemap, size_t filesize);
+/*
+ * The kinds of hashes a run with these parameters computes, as bits of
+ * files.flags (file_flags.h): FILE_HASH_KINDS_KNOWN with FILE_*_HASHES.
+ */
+unsigned int hash_core_kinds(const struct hash_params *p);
+
+/* The bits a recheck of a row against its file's map earns: FILE_SCAN_CHECKED,
+ * and FILE_HAS_HOLE if it has one. */
+unsigned int hash_core_map_flags(const struct fiemap *fiemap, size_t filesize);
+
+/* Both: what the row of a file says that was hashed with `p` by this map, to
+ * its end or to a checkpoint, or that has its hashes from one that was. */
+unsigned int hash_core_row_flags(const struct hash_params *p,
+				 const struct fiemap *fiemap, size_t filesize);
 
 /*
  * Whether a binary older than FILE_HOLE_EXTENT_CHECKED may have read a hole into
- * the digest of a data extent that starts before `upto`, at hash block size
+ * the digest of a data extent of a file with this map, at hash block size
  * `bsize`. Erring wide costs one rehash.
  */
 bool hash_core_extent_digests_changed(const struct fiemap *fiemap,
-				      unsigned int bsize, uint64_t upto);
+				      unsigned int bsize, size_t filesize);
 
 /*
- * Whether a binary older than FILE_ZERO_RUN_CHECKED gave the first `upto` bytes
- * of a file with this map another file digest than this one does. Erring wide
- * costs one rehash.
+ * Whether a binary older than FILE_ZERO_RUN_CHECKED gave a file with this map
+ * another file digest than this one does. Erring wide costs one rehash.
  */
 bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
-				 unsigned int bsize, uint64_t zero_max,
-				 uint64_t upto);
+				 unsigned int bsize, uint64_t zero_max);
 
 #endif	/* __HASH_CORE_H__ */

@@ -792,7 +792,7 @@ static int hf_count_work(struct dbhandle *wdb, void *arg)
 
 struct hf_flags {
 	int64_t id;
-	unsigned int clear;	/* taken out of the row before it is read */
+	unsigned int clear, set;	/* before the row is read */
 	unsigned int flags;	/* out */
 };
 
@@ -801,8 +801,8 @@ static int hf_flags_work(struct dbhandle *wdb, void *arg)
 	struct hf_flags *f = arg;
 	char sql[128];
 
-	snprintf(sql, sizeof(sql), "update files set flags = flags & ~%u where"
-		 " id = %" PRId64, f->clear, f->id);
+	snprintf(sql, sizeof(sql), "update files set flags = flags & ~%u | %u"
+		 " where id = %" PRId64, f->clear, f->set, f->id);
 	if (sqlite3_exec(wdb->db, sql, NULL, NULL, NULL))
 		abort();
 	snprintf(sql, sizeof(sql), "select flags from files where id = %" PRId64,
@@ -814,10 +814,15 @@ static int hf_flags_work(struct dbhandle *wdb, void *arg)
 /*
  * A row says whether its file has a hole, for the election of a dedupe target.
  * The one hashed says so, and so does an older binary's that its recheck keeps:
- * this hole is within the only block, so it changes no digest.
+ * this hole is within the only block, so it changes no digest. That row did not
+ * say which hashes it has either. One look settles both, and what the row said
+ * besides stays.
  */
 MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
 	static const struct scanw_ops ops = { .work = hf_flags_work };
+	const unsigned int kinds = FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES;
+	const unsigned int old = FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	const size_t size = 100000, data[2] = { size, 16384 };
 	unsigned int hashed[2], cleared[2], rechecked[2];
 	char dir[PATH_MAX], path[PATH_MAX];
@@ -830,6 +835,7 @@ MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
 		struct pscan_thread slot = {0};
 		struct csum_worker wk;
 		struct hf_flags f = {0};
+		struct file row = { .size = size };
 		int64_t ids[1];
 		int fd;
 
@@ -850,11 +856,15 @@ MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
 		scanw_unit(fs.writer, &ops, &f);
 		hashed[i] = f.flags;
 
-		f.clear = FILE_ZERO_RUN_CHECKED | FILE_HAS_HOLE;
+		f.clear = ~old;
+		f.set = FILE_DEDUPE_REFUSED;
 		scanw_unit(fs.writer, &ops, &f);
 		cleared[i] = f.flags;
-		kept[i] = scan_row_ok(&fs, path, ids[0], size, f.flags);
-		f.clear = 0;
+		row.id = ids[0];
+		row.flags = f.flags;
+		fs.params.hash = fs.hash.cfg.hash;
+		kept[i] = row_is_current(&fs, db, path, &row);
+		f.clear = f.set = 0;
 		scanw_unit(fs.writer, &ops, &f);
 		rechecked[i] = f.flags;
 		layout_copy_free(&fs.layout);
@@ -867,13 +877,13 @@ MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
 		return;
 	}
 	for (unsigned int i = 0; i < 2; i++) {
-		unsigned int want = FILE_SCAN_CHECKED | (i ? FILE_HAS_HOLE : 0);
+		unsigned int want = FILE_SCAN_CHECKED | kinds |
+				    (i ? FILE_HAS_HOLE : 0);
 
 		mu_check(kept[i]);
 		mu_assert_int_eq(want, hashed[i]);
-		mu_assert_int_eq(FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED,
-				 cleared[i]);
-		mu_assert_int_eq(want, rechecked[i]);
+		mu_assert_int_eq(old | FILE_DEDUPE_REFUSED, cleared[i]);
+		mu_assert_int_eq(want | FILE_DEDUPE_REFUSED, rechecked[i]);
 	}
 }
 
@@ -900,11 +910,16 @@ MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
 					  .blocks = blocks,
 					  .blocks_count = 3,
 					  .blocks_index = 3 } };
+	const struct fm_rec recs[] = { { 0, 1 << 20, 65536, 0 } };
+	_cleanup_(freep) struct fiemap *map = mkmap(recs, 1);
+	static const struct scanw_ops flags = { .work = hf_flags_work };
+	struct hf_flags row = {0};
 	int64_t ids[1], n[2];
 	int failed, stored;
 
 	hb_init(&fs, &wk, ids, 1, 931200, NULL);
 	hash_core_start(&hc);
+	hc.fiemap = map;
 	/* On the writer's own connection, so it goes with it. */
 	if (scanw_unit(fs.writer, &sql, "create temp trigger fail_ck before "
 		       "insert on scan_checkpoints begin "
@@ -922,6 +937,8 @@ MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
 	stored = write_checkpoint(fs.writer, &hc, ids[0], 7);
 	n[1] = ids[0];
 	scanw_unit(fs.writer, &count, &n[1]);
+	row.id = ids[0];
+	scanw_unit(fs.writer, &flags, &row);
 
 	mu_check(failed != 0);
 	mu_assert_int_eq(0, n[0]);
@@ -930,65 +947,9 @@ MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
 	mu_assert_int_eq(0, hc.rows.extents_index);
 	mu_assert_int_eq(0, hc.rows.blocks_index);
 	mu_assert_int_eq(3, hc.rows.blocks_flushed);
-}
-
-/*
- * An older binary's checkpoint is refused when the file has a whole block of
- * hole before it, which that binary put into the file digest as an offset and a
- * length; before the hole, and one of this binary's, it is taken over.
- *
- *   data [0, B) | hole [B, 2B) | data [2B, 4B)
- */
-MU_TEST(test_an_older_checkpoint_past_a_hole_is_declined) {
-	const uint64_t B = 128 * 1024;
-	const struct fm_rec recs[] = {
-		{ 0, 1 << 20, B, 0 },
-		{ 2 * B, 4 << 20, 2 * B, FIEMAP_EXTENT_LAST } };
-	/* A hole within a block, read as zeroes: only version 1 got it wrong. */
-	const struct fm_rec read_hole[] = {
-		{ 0, 1 << 20, B / 2, 0 },
-		{ B / 4 * 3, 4 << 20, B / 4 * 13, FIEMAP_EXTENT_LAST } };
-	const struct {
-		const struct fm_rec *recs;
-		unsigned int version;
-		uint64_t off;
-		bool taken;
-	} cases[] = {
-		{ recs, CSUM_STATE_VERSION, 2 * B, true },
-		{ recs, 2, B, true },
-		{ recs, 2, 2 * B, false },
-		{ recs, 1, 2 * B, false },
-		{ read_hole, 2, 2 * B, true },
-		{ read_hole, 1, 2 * B, false },
-	};
-	_cleanup_(rb_free) struct filescan fs;
-	struct csum_worker wk;
-	int64_t ids[1];
-	bool taken[ARRAY_SIZE(cases)];
-	uint64_t off[ARRAY_SIZE(cases)];
-
-	hb_init(&fs, &wk, ids, 1, 931300, NULL);
-	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
-		struct pscan_thread slot = {0};
-		char path[] = "/hb/931300";
-		struct scan_resume r = { .csum = start_running_checksum(),
-					 .version = cases[i].version,
-					 .off = cases[i].off };
-		struct file_to_scan f = { .path = path, .fileid = ids[0],
-					  .filesize = 4 * B, .resume = &r };
-		struct hash_core hc = { .filesize = 4 * B,
-					.p = { .blocksize = B,
-					       .zero_max = HASH_ZERO_MAX },
-					.fiemap = mkmap(cases[i].recs, 2) };
-
-		taken[i] = adopt_resume(fs.writer, &hc, &f, &slot);
-		off[i] = hc.off;
-		free(hc.fiemap);
-	}
-	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
-		mu_check(taken[i] == cases[i].taken);
-		mu_check(off[i] == (cases[i].taken ? cases[i].off : 0));
-	}
+	/* The row says what a finished one of this run says. */
+	mu_assert_int_eq(FILE_SCAN_CHECKED | FILE_HAS_HOLE |
+			 FILE_HASH_KINDS_KNOWN, row.flags);
 }
 
 static bool lc_not_readonly(const void *ctx [[maybe_unused]],
@@ -1087,4 +1048,91 @@ MU_TEST(test_a_file_stopped_midway_credits_only_what_was_read) {
 
 	mu_check(bytes == READ_BUF_LEN);
 	mu_check(files == 0);
+}
+
+/* The hashes a run computes, as the flags its rows carry. */
+MU_TEST(test_scan_hash_kinds_follow_the_parameters) {
+	const unsigned int known = FILE_HASH_KINDS_KNOWN,
+			   e = known | FILE_EXTENT_HASHES,
+			   b = known | FILE_BLOCK_HASHES;
+
+	mu_check(hash_core_kinds(&(struct hash_params){0}) == known);
+	mu_check(hash_core_kinds(&(struct hash_params){
+				 .extent_hashes = true }) == e);
+	mu_check(hash_core_kinds(&(struct hash_params){
+				 .block_hashes = true }) == b);
+	mu_check(hash_core_kinds(&(struct hash_params){
+				 .extent_hashes = true,
+				 .block_hashes = true }) == (e | b));
+}
+
+/*
+ * A checkpoint's row says which hashes the run computed up to it, and only
+ * those: the run may have carried on from one that computed more.
+ */
+MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t id = put_unscanned_file(db, "/hb/kinds", 930700, 0);
+	_cleanup_(freep) void *state = calloc(1, running_checksum_state_size());
+	struct scan_checkpoint cp = { .loff = 4096, .size = 8192, .mtime = 1,
+				      .file_state = state };
+	struct hash_rows rows = {0};
+	struct checkpoint_unit u = { .rows = &rows, .fileid = id, .cp = &cp };
+	const unsigned int kinds[] = {
+		FILE_HASH_KINDS_KNOWN | FILE_BLOCK_HASHES | FILE_EXTENT_HASHES,
+		FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES,
+	};
+
+	mu_check(state != NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(kinds); i++) {
+		_cleanup_(file_cleanup) struct file got = {0};
+
+		u.flags = kinds[i];
+		mu_assert_int_eq(0, checkpoint_work(db, &u));
+		mu_assert_int_eq(0, dbfile_describe_file(db, 930700, 0, &got));
+		mu_check(got.flags == kinds[i]);
+	}
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from scan_checkpoints") == 1);
+}
+
+/*
+ * A checkpoint without an extent digest in progress is resumed by a run that
+ * hashes extents at an extent's end, but not inside a data extent: its own run
+ * hashed none (#281). The row's flags say so too, unless the run was an older
+ * binary's.
+ */
+MU_TEST(test_a_resume_needs_the_extents_before_it) {
+	static const struct {
+		uint64_t off;
+		bool extent_hashes, adopted;
+	} cases[] = {
+		{ 4096, true, true },
+		{ 12288, true, false },
+		{ 12288, false, true },
+	};
+	const struct fm_rec recs[] = {
+		{ 0, 1 << 20, 4096, 0 },
+		{ 8192, 2 << 20, 8192, FIEMAP_EXTENT_LAST },
+	};
+	_cleanup_(freep) struct fiemap *map = mkmap(recs, ARRAY_SIZE(recs));
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot = {0};
+	int64_t ids[ARRAY_SIZE(cases)];
+
+	hb_init(&fs, &wk, ids, ARRAY_SIZE(cases), 930800, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct scan_resume r = { .off = cases[i].off,
+					 .csum = start_running_checksum() };
+		struct file_to_scan file = { .path = "/hb/resumed",
+					     .fileid = ids[i], .resume = &r };
+		struct hash_core hc = { .fiemap = map,
+				.p.extent_hashes = cases[i].extent_hashes };
+
+		mu_check(adopt_resume(fs.writer, &hc, &file, &slot) ==
+			 cases[i].adopted);
+		mu_check(r.csum == NULL);
+		mu_check(hc.off == (cases[i].adopted ? cases[i].off : 0));
+	}
 }

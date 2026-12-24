@@ -69,6 +69,9 @@ struct layout_copy_file {
 	uint64_t		filesize;
 	int64_t			fileid;
 	int			fd;
+	/* hash_core_row_flags(): the donor's too, being of the same run and
+	 * the same layout. */
+	unsigned int		flags;
 	/* Whether `fd` is in a read-only subvolume, asked only on a hit. */
 	bool			(*readonly_subvol)(const void *ctx, int fd);
 	const void		*readonly_subvol_ctx;

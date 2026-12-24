@@ -292,6 +292,33 @@ MU_TEST(test_walk_without_recurse_lists_only_the_root)
 }
 
 /*
+ * A directory that became a symlink after it was queued is not followed: the
+ * files it leads to are outside the tree. It is counted as skipped.
+ */
+MU_TEST(test_walk_does_not_follow_a_directory_that_became_a_link)
+{
+	char *root = wt_mkroot(), *outside = wt_mkroot();
+	g_autofree char *link = g_strdup_printf("%s/was_a_dir", root);
+	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
+	struct wt_seen seen;
+
+	wt_touch(outside, "f");
+	if (symlink(outside, link))
+		abort();
+	filescan_get_skips(&wt_stats, before);
+	hang_guard(__func__);
+	seen = wt_walk(link, 2, true);	/* queued as a directory would be */
+	hang_unguard();
+	filescan_get_skips(&wt_stats, after);
+	wt_rmroot(root);
+	wt_rmroot(outside);
+
+	mu_assert(seen.files == 0, "a file outside the tree was listed");
+	mu_check(after[SCAN_SKIP_UNREADABLE] ==
+		 before[SCAN_SKIP_UNREADABLE] + 1);
+}
+
+/*
  * Nothing to hand over still ends the walk: an empty root, a tree of only
  * directories, a walk seeded with nothing, and a directory whose path could
  * not be allocated (#288: the NULL was queued after the pending count went
@@ -684,6 +711,34 @@ MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
 	mu_assert(long_ok, "a path longer than PATH_MAX did not come through");
 	mu_check(short_ok);
 	mu_check(ended);
+}
+
+/* The mtime a listed file with this timestamp is queued with. */
+static uint64_t wt_mtime(int64_t sec, uint32_t nsec)
+{
+	struct statx st = { .stx_mtime = { .tv_sec = sec, .tv_nsec = nsec } };
+	struct walk_stat ws;
+
+	walk_stat_of(&ws, &st);
+	return ws.mtime;
+}
+
+/*
+ * A timestamp past 2262 does not fit a signed 64-bit count of nanoseconds. It
+ * must not overflow one (UBSan), must stay what older hashfiles stored, the
+ * wrapped product, and two such times must stay different, or a changed file
+ * looks unchanged. A time before 1970 is the same case with a borrow.
+ */
+MU_TEST(test_walk_a_far_mtime_is_kept_apart)
+{
+	const int64_t far = 10000000000;	/* the year 2286 */
+
+	mu_check(wt_mtime(far, 7) == 10000000000000000007ULL);
+	mu_check(wt_mtime(far, 7) != wt_mtime(far, 8));
+	mu_check(wt_mtime(far, 7) != wt_mtime(far + 1, 7));
+	/* Past 64 bits too: 2^64 ns is the year 2554. */
+	mu_check(wt_mtime(3 * far, 0) == 11553255926290448384ULL);
+	mu_check(wt_mtime(-1, 999999999) == UINT64_MAX);
 }
 
 enum wt_stop { WT_ABORT, WT_INTERRUPT, WT_STOPPED };

@@ -39,9 +39,11 @@ paths:
   - `FILE_HOLE_EXTENT_CHECKED` (`& 16`): rehash when a data extent follows a gap unaligned to the hash block, or a preallocated extent; deliberately wider than exact (`hole_read_before()`).
   - `FILE_ZERO_RUN_CHECKED` (`& 512`): rehash when a run has a hole; in a file past `HASH_ZERO_MAX`, where a hole alone changed nothing, when a run has a preallocated extent or `-b` does not divide `READ_BUF_LEN`; in any file when an inline extent ends before EOF (`hash_core_zero_runs_changed()`); preallocated-only and dense files keep their digests.
   - `FILE_HAS_HOLE` (`& 1024`) is no recheck bit: it says the file is sparse, for the target election (`dedupe-seq.md`).
+  - The hash kinds (`& 64` extents, `& 128` blocks, `& 256` known) are repaired the same way but judged by the stored rows, not a fiemap (`hashfile-schema.md`). `row_is_current()` does both in one look: a row lacking a kind is rehashed without a fiemap, any other gets all its marks in one unit.
+  - Build a row's flags with `hash_core_row_flags()` (hashed, copied, checkpointed) or add `hash_core_map_flags()` (rechecked), so no writer forgets one set.
 
 ## Checkpoints across versions
 
-- Refuse an older binary's checkpoint after such a gap. `ext_loff >= loff` is refused from anyone; later damage (extent state, or rows `dbfile_remove_hashes_from()` keeps) is invisible.
-- The checksum state magic tells the writer: `OANSCSM1`, `OANSCSM2`, and `OANSCSM4` for version 3 (a "3" is one flipped bit from the other two, and a damaged header must not read as another version). `adopt_resume()` refuses version 1 when a data extent before its offset is one `hash_core_extent_digests_changed()` names, and versions 1 and 2 when `hash_core_zero_runs_changed()` says so up to the offset. Decide at adoption; a re-save has the current version. Older binaries refuse a newer version and rehash.
-- `DUPEREMOVE_OLD_HOLE_DIGESTS=1` or `=2` hashes as the binaries that saved that version and saves their states (`running_checksum_old_version()`); never fake one by rewriting the magic (that cannot yield a wrong digest). Pinned by `test_an_older_binarys_checkpoint_*`.
+- `ext_loff >= loff` is refused from anyone; later damage (extent state, or rows `dbfile_remove_hashes_from()` keeps) is invisible.
+- An older binary's checkpoint is never resumed (`hash-resume.md`), so nothing has to find out whether it hashed a hole: its row lacks `FILE_HASH_KINDS_KNOWN`, and a state with another magic than `OANSCSM4` does not restore. The magic check stays: an older binary that starts such a file over leaves the row's flags as they were. "3" is not used, being one flipped bit from the older "1" and "2".
+- `DUPEREMOVE_OLD_HOLE_DIGESTS` hashes every hole as the binaries before `FILE_HOLE_EXTENT_CHECKED` did; with the row's flags nulled it leaves what an older binary did (`test_an_older_binarys_checkpoint_after_a_hole_it_read_is_refused`).

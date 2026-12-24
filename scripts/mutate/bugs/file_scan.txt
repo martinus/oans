@@ -22,6 +22,65 @@
 	abort_on(!S_ISREG(st->mode));
 >>>
 
+# ---------------------------------------------------------------- renames
+
+# a renamed file whose old name another file has reads as a hard link
+# Two files swapped, a rotated log: the row keeps the old name, which is another
+# file's, and one of the two ends without a row or with the other's digest.
+# Caught by test_a_row_moves_when_its_name_is_stale.
+<<<
+	return longpath_lstat(path_in_db, &old) != 0 ||
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
+===
+	return longpath_lstat(path_in_db, &old) != 0 ||
+>>>
+
+# the old name is compared by inode number only (not shipped)
+# btrfs repeats inode numbers in every snapshot. Caught by test_a_row_moves_when_its_name_is_stale.
+<<<
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
+===
+	       old.st_ino != st->ino ||
+>>>
+
+# a rename deletes the row holding its new path before it stores its own
+# As `update or replace` did. With the highest id gone, SQLite hands it out
+# again, and the id another file read before that names this one. Caught by
+# test_two_swapped_files_each_get_a_row_of_their_own.
+<<< additive
+	if (dbfile->id)
+		dbfile_remove_hashes(wdb, dbfile->id);
+===
+	if (dbfile->id)
+		dbfile_remove_hashes(wdb, dbfile->id);
+	if (dbfile->id)
+		dbfile_remove_file(wdb, dbfile->filename);
+>>>
+
+# a file seeded from its checkpoint is counted again when the walk finds it
+# The count came before the seen-inode check. Caught by
+# test_a_seeded_file_is_scanned_once.
+<<<
+	if (scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
+===
+	if (scan_seen_inode(&fs->seen, st->ino, dbfile.subvol)) {
+		scan_stats_add_examined(&fs->stats, st->size);
+		return 0;
+	}
+>>>
+
+# a row keeps the name of a link the run leaves out (not shipped)
+# The prune drops it for that name, and the file, let in under another, is
+# missing from the dedupe phase until the next run. Caught by
+# test_a_row_moves_when_its_name_is_stale.
+<<<
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
+	       scan_roots_reject_path(roots, path_in_db);
+===
+	       old.st_ino != st->ino || old.st_dev != st->dev;
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # The blocks below were written with the consumer's row batch (file rows
@@ -153,11 +212,10 @@
 # holds. Caught by test_the_consumer_counts_each_regular_file_it_examines and
 # test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (st->nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+	if (st->nlink > 1 &&
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
 ===
-	scan_stats_add_examined(&fs->stats, st->size);
 >>>
 
 # a link is counted once only if the scan wrote its inode's row
@@ -165,24 +223,19 @@
 # link is up to date and writes no row, so every further link counts again.
 # Caught by test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (st->nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
 ===
-	if (row_batch_has_inode(&fs->rows, st->ino, dbfile.subvol))
-		row_batch_flush(fs);
-	if (!scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+	    scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
 >>>
 
 # no file is counted as examined
 # "Files scanned 0" after a scan of a whole tree. Caught by
 # test_the_consumer_counts_each_regular_file_it_examines.
 <<<
-	if (st->nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+		return 0;
+	scan_stats_add_examined(&fs->stats, st->size);
 ===
+		return 0;
 >>>
 
 # The blocks below were written with the listing snapshot's look at the clock
@@ -256,9 +309,101 @@
 # Not shipped: the file loses the election to a dense copy, and its holes are
 # filled. Caught by test_a_row_says_that_its_file_has_a_hole.
 <<<
-					hash_core_row_flags(fiemap, size) });
+	*mark |= hash_core_map_flags(fiemap, size);
 ===
-					FILE_SCAN_CHECKED });
+	*mark |= FILE_SCAN_CHECKED;
+>>>
+
+# the look at a row's extents forgets which hashes the row has
+# Not shipped: marked as checked but not as knowing its hashes, the row is asked
+# for them on every run. Caught by test_a_row_says_that_its_file_has_a_hole.
+<<<
+	*mark |= hash_core_map_flags(fiemap, size);
+===
+	*mark = hash_core_map_flags(fiemap, size);
+>>>
+
+# an unchanged file is up to date whichever hashes it has
+# A partial run after an ordinary one (or after --prune-block-hashes) finds no
+# block-level duplicate, and an ordinary run after an only_whole_files one no
+# extent. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
+<<<
+	if (hash_core_kinds(&fs->params.hash) & ~has) {
+===
+	if (0 & (hash_core_kinds(&fs->params.hash) & ~has)) {
+>>>
+
+# a run that needs fewer hashes than the row has hashes the file again
+# Not a shipped bug: an ordinary run after a partial one reads the whole tree
+# and drops its block hashes. Caught by the same test.
+<<<
+	if (hash_core_kinds(&fs->params.hash) & ~has) {
+===
+	if (hash_core_kinds(&fs->params.hash) != (has & ~FILE_SCAN_CHECKED)) {
+>>>
+
+# a file that cannot be opened loses the hashes it has
+# A partial run over a hashfile an ordinary one filled: the new row drops them,
+# and the hashing that should replace them fails. Caught by
+# test_a_file_that_cannot_be_opened_keeps_its_hashes.
+<<<
+		return fd == -1;
+	}
+	if ((row->flags
+===
+		return false;
+	}
+	if ((row->flags
+>>>
+
+# a row that says which hashes it has is asked for its rows all the same
+# Not a shipped bug: a file with no rows to show for a kind (zeroes under
+# --skip-zeroes) or with an only_whole_files group's missing extents is judged by
+# them. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date, whose rows
+# carry the flags alone.
+<<<
+	if (row->flags & FILE_HASH_KINDS_KNOWN)
+		return row->flags;
+	return row->flags | FILE_HASH_KINDS_KNOWN |
+===
+	return (row->flags & FILE_SCAN_CHECKED) | FILE_HASH_KINDS_KNOWN |
+>>>
+
+# every file of an older hashfile is hashed again
+# Not a shipped bug: the first run after an upgrade reads the whole tree. Caught
+# by test_an_older_row_is_asked_for_its_hashes_once.
+<<<
+	return row->flags | FILE_HASH_KINDS_KNOWN |
+	       dbfile_stored_hash_kinds(db, row->id);
+===
+	(void)db;
+	return row->flags | FILE_HASH_KINDS_KNOWN;
+>>>
+
+# what an older row's hashes told is not written down
+# Not a shipped bug: every run asks again, and once the dedupe phase has deleted
+# a file's extent rows a later one may hash it again. Caught by the same test.
+<<<
+	if (mark)
+		scanw_unit(fs->writer, &mark_checked_ops,
+===
+	if (mark & FILE_SCAN_CHECKED)
+		scanw_unit(fs->writer, &mark_checked_ops,
+>>>
+
+# a later link of an up-to-date inode is looked up again
+# On a tree of hard links (rsnapshot) a
+# rerun asks the hashfile and lstat()s the stored name once per link. Caught by
+# test_a_link_to_an_up_to_date_file_is_scanned_once.
+<<<
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
+	scan_stats_add_examined(&fs->stats, st->size);
+===
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		;
+	else
+		scan_stats_add_examined(&fs->stats, st->size);
 >>>
 
 # a walk that was begun but never run is leaked (not shipped)

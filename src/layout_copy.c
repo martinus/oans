@@ -179,7 +179,7 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 		return false;
 
 	/* Where the file lives is this file's business, not the donor's. */
-	u.flags = hash_core_row_flags(f->fiemap, f->filesize) |
+	u.flags = f->flags |
 		(f->readonly_subvol(f->readonly_subvol_ctx, f->fd) ?
 		 FILE_RO_SUBVOL : 0);
 

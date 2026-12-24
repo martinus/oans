@@ -248,27 +248,46 @@
 				"Skipping.\n", disp, strerror(err));
 >>>
 
-# An older binary's checkpoint past a hole is resumed
-# Not shipped: the file digest then holds the hole's offset and length and
-# matches no other copy, and its row says it was checked. Caught by
-# test_an_older_checkpoint_past_a_hole_is_declined.
-<<<
-	if (r->version <= 2 &&
-	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
-					hc->p.blocksize, hc->p.zero_max,
-					r->off))
-===
-	if (0)
->>>
-
 # A hashed file's row does not say that it has a hole
 # Not shipped: a dense copy, being less fragmented, is then elected over it and
 # the holes are filled with references to zeroes on disk. Caught by
 # test_a_row_says_that_its_file_has_a_hole.
 <<<
-		.flags = hash_core_row_flags(hc.fiemap, hc.filesize) |
+		.flags = hash_core_row_flags(&hc.p, hc.fiemap, hc.filesize) |
 ===
-		.flags = FILE_SCAN_CHECKED |
+		.flags = FILE_SCAN_CHECKED | hash_core_kinds(&hc.p) |
+>>>
+
+# a checkpoint does not say which hashes its run computed
+# A partial run resumes an ordinary one's checkpoint and leaves everything before
+# it without block hashes. Caught by
+# test_a_checkpoint_says_which_hashes_its_run_computed.
+<<<
+	if (!ret)
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->flags);
+	return ret;
+===
+	return ret;
+>>>
+
+# a checkpoint keeps the kinds of the run it carried on from
+# Not a shipped bug: an ordinary run resuming a partial one claims block hashes
+# for the part it hashed without them. Caught by the same test.
+<<<
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->flags);
+===
+		ret = dbfile_add_file_flags(wdb, u->fileid, u->flags);
+>>>
+
+# a checkpoint without extent state is resumed inside a data extent
+# #281: the extent's digest covered only the part from the offset on, for good.
+# Caught by test_a_resume_needs_the_extents_before_it.
+<<<
+		   e->fe_logical < r->off &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+===
+		   e->fe_logical < r->off && r->ext_len &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
 >>>
 
 # a file stopped midway is credited whole

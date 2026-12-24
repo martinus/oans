@@ -49,6 +49,14 @@ static int fake_stat(const char *path, struct stat *st)
 		stat_calls = 0;						\
 	} while (0)
 
+static void prune_report_free(struct prune_report *pr)
+{
+	free(pr->gone_dir);
+}
+
+/* No scan ran before this prune. */
+static const struct prune_oracles ask_nothing;
+
 static bool has_file(struct dbhandle *db, const char *name)
 {
 	g_autofree char *sql = g_strdup_printf(
@@ -79,7 +87,7 @@ MU_TEST(test_prune_only_enoent_and_enotdir_mean_gone) {
 	put_file(db, "/t/io", 5, 1);
 	put_file(db, "/t/loop", 6, 1);
 
-	mu_check(prune_missing(db, NULL, NULL, fake_stat, NULL) == 2);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &(struct prune_report){0}) == 2);
 	mu_check(rows(db, "files") == 4);
 	mu_check(!has_file(db, "/t/noent"));
 	mu_check(!has_file(db, "/t/notdir"));
@@ -111,6 +119,7 @@ static bool saw_everything(int64_t id, void *ctx)
 MU_TEST(test_prune_asks_no_stat_for_what_the_walk_saw) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	g_autoptr(GString) log = g_string_new("");
+	_cleanup_(prune_report_free) struct prune_report pr = {0};
 	static const struct fake_path fs[] = {
 		{ "/t/a", ENOENT }, { "/t/b", ENOENT },
 	};
@@ -119,13 +128,15 @@ MU_TEST(test_prune_asks_no_stat_for_what_the_walk_saw) {
 	mu_check(put_file(db, "/t/a", 1, 1) == 1);
 	put_file(db, "/t/b", 2, 1);
 
-	mu_check(prune_missing(db, saw_everything, NULL, fake_stat, NULL) == 0);
+	mu_check(prune_missing(db, &(struct prune_oracles){
+				.seen = saw_everything }, fake_stat, &pr) == 0);
 	mu_check(stat_calls == 0);
 	mu_check(rows(db, "files") == 2);
 
 	/* b's own stat, then its parent's: is the whole of /t gone? */
 	stat_log = log;
-	mu_check(prune_missing(db, saw_only_the_first, NULL, fake_stat, NULL) == 1);
+	mu_check(prune_missing(db, &(struct prune_oracles){
+				.seen = saw_only_the_first }, fake_stat, &pr) == 1);
 	stat_log = NULL;
 	mu_assert_string_eq("/t/b /t ", log->str);
 	mu_check(has_file(db, "/t/a"));
@@ -161,7 +172,7 @@ MU_TEST(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file) {
 	put_file(db, "/top/keep", 7, 1);		/* exists */
 
 	stat_log = log;
-	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr) == 5);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr) == 5);
 	stat_log = NULL;
 	mu_assert_string_eq("/g/a /g /g-here/c /g-here/d /g-here "
 			    "/top/x/y/z/f /top/x/y/z /top/x/y /top/x /top "
@@ -197,7 +208,7 @@ MU_TEST(test_prune_grows_past_its_initial_capacity) {
 	mu_check(dbfile_commit_trans(db->db) == 0);
 	mu_check(rows(db, "files") == n + 1);
 
-	mu_check(prune_missing(db, NULL, NULL, fake_stat, NULL) == (int64_t)n);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &(struct prune_report){0}) == (int64_t)n);
 	mu_check(rows(db, "files") == 1);
 	mu_check(has_file(db, "/keep"));
 }
@@ -208,6 +219,50 @@ static bool claims_seen(int64_t id, void *ctx)
 	const int64_t *seen_id = ctx;
 
 	return seen_id && id == *seen_id;
+}
+
+/* Rejects every row of subvolume 7 but inode 3, logging what it is asked. */
+static bool rejects_subvol_7(const struct dbfile_path_row *row, void *ctx)
+{
+	GString *log = ctx;
+
+	g_string_append_printf(log, "%s:%llu:%llu ", row->filename,
+			       (unsigned long long)row->ino,
+			       (unsigned long long)row->subvol);
+	return row->subvol == 7 && row->ino != 3;
+}
+
+/*
+ * The scan's say about a row it did not confirm: one it leaves out goes though
+ * its file exists or cannot be stat'ed, and is counted apart from the deleted
+ * ones. It is asked about no row it saw, which the common run is all of, and
+ * none that is gone.
+ */
+MU_TEST(test_prune_drops_what_the_scan_rejects) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(prune_report_free) struct prune_report pr = {0};
+	g_autoptr(GString) log = g_string_new("");
+	static const struct fake_path fs[] = {
+		{ "/r/gone", ENOENT }, { "/r/acces", EACCES },
+	};
+	const struct prune_oracles ask = { .seen = saw_only_the_first,
+					   .reject = rejects_subvol_7,
+					   .ctx = log };
+
+	USE_FAKE_FS(fs);
+	mu_check(put_row(db, "/r/seen", 1, 7, 10, 1) == 1);
+	put_row(db, "/r/out", 2, 7, 10, 1);
+	put_row(db, "/r/in", 3, 7, 10, 1);
+	put_row(db, "/r/gone", 4, 7, 10, 1);
+	put_row(db, "/r/acces", 5, 7, 10, 1);
+
+	mu_check(prune_missing(db, &ask, fake_stat, &pr) == 3);
+	mu_assert_string_eq("/r/out:2:7 /r/in:3:7 /r/acces:5:7 ", log->str);
+	mu_check(pr.rejected == 2);
+	mu_check(pr.in_gone_dirs == 0);
+	mu_check(has_file(db, "/r/seen"));
+	mu_check(has_file(db, "/r/in"));
+	mu_check(rows(db, "files") == 2);
 }
 
 /* A file that exists for the length of a test; the prune keeps its row. */
@@ -234,6 +289,7 @@ static void mkpresent(char *tmpl)
 MU_TEST(test_prune_keeps_what_still_exists) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	char present[] = "/tmp/oans-prune-XXXXXX";
+	_cleanup_(prune_report_free) struct prune_report pr = {0};
 
 	mkpresent(present);
 	put_file(db, present, 1, 1);
@@ -241,20 +297,22 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 	mu_check(rows(db, "files") == 2);
 
 	/* One gone, one still there. */
-	mu_check(prune_missing_files(db, NULL, NULL, NULL) == 1);
+	mu_check(prune_missing_files(db, &ask_nothing, &pr) == 1);
 	mu_check(rows(db, "files") == 1);
 	mu_check(dbfile_query_u64(db->db, "select ino from files") == 1);
 
 	/* A missing file the walk claims to have seen survives... */
 	int64_t ghost = put_file(db, "/tmp/oans-prune-also-not-here", 3, 1);
 
-	mu_check(prune_missing_files(db, claims_seen, &ghost, NULL) == 0);
+	mu_check(prune_missing_files(db, &(struct prune_oracles){
+				.seen = claims_seen, .ctx = &ghost }, &pr) == 0);
 	mu_check(rows(db, "files") == 2);
 
 	/* ...and goes once the claim is withdrawn. */
 	int64_t none = 0;
 
-	mu_check(prune_missing_files(db, claims_seen, &none, NULL) == 1);
+	mu_check(prune_missing_files(db, &(struct prune_oracles){
+				.seen = claims_seen, .ctx = &none }, &pr) == 1);
 	mu_check(rows(db, "files") == 1);
 
 	/*
@@ -266,7 +324,7 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 	snprintf(under, sizeof(under), "%s/child", present);
 	put_file(db, under, 4, 1);
 	mu_check(rows(db, "files") == 2);
-	mu_check(prune_missing_files(db, NULL, NULL, NULL) == 1);
+	mu_check(prune_missing_files(db, &ask_nothing, &pr) == 1);
 	mu_check(dbfile_query_u64(db->db, "select ino from files") == 1);
 
 	/*
@@ -283,7 +341,7 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 		abort();
 	put_file(db, loop, 5, 1);
 	mu_check(rows(db, "files") == 2);
-	mu_check(prune_missing_files(db, NULL, NULL, NULL) == 0);
+	mu_check(prune_missing_files(db, &ask_nothing, &pr) == 0);
 	mu_check(rows(db, "files") == 2);
 	unlink(loop);
 
@@ -318,7 +376,7 @@ MU_TEST(test_prune_keeps_the_rows_of_a_root_that_is_away) {
 	prune_keep_add(&keep, "/absent/a", true);
 	prune_keep_add(&keep, "/absent/d/b", false);
 	stat_log = log;
-	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr) == 3);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr) == 3);
 	stat_log = NULL;
 	mu_check(!strstr(log->str, "/absent/a/") &&
 		 !strstr(log->str, "/absent/d/b"));
@@ -333,9 +391,43 @@ MU_TEST(test_prune_keeps_the_rows_of_a_root_that_is_away) {
 	free(pr.gone_dir);
 
 	/* With no such root, an explicit run, they go. */
-	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr_none) == 3);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr_none) == 3);
 	mu_check(rows(db, "files") == 0);
 	free(pr_none.gone_dir);
+}
+
+/*
+ * The scan has no say about a row of a root that is away either: what is at the
+ * path now is the bare mount point. Nor is it asked, or counted for the row. A
+ * root that was a single file and has another kind of thing at its path is the
+ * exception a deleted one is, and there the scan decides.
+ */
+MU_TEST(test_prune_a_root_that_is_away_keeps_what_the_scan_rejects) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(prune_keep_free) struct prune_keep keep = {0};
+	_cleanup_(prune_report_free) struct prune_report pr = { .keep = &keep };
+	g_autoptr(GString) log = g_string_new("");
+	const struct prune_oracles ask = { .reject = rejects_subvol_7,
+					   .ctx = log };
+
+	fake_fs_n = 0;
+	put_row(db, "/mnt/away/out", 1, 7, 10, 1);
+	put_row(db, "/absent/away/out", 2, 7, 10, 1);
+	put_row(db, "/mnt/here/out", 4, 7, 10, 1);
+	put_row(db, "/mnt/file", 5, 7, 10, 1);
+	prune_keep_add(&keep, "/mnt/away", false);
+	prune_keep_add(&keep, "/absent/away", true);
+	prune_keep_add(&keep, "/mnt/file", false);
+
+	mu_check(prune_missing(db, &ask, fake_stat, &pr) == 2);
+	mu_assert_string_eq("/mnt/here/out:4:7 /mnt/file:5:7 ", log->str);
+	mu_check(pr.rejected == 2);
+	mu_check(pr.in_gone_dirs == 0);
+	mu_check(has_file(db, "/mnt/away/out"));
+	mu_check(has_file(db, "/absent/away/out"));
+	mu_check(rows(db, "files") == 2);
+	mu_check(keep.roots[0].rows == 1 && keep.roots[1].rows == 1);
+	mu_check(keep.roots[2].rows == 0);
 }
 
 /*
@@ -360,7 +452,7 @@ MU_TEST(test_prune_removes_a_deleted_root_that_was_a_file) {
 	prune_keep_add(&keep, "/mnt/root", true);
 	prune_keep_add(&keep, "/absent/d/root", true);
 	prune_keep_add(&keep, "/mnt/dir", true);
-	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr) == 1);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr) == 1);
 	mu_check(!has_file(db, "/mnt/root"));
 	mu_check(has_file(db, "/absent/d/root") && has_file(db, "/mnt/dir/f"));
 	mu_check(keep.roots[0].rows == 0);

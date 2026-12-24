@@ -48,9 +48,9 @@
 # members are gone. Caught by
 # test_dedupe_driver_report_mode_prints_the_groups.
 <<<
-		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
+	int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 ===
-		int64_t pruned = 0;
+	int64_t pruned = 0;
 >>>
 
 # ---------------------------------------------------------------- a -q scan without -d
@@ -154,9 +154,9 @@
 # the prune is not told which roots are away
 # Caught by test_dedupe_driver_the_rows_of_a_root_that_is_away_stay.
 <<<
-		struct prune_report pr = { .keep = &dd->away };
+	struct prune_report pr = { .keep = &dd->away };
 ===
-		struct prune_report pr = {0};
+	struct prune_report pr = {0};
 >>>
 
 # ---------------------------------------------------------------- failed writes

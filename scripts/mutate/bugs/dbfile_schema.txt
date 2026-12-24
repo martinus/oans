@@ -685,6 +685,27 @@ name = 'config') or "
 "update files set flags = flags & ~?2 where id = ?1;"
 >>>
 
+# ------------------------------------------------- an older row's hashes
+
+# a whole-file member of an older hashfile counts as lacking its extent hashes
+# Not a shipped bug: whole-file dedupe deleted those rows, so the first run after
+# an upgrade hashes every duplicate again. Caught by
+# test_dbfile_stored_hash_kinds_go_by_the_rows.
+<<<
+"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+===
+"	then 0 else 0 end, "						\
+>>>
+
+# an inlined file counts as lacking the block hashes no run stores
+# Not a shipped bug: hashed again by the first partial run after an upgrade.
+# Caught by the same test.
+<<<
+"f.flags & 1 or exists (select 1 from blocks where fileid = f.id) "	\
+===
+"exists (select 1 from blocks where fileid = f.id) "			\
+>>>
+
 # a report's figures come from several snapshots
 # Each statement of --json, --stats and --history read its own, so a scan that
 # committed between two of them made a report count more files hashed than
@@ -694,4 +715,14 @@ name = 'config') or "
 	if (db && dbfile_snapshot_begin(db)) {
 ===
 	if (false && dbfile_snapshot_begin(db)) {
+>>>
+
+# asking an unchanged row for its hashes forgets what else it said
+# Not a shipped bug: a file the kernel refused loses FILE_DEDUPE_REFUSED, and
+# the next run reads all of it before it is refused again. Caught by
+# test_an_older_row_is_asked_for_its_hashes_once.
+<<<
+#define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
+===
+#define ADD_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
 >>>

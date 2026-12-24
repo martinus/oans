@@ -1368,6 +1368,24 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 #define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
 
+#define SET_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
+	dbfile_prepare_stmt(set_file_flags, SET_FILE_FLAGS);
+
+	/*
+	 * (extents, blocks) for dbfile_stored_hash_kinds(). Without the index
+	 * no dedupe phase ran, so none deleted extent rows, and the probe for
+	 * another member would read the whole table.
+	 */
+#define STORED_HASH_KINDS						\
+"select f.flags & 1 "							\
+"or exists (select 1 from extents where fileid = f.id) "		\
+"or case when exists (select 1 from sqlite_master "			\
+"		where name = 'idx_files_digest_size') "			\
+"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+"f.flags & 1 or exists (select 1 from blocks where fileid = f.id) "	\
+"from files f where f.id = ?1;"
+	dbfile_prepare_stmt(stored_hash_kinds, STORED_HASH_KINDS);
+
 #define CLEAR_FILE_FLAGS						\
 "update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
 	dbfile_prepare_stmt(clear_file_flags, CLEAR_FILE_FLAGS);
@@ -1397,10 +1415,6 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "nr_extents = (select nr_extents from files where id = ?2), "		\
 "flags = ?3 where id = ?1;"
 	dbfile_prepare_stmt(copy_scanned_file, COPY_SCANNED_FILE);
-
-#define RENAME_FILE							\
-"update or replace files set filename = ?1, path_hash = ?2 where id = ?3;"
-	dbfile_prepare_stmt(rename_file, RENAME_FILE);
 	return result;
 
 err:

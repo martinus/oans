@@ -49,31 +49,6 @@ class _Resume(DuperemoveTest):
         self.assertGreater(self.hf_count("scan_checkpoints"), 0,
                            "nothing was checkpointed")
 
-    # What an older binary leaves behind, made by this one:
-    # DUPEREMOVE_OLD_HOLE_DIGESTS=1 hashes as the binaries before
-    # FILE_HOLE_EXTENT_CHECKED, a hole the scan reads into the next extent's
-    # digest, =2 as those before FILE_ZERO_RUN_CHECKED, a skipped hole into the
-    # file digest as its offset and length. Each saves its version's checksum
-    # states ("OANSCSM1", stored little-endian, so the version is the first
-    # byte). Version 1 was checked against a real older binary on the two-hole
-    # layout below: the same rows and checkpoints, and the same state bytes but
-    # for XXH3's pointer to its secret.
-    def old_checkpoint(self, tree, name, stop, version=1):
-        """Hash `tree` as an older binary that stops at checkpoint `stop`;
-        returns where the checkpoint of `name` is."""
-        self.dm("-r", tree,
-                env=dict(CKPT, DUPEREMOVE_OLD_HOLE_DIGESTS=str(version),
-                         DUPEREMOVE_CHECKPOINT_STOP=str(stop)))
-        self.assertDmOk("interrupted scan")
-        rows = self.hf_query(
-            "select c.loff, substr(c.state, 1, 8) from scan_checkpoints c "
-            "join files f on f.id = c.fileid where f.filename like ?",
-            ("%/" + name,))
-        self.assertEqual(1, len(rows), "one checkpoint for the file")
-        self.assertEqual(b"%dMSCSNAO" % version, bytes(rows[0][1]),
-                         f"a version {version} checkpoint")
-        return rows[0][0]
-
 
 @requires_reflink
 class HashResumeTest(_Resume):
@@ -348,6 +323,17 @@ class HashResumeTest(_Resume):
             self.skipTest(f"B and C do not start extents here: {starts}")
         return self.path("tree")
 
+    def old_checkpoint(self, tree, stop):
+        """Hash `tree`'s one file as a binary from before
+        FILE_HOLE_EXTENT_CHECKED that stops at checkpoint `stop`: a hole it
+        reads goes into the next extent's digest, and no flag says what it
+        hashed. Returns where the checkpoint is."""
+        self.dm("-r", tree, env=dict(CKPT, DUPEREMOVE_OLD_HOLE_DIGESTS="1",
+                                     DUPEREMOVE_CHECKPOINT_STOP=str(stop)))
+        self.assertDmOk("interrupted scan")
+        self.hf_exec("update files set flags = null")
+        return self.hf_scalar("select loff from scan_checkpoints")
+
     def test_an_older_binarys_checkpoint_after_a_hole_it_read_is_refused(self):
         """Resumed, the hole's zeroes stay in B's digest, and the row this run
         finishes says the digest is right, so it is never repaired."""
@@ -360,7 +346,7 @@ class HashResumeTest(_Resume):
                 (4, "inside C", self.C, self.C + 2 * MiB)):
             with self.subTest(where):
                 self.drop_hashfile()
-                at = self.old_checkpoint(tree, "f", stop)
+                at = self.old_checkpoint(tree, stop)
                 self.assertTrue(lo < at < hi or (lo == self.B_END and at == lo),
                                 f"the checkpoint at {at} is {where}")
                 if at >= self.B_END:
@@ -374,32 +360,7 @@ class HashResumeTest(_Resume):
                 self.assertEqual(expected, self.fingerprints(),
                                  f"resumed {where}, the digests differ from "
                                  "a straight-through scan")
-                self.assertIn("hashing from the start", self.out)
-
-    def test_an_older_binarys_checkpoint_after_a_hole_it_skipped_is_refused(
-            self):
-        """Its file state holds the hole's offset and length where this binary
-        hashes the zeroes, so resumed, the digest would match no other copy.
-        Before the hole nothing differs, and the checkpoint is resumed."""
-        p = self.make_sparse("tree/f", os.urandom(2 * MiB), MiB,
-                             os.urandom(3 * MiB))
-        self.sync()
-        if 3 * MiB not in [l for l, _p, _n, _fl in fiemap_extents(p)]:
-            self.skipTest("the hole is not one here")
-        tree = self.path("tree")
-        expected = self.scan_straight_through(tree)
-        for stop, where, refused in ((1, 1 * MiB, False), (2, 2 * MiB, False),
-                                     (3, 4 * MiB, True)):
-            with self.subTest(where):
-                self.drop_hashfile()
-                self.assertEqual(where, self.old_checkpoint(tree, "f", stop, 2))
-                self.dm("-rv", tree, quiet=False)
-                self.assertDmOk()
-                self.assertIn(f"Resuming {p} at {where} ", self.out)
-                check = self.assertIn if refused else self.assertNotIn
-                check("hashing from the start", self.out)
-                self.assertEqual(0, self.hf_count("scan_checkpoints"))
-                self.assertEqual(expected, self.fingerprints())
+                self.assertNotIn("Resuming /", self.out)
 
     def test_a_checkpoint_that_fails_keeps_the_extents_before_it(self):
         """The failed write takes the extent rows it carried back out; they
@@ -434,24 +395,6 @@ class HashResumeTest(_Resume):
 class HashResumeAnyLayoutTest(_Resume):
     """Plain files, each compared only with itself or checked by row: any
     extent layout does, so these run in the parallel phase (#417)."""
-
-    def test_an_older_binarys_checkpoint_without_a_hole_is_adopted(self):
-        """The control: with no hole in front of the extent there was nothing
-        to get wrong, and an interrupted huge file must not start over just
-        because the binary was upgraded."""
-        self.write("tree/plain", os.urandom(6 * MiB))
-        self.sync()
-        tree = self.path("tree")
-        expected = self.scan_straight_through(tree)
-        self.drop_hashfile()
-        at = self.old_checkpoint(tree, "plain", 1)
-
-        self.dm("-rv", tree, quiet=False)
-        self.assertDmOk()
-        self.assertIn(f"Resuming {self.path('tree/plain')} at {at} ", self.out)
-        self.assertNotIn("hashing from the start", self.out)
-        self.assertEqual(expected, self.fingerprints(),
-                         "resuming a version 1 state changed the digests")
 
     def test_a_resumed_file_is_deduped_by_the_run_that_finishes_it(self):
         """Its row still carries the generation the interrupted run gave it,

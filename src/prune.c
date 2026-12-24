@@ -25,6 +25,7 @@ typedef int (*prune_stat_fn)(const char *path, struct stat *st);
 
 struct prune_walk {
 	prune_stat_fn		stat_fn;
+	const struct prune_oracles *ask;
 	struct prune_report	*report;
 	/* The highest directory found gone so far, without a trailing slash. */
 	char			*gone_dir;
@@ -111,6 +112,24 @@ static char *gone_ancestor(prune_stat_fn stat_fn, const char *path)
 	return dir;
 }
 
+/* Collect a row's id for the removal; nonzero stops the walk. */
+static int prune_collect(struct prune_walk *w, int64_t fileid)
+{
+	if (w->n == w->cap) {
+		size_t ncap = w->cap ? w->cap * 2 : 512;
+		int64_t *tmp = realloc(w->gone, ncap * sizeof(*w->gone));
+
+		if (!tmp) {
+			eprintf("Out of memory pruning missing files.\n");
+			return -1;
+		}
+		w->gone = tmp;
+		w->cap = ncap;
+	}
+	w->gone[w->n++] = fileid;
+	return 0;
+}
+
 /*
  * Whether the root away at `path` was a file, and is deleted rather than
  * unmounted: `path` is a files row, so it was no directory, and the directory
@@ -127,7 +146,7 @@ static bool root_file_is_gone(const struct prune_walk *w,
 	return !dir;
 }
 
-/* One files row: collect its id if the file is gone. */
+/* One files row: collect its id if the file is gone or rejected. */
 static int prune_row(const struct dbfile_path_row *row, void *priv)
 {
 	struct prune_walk *w = priv;
@@ -138,7 +157,9 @@ static int prune_row(const struct dbfile_path_row *row, void *priv)
 	if (!fn)
 		return 0;
 
-	if (w->report && w->report->keep)
+	/* First: what is missing or odd below a root that is away proves
+	 * nothing, so neither the stat() nor the scan is asked. */
+	if (w->report->keep)
 		kept = prune_keep_find(w->report->keep, fn);
 	if (kept && !root_file_is_gone(w, kept, fn)) {
 		kept->rows++;
@@ -154,8 +175,12 @@ static int prune_row(const struct dbfile_path_row *row, void *priv)
 	if (!below) {
 		char *top;
 
-		if (!path_is_gone(w->stat_fn, fn))
-			return 0;
+		if (!path_is_gone(w->stat_fn, fn)) {
+			if (!w->ask->reject || !w->ask->reject(row, w->ask->ctx))
+				return 0;
+			w->report->rejected++;
+			return prune_collect(w, row->fileid);
+		}
 		top = gone_ancestor(w->stat_fn, fn);
 		if (top) {
 			free(w->gone_dir);
@@ -165,40 +190,29 @@ static int prune_row(const struct dbfile_path_row *row, void *priv)
 		}
 	}
 
-	if (w->report && below) {
+	if (below) {
 		w->report->in_gone_dirs++;
 		if (!w->report->gone_dir)
 			w->report->gone_dir = strdup(w->gone_dir);
 	}
 
-	if (w->n == w->cap) {
-		size_t ncap = w->cap ? w->cap * 2 : 512;
-		int64_t *tmp = realloc(w->gone, ncap * sizeof(*w->gone));
-
-		if (!tmp) {
-			eprintf("Out of memory pruning missing files.\n");
-			return -1;
-		}
-		w->gone = tmp;
-		w->cap = ncap;
-	}
-	w->gone[w->n++] = row->fileid;
-	return 0;
+	return prune_collect(w, row->fileid);
 }
 
 /* prune_missing_files() with the stat() to ask; tests pass their own. */
 static int64_t prune_missing(struct dbhandle *db,
-			     bool (*seen)(int64_t id, void *ctx), void *seen_ctx,
+			     const struct prune_oracles *ask,
 			     prune_stat_fn stat_fn,
 			     struct prune_report *report)
 {
-	struct prune_walk w = { .stat_fn = stat_fn, .report = report };
+	struct prune_walk w = { .stat_fn = stat_fn, .ask = ask,
+				.report = report };
 	int64_t removed = -1;
 
 	/* Collect the ids first, then delete: don't mutate the table
 	 * mid-scan. A row the walk already confirmed on disk is passed over
 	 * before its name is even read - no stat(). */
-	if (dbfile_each_file_path(db, seen, seen_ctx, prune_row, &w) == 0)
+	if (dbfile_each_file_path(db, ask->seen, ask->ctx, prune_row, &w) == 0)
 		removed = dbfile_remove_file_ids(db, w.gone, w.n);
 	free(w.gone_dir);
 	free(w.gone);
@@ -206,8 +220,8 @@ static int64_t prune_missing(struct dbhandle *db,
 }
 
 int64_t prune_missing_files(struct dbhandle *db,
-			    bool (*seen)(int64_t id, void *ctx), void *seen_ctx,
+			    const struct prune_oracles *ask,
 			    struct prune_report *report)
 {
-	return prune_missing(db, seen, seen_ctx, longpath_stat, report);
+	return prune_missing(db, ask, longpath_stat, report);
 }

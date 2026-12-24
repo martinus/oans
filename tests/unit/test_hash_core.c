@@ -364,7 +364,7 @@ MU_TEST(test_hash_core_takes_the_eof_extent_past_the_size) {
  * the zeroes they read back as, so it is the one the same bytes give written
  * out. Only in a file with more than zero_max of holes in all, those within a
  * block included, does each run go in as its offset and length (#87), and with
- * old_digests = 2 every one does, as in the binaries before
+ * old_digests every one does, as in the binaries before
  * FILE_ZERO_RUN_CHECKED. A hole that does not fill a block is read as zeroes.
  * A trailing hole runs to an EOF that need not be on the grid: floored, the
  * file never finished hashing (#152). The extent after a partial-block hole
@@ -381,15 +381,14 @@ MU_TEST(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones) {
 		  FIEMAP_EXTENT_LAST } };
 	const struct {
 		uint64_t zero_max;
-		unsigned int old_digests;
+		bool old_digests;
 		bool descs[2];		/* the two holes are descriptors */
 	} cases[] = {
-		{ HASH_ZERO_MAX, 0, { false, false } },
-		{ 3 * HC_B + 16 * HC_K + 1000, 0, { false, false } },
-		{ 3 * HC_B + 16 * HC_K + 999, 0, { true, true } },
-		{ 0, 0, { true, true } },
-		{ HASH_ZERO_MAX, 2, { true, true } },
-		{ HASH_ZERO_MAX, 1, { true, true } },
+		{ HASH_ZERO_MAX, false, { false, false } },
+		{ 3 * HC_B + 16 * HC_K + 1000, false, { false, false } },
+		{ 3 * HC_B + 16 * HC_K + 999, false, { true, true } },
+		{ 0, false, { true, true } },
+		{ HASH_ZERO_MAX, true, { true, true } },
 	};
 	const uint64_t blocks[] = { 0, 2 * HC_B, 3 * HC_B };
 	char *data = hc_file(size, recs, 2);
@@ -416,7 +415,7 @@ MU_TEST(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones) {
 		mu_check(blocks_are(&o, data, size, blocks, 3, HC_B));
 		mu_check(o.nextents == 2);
 		mu_check(extent_is(&o, 0, 0, HC_M, 16 * HC_K, data, 16 * HC_K));
-		if (cases[c].old_digests == 1)
+		if (cases[c].old_digests)
 			continue;	/* the next test's */
 		mu_check(extent_is(&o, 1, 2 * HC_B + 32 * HC_K, 4 * HC_M,
 				   2 * HC_B - 32 * HC_K, data,
@@ -426,7 +425,7 @@ MU_TEST(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones) {
 }
 
 /*
- * DUPEREMOVE_OLD_HOLE_DIGESTS=1: what binaries before FILE_HOLE_EXTENT_CHECKED
+ * DUPEREMOVE_OLD_HOLE_DIGESTS: what binaries before FILE_HOLE_EXTENT_CHECKED
  * stored, so a test can leave the checkpoints they left. The hole bytes the
  * scan reads go into the next extent's digest; the skipped blocks do not.
  */
@@ -443,7 +442,7 @@ MU_TEST(test_hash_core_old_hole_digests_hash_the_read_hole_into_the_extent) {
 	unsigned char want[DIGEST_LEN];
 	struct running_checksum *c = start_running_checksum();
 
-	p.old_digests = 1;
+	p.old_digests = true;
 	hc_run(&p, &f, recs, 2, &o);
 	mu_check(o.res == HASH_DONE && o.off == size);
 	add_to_running_checksum(c, (unsigned char *)data + 16 * HC_K,
@@ -493,11 +492,11 @@ MU_TEST(test_hash_core_starts_a_descriptor_on_the_block_grid) {
 	/* A checkpoint within that block goes on to the same digest. */
 	hc_run(&p, &f, recs[0], 2, &part);
 	hc_resume(&p, &f, recs[0], 2, &part);
-	p.old_digests = 2;
+	p.old_digests = true;
 	hc_run(&p, &f, recs[0], 2, &old);
 	free(data);
 	fm = mkmap(recs[0], 2);
-	changed = hash_core_zero_runs_changed(fm, size, bs, HC_M, UINT64_MAX);
+	changed = hash_core_zero_runs_changed(fm, size, bs, HC_M);
 	free(fm);
 
 	for (unsigned int i = 0; i < 2; i++) {
@@ -594,7 +593,7 @@ MU_TEST(test_hash_core_passes_within_a_long_run_of_zeroes) {
 }
 
 /*
- * DUPEREMOVE_OLD_HOLE_DIGESTS=2: each hole is a descriptor of its own, up to
+ * DUPEREMOVE_OLD_HOLE_DIGESTS: each hole is a descriptor of its own, up to
  * the next extent, and a preallocated extent between two of them is zeroes.
  *
  *   [0, 1B) data | hole | [2B, 3B) preallocated | hole to 4B+4K | data to 5B
@@ -618,7 +617,7 @@ MU_TEST(test_hash_core_old_digests_describe_each_hole) {
 	unsigned char want[DIGEST_LEN];
 	struct hc_out o = {0};
 
-	p.old_digests = 2;
+	p.old_digests = true;
 	hc_run(&p, &f, recs, 3, &o);
 	want_file_digest(data, stream, ARRAY_SIZE(stream), want);
 	free(data);
@@ -1251,7 +1250,7 @@ static void gen_layout(struct prop *p, struct rand_layout *l)
  * the generator's own list of blocks with data. Exactly the blocks with data
  * are read and get rows, and each data extent digests its bytes. Without block
  * digests the reads end off the block grid, and nothing else differs. And a
- * file for which an older binary (old_digests = 2) stored another digest is one
+ * file for which an older binary (old_digests) stored another digest is one
  * the row recheck finds; its reads stay on the grid, as READ_BUF_LEN does.
  */
 MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
@@ -1329,14 +1328,13 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 			ext++;
 		prop_check(&pr, ok && ext == o.nextents);
 
-		p.old_digests = 2;
+		p.old_digests = true;
 		p.block_hashes = true;
 		hc_run(&p, &f, l.recs, l.n, &old);
 		prop_check(&pr, old.res == HASH_DONE);
 		fm = mkmap(l.recs, l.n);
 		changed = hash_core_zero_runs_changed(fm, l.size, RL_B,
-						      p.zero_max,
-						      UINT64_MAX);
+						      p.zero_max);
 		free(fm);
 		prop_check(&pr, changed ||
 				memcmp(old.digest, o.digest, DIGEST_LEN) == 0);
@@ -1346,63 +1344,51 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 
 /*
  * Which files a binary older than FILE_ZERO_RUN_CHECKED gave another digest. A
- * "no" keeps the row, or the checkpoint up to `upto`, for good; a "yes" costs
- * a rehash, so the ordinary layouts must not get one.
+ * "no" keeps the row for good; a "yes" costs a rehash, so the ordinary layouts
+ * must not get one.
  */
 MU_TEST(test_hash_core_zero_runs_changed) {
 	const uint32_t U = FIEMAP_EXTENT_UNWRITTEN, L = FIEMAP_EXTENT_LAST;
-	const uint64_t B = HC_B, max = 4 * HC_B, all = UINT64_MAX;
+	const uint64_t B = HC_B, max = 4 * HC_B;
 	const struct {
 		struct fm_rec recs[3];
 		unsigned int n;
 		size_t size;
-		uint64_t upto;
 		bool want;
 	} cases[] = {
-		{ { { 0, HC_M, 2 * B, L } }, 1, 2 * B, all, false },
+		{ { { 0, HC_M, 2 * B, L } }, 1, 2 * B, false },
 		/* its last block runs past the size */
-		{ { { 0, HC_M, 2 * B, L } }, 1, 2 * B - 100, all, false },
+		{ { { 0, HC_M, 2 * B, L } }, 1, 2 * B - 100, false },
 		/* a hole within a block was always read */
 		{ { { 0, HC_M, 4096, 0 }, { B - 4096, 2 * HC_M, 4096, L } }, 2,
-		  B, all, false },
-		{ { { 0, HC_M, B, 0 }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B,
-		  all, true },
-		{ { { 0, HC_M, B, L } }, 1, 2 * B, all, true },
+		  B, false },
+		{ { { 0, HC_M, B, 0 }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B, true },
+		{ { { 0, HC_M, B, L } }, 1, 2 * B, true },
 		/* more than zero_max: a descriptor then and now */
-		{ { { 0, HC_M, B, 0 }, { 6 * B, 2 * HC_M, B, L } }, 2, 7 * B,
-		  all, false },
-		{ { { 0, HC_M, B, 0 }, { 5 * B, 2 * HC_M, B, L } }, 2, 6 * B,
-		  all, true },
+		{ { { 0, HC_M, B, 0 }, { 6 * B, 2 * HC_M, B, L } }, 2, 7 * B, false },
+		{ { { 0, HC_M, B, 0 }, { 5 * B, 2 * HC_M, B, L } }, 2, 6 * B, true },
 		/* ... whatever the length of one of them */
 		{ { { 0, HC_M, B, 0 }, { 4 * B, 2 * HC_M, B, 0 },
-		    { 8 * B, 4 * HC_M, B, L } }, 3, 9 * B, all, false },
+		    { 8 * B, 4 * HC_M, B, L } }, 3, 9 * B, false },
 		/* preallocated: zeroes then, and now up to zero_max */
-		{ { { 0, HC_M, 2 * B, U | L } }, 1, 2 * B, all, false },
-		{ { { 0, HC_M, 5 * B, U | L } }, 1, 5 * B, all, true },
+		{ { { 0, HC_M, 2 * B, U | L } }, 1, 2 * B, false },
+		{ { { 0, HC_M, 5 * B, U | L } }, 1, 5 * B, true },
 		/* ... with only a hole within the next block of data */
 		{ { { 0, HC_M, B, U }, { B + 4096, 2 * HC_M, B, L } }, 2,
-		  2 * B, all, false },
-		{ { { 0, HC_M, B, U }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B,
-		  all, true },
+		  2 * B, false },
+		{ { { 0, HC_M, B, U }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B, true },
 		/* ... a long hole up to a block whose head is preallocated */
 		{ { { 5 * B, HC_M, 4096, U }, { 5 * B + 4096, 2 * HC_M, 4096,
-						L } }, 2, 6 * B, all, false },
+						L } }, 2, 6 * B, false },
 		/* inline data before a hole was zeroes, however long the hole */
-		{ { { 0, 0, 4096, FIEMAP_EXTENT_DATA_INLINE | L } }, 1, 9 * B,
-		  all, true },
-		{ { { 0, 0, 3000, FIEMAP_EXTENT_DATA_INLINE | L } }, 1, 3000,
-		  all, false },
-		/* up to a checkpoint: only runs that start before it */
-		{ { { 0, HC_M, B, 0 }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B,
-		  B, false },
-		{ { { 0, HC_M, B, 0 }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B,
-		  B + 1, true },
+		{ { { 0, 0, 4096, FIEMAP_EXTENT_DATA_INLINE | L } }, 1, 9 * B, true },
+		{ { { 0, 0, 3000, FIEMAP_EXTENT_DATA_INLINE | L } }, 1, 3000, false },
 	};
 
 	for (unsigned int c = 0; c < ARRAY_SIZE(cases); c++) {
 		struct fiemap *fm = mkmap(cases[c].recs, cases[c].n);
 		bool got = hash_core_zero_runs_changed(fm, cases[c].size, B,
-						       max, cases[c].upto);
+						       max);
 
 		free(fm);
 		mu_assert_int_eq((int)(c * 2 + cases[c].want),
@@ -1714,7 +1700,7 @@ MU_TEST(test_hole_read_before) {
 
 	fm = mkmap(after_short, 2);
 	mu_check(hole_read_before(fm, 1, B));
-	/* Up to a checkpoint, only the extents it has begun count. */
+	/* Only the extents that hold some of the file count. */
 	mu_check(!hash_core_extent_digests_changed(fm, B,
 						fm->fm_extents[1].fe_logical));
 	mu_check(hash_core_extent_digests_changed(fm, B,

@@ -2,7 +2,7 @@
 
 import errno
 import os
-from harness import (DuperemoveTest, fiemap_extents, physical_footprint,
+from harness import (DuperemoveTest, FILE_FLAGS, fiemap_extents, physical_footprint,
                      requires_reflink)
 
 MiB = 1024 * 1024
@@ -228,11 +228,15 @@ class SparseTest(DuperemoveTest):
         self.sync()
         self.scan(self.path("tree"), "--io-threads=1")
         self.assertDmOk()
+        hole = FILE_FLAGS["FILE_HAS_HOLE"]
         self.assertEqual(
             [(self.path("tree", n), h) for n, h in
-             (("a-dense", 0), ("clone", 1024), ("sparse", 1024))],
-            self.hf_query("select filename, flags & 1024 from files "
+             (("a-dense", 0), ("clone", hole), ("sparse", hole))],
+            self.hf_query(f"select filename, flags & {hole} from files "
                           "order by filename"))
+        self.assertEqual(1, self.hf_scalar(
+            f"select count(distinct flags) from files where flags & {hole}"),
+            "a copied row says what the hashed one says")
 
 
 @requires_reflink

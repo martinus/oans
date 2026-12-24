@@ -109,15 +109,6 @@
 ===
 >>>
 
-# the recheck of a checkpoint looks at the whole file
-# Every checkpoint before a hole is then thrown away on an upgrade, though
-# nothing hashed so far differs.
-<<<
-	       MIN(upto, filesize)) {
-===
-	       filesize) {
->>>
-
 # ---------------------------------------------------------------- checkpoints
 
 # a checkpoint within a block is resumed by waiting for the whole block
@@ -130,12 +121,25 @@
 	pos = 0;
 >>>
 
-# the extent digests' recheck looks past the checkpoint
-# Every checkpoint of an older binary before a hole is then thrown away.
+# ---------------------------------------------------------------- hash kinds
+
+# a run claims extent hashes it does not compute
+# Not a shipped bug: an ordinary run after an only_whole_files one takes every
+# file for up to date. Caught by test_scan_hash_kinds_follow_the_parameters.
 <<<
-		if (e->fe_logical >= upto)
-			break;
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
 ===
+	       FILE_EXTENT_HASHES |
+>>>
+
+# a run's rows do not say that they know their hashes
+# Not a shipped bug: every later run asks the stored rows, which for a file
+# without any (zeroes under --skip-zeroes) means hashing it again each time.
+# Caught by test_scan_hash_kinds_follow_the_parameters.
+<<<
+	return FILE_HASH_KINDS_KNOWN |
+===
+	return
 >>>
 
 # ---------------------------------------------------------------- #134
@@ -255,7 +259,7 @@
 # buffer holds the hole as zeroes. Hashed in, one extent behind holes of
 # different sizes got a different digest each time.
 <<<
-		if (file_off < extent->fe_logical && hc->p.old_digests != 1) {
+		if (file_off < extent->fe_logical && !hc->p.old_digests) {
 ===
 		if (0) {
 >>>

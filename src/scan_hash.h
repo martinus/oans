@@ -47,7 +47,6 @@ struct scan_resume {
 	struct running_checksum *ext_csum;
 	uint64_t ext_loff;
 	uint64_t ext_len;
-	unsigned int version;	/* running_checksum_state_version() */
 };
 
 /* Release checksums nothing has taken ownership of yet. */

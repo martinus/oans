@@ -25,25 +25,9 @@ import sqlite3
 import unittest
 
 import hashfile_fixtures as fx
-from harness import DuperemoveTest, OANS_APP_ID, REPO_DIR
+from harness import DuperemoveTest, FILE_FLAGS, OANS_APP_ID, REPO_DIR
 
 
-def file_scan_checked():
-    """FILE_SCAN_CHECKED, read from src/file_flags.h: the OR of the FILE_*
-    flags its #define names."""
-    with open(os.path.join(REPO_DIR, "src", "file_flags.h")) as f:
-        text = f.read().replace("\\\n", " ")
-    flags = {name: int(value, 0) for name, value in
-             re.findall(r"#define\s+(FILE_\w+)\s+(0x[0-9a-fA-F]+|\d+)\s*$",
-                        text, re.M)}
-    expr = re.search(r"#define\s+FILE_SCAN_CHECKED\s+\(([^)]*)\)", text).group(1)
-    value = 0
-    for name in expr.split("|"):
-        value |= flags[name.strip()]
-    return value
-
-
-FILE_SCAN_CHECKED = file_scan_checked()
 GOLDEN = os.path.join(REPO_DIR, "tests", "unit", "golden", "hashfile-schema.txt")
 REPORTS = ("--stats", "--history", "--json", "-L")
 
@@ -259,9 +243,9 @@ class CompatChecks:
             elif table == "files":
                 # An older binary's row is rechecked once and then marked
                 # (file_flags.h, prealloc-holes.md); nothing else changes.
-                flags = cols.index("flags")
-                rows = [r[:flags] + (r[flags] | FILE_SCAN_CHECKED,) + r[flags + 1:]
-                        for r in rows]
+                flags, fileid = cols.index("flags"), cols.index("id")
+                rows = [r[:flags] + (r[flags] | self.marked(r[fileid]),)
+                        + r[flags + 1:] for r in rows]
                 self.assertEqual(rows, new, "files rows changed")
             else:
                 self.assertEqual(rows, new, f"{table} rows changed")
@@ -272,6 +256,15 @@ class CompatChecks:
             "same structure, different spelling: does an ALTER TABLE in "
             "create_tables() word a column unlike its CREATE TABLE?")
         self.check_second_run_is_a_no_op()
+
+    def marked(self, fileid):
+        """The bits a run adds to an older binary's row: what it checked, and
+        the hashes it found stored (every fixture's files have extents)."""
+        blocks = self.hf_scalar(
+            f"select exists (select 1 from blocks where fileid = {fileid})")
+        return (FILE_FLAGS["FILE_SCAN_CHECKED"] | FILE_FLAGS["FILE_HASH_KINDS_KNOWN"] |
+                FILE_FLAGS["FILE_EXTENT_HASHES"] |
+                (FILE_FLAGS["FILE_BLOCK_HASHES"] if blocks else 0))
 
     def check_second_run_is_a_no_op(self):
         first = (self.fingerprints(), self.rows("files"), self.rows("extents"),
