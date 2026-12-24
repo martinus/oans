@@ -236,9 +236,28 @@
 # a file that cannot be mapped keeps its row in silence
 # Caught by test_a_row_hashed_with_a_hole_in_it_is_rehashed.
 <<<
-		eprintf("Unable to map the extents of %s: %s. Keeping what an "
-			"earlier run stored for it.\n", disp, strerror(err));
+			eprintf("Unable to map the extents of %s: %s. Keeping "
+				"what an earlier run stored for it.\n", disp,
+				strerror(err));
 ===
-		(void)disp;
-		(void)err;
+			(void)disp;
+>>>
+
+# a file still being written is reported by the errno of its map
+# Not shipped: "Unable to map the extents of f: Resource temporarily
+# unavailable" says nothing of the reason, or that the next run looks again.
+<<<
+		if (err == EAGAIN)
+===
+		if (0)
+>>>
+
+# a rechecked row does not say that its file has a hole
+# Not shipped: the file loses the election to a dense copy, and its holes are
+# filled. Caught by test_a_row_says_that_its_file_has_a_hole.
+<<<
+				(fiemap_has_hole(fiemap, size) ?
+				 FILE_HAS_HOLE : 0) });
+===
+				0 });
 >>>

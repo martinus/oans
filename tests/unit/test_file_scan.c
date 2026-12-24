@@ -537,14 +537,15 @@ MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
  * An up-to-date row is kept unless an older binary may have got it wrong. One
  * without FILE_ZERO_RUN_CHECKED is hashed again if its file has a whole block
  * of hole, and one whose file cannot be mapped is kept, but not in silence: the
- * file is named (/proc has no FIEMAP).
+ * file is named (/proc has no FIEMAP), and one whose extents changed all the
+ * while is called that, not "Resource temporarily unavailable".
  */
 MU_TEST(test_a_row_hashed_with_a_hole_in_it_is_rehashed) {
 	const unsigned int old = FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED;
 	const size_t size = 2 * blocksize;
 	_cleanup_(rb_free) struct filescan fs;
 	struct fiemap *fm = NULL;
-	bool dense, sparse, marked, unmapped, named;
+	bool dense, sparse, marked, unmapped, named, unstable, changed;
 	char dir[PATH_MAX], path[2][PATH_MAX];
 	struct capture c;
 	char *out, *err;
@@ -570,6 +571,16 @@ MU_TEST(test_a_row_hashed_with_a_hole_in_it_is_rehashed) {
 	named = strstr(err, "/proc/self/status") != NULL;
 	g_free(out);
 	g_free(err);
+	setenv("DUPEREMOVE_FIEMAP_UNSTABLE", "1", 1);
+	test_hooks_load();
+	capture_start(&c);
+	unstable = scan_row_ok(&fs, path[0], 1, size, old);
+	capture_stop(&c, &out, &err);
+	unsetenv("DUPEREMOVE_FIEMAP_UNSTABLE");
+	test_hooks_load();
+	changed = strstr(err, "/dense: extents changed while") != NULL;
+	g_free(out);
+	g_free(err);
 	scratch_remove(dir);
 
 	mu_check(unmapped && named);
@@ -580,4 +591,5 @@ MU_TEST(test_a_row_hashed_with_a_hole_in_it_is_rehashed) {
 	}
 	free(fm);
 	mu_check(!sparse);
+	mu_check(unstable && changed);
 }

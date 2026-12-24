@@ -610,8 +610,15 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 		int err = errno;
 		declare_display_path(disp, path);
 
-		eprintf("Unable to map the extents of %s: %s. Keeping what an "
-			"earlier run stored for it.\n", disp, strerror(err));
+		if (err == EAGAIN)
+			eprintf("%s: extents changed while mapping it. Keeping "
+				"what an earlier run stored for it - it is "
+				"probably still being written; the next run "
+				"will check it.\n", disp);
+		else
+			eprintf("Unable to map the extents of %s: %s. Keeping "
+				"what an earlier run stored for it.\n", disp,
+				strerror(err));
 		return true;
 	}
 
