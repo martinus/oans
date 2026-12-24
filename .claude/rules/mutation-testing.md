@@ -36,7 +36,8 @@ scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fiemap.txt   # one bug file:
 scripts/gates.sh --legs mutation                        # bug files affected vs the base
 make mutation-replay                                    # every bug file: under a minute on 32 cores
 make mutation-replay MUTATE_SHARD=2/2                   # one CI shard (scripts/mutate/replay.py)
-scripts/mutate/mutate.py --file src/glob.c --diff       # only what you changed
+scripts/mutate/sweep.py                                 # sweep every src/*.c the branch changed, survivors only
+scripts/mutate/mutate.py --file src/glob.c --diff       # only what is uncommitted, one file
 scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 ```
 
