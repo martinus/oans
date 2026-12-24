@@ -485,6 +485,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_report_a_missing_hashfile_is_not_created);
 	MU_RUN(test_report_prune_block_hashes_measures_after_closing);
 	MU_RUN(test_report_scan_skips_error_buckets_always_the_rest_with_v);
+	MU_RUN(test_report_lost_output_is_noticed_but_not_a_gone_reader);
+	MU_RUN(test_report_a_closed_stdout_is_not_the_next_file_opened);
 	MU_RUN(test_hashfile_admin_exists_names_what_is_missing);
 	MU_RUN(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses);
 	MU_RUN(test_hashfile_admin_rm_reads_names_from_stdin);

@@ -19,10 +19,12 @@ broader --strict question, left open on the issue.
 """
 
 import os
+import signal
 import stat
+import subprocess
 import unittest
 
-from harness import REPO_DIR, DuperemoveTest
+from harness import DUPEREMOVE, REPO_DIR, DuperemoveTest
 
 EXIT_INCOMPLETE = 2
 
@@ -100,6 +102,60 @@ class ExitStatusTest(DuperemoveTest):
             os.utime(self.path(f"r1/x{i}.bin"), (1, 1))
         self.dm(env={"DUPEREMOVE_INTERRUPT_AFTER": "1"})
         self.assertEqual(130, self.rc, self.out)
+
+    def _printing(self, *args, **kw):
+        """Run oans with stdout as `kw` says; (exit status, stderr)."""
+        p = subprocess.run([DUPEREMOVE, "--hashfile", self.hf, *args],
+                           stderr=subprocess.PIPE, text=True, **kw)
+        self.assertNoSanitizerReport(p.stderr)
+        return p.returncode, p.stderr
+
+    PRINTING = (("--stats",), ("--history",), ("--json",), ("-L",))
+
+    def test_output_that_could_not_be_written_exits_one(self):
+        """A report that went to a full disk is lost, and `oans --json >f ||
+        alarm` has to hear of it: every one of these exited 0 in silence."""
+        tree = self._tree()
+        self.scan(tree)
+        self.assertDmOk()
+        for args in (*self.PRINTING, ("-r", tree)):
+            with open("/dev/full", "w") as full:
+                rc, err = self._printing(*args, stdout=full)
+            self.assertEqual(1, rc, f"{args}: {err}")
+            self.assertIn("writing to standard output failed", err)
+
+    def test_a_closed_stdout_exits_one_if_anything_was_printed(self):
+        tree = self._tree()
+        self.scan(tree)
+        self.assertDmOk()
+        for want, *args in ((1, "--json"), (1, "-r", tree),
+                            (0, "-rq", tree)):  # -q: nothing to print
+            p = subprocess.run(
+                ["sh", "-c", 'exec "$@" >&-', "sh", DUPEREMOVE, "--hashfile",
+                 self.hf, *args], stderr=subprocess.PIPE, text=True)
+            self.assertEqual(want, p.returncode, f"{args}: {p.stderr}")
+
+    def _into_a_closed_pipe(self, *args, **kw):
+        r, w = os.pipe()
+        os.close(r)
+        try:
+            return self._printing(*args, stdout=w, **kw)
+        finally:
+            os.close(w)
+
+    def test_a_reader_that_went_away_is_no_error(self):
+        """`oans ... | head`: killed by SIGPIPE like any filter, and where the
+        signal is ignored (a systemd unit) the run ends as if it were read."""
+        tree = self._tree()
+        self.scan(tree)
+        self.assertDmOk()
+        for args in (*self.PRINTING, ("-r", tree)):
+            self.assertEqual((-signal.SIGPIPE, ""),
+                             self._into_a_closed_pipe(*args), args)
+            # restore_signals puts back SIG_DFL, which Python itself ignores.
+            self.assertEqual(
+                (0, ""),
+                self._into_a_closed_pipe(*args, restore_signals=False), args)
 
     # -- the cases that must NOT fail --------------------------------------
 

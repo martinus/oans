@@ -109,7 +109,48 @@
 ===
 >>>
 
+# ---------------------------------------------------------------- lost output
+
+# output that could not be written is no error
+# A report sent to a full disk was lost with exit 0 and no message. Caught by
+# test_report_lost_output_is_noticed_but_not_a_gone_reader.
+<<<
+	if (!ferror(stdout))
+		return false;
+===
+	return false;
+>>>
+
+# a closed stdout is the next file opened
+# Whatever oans opened first became fd 1, the filesystem probe's writable
+# descriptor of a scanned file among them. Caught by
+# test_report_a_closed_stdout_is_not_the_next_file_opened.
+<<<
+	if (fcntl(STDOUT_FILENO, F_GETFD) != -1)
+		return;
+===
+	return;
+>>>
+
 # ---------------------------------------------------------------- not shipped
+
+# A reader that went away is reported as lost output
+# Not a shipped bug: written with stdout_lost(). `oans --stats | head` with
+# SIGPIPE ignored, as in a systemd unit, would exit 1 with a message. Caught by
+# test_report_lost_output_is_noticed_but_not_a_gone_reader.
+<<<
+	if (poll(&out, 1, 0) > 0 && (out.revents & (POLLERR | POLLHUP)))
+		return false;
+===
+>>>
+
+# With stdin closed too, stdout stays closed
+# Not a shipped bug: written with stdout_claim(). The open takes number 0.
+# Caught by test_report_a_closed_stdout_is_not_the_next_file_opened.
+<<<
+	dup2(fd, STDOUT_FILENO);
+===
+>>>
 
 # The summary credits the copied bytes to the wrong count
 # Not a shipped bug: written for #373, when the copy counters moved into

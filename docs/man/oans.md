@@ -686,7 +686,11 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
     replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
-    seconds with it. The next run hashes those files again.
+    seconds with it. The next run hashes those files again. Also when standard
+    output could not be written (a full disk, a closed descriptor), so that a
+    lost report is not taken for a good one; a scan or dedupe has done its work
+    nevertheless. A reader that stops early, as in `oans ... | head`, is not an
+    error.
 
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named

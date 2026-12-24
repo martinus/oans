@@ -18,13 +18,16 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <glib.h>
 
@@ -524,6 +527,46 @@ int list_db_files(char *filename)
 
 	ret = dbfile_iter_files(db, &print_file);
 	return ret;
+}
+
+/*
+ * Without this the next open() would become fd 1 and take the output: the
+ * filesystem probe opens a scanned file for writing. A read-only /dev/null
+ * there fails every write instead, which stdout_lost() reports.
+ */
+void stdout_claim(void)
+{
+	int fd;
+
+	if (fcntl(STDOUT_FILENO, F_GETFD) != -1)
+		return;
+	/* longpath-ok: a fixed name, never a scanned file. */
+	fd = open("/dev/null", O_RDONLY);
+	if (fd < 0 || fd == STDOUT_FILENO)
+		return;
+	/* stdin is closed too, and took the lower number */
+	dup2(fd, STDOUT_FILENO);
+	close(fd);
+}
+
+/*
+ * stdio keeps an error flag for a failed write but not its errno, so a reader
+ * that is gone is told by poll(): POLLERR on a pipe nobody reads. It usually
+ * kills the run with SIGPIPE; where the signal is ignored (a systemd unit's
+ * default) the run goes on and ends as if it had been read.
+ */
+bool stdout_lost(void)
+{
+	struct pollfd out = { .fd = STDOUT_FILENO };
+
+	fflush(stdout);
+	if (!ferror(stdout))
+		return false;
+	if (poll(&out, 1, 0) > 0 && (out.revents & (POLLERR | POLLHUP)))
+		return false;
+	eprintf("Error: the output is incomplete, writing to standard output "
+		"failed\n");
+	return true;
 }
 
 void print_version(void)

@@ -298,6 +298,8 @@ int main(int argc, char **argv)
 	 * its '\n' - would be written from freed stack.
 	 */
 	static char stdbuf[BUFSIZ];
+
+	stdout_claim();	/* before anything opens a file */
 	setvbuf(stdout, stdbuf, _IOLBF, BUFSIZ);
 
 	/* Before any thread starts: every message prints above the live
@@ -317,10 +319,10 @@ int main(int argc, char **argv)
 		break;
 	case CLI_HELP:
 		help();
-		exit(0);
+		exit(stdout_lost() ? 1 : 0);
 	case CLI_VERSION:
 		print_version();
-		exit(0);
+		exit(stdout_lost() ? 1 : 0);
 	case CLI_EXIT_FAILURE:
 		exit(1);
 	}
@@ -351,7 +353,7 @@ int main(int argc, char **argv)
 	 * at the inherited priority: no threads, and the user waits on them. */
 	ret = run_hashfile_mode(&req);
 	if (ret != INT_MIN)
-		return ret ? 1 : 0;
+		return stdout_lost() || ret ? 1 : 0;
 
 	/* Before any thread: threads inherit it. */
 	set_priority(req.normal_priority);
@@ -378,6 +380,12 @@ int main(int argc, char **argv)
 	if (ret == ENOMEM || debug)
 		show_mem_stats();
 #endif
+
+	/* After the last print: a report nobody got is a failed run. */
+	if (stdout_lost()) {
+		ret = 1;
+		res.incomplete = false;
+	}
 
 	/*
 	 * What a shell reports for a signalled child, so a wrapper sees

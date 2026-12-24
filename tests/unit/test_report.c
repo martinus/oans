@@ -717,3 +717,81 @@ MU_TEST(test_report_figures_are_one_snapshot_while_a_scan_commits) {
 		g_free(err[i]);
 	}
 }
+
+/*
+ * Printed to a full disk (/dev/full), the output is lost and stdout_lost()
+ * says so. Into a pipe nobody reads (`oans ... | head`, with SIGPIPE ignored)
+ * the write fails too, but nobody missed anything: false, and silent.
+ */
+MU_TEST(test_report_lost_output_is_noticed_but_not_a_gone_reader) {
+	void (*saved)(int) = signal(SIGPIPE, SIG_IGN);
+	int full = open("/dev/full", O_WRONLY), p[2];
+	bool lost[3], failed[3];
+	struct capture c;
+	char *out, *err;
+
+	if (full < 0 || pipe(p))
+		abort();
+	close(p[0]);
+	capture_start(&c);
+	for (int i = 0; i < 3; i++) {
+		if (i)
+			dup2(i == 1 ? p[1] : full, STDOUT_FILENO);
+		printf("a report\n");
+		lost[i] = stdout_lost();
+		failed[i] = ferror(stdout);
+		clearerr(stdout);
+	}
+	capture_stop(&c, &out, &err);
+	close(full);
+	close(p[1]);
+	signal(SIGPIPE, saved);
+
+	mu_check(!failed[0] && !lost[0]);
+	mu_check(failed[1] && !lost[1]);
+	mu_check(failed[2] && lost[2]);
+	mu_assert_string_eq("a report\n", out);
+	mu_assert_string_eq("Error: the output is incomplete, writing to "
+			    "standard output failed\n", err);
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * With stdout closed the next open() is fd 1, and what oans prints would go
+ * into that file. stdout_claim() puts something there no write succeeds on,
+ * also when stdin is closed and the first free number is 0; and it leaves an
+ * open stdout alone.
+ */
+MU_TEST(test_report_a_closed_stdout_is_not_the_next_file_opened) {
+	int in = dup(STDIN_FILENO), mode[3], next[3];
+	struct capture c;
+	char *out, *err;
+
+	capture_start(&c);
+	for (int i = 0; i < 3; i++) {
+		if (i)
+			close(STDOUT_FILENO);
+		if (i == 2)
+			close(STDIN_FILENO);
+		stdout_claim();
+		mode[i] = fcntl(STDOUT_FILENO, F_GETFL);
+		next[i] = open("/dev/null", O_RDWR);
+		if (next[i] != STDOUT_FILENO)
+			close(next[i]);
+	}
+	capture_stop(&c, &out, &err);
+	if (in >= 0) {
+		dup2(in, STDIN_FILENO);
+		close(in);
+	}
+
+	mu_check((mode[0] & O_ACCMODE) == O_RDWR);	/* the capture's file */
+	for (int i = 1; i < 3; i++) {
+		mu_check(mode[i] >= 0 && (mode[i] & O_ACCMODE) == O_RDONLY);
+		mu_check(next[i] != STDOUT_FILENO);
+	}
+	mu_assert_int_eq(STDIN_FILENO, next[2]);
+	g_free(out);
+	g_free(err);
+}
