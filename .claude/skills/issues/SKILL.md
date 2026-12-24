@@ -196,8 +196,8 @@ theirs and their reports do not show it:
   that ended without a report, fix rounds and re-reviews per branch, gate
   reruns and weakened passes, failed calls by cause, main-thread idle by
   what resumed it, compactions, repeated reads, hand-rolled patterns (script
-  candidates), briefs that send an agent to wait, and the T3 delegated
-  tasks it cannot see.
+  candidates), briefs that send an agent to wait. T3 delegated
+  tasks count as agents.
 - For each large or avoidable cost (a gate rerun on an unchanged tree, a
   foreground poll, a replay of every bug file for a test-only change), fix the
   brief, the agent file or this skill so the next loop skips it, and say what

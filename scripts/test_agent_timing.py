@@ -86,6 +86,17 @@ class Parsers(unittest.TestCase):
         self.assertTrue(at.lacks_report("reviewer", [(1, "Waiting for the A/B run; no bug so far.")]))
         self.assertFalse(at.lacks_report("general-purpose", []))
 
+    def test_kinds(self):
+        k = lambda cmd: at.kind_of("Bash", {"command": cmd})
+        self.assertEqual("mutation", k("(scripts/mutate/mutate.py --bugs a) & scripts/mutate/mutate.py --bugs b & wait"))
+        self.assertEqual("git/gh", k("git commit -m 'Do not wait until the lock is free'"))
+        self.assertEqual("wait", k("until grep -q done log; do sleep 5; done"))
+        self.assertEqual("wait", k("for i in $(seq 50); do grep -q done log && break; sleep 10; done"))
+        self.assertEqual("wait", k("tail --pid=123 -f /dev/null"))
+        self.assertEqual("mutation", k("scripts/mutate/sweep.py"))
+        self.assertIn("mutate --diff in a loop",
+                      at.hand_rolled("for f in a b; do\n python3 scripts/mutate/mutate.py --file src/$f.c --diff; done"))
+
     def test_fail_causes(self):
         cases = {
             "PR from a detached HEAD": call("mcp__t3-code__pull_request_create",
@@ -212,7 +223,9 @@ class Session(unittest.TestCase):
             result(401, "u8", "queued"),
             use(402, "u5", "mcp__t3-code__pull_request_create", title="x"),
             result(403, "u5", "Git manager failed in runPrStep: Cannot create a pull request from detached HEAD.", err=True),
-            use(404, "u6", "mcp__t3-code__delegate_task", title="t"),
+            use(404, "u6", "mcp__t3-code__delegate_task", title="Fix c", role="implementation",
+                task="Worktree /r/.claude/worktrees/feat-c. Fix c."),
+            use(404, "u9", "mcp__t3-code__delegate_task", title="elsewhere", task="Fix d."),
             result(405, "u6", "started"),
             say(410, "m10", "Waiting."),
             {"type": "system", "subtype": "compact_boundary", "timestamp": stamp(450)},
@@ -253,6 +266,21 @@ class Session(unittest.TestCase):
         ])
         json.dump({"agentType": "implementer", "description": "Implement idle"},
                   open(os.path.join(s, "subagents", "agent-aidle.meta.json"), "w"))
+        sender = at.T3_SENDER + ' "1" sent this message, not the user.]\n\n'
+        write(os.path.join(cls.tmp.name, "child.jsonl"), [
+            {"type": "queue-operation"},
+            user(406, sender + "Act as the implementation sub-agent.\n\n"
+                 "Worktree /r/.claude/worktrees/feat-c. Fix c."),
+            *bash(407, "c1", "scripts/mutate/sweep.py", "0 not noticed"),
+            user(410, sender + "Also z."),              # steered a running turn
+            say(420, "c2", "Pushed 1a2b3c4d; gates pass."),
+            user(500, sender + "The review found a bug."),
+            say(540, "c3", "Pushed 2a2b3c4d; gates pass."),
+            user(550, "This session is being continued", isCompactSummary=True),
+        ])
+        # A session that only quotes the brief is not the child.
+        write(os.path.join(cls.tmp.name, "a-quote.jsonl"), [
+            user(600, "Why did you write: Worktree /r/.claude/worktrees/feat-c. Fix c.")])
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             at.churn(s, 15)
@@ -277,7 +305,12 @@ class Session(unittest.TestCase):
         row = [l.split() for l in self.section("per branch").splitlines() if l.strip().startswith("feat-a")]
         # impl, review, re-review, fix rounds, sweeps by implementers, by reviewers
         self.assertEqual([["feat-a", "1", "1", "1", "1", "1", "1"]], row)
-        self.assertIn("1 fix rounds, 1 re-reviews", self.out)
+        self.assertIn("2 fix rounds, 1 re-reviews", self.out)
+
+    def test_t3_delegate_is_an_agent(self):
+        row = [l.split() for l in self.section("per branch").splitlines() if l.strip().startswith("feat-c")]
+        self.assertEqual([["feat-c", "1", "0", "0", "1", "1", "0"]], row)
+        self.assertNotIn("Fix c", self.section("agents without a report"))
 
     def test_gates(self):
         s = self.section("gate runs")
@@ -311,12 +344,13 @@ class Session(unittest.TestCase):
     def test_hand_rolled_briefs_blind_spot(self):
         self.assertRegex(self.section("hand-rolled"), r"drop_caches\s+1\s+1")
         self.assertIn("1 Agent prompts match", self.section("briefs"))
-        self.assertIn("1 mcp__t3-code__delegate_task calls", self.section("blind spot"))
+        self.assertIn("1 mcp__t3-code__delegate_task calls without", self.section("blind spot"))
 
     def test_command_line(self):
         run = lambda *a: subprocess.run([sys.executable, str(HERE / "agent-timing.py"), self.sdir, *a],
                                         capture_output=True, text=True, check=True).stdout
         self.assertIn("# churn", run())
+        self.assertRegex(run(), r"(?m)^Fix c +implementer +2m24s")
         plain = run("--no-churn")
         self.assertNotIn("# churn", plain)
         self.assertIn("slowest 15 calls:", plain)

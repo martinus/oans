@@ -80,6 +80,9 @@ Examples
   # inside ~/.itest-scratch, and for one timed run (bench-dedupe.py times dedupe).
   scripts/bench.py -p many --args=-d -r 1
 
+  # A base binary for a check of your own, built once per commit.
+  BASE=$(scripts/bench.py --print-build origin/main)
+
   # The same matrix on another machine (build:REF binaries only, built there).
   scripts/bench.py --host podfather@speichi -p big -r 1 --bin new=build:HEAD
 """
@@ -1111,6 +1114,8 @@ def main() -> None:
     ap.add_argument("--tree", action="append", default=[],
                     help="also benchmark this existing directory as a profile "
                          "(repeatable; refused on tmpfs, which oans cannot scan)")
+    ap.add_argument("--print-build", metavar="REF",
+                    help="build git REF (cached per commit), print its binary's path and end")
     ap.add_argument("--bin", action="append",
                     help="binary as LABEL=PATH, PATH or LABEL=build:REF (built once per "
                          "commit, cached in ~/.cache/oans-bins; repeatable; default ./oans)")
@@ -1157,6 +1162,9 @@ def main() -> None:
                          "nothing (build:REF binaries are still built)")
     ap.set_defaults(cold=True)
     args = ap.parse_args()
+    if args.print_build:
+        print(build_ref(args.print_build))
+        return
 
     if args.list:
         for n, p in PROFILES.items():

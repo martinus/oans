@@ -9,6 +9,11 @@ looked up under `~/.claude/projects/*/`. The subagents' transcripts are in
 `<session>/subagents/agent-*.jsonl`, each with a `.meta.json` naming its type
 and description. `--main` adds the main thread's own transcript.
 
+A T3 delegated task (`mcp__t3-code__delegate_task`) is a session of its own
+beside this one. It is found by its brief, which its first message holds word
+for word, and counts as an agent: role `implementation` as an implementer,
+`review` as a reviewer.
+
 For each agent it prints:
 - wall: first to last timestamp;
 - tool: the union of its tool calls' intervals (parallel calls count once);
@@ -25,8 +30,9 @@ the session, main thread included, whatever `--main` and `--agent` say:
 - agents without a report: an implementer or reviewer whose last turn end
   has no report marker or starts by waiting; and turn ends per agent;
 - per branch (from the brief): implementers, reviewers, re-reviews, fix
-  rounds (a SendMessage to an agent after its first completion notice) and
-  survivor sweeps (`mutate.py --diff`) by implementers and reviewers;
+  rounds (a message to an agent after it finished its first turn) and
+  survivor sweeps (`sweep.py`, `mutate.py --diff`) by implementers and
+  reviewers;
 - gate runs: reruns on an unchanged tree (`gates: tree <hash>`), a FAIL
   followed by a pass with fewer flags and no full rerun, runs over 300 s or
   cut off at the Bash limit, full runs in the main thread;
@@ -39,8 +45,8 @@ the session, main thread included, whatever `--main` and `--agent` say:
 - hand-rolled patterns (HAND_ROLLED), calls and agents each: script
   candidates;
 - Agent briefs that tell an agent to wait on a background job (BRIEF_WAIT);
-- the blind spot: `mcp__t3-code__delegate_task` calls, whose child threads
-  have no transcript under `subagents/`.
+- the blind spot: `mcp__t3-code__delegate_task` calls whose transcript was
+  not found (another provider or machine).
 
 Reads only the transcripts; needs nothing but the standard library.
 `scripts/test_agent_timing.py` (in `make lint`) pins the parsers. The issues
@@ -52,17 +58,21 @@ import argparse
 import collections
 import datetime as dt
 import glob
+import itertools
 import json
 import os
 import re
 import shlex
 import sys
 
+# The first that matches names the call. A shell `wait` for jobs the same call
+# started is not waiting: the jobs name it.
 KINDS = [
-    ("wait", r"tail --pid|while ! |\buntil\b|pgrep|\bwait\b"),
+    ("wait", r"tail --pid|\b(while|until) [^\n]*;?\s*do\b[^\n]*\bsleep\b|"
+             r"\bfor [^\n]*;?\s*do\b[^\n]*\bsleep [1-9]\d"),
     ("gates", r"scripts/gates\.sh"),
     ("bench", r"scripts/(bench[-\w]*|rss-trace)\.py|/var/tmp/oans-bench/|heaptrack|/usr/bin/time|perf (record|stat)"),
-    ("mutation", r"mutate\.py|mutation-replay|replay\.py"),
+    ("mutation", r"mutate\.py|sweep\.py|mutation-replay|replay\.py"),
     ("valgrind", r"valgrind"),
     ("tests", r"tests/run\.py|make (check|integration|test)\b|\./test\b|repeat\.py"),
     ("build", r"\bmake\b"),
@@ -85,7 +95,7 @@ def ts(s):
 def kind_of(name, inp):
     if name != "Bash":
         return name
-    cmd = PREFIX.sub("", inp.get("command", ""))
+    cmd = PREFIX.sub("", code_of(inp.get("command", "")))
     for k, rx in KINDS:
         if re.search(rx, cmd):
             return k
@@ -187,6 +197,48 @@ def session_dir(arg):
     sys.exit(f"agent-timing: no session at {arg}")
 
 
+# T3 Code puts this line above every message from another thread.
+T3_SENDER = "[T3 Code: the agent in T3 thread"
+ROLES = {"implementation": "implementer", "review": "reviewer"}
+
+
+def first_prompt(path):
+    """The first user message of a transcript, read from its start only."""
+    with open(path, encoding="utf-8") as f:
+        for line in itertools.islice(f, 50):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if o.get("type") == "user" and not o.get("isMeta"):
+                text = text_of((o.get("message") or {}).get("content"))
+                if text:
+                    return text
+    return ""
+
+
+def delegates(sdir, main):
+    """The transcripts of the session's T3 delegated tasks, as (path, type,
+    title), and how many tasks have none."""
+    asked = [c for c in main["calls"] if c["name"] == "mcp__t3-code__delegate_task"
+             and c["inp"].get("task")] if main else []
+    if not asked:
+        return [], 0
+    # A child writes its transcript after the call, so older files are not it.
+    since = min(c["start"] for c in asked)
+    prompts = {f: first_prompt(f) for f in sorted(glob.glob(os.path.dirname(sdir) + "/*.jsonl"))
+               if f != sdir + ".jsonl" and os.path.getmtime(f) >= since}
+    out = []
+    for c in asked:
+        f = next((f for f, p in prompts.items()
+                  if p.startswith(T3_SENDER) and c["inp"]["task"].strip() in p), None)
+        if f:
+            del prompts[f]
+            role = c["inp"].get("role", "general")
+            out.append((f, ROLES.get(role, role), c["inp"].get("title", "")))
+    return out, len(asked) - len(out)
+
+
 # ------------------------------------------------------------------- churn
 # Rework, stalls and hand-rolled steps, read from every transcript of the
 # session (main thread included). Each table answers one question a session
@@ -223,6 +275,7 @@ FAIL_CAUSES = [
 
 # Steps agents keep writing by hand: candidates for a script.
 HAND_ROLLED = [
+    ("mutate --diff in a loop", re.compile(r"\bfor \w+ in .*mutate\.py[^\n]*--diff", re.S)),
     ("drop_caches", r"drop_caches"),
     ("/usr/bin/time", r"/usr/bin/time\b"),
     ("DUPEREMOVE_SCAN_STATS", r"DUPEREMOVE_SCAN_STATS"),
@@ -283,6 +336,8 @@ def resume_kind(o, text):
         return "PR/CI update"
     if text.startswith("Delegated task"):
         return "T3 delegated task"
+    if text.startswith(T3_SENDER):
+        return "T3 message"
     return "user"
 
 
@@ -532,6 +587,19 @@ def fix_rounds(main):
     return sends
 
 
+def later_rounds(agent):
+    """Messages from another T3 thread that reached a delegate after a turn
+    of its own had ended. One that reached a running turn only steered it."""
+    n, ended = 0, False
+    for _, ty, what in agent["events"]:
+        if ty == "A":
+            ended = what == "end_turn"
+        elif ty == "U":
+            n += ended and what == "T3 message"
+            ended = False
+    return n
+
+
 def weaker_passes(runs):
     """(failed run, next run) pairs of one agent where a FAIL is followed by
     a PASS with fewer flags (or only --legs) and no later full run with at
@@ -563,8 +631,9 @@ def hand_rolled(cmd):
 
 
 def load_session(sdir):
-    """The main thread (or None) and every subagent, each a load() dict plus
-    id, type, desc, branch and no_report."""
+    """The main thread (or None) and every subagent and T3 delegate, each a
+    load() dict plus id, type, desc, branch, no_report and rounds (a delegate's
+    later rounds); and the number of delegates without a transcript."""
     main = load(sdir + ".jsonl") if os.path.isfile(sdir + ".jsonl") else None
     if main:
         main.update(id="main", type="main", desc="main thread", branch=None, no_report=False)
@@ -577,14 +646,21 @@ def load_session(sdir):
         atype = meta.get("agentType", "?")
         a.update(id=aid, type=atype, desc=meta.get("description") or f"{atype} {aid[:8]}",
                  branch=branch_of(a["prompt"]) if atype in ("implementer", "reviewer") else None,
-                 no_report=lacks_report(atype, a["ends"]))
+                 no_report=lacks_report(atype, a["ends"]), rounds=0)
         agents.append(a)
-    return main, agents
+    found, missing = delegates(sdir, main)
+    for f, atype, title in found:
+        a = load(f)
+        a.update(id=os.path.basename(f)[: -len(".jsonl")], type=atype, desc=title,
+                 branch=branch_of(a["prompt"]) if atype in REPORT_MARKS else None,
+                 no_report=lacks_report(atype, a["ends"]), rounds=later_rounds(a))
+        agents.append(a)
+    return main, agents, missing
 
 
 def churn(sdir, top):
     """The churn report: one table per question, over the whole session."""
-    main, agents = load_session(sdir)
+    main, agents, missing = load_session(sdir)
     every = ([main] if main else []) + agents
     print("\n# churn")
 
@@ -598,6 +674,7 @@ def churn(sdir, top):
           (", ".join(f"{a['desc'][:30]} {len(a['ends'])}" for a in many) or "none"))
 
     sends = fix_rounds(main) if main else collections.Counter()
+    sends.update({a["id"]: a["rounds"] for a in agents if a["rounds"]})
     per = collections.defaultdict(collections.Counter)
     for a in agents:
         b = per[a["branch"] or "(no branch)"]
@@ -609,9 +686,9 @@ def churn(sdir, top):
         b["fix rounds"] += sends[a["id"]]
         b[f"sweeps {a['type'][:4]}"] += sum(
             1 for c in a["calls"] if c["name"] == "Bash" and
-            re.search(r"mutate\.py\b[^\n;&|]*--diff", c["inp"].get("command", "")))
-    section("per branch: agents, fix rounds (SendMessage after the first completion), "
-            "survivor sweeps (mutate.py --diff)")
+            re.search(r"mutate\.py\b[^\n;&|]*--diff|mutate/sweep\.py", c["inp"].get("command", "")))
+    section("per branch: agents, fix rounds (a message after the first completion), "
+            "survivor sweeps (sweep.py, mutate.py --diff)")
     cols = ["impl", "review", "re-review", "fix rounds", "sweeps impl", "sweeps revi"]
     table([[b[:30]] + [per[b][k] for k in cols] for b in sorted(per)
            if b != "(no branch)" or any(per[b][k] for k in cols[2:])], ["branch"] + cols)
@@ -717,9 +794,8 @@ def churn(sdir, top):
         print(f"    {desc[:30]:<30}  …{snip}…")
 
     section("blind spot")
-    n = sum(1 for a in every for c in a["calls"] if c["name"] == "mcp__t3-code__delegate_task")
-    print(f"  {n} mcp__t3-code__delegate_task calls: their child threads are not in "
-          "subagents/, so nothing above covers them")
+    print(f"  {missing} mcp__t3-code__delegate_task calls without a transcript here: "
+          "nothing above covers them")
 
 
 def main():
@@ -735,10 +811,15 @@ def main():
     files = sorted(glob.glob(os.path.join(sdir, "subagents", "agent-*.jsonl")))
     if args.main and os.path.isfile(sdir + ".jsonl"):
         files.insert(0, sdir + ".jsonl")
+    known = {}
+    if os.path.isfile(sdir + ".jsonl"):
+        for f, atype, title in delegates(sdir, load(sdir + ".jsonl"))[0]:
+            known[f] = {"agentType": atype, "description": title}
+    files += known
     rows, allcalls = [], []
     totals = collections.Counter()
     for f in files:
-        meta = {}
+        meta = known.get(f, {})
         mf = f[: -len(".jsonl")] + ".meta.json"
         if os.path.isfile(mf):
             meta = json.load(open(mf))
