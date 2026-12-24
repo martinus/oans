@@ -70,10 +70,7 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 	if (!before)
 		return 0;
 
-	/* An interrupted file's checkpoint loses its blocks with the rest;
-	 * first, so it never claims blocks that are gone. */
-	ret = sqlite3_exec(db->db, "update scan_checkpoints set has_blocks = 0;"
-			   "delete from blocks;", NULL, NULL, NULL);
+	ret = sqlite3_exec(db->db, "delete from blocks", NULL, NULL, NULL);
 	if (ret) {
 		perror_sqlite(ret, "deleting block hashes");
 		return -1;

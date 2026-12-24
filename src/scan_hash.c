@@ -228,9 +228,8 @@ static int resume_work(struct dbhandle *wdb, void *arg)
 /*
  * Take up hashing a file where an interrupted run left off (#159).
  *
- * True only if there is a checkpoint, it describes the file as it is now, it
- * has the block hashes this run needs, and this binary can read both checksum
- * states in it - so the caller gets either a
+ * True only if there is a checkpoint, it describes the file as it is now, and
+ * this binary can read both checksum states in it - so the caller gets either a
  * usable resume point or the ordinary "hash it from the start" path, never a
  * half-adopted one.
  *
@@ -263,14 +262,8 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 	if (!dbfile_load_checkpoint(db, fileid, &cp))
 		return false;
 
-	/*
-	 * A checkpoint of a run without block hashes is no use to one that
-	 * stores them: the blocks before it have no rows, and its offset need
-	 * not be on the block grid, so the ones after it would match nothing.
-	 */
 	if (cp.size == size && cp.mtime == mtime &&
-	    cp.loff > 0 && cp.loff < size &&
-	    (cp.has_blocks || !sh->cfg.hash.block_hashes)) {
+	    cp.loff > 0 && cp.loff < size) {
 		resume->csum = running_checksum_restore(cp.file_state, cap);
 		/* Every checkpoint has a file state, and one binary wrote both. */
 		resume->v1 = running_checksum_state_version(cp.file_state,
@@ -623,11 +616,6 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 		.mtime		= mtime,
 		.file_state	= file_state,
 		.ext_state	= ext_state,
-		/*
-		 * A partial-mode run resumes only a checkpoint that says so, so
-		 * its own say so for the part before it too.
-		 */
-		.has_blocks	= hc->p.block_hashes,
 	};
 
 	if (!file_state || !ext_state)

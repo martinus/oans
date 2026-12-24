@@ -360,11 +360,6 @@ class Oans1100Test(UpgradeChecks, DuperemoveTest):
     fixture = "oans-1.10.0"
 
 
-class Oans1161Test(UpgradeChecks, DuperemoveTest):
-    """scan_checkpoints without has_blocks; the rest is current."""
-    fixture = "oans-1.16.1"
-
-
 class ForeignBrandTest(CompatChecks, DuperemoveTest):
     """An oans-shaped file under another program's application_id."""
     fixture = "foreign-brand"

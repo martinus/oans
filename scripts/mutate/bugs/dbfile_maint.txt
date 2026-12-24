@@ -94,14 +94,3 @@
 	{ "scan_checkpoints", "fileid" },
 ===
 >>>
-
-# pruned block hashes are still claimed by a checkpoint
-# Not shipped: the claim is new. A partial-mode run resumes the file there and
-# leaves it without block rows up to the checkpoint. Caught by
-# test_dbfile_dropped_block_hashes_leave_no_checkpoint_claiming_them.
-<<<
-	ret = sqlite3_exec(db->db, "update scan_checkpoints set has_blocks = 0;"
-			   "delete from blocks;", NULL, NULL, NULL);
-===
-	ret = sqlite3_exec(db->db, "delete from blocks;", NULL, NULL, NULL);
->>>

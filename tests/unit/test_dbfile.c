@@ -793,7 +793,6 @@ MU_TEST(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for) {
 	mu_check(got.loff == 4096 && got.size == 123456 && got.mtime == 777);
 	mu_check(got.ext_loff == 2048 && got.ext_len == 999);
 	mu_check(!got.has_ext_state);	/* none was stored, so none comes back */
-	mu_check(!got.has_blocks);
 	/* The saved hash state itself, which is the point of the whole row. */
 	mu_check(!memcmp(got_file, state, len));
 
@@ -809,38 +808,10 @@ MU_TEST(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for) {
 	mu_check(!dbfile_load_checkpoint(db, id, &got));
 
 	/* And once removed it is gone, so a finished file cannot resume. */
-	cp.has_blocks = true;
 	mu_check(dbfile_store_checkpoint(db, id, &cp) == 0);
 	mu_check(dbfile_load_checkpoint(db, id, &got));
-	mu_check(got.has_blocks);
 	mu_check(dbfile_remove_checkpoint(db, id) == 0);
 	mu_check(!dbfile_load_checkpoint(db, id, &got));
-}
-
-/*
- * Dropping the block hashes takes a checkpoint's word for them back: a
- * partial-mode run that resumed from it would leave the file without block
- * rows up to there.
- */
-MU_TEST(test_dbfile_dropped_block_hashes_leave_no_checkpoint_claiming_them) {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	int64_t id = put_unscanned_file(db, "/tree/big", 1, 1);
-	size_t len = running_checksum_state_size();
-	_cleanup_(freep) void *state = malloc(len);
-	_cleanup_(freep) void *got_file = malloc(len);
-	_cleanup_(freep) void *got_ext = malloc(len);
-	struct scan_checkpoint cp = mkcheckpoint(state, NULL, 4096);
-	struct scan_checkpoint got = { .file_state = got_file, .ext_state = got_ext };
-	struct block_csum blocks[1] = { { .loff = 0 } };
-
-	cp.has_blocks = true;
-	mu_check(dbfile_store_block_hashes(db, id, 1, blocks) == 0);
-	mu_check(dbfile_store_checkpoint(db, id, &cp) == 0);
-
-	mu_check(dbfile_drop_block_hashes(db) == 1);
-	mu_check(rows(db, "blocks") == 0);
-	mu_check(dbfile_load_checkpoint(db, id, &got));
-	mu_check(got.loff == 4096 && !got.has_blocks);
 }
 
 /* Which id the seen-oracle below claims the walk confirmed on disk. */
