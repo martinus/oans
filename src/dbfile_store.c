@@ -18,36 +18,36 @@
 #include "dbfile.h"
 #include "dbfile_int.h"
 
-int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
-				uint64_t loff, uint64_t poff)
+/* Bind `n` numbers to `stmt`, in order, and run it. */
+static int run_with_numbers(sqlite3_stmt *stmt, const uint64_t *val, int n)
 {
-	int ret;
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.update_extent_poff;
+	int ret = 0;
 
-	ret = sqlite3_bind_int64(stmt, 1, poff);
-	if (ret)
-		goto bind_error;
-
-	ret = sqlite3_bind_int64(stmt, 2, fileid);
-	if (ret)
-		goto bind_error;
-
-	ret = sqlite3_bind_int64(stmt, 3, loff);
-	if (ret)
-		goto bind_error;
-
+	for (int i = 0; i < n && !ret; i++)
+		ret = sqlite3_bind_int64(stmt, i + 1, val[i]);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
 	ret = sqlite3_step(stmt);
 	if (ret != SQLITE_DONE) {
 		perror_sqlite(ret, "executing statement");
 		return ret;
 	}
+	return 0;
+}
 
-	ret = 0;
-bind_error:
-	if (ret)
-		perror_sqlite(ret, "binding values");
+int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
+			      uint64_t loff, uint64_t len, uint64_t poff)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *exact = db->stmts.update_extent_poff;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *forget = db->stmts.forget_extent_poff;
+	int ret = run_with_numbers(exact, (uint64_t[]){ poff, fileid, loff, len }, 4);
 
-	return ret;
+	/* An extent group's member is a row, and done here. */
+	if (ret || sqlite3_changes(db->db))
+		return ret;
+	return run_with_numbers(forget, (uint64_t[]){ fileid, loff, len }, 3);
 }
 
 /* Returns 0 on error, and the inserted rowid on success */

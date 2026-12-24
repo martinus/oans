@@ -736,3 +736,26 @@ name = 'config') or "
 ===
 #define ADD_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
 >>>
+
+# ---------------------------------------------------------------- a part of an extent
+
+# the address of a range is stored for every row that starts there
+# The block search dedupes parts of extents. The row then said that all of the
+# extent is where its first blocks are, and the next run culled the file as
+# shared with one that has the rest elsewhere. Caught by
+# test_dbfile_update_extent_poff_is_for_the_whole_row.
+<<<
+"where fileid = ?2 and loff = ?3 and len = ?4;"
+===
+"where fileid = ?2 and loff = ?3 and ?4;"
+>>>
+
+# a range that starts inside a row does not reach it
+# Not a shipped bug. Caught by
+# test_dbfile_update_extent_poff_is_for_the_whole_row.
+<<<
+"and loff >= coalesce((select max(loff) from extents "			\
+"where fileid = ?1 and loff <= ?2), 0);"
+===
+"and loff >= ?2;"
+>>>

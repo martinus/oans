@@ -43,6 +43,7 @@ static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 
 struct rs_group {
 	bool			whole_file;
+	uint64_t		len;
 	unsigned int		n;
 	struct dedupe_sink_row	rows[RS_MAX_ROWS];
 	/* The worker's progress line as the lock was taken and once held. */
@@ -145,6 +146,7 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 	for (unsigned int i = 0; i < g->n; i++)
 		if (g->rows[i].accepted)
 			rs_set_add(rs.accepted, g->rows[i].fileid);
+	r->len = g->len;
 	r->fiemaps = fk_fiemaps();
 	r->flushed = false;
 	r->seq = first < 0 ? 0 : rs.seq_of[first];
@@ -2266,37 +2268,30 @@ static void pl_plan_end(struct group_plan *plan)
 
 /*
  * #186: the cull drops a member only when the stored poffs put it on the
- * *target's* storage. The target and one member on extent A (dropped), a
+ * *target's* storage. The target and one member on extent A (dropped) and a
  * reflinked pair on extent B (both kept: culled pairwise, one of them went,
- * #191's shape too), and a member on A whose physical extent is shorter than
- * the range (kept: it grew, so there is more to share). A target that grew, or
- * one with poff 0 (never measured: whole-file groups), keeps everything.
+ * #191's shape too). A target with poff 0 (whole-file groups, a range in
+ * several places) keeps everything, members of poff 0 too.
  */
 MU_TEST(test_plan_cull_by_poff_drops_only_what_shares_the_target) {
 	const uint64_t len = 16 * FK_BS, a = 1ULL << 30, b = 2ULL << 30;
-	const char *const names[] = { "/pl/t", "/pl/on-a", "/pl/b1", "/pl/b2",
-				      "/pl/grew" };
-	const uint64_t poff[] = { a, a, b, b, a };
+	const char *const names[] = { "/pl/t", "/pl/on-a", "/pl/b1", "/pl/b2" };
+	const uint64_t poff[] = { a, a, b, b };
 	_cleanup_(pl_free) struct pl_group g = {0};
 	struct extent *t;
 
-	pl_group_of(&g, names, poff, 5, len);
+	pl_group_of(&g, names, poff, 4, len);
 	t = pl_member(&g, 0);
-	pl_member(&g, 4)->e_plen = len - FK_BS;
 
-	mu_check(!plan_cull_by_poff(g.dext, t, t));
-	mu_check(plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 2)));
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 3)));
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 4)));
-
-	t->e_plen = len - FK_BS;
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
-	t->e_plen = len;
+	mu_check(!plan_cull_by_poff(t, t));
+	mu_check(plan_cull_by_poff(t, pl_member(&g, 1)));
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 2)));
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 3)));
 
 	t->e_poff = 0;
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 1)));
 	pl_member(&g, 1)->e_poff = 0;
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 1)));
 }
 
 /*
@@ -3787,7 +3782,7 @@ MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
  * An extent group stores each member's physical offset as rescanned after the
  * dedupe: the destinations now sit on the target's storage, not where the scan
  * found them. A member whose rescan fails (its FIEMAP does; it is still
- * deduped) gets no row, so its stored offset stays. Every rescan is done
+ * deduped) is stored without one: it left the old one. Every rescan is done
  * before the sink is called, so none runs under the hashfile lock (#325).
  */
 MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
@@ -3805,10 +3800,12 @@ MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
 	mu_check(fk_same_storage(idx[2], idx[0], len));
 	mu_assert_int_eq(1, rs.ngroups);
 	mu_check(!rs.groups[0].whole_file);
-	mu_assert_int_eq(3, rs.groups[0].n);
+	mu_check(rs.groups[0].len == len);
+	mu_assert_int_eq(4, rs.groups[0].n);
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
 	mu_check(rs_row_is(0, 1, idx[1], tgt_phys));
-	mu_check(rs_row_is(0, 2, idx[3], tgt_phys));
+	mu_check(rs_row_is(0, 2, idx[2], 0));
+	mu_check(rs_row_is(0, 3, idx[3], tgt_phys));
 	mu_check(rs.groups[0].before == thread_waiting_lock);
 	mu_check(rs.groups[0].after == thread_committing);
 	mu_assert_int_eq(fk.fiemaps, rs.groups[0].fiemaps);
@@ -3817,9 +3814,53 @@ MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
 }
 
 /*
+ * An extent dedupe that failed after its first 32 MiB leaves the member on the
+ * target's storage up to there. The offset stored for it was that of its first
+ * record, the target's: the next run, which has to try the member again, culled
+ * it as already shared, and the rest was never deduped. Its row now names no
+ * place, and the next run finishes the job.
+ */
+MU_TEST(test_dedupe_io_finishes_an_extent_that_failed_half_way) {
+	const uint64_t round = 32 * FK_MIB, len = 2 * round;
+	const unsigned char digest[DIGEST_LEN] = { 1 };
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+	uint64_t poff[2];
+	int idx[2];
+
+	fk_copies(idx, 2, len);
+	fk.files[idx[1]].fail_call = 2;
+	fk.files[idx[1]].fail_errno = EIO;
+	r = fk_dedupe_group(false, idx, 2, len);
+	mu_check(r.dest_errors == 1);
+	mu_check(fk_same_storage(idx[1], idx[0], round));
+	mu_check(rs_retries_are(idx + 1, 1));
+	mu_check(rs_row_is(0, 0, idx[0], fk.files[idx[0]].phys[0]));
+	mu_check(rs_row_is(0, 1, idx[1], 0));
+	for (int i = 0; i < 2; i++)
+		poff[i] = rs.groups[0].rows[i].poff;
+
+	fk.files[idx[1]].fail_call = 0;
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	for (int i = 0; i < 2; i++)
+		if (insert_one_result(dedupe_batch_extents(b),
+				      (unsigned char *)digest, fk_rec(idx[i]),
+				      0, len, poff[i]))
+			abort();
+	fk_push_seal(b);
+	r = fk_end(&run);
+	mu_check(r.dest_deduped == 1);
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(rs_row_is(0, 1, idx[1], fk.files[idx[0]].phys[0]));
+	mu_check(fk_all_closed());
+}
+
+/*
  * A member gone since the scan (ENOENT at open) is reported by name, once, so
  * its files row goes; an unopenable one (EACCES) stays. In an extent group
- * neither rescans, so neither gets a row; the rest still dedupe.
+ * neither rescans, so neither has an offset; the rest still dedupe.
  */
 MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	const uint64_t len = 4 * FK_BS;
@@ -3840,9 +3881,11 @@ MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	mu_assert_int_eq(1, rs.ngone);
 	mu_assert_string_eq(fk.files[idx[1]].path, rs.gone[0]);
 	mu_assert_int_eq(1, rs.ngroups);
-	mu_assert_int_eq(2, rs.groups[0].n);
+	mu_assert_int_eq(4, rs.groups[0].n);
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
-	mu_check(rs_row_is(0, 1, idx[3], tgt_phys));
+	mu_check(rs_row_is(0, 1, idx[1], 0));
+	mu_check(rs_row_is(0, 2, idx[2], 0));
+	mu_check(rs_row_is(0, 3, idx[3], tgt_phys));
 	mu_check(fk_all_closed());
 }
 

@@ -171,3 +171,12 @@
 ===
 	return x->fileid == y->fileid ? cmp_u64(&y->group, &x->group) :
 >>>
+
+# a row the range covers in part keeps its address
+# The rest of the extent is not where the row says, or it is, but not all of
+# it. Caught by test_dbfile_update_extent_poff_is_for_the_whole_row.
+<<<
+	return run_with_numbers(forget, (uint64_t[]){ fileid, loff, len }, 3);
+===
+	return 0;
+>>>

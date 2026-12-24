@@ -276,35 +276,64 @@ struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 	return fm;
 }
 
+/* Extents whose fe_physical is not a real, stable on-disk location. */
+#define FIEMAP_NO_PHYS (FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | \
+			FIEMAP_EXTENT_DATA_INLINE)
+
 /*
- * Physical offset of the first extent overlapping [start, start+length).
+ * Where offset `off` of a file, inside record `e`, is stored.
  *
- * The dedupe rescan only needs that one extent, so unlike do_fiemap_range()
- * this issues a single ioctl (no separate count pass) into a one-extent buffer.
- * Returns 0 and stores the offset in *poff on success, -1 on ioctl error or
- * when the range maps no extents (a hole).
+ * An uncompressed record's address goes with the offset into it, so equal
+ * answers are the same bytes on disk.
+ *
+ * A compressed one's (ENCODED) names the stored extent as a whole and must
+ * never get an offset added. Which part of the extent a record refers to is
+ * not known, and need not be: a reference to any part keeps all of the extent
+ * on disk, so moving one file from its part to the other's frees nothing.
  */
-int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
-			     uint64_t start, uint64_t length, uint64_t *poff)
+static uint64_t address_at(const struct fiemap_extent *e, uint64_t off)
+{
+	if (e->fe_flags & FIEMAP_EXTENT_ENCODED)
+		return e->fe_physical;
+	return e->fe_physical + (off - e->fe_logical);
+}
+
+/*
+ * The disk address of [start, start+length), for the hashfile's rows: two
+ * ranges of one length with the same address are the same storage.
+ *
+ * The dedupe rescan only needs the first record, so unlike do_fiemap_range()
+ * this issues a single ioctl (no separate count pass) into a one-extent buffer.
+ * Returns 0 and stores the address in *poff, or 0 there when one address does
+ * not describe the range: it lies in several records, or in one without a real
+ * address. -1 on ioctl error or when the range maps no extents (a hole).
+ */
+int fiemap_range_poff(const struct dedupe_io_ops *io, int fd,
+		      uint64_t start, uint64_t length, uint64_t *poff)
 {
 	struct {
 		struct fiemap		fiemap;
 		struct fiemap_extent	extent;
 	} buf = {0,};
+	const struct fiemap_extent *e = &buf.fiemap.fm_extents[0];
 
 	buf.fiemap.fm_start = start;
 	buf.fiemap.fm_length = length;
 	buf.fiemap.fm_extent_count = 1;
 
 	if (io->ioctl(fd, FS_IOC_FIEMAP, &buf.fiemap) < 0) {
-		eprintf("fiemap_first_extent_poff: %s\n", strerror(errno));
+		eprintf("fiemap_range_poff: %s\n", strerror(errno));
 		return -1;
 	}
 
 	if (buf.fiemap.fm_mapped_extents == 0)
 		return -1;
 
-	*poff = buf.fiemap.fm_extents[0].fe_physical;
+	*poff = 0;
+	if ((e->fe_flags & FIEMAP_NO_PHYS) || e->fe_logical > start ||
+	    e->fe_logical + e->fe_length < start + length)
+		return 0;
+	*poff = address_at(e, start);
 	return 0;
 }
 
@@ -346,10 +375,6 @@ int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 	return 0;
 }
 
-/* Extents whose fe_physical is not a real, stable on-disk location. */
-#define FIEMAP_NO_PHYS (FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | \
-			FIEMAP_EXTENT_DATA_INLINE)
-
 /*
  * Unallocated bytes at `off`: fiemap omits holes, so a gap before the record -
  * or having run out of records - is one. `rest` is what remains of the range;
@@ -362,46 +387,61 @@ static uint64_t gap_at(const struct fiemap_extent *e, uint64_t off, uint64_t res
 	return e->fe_logical > off ? e->fe_logical - off : 0;
 }
 
+/* The first record from *i on that ends after `off`, NULL when none does. */
+static const struct fiemap_extent *record_from(const struct fiemap *fm,
+					       unsigned int *i, uint64_t off)
+{
+	for (; *i < fm->fm_mapped_extents; ++*i) {
+		const struct fiemap_extent *e = &fm->fm_extents[*i];
+
+		if (e->fe_logical + e->fe_length > off)
+			return e;
+	}
+	return NULL;
+}
+
+/* Whether offset `a_off` of a file, inside record `a`, and `b_off` inside `b`
+ * are on the same storage. */
+static bool same_storage(const struct fiemap_extent *a, uint64_t a_off,
+			 const struct fiemap_extent *b, uint64_t b_off)
+{
+	/* An address means another thing for each kind. */
+	if ((a->fe_flags ^ b->fe_flags) & FIEMAP_EXTENT_ENCODED)
+		return false;
+	return !((a->fe_flags | b->fe_flags) & FIEMAP_NO_PHYS) &&
+	       address_at(a, a_off) == address_at(b, b_off);
+}
+
 /*
- * Do the two ranges already resolve to the same stored extents, so that
- * deduping the destination against the target would change nothing?
+ * Are the two ranges already on the same stored extents, so that deduping the
+ * destination against the target would free nothing?
  *
  * `len` must already be what the kernel would actually dedupe (see
  * dedupe_shareable_len()); see fiemap.h.
  *
- * This walks the range instead of comparing extent records one for one,
- * because the same storage gets described with different record boundaries in
- * each file - the split tail a dedupe leaves behind is enough - and treating
- * that as "not shared" resubmits the whole file to the kernel on every run
- * (#186). Holes count as shared when both sides have one.
- *
- * fe_physical is only ever compared for equality, never with an offset added:
- * on a compressed extent it addresses the compressed extent as a whole, so
- * physical + logical_delta is meaningless. Extents with no real physical
- * location (delalloc, unknown, inline) all report fe_physical 0 and must never
- * count as shared.
+ * This walks the range, each map at its own pace, instead of comparing extent
+ * records one for one: the same storage gets described with different record
+ * boundaries in each file, and treating that as "not shared" resubmits the
+ * whole file to the kernel on every run (#186, #471). Holes count as shared
+ * when both sides have one.
  */
 bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 		       const struct fiemap *dm, uint64_t dest_off,
 		       uint64_t len)
 {
-	unsigned int i = 0;	/* both maps advance together, or we bail */
+	unsigned int i = 0, j = 0;
 	uint64_t pos = 0;	/* bytes of the range proven shared so far */
 
 	if (len == 0 || !tgt || !dm)
 		return false;
 
 	while (pos < len) {
-		const struct fiemap_extent *ea, *eb;
-		uint64_t pa, pb;	/* range position, relative to the record */
-		uint64_t ha, hb;	/* unallocated bytes at this position */
-		uint64_t ra, rb;
+		uint64_t a = tgt_off + pos, b = dest_off + pos;
+		const struct fiemap_extent *ea = record_from(tgt, &i, a);
+		const struct fiemap_extent *eb = record_from(dm, &j, b);
+		uint64_t ha = gap_at(ea, a, len - pos);
+		uint64_t hb = gap_at(eb, b, len - pos);
 
-		ea = i < tgt->fm_mapped_extents ? &tgt->fm_extents[i] : NULL;
-		eb = i < dm->fm_mapped_extents ? &dm->fm_extents[i] : NULL;
-
-		ha = gap_at(ea, tgt_off + pos, len - pos);
-		hb = gap_at(eb, dest_off + pos, len - pos);
 		if (ha || hb) {
 			/* A hole facing data is a real difference. */
 			if (ha != hb)
@@ -409,34 +449,10 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 			pos += ha;
 			continue;
 		}
-
-		if ((ea->fe_flags | eb->fe_flags) & FIEMAP_NO_PHYS)
+		if (!same_storage(ea, a, eb, b))
 			return false;
-
-		/*
-		 * Both sides must be on the same stored extent at the same
-		 * offset into it. pa/pb are nonzero only for a first record
-		 * that begins before the range.
-		 */
-		pa = tgt_off + pos - ea->fe_logical;
-		pb = dest_off + pos - eb->fe_logical;
-		if (pa != pb || ea->fe_physical != eb->fe_physical)
-			return false;
-
-		ra = ea->fe_length - pa;
-		rb = eb->fe_length - pb;
-		pos += ra < rb ? ra : rb;
-		i++;
-
-		/*
-		 * Same storage, different record boundaries. The shorter side
-		 * continues in its next record, but lining the maps back up
-		 * would need the offset arithmetic ruled out above - so accept
-		 * it only when the range is already covered, which is the split
-		 * tail this walk exists for.
-		 */
-		if (ra != rb && pos < len)
-			return false;
+		pos += MIN(ea->fe_logical + ea->fe_length - a,
+			   eb->fe_logical + eb->fe_length - b);
 	}
 	return true;
 }

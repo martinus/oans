@@ -25,6 +25,7 @@ struct stmts {
 	sqlite3_stmt *insert_extent;
 	sqlite3_stmt *update_scanned_file;
 	sqlite3_stmt *update_extent_poff;
+	sqlite3_stmt *forget_extent_poff;
 	sqlite3_stmt *write_file;
 	sqlite3_stmt *remove_block_hashes;
 	sqlite3_stmt *remove_extent_hashes;

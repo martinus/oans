@@ -90,7 +90,7 @@ paths:
 
 ## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
 
-- Every system call on a member goes through `env->io` (`dedupe_io.h`): open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`, `fiemap_first_extent_poff()`, `fiemap_count_shared()`), the prefetch `pread`, `FIDEDUPERANGE`.
+- Every system call on a member goes through `env->io` (`dedupe_io.h`): open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`, `fiemap_range_poff()`, `fiemap_count_shared()`), the prefetch `pread`, `FIDEDUPERANGE`.
   - Passed down as an argument; no process-wide current table. oans passes `dedupe_io_sys` to `dedupe_phase_begin()`.
   - A new call on this path goes in the table: a bare one reaches the kernel with the fake's descriptor (EBADF) and the unit tests lose that path.
   - The block-size cache is `dedupe_io_sys`'s only; a fake's (`fk.bs`, default 4 KiB) is asked every time.
@@ -126,7 +126,7 @@ paths:
 
 ## What the workers report: `struct dedupe_sink_ops` (step 4.5)
 
-- No worker-side object (`run_dedupe`, `dedupe_plan`, `dedupe_queue`, `dedupe`, `filerec`, `fiemap`) references a `dbfile_*` symbol, and none of their `.d` files names a `dbfile*.h`. A worker's hashfile write goes through `env->sink` (`dedupe_sink.h`), passed to `dedupe_phase_begin()` beside `io`: `remove_file()` for a member gone (ENOENT), changed or replaced; `commit_group()` once per group, even with no rows (whole-file: every member, extent hashes dropped; extent: each member whose rescan worked, with the new poff; `accepted` on one the next run no longer has to ask about, `dedupe-seq.md`); `retry_files()` before it, only when the next run has to try some again.
+- No worker-side object (`run_dedupe`, `dedupe_plan`, `dedupe_queue`, `dedupe`, `filerec`, `fiemap`) references a `dbfile_*` symbol, and none of their `.d` files names a `dbfile*.h`. A worker's hashfile write goes through `env->sink` (`dedupe_sink.h`), passed to `dedupe_phase_begin()` beside `io`: `remove_file()` for a member gone (ENOENT), changed or replaced; `commit_group()` once per group, even with no rows (whole-file: every member, extent hashes dropped; extent: every member with its new poff, 0 when the rescan failed, and the group's length; `accepted` on one the next run no longer has to ask about, `dedupe-seq.md`); `retry_files()` before it, only when the next run has to try some again.
   - Nothing enforces it: engines may use the hashfile layer, so `make lint-arch` passes a `dbfile_*` call put back in any of the three (`filerec`/`fiemap` are below hashfile and would fail it). Check with `nm -u src/{run_dedupe,dedupe_plan,dedupe_queue,dedupe}.o | grep dbfile_` and `grep dbfile src/{run_dedupe,dedupe_plan,dedupe_queue,dedupe}.d`.
   - `run_dedupe.c` gets `pool_push()` from `threads.h` (formerly via `file_scan.h` -> `dbfile.h`) and its thread count as `dedupe_phase_begin()`'s `nthreads`.
 - The sink does the lock, the writes and the unlock; the worker builds the rows first. The poff rescan (open + FIEMAP + close) stays before `commit_group()`, outside the lock (#325: it was half the hold time). The sink has no `io`, so it cannot do I/O under the lock.

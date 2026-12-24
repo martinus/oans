@@ -278,7 +278,7 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 			ret = dbfile_remove_extent_hashes(db, r->fileid);
 		else
 			ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
-							r->poff);
+							g->len, r->poff);
 		if (r->accepted && !ret)
 			ret = dbfile_clear_file_flags(db, r->fileid,
 						      FILE_DEDUPE_REFUSED);

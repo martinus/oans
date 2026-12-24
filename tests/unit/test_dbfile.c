@@ -1309,6 +1309,64 @@ MU_TEST(test_dbfile_run_history_totals_accumulate_but_skips_are_the_last_run) {
 }
 
 /*
+ * A stored poff is the address of its row's whole extent, or 0. The block
+ * search dedupes ranges within extents: a row matched by its offset alone got
+ * the address of such a range, and the next run culled the file as if all of
+ * the extent were there. Rows that only touch the range keep theirs, and so do
+ * other files'.
+ */
+MU_TEST(test_dbfile_update_extent_poff_is_for_the_whole_row) {
+	const uint64_t k = 1024, at = 1 << 20;
+	const struct {
+		uint64_t loff, len;
+		uint64_t want[4];	/* poff per row / at; 9: the new one */
+	} cases[] = {
+		{   0,  64, { 9, 2, 3, 4 } },	/* a row */
+		{ 256,  64, { 1, 2, 3, 9 } },
+		{   0,  32, { 0, 2, 3, 4 } },	/* the start of one */
+		{  64,   4, { 1, 0, 3, 4 } },
+		{ 100,   4, { 1, 0, 3, 4 } },	/* inside, at the end */
+		{ 124,   4, { 1, 0, 3, 4 } },
+		{  96,  64, { 1, 0, 0, 4 } },	/* two, neither whole */
+		{  32, 288, { 0, 0, 0, 0 } },	/* all */
+		{ 192,  64, { 1, 2, 3, 4 } },	/* the hole before the last */
+		{ 192,  68, { 1, 2, 3, 0 } },
+		{ 320,  64, { 1, 2, 3, 4 } },	/* behind them */
+	};
+	struct extent_csum rows[4] = {
+		{ .loff = 0,       .poff = at,     .len = 64 * k },
+		{ .loff = 64 * k,  .poff = 2 * at, .len = 64 * k },
+		{ .loff = 128 * k, .poff = 3 * at, .len = 64 * k },
+		{ .loff = 256 * k, .poff = 4 * at, .len = 64 * k },
+	};
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t other = put_file(db, "/poff/other", 1, 1);
+
+	mu_check(dbfile_store_extent_hashes(db, other, 4, rows) == 0);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		int64_t id = put_file(db, "/poff/f", 2, 1);
+		char sql[128];
+
+		mu_check(dbfile_remove_extent_hashes(db, id) == 0);
+		mu_check(dbfile_store_extent_hashes(db, id, 4, rows) == 0);
+		mu_check(dbfile_update_extent_poff(db, id, cases[i].loff * k,
+						   cases[i].len * k,
+						   9 * at) == 0);
+		for (unsigned int r = 0; r < 4; r++) {
+			snprintf(sql, sizeof(sql), "select poff from extents "
+				 "where fileid = %" PRId64 " and loff = %"
+				 PRIu64, id, rows[r].loff);
+			mu_assert_int_eq((int)(100 * i + cases[i].want[r]),
+					 (int)(100 * i +
+					       dbfile_query_u64(db->db, sql) / at));
+		}
+		snprintf(sql, sizeof(sql), "select sum(poff) from extents "
+			 "where fileid = %" PRId64, other);
+		mu_check(dbfile_query_u64(db->db, sql) == 10 * at);
+	}
+}
+
+/*
  * #206's second bar. A layout key is a 128-bit digest, so it cannot be the
  * whole test: before copying a donor's hashes the scan re-checks the donor's
  * stored (loff, poff, len) triples one at a time. A miss costs one redundant

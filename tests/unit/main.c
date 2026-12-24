@@ -133,6 +133,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_has_hole);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
+	MU_RUN(test_fiemap_maps_share_by_address);
+	MU_RUN(test_fiemap_maps_share_by_compressed_extent);
+	MU_RUN(test_fiemap_range_poff_answers_for_the_whole_range);
 	MU_RUN(test_fiemap_storage_cuts_records_to_the_range);
 	MU_RUN(test_fiemap_storage_of_a_compressed_extent);
 	MU_RUN(test_fiemap_data_covers_every_record_in_whole_blocks);
@@ -337,6 +340,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_a_failed_scan_config_load_is_an_error_not_a_config);
 	MU_RUN(test_dbfile_run_history_totals_accumulate_but_skips_are_the_last_run);
 	MU_RUN(test_dbfile_layout_matches_compares_every_record);
+	MU_RUN(test_dbfile_update_extent_poff_is_for_the_whole_row);
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
 	MU_RUN(test_dbfile_stored_hash_kinds_go_by_the_rows);
@@ -470,6 +474,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_sanitize_ctrl_is_identity_on_ordinary_names);
 	MU_RUN(test_prop_checksum_resumes_at_any_split);
 	MU_RUN(test_prop_checksum_refuses_any_damaged_header);
+	MU_RUN(test_prop_maps_share_exactly_when_every_block_does);
+	MU_RUN(test_prop_ranges_of_one_address_share);
 	MU_RUN(test_prop_maps_share_with_themselves);
 	MU_RUN(test_prop_maps_never_share_without_a_real_address);
 	MU_RUN(test_prop_what_a_dedupe_frees_is_what_only_the_destination_is_on);
@@ -558,6 +564,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_debug_output_names_the_files_of_the_call);
 	MU_RUN(test_dedupe_sink_drops_every_whole_file_members_hashes);
 	MU_RUN(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member);
+	MU_RUN(test_dedupe_io_finishes_an_extent_that_failed_half_way);
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
 	MU_RUN(test_dedupe_sink_tries_a_kept_gone_member_again);
 	MU_RUN(test_dedupe_sink_is_flushed_before_the_watermark_moves);

@@ -13,10 +13,17 @@ With one, the incremental dedupe_seq watermark would skip the unchanged groups
 and every second run would pass for the wrong reason.
 """
 
+import fcntl
 import os
-from harness import DuperemoveTest, requires_reflink
+import struct
+import subprocess
+from harness import (BTRFS, DuperemoveTest, fiemap_extents, requires_btrfs,
+                     requires_reflink)
 
 KiB = 1 << 10
+MiB = 1 << 20
+FICLONERANGE = (1 << 30) | (32 << 16) | (0x94 << 8) | 13
+FIEMAP_EXTENT_ENCODED = 0x8
 
 
 @requires_reflink
@@ -121,3 +128,64 @@ class DedupeIdempotentTest(DuperemoveTest):
         self.make_trailing_hole("tree/b", data, 256 * KiB)
         self.sync()
         self.assertSecondRunIsNoop(self.path("tree"))
+
+    def test_copy_from_the_middle_of_an_extent(self):
+        """#471: b is a clone of 2 MiB from inside a's extent, so its record
+        starts at the shared part and a's a megabyte before it."""
+        a = self.write("tree/a", os.urandom(8 * MiB))
+        self.sync()
+        with open(a, "rb") as src, open(self.path("tree/b"), "wb") as dst:
+            fcntl.ioctl(dst, FICLONERANGE,
+                        struct.pack("qQQQ", src.fileno(), MiB, 2 * MiB, 0))
+        self.sync()
+
+        self.dm("-rd", "-b", "4K", "--dedupe-options=partial",
+                self.path("tree"), hashfile=False, quiet=False)
+        self.assertDmOk()
+        out = " ".join(self.out.split())
+        self.assertIn("Files deduped 0 Duplicate groups 1 ", out)
+        # XFS ends a's record where the sharing does, so the pair is an extent
+        # group, culled by its stored address before this is counted.
+        if BTRFS:
+            self.assertEqual(1, self.already_shared(), self.out)
+
+    @requires_btrfs
+    def test_request_that_ends_inside_a_compressed_extent(self):
+        """#471: a request ends at 32 MiB, and one that ends inside a
+        compressed extent leaves the copy two records for it, with one
+        address, where the target has one. The first 8 KiB are flushed on
+        their own, so the 128 KiB extents behind them do not end at 32 MiB (4
+        KiB would be stored inline, and inline data is never shared)."""
+        tree = self.path("tree")
+        os.makedirs(tree)
+        subprocess.run(["chattr", "+c", tree])  # compress what goes in
+        data = b"".join(b"%015d\n" % i for i in range(33 * MiB // 16))
+        names = [self.path("tree/a"), self.path("tree/b")]
+        for name in names:
+            with open(name, "wb") as f:
+                f.write(data[:8 * KiB])
+                f.flush()
+                os.fsync(f.fileno())
+                f.write(data[8 * KiB:])
+        self.sync()
+
+        def over_the_cut(name):
+            return any(log < 32 * MiB < log + length and
+                       flags & FIEMAP_EXTENT_ENCODED
+                       for log, _phys, length, flags in fiemap_extents(name))
+
+        if not all(map(over_the_cut, names)):
+            self.skipTest("no compressed extent lies across 32 MiB")
+        digest = self.tree_digest(tree)
+
+        self.dm("-rd", tree, hashfile=False)
+        self.assertDmOk("first dedupe")
+        self.sync()
+        a, b = ({phys for _log, phys, _len, _fl in fiemap_extents(name)}
+                for name in names)
+        self.assertEqual(a, b, "the first run shares every extent")
+        self.assertFalse(all(map(over_the_cut, names)),
+                         "the copy's record was not cut: nothing is tested")
+
+        self.assertRunFindsNothingToDo(tree, "every extent is shared")
+        self.assertEqual(digest, self.tree_digest(tree))
