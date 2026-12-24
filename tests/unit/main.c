@@ -99,6 +99,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_seen_files);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
+	MU_RUN(test_a_walk_that_never_ran_is_freed_with_the_scan);
 	MU_RUN(test_batched_rows_are_written_under_one_lock_and_queued_in_order);
 	MU_RUN(test_a_full_row_batch_is_written_at_once);
 	MU_RUN(test_a_batch_holding_a_big_file_is_written_at_once);
@@ -119,6 +120,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_unshared_bytes_accumulates);
 	MU_RUN(test_fiemap_phys_set_grows);
 	MU_RUN(test_sanitize_ctrl);
+	MU_RUN(test_shell_quote);
+	MU_RUN(test_path_at_or_below);
 	MU_RUN(test_utf8_seq_len);
 	MU_RUN(test_print_macros_take_an_else);
 	MU_RUN(test_progress_copy_path);
@@ -193,6 +196,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_glob_reports_matching_pattern_and_counts);
 	MU_RUN(test_glob_a_backslash_in_a_class_escapes);
 	MU_RUN(test_glob_a_repeated_pattern_is_one_pattern);
+	MU_RUN(test_glob_every_matching_pattern_counts);
+	MU_RUN(test_glob_the_search_for_overlapping_patterns_ends);
+	MU_RUN(test_glob_any_number_of_patterns_works);
+	MU_RUN(test_glob_a_pattern_too_long_is_refused_by_name);
+	MU_RUN(test_glob_a_star_component_is_never_empty);
 	MU_RUN(test_glob_rejects_malformed);
 	MU_RUN(test_glob_empty_set_matches_nothing);
 	MU_RUN(test_prop_a_layout_matches_only_itself);
@@ -304,6 +312,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prune_asks_no_stat_for_what_the_walk_saw);
 	MU_RUN(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file);
 	MU_RUN(test_prune_grows_past_its_initial_capacity);
+	MU_RUN(test_prune_keeps_the_rows_of_a_root_that_is_away);
+	MU_RUN(test_prune_removes_a_deleted_root_that_was_a_file);
 	/* The report modes' queries (dbfile_report.c). Each stores its own rows
 	 * and closes its handle, so they come after every test that needs the
 	 * file empty. */
@@ -343,6 +353,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_priority_io_class_names);
 	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
 	MU_RUN(test_exclude_matches_the_added_patterns);
+	MU_RUN(test_exclude_messages_escape_the_pattern);
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);
@@ -354,6 +365,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fs_lock_a_btrfs_root_on_another_filesystem_is_refused);
 	MU_RUN(test_fs_lock_the_hashfile_uuid_pins_the_filesystem);
 	MU_RUN(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing);
+	MU_RUN(test_fs_lock_none_usable_needs_a_root_that_failed);
 	MU_RUN(test_fs_lock_a_files_answer_settles_the_filesystem);
 	MU_RUN(test_fs_lock_inconclusive_answers_stop_at_the_cap);
 	MU_RUN(test_fs_lock_unaskable_files_stop_at_their_own_cap);
@@ -461,8 +473,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_drops_every_whole_file_members_hashes);
 	MU_RUN(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member);
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
+	MU_RUN(test_dedupe_sink_tries_a_kept_gone_member_again);
 	MU_RUN(test_dedupe_sink_is_flushed_before_the_watermark_moves);
 	MU_RUN(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush);
+	MU_RUN(test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away);
 	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
@@ -498,6 +512,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_the_hashfile_and_its_sidecars_are_excluded);
 	MU_RUN(test_cli_report_modes);
 	MU_RUN(test_cli_file_list_and_replay);
+	MU_RUN(test_cli_an_empty_hashfile_name_is_refused);
+	MU_RUN(test_cli_a_list_on_a_closed_stdin_is_refused);
 	MU_RUN(test_cli_help_version_and_usage);
 	MU_RUN(test_config_the_stored_scan_config_round_trips);
 	MU_RUN(test_config_storage_defaults_print_every_pool);
@@ -533,14 +549,20 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hashfile_admin_exists_names_what_is_missing);
 	MU_RUN(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses);
 	MU_RUN(test_hashfile_admin_rm_reads_names_from_stdin);
+	MU_RUN(test_hashfile_admin_rm_a_dash_among_names_is_a_file);
+	MU_RUN(test_hashfile_admin_an_unreadable_list_is_an_error);
 	MU_RUN(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none);
 	MU_RUN(test_hashfile_admin_stdin_lines_have_no_length_limit);
 	MU_RUN(test_scan_config_options_spell_each_stored_setting);
 	MU_RUN(test_scan_config_missing_roots_are_dropped_and_counted);
+	MU_RUN(test_scan_config_an_empty_root_is_away_but_scanned);
 	MU_RUN(test_scan_config_a_replay_without_d_prints_the_whole_command);
+	MU_RUN(test_scan_config_the_printed_command_leaves_out_missing_roots);
+	MU_RUN(test_scan_config_the_printed_command_keeps_empty_roots);
 	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
+	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
 	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);
 	MU_RUN(test_dedupe_driver_a_lost_window_fails_the_run);

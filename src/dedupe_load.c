@@ -14,6 +14,7 @@
 #include "debug.h"
 #include "filerec.h"
 #include "hash-tree.h"
+#include "prune.h"
 #include "results-tree.h"
 #include "dbfile.h"
 #include "file_flags.h"
@@ -154,14 +155,18 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
  * Drop the files row of a member that is gone, or no longer what was scanned:
  * in the open transaction when there is one, else committed by itself.
  */
-static void sink_remove_file(void *arg, const char *filename)
+static bool sink_remove_file(void *arg, const char *filename)
 {
 	struct dedupe_sink_hashfile *s = arg;
 
+	/* On a stored root that is away. */
+	if (s->keep && prune_keep_find(s->keep, filename))
+		return false;
 	dbfile_lock();
 	if (dbfile_remove_file(s->db, filename))
 		s->failed = true;
 	dbfile_unlock();
+	return true;
 }
 
 /* The timer hears whether a transaction is open, and since when (0: none). */

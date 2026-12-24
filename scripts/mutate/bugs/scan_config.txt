@@ -50,11 +50,9 @@
 # what tells them apart, and one printed with -d stored is noise. Caught by
 # test_scan_config_a_replay_without_d_prints_the_whole_command.
 <<<
-	if (!sc->run_dedupe) {
-		struct scan_config with_d = *sc;
+	if (!replay->run_dedupe)
 ===
-	if (sc->run_dedupe) {
-		struct scan_config with_d = *sc;
+	if (replay->run_dedupe)
 >>>
 
 # the replay hint's command drops the stored excludes
@@ -63,13 +61,61 @@
 # the job was set up to skip. Caught by
 # test_scan_config_a_replay_without_d_prints_the_whole_command.
 <<<
-		for (i = 0; i < sc->nexcludes; i++) {
-			gchar *q = g_shell_quote(sc->excludes[i]);
-
-			g_string_append_printf(cmd, " --exclude=%s", q);
-			g_free(q);
-		}
+		g_string_append_printf(cmd, " --exclude=%s", q);
 ===
+		(void)q;
+>>>
+
+# the replay hint escapes a root for reading, not for the shell
+# The root was path_for_display()'s text in quotes, so a name with a control
+# byte in it named another file. Caught by
+# test_scan_config_a_replay_without_d_prints_the_whole_command.
+<<<
+		_cleanup_(freep) char *q = shell_quote(sc->roots[i]);
+===
+		_cleanup_(freep) char *disp = path_for_display(sc->roots[i]);
+		_cleanup_(freep) char *q = shell_quote(disp);
+>>>
+
+# the replay hint prints the hashfile unquoted
+# A space in its name, and the pasted command scanned the second half. Caught
+# by test_scan_config_a_replay_without_d_prints_the_whole_command.
+<<<
+	g_string_append_printf(cmd, "oans %s --hashfile=%s", opts, hf);
+===
+	g_string_append_printf(cmd, "oans %s --hashfile=%s", opts, hashfile);
+	(void)hf;
+>>>
+
+# the replay hint is printed before the missing roots are dropped
+# The pasted command then exits 2, and stores a config that has silently lost
+# the root. Caught by
+# test_scan_config_the_printed_command_leaves_out_missing_roots.
+<<< additive
+	live = drop_missing_roots(replay, away);
+===
+	if (!replay->run_dedupe)
+		print_rerun_hint(replay, o->hashfile, away);
+	live = drop_missing_roots(replay, away);
+>>>
+
+# the replay hint says nothing of the roots it leaves out
+# Not a shipped bug: written with the hint's new place. Caught by
+# test_scan_config_the_printed_command_leaves_out_missing_roots.
+<<<
+	if (away->missing)
+===
+	if (0)
+>>>
+
+# the replay hint does not say that a root is empty
+# The pasted command prunes the rows of a filesystem that is not mounted, and
+# nothing advised to wait. Caught by
+# test_scan_config_the_printed_command_keeps_empty_roots.
+<<<
+	int empty = away->n - away->missing;
+===
+	int empty = 0;
 >>>
 
 # the replay hint's command drops --skip-zeroes
@@ -107,18 +153,6 @@
 
 # ---------------------------------------------------------------- #146
 
-# a vanished replayed root is not counted
-# #146: the run then exits 0 instead of 2, so a timer whose stored config lost
-# one share to an unmount narrows every run and nothing notices. Caught by
-# test_scan_config_missing_roots_are_dropped_and_counted and
-# test_scan_config_store_then_replay.
-<<<
-			free(sc->roots[i]);
-			(*dropped)++;
-===
-			free(sc->roots[i]);
->>>
-
 # the dropped roots stay in the count
 # The array is compacted but nroots is not shrunk: the scan walks freed
 # strings and scan_config_free() frees them a second time. Caught by
@@ -150,6 +184,34 @@
 			"A later replay of this hashfile will not cover it.\n",
 			root, strerror(errno));
 ===
+>>>
+
+# ---------------------------------------------------------------- unmounted roots
+
+# a missing root's rows are left to the prune
+# The replay said "skipping", and then every row of the root was pruned.
+# Caught by test_scan_config_missing_roots_are_dropped_and_counted.
+<<<
+			prune_keep_add(away, sc->roots[i], true);
+===
+>>>
+
+# a root that is an empty directory looks healthy
+# An unmount leaves the mount point: the replay pruned all of the root's rows
+# and exited 0. Caught by test_scan_config_an_empty_root_is_away_but_scanned.
+<<<
+			if (is_empty_dir(sc->roots[i], &st))
+				prune_keep_add(away, sc->roots[i], false);
+===
+>>>
+
+# every root that is a directory counts as empty
+# Not a shipped bug: the prune would then never remove a row on a replay.
+# Caught by test_scan_config_an_empty_root_is_away_but_scanned.
+<<<
+	bool empty = d && !g_dir_read_name(d);
+===
+	bool empty = d != NULL;
 >>>
 
 # a hashfile without a stored configuration can be replayed

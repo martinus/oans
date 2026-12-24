@@ -149,6 +149,16 @@
 ===
 >>>
 
+# ---------------------------------------------------------------- unmounted roots
+
+# the prune is not told which roots are away
+# Caught by test_dedupe_driver_the_rows_of_a_root_that_is_away_stay.
+<<<
+		struct prune_report pr = { .keep = &dd->away };
+===
+		struct prune_report pr = {0};
+>>>
+
 # ---------------------------------------------------------------- failed writes
 
 # the watermark moves past a failed write

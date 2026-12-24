@@ -11,7 +11,7 @@ a rerun is a no-op, and the in-memory (no-hashfile) path works too.
 
 import os
 from harness import (DuperemoveTest, requires_reflink, phys_extents,
-                     files_share, BTRFS)
+                     files_share)
 
 MiB = 1 << 20
 
@@ -28,8 +28,7 @@ class _Streaming(DuperemoveTest):
         return self.hf_scalar("select max(dedupe_seq) from files")
 
     def _config_seq(self):
-        return self.hf_scalar(
-            "select keyval from config where keyname='dedupe_sequence'")
+        return self.hf_config("dedupe_sequence")
 
 
 @requires_reflink
@@ -172,17 +171,10 @@ class StreamingDedupeLayoutTest(_Streaming):
         # run: both passes feed the one pool without a drain between them.
         t = os.urandom(2 * MiB)
         wf = [self.write(f"tree/w{i}", t) for i in range(3)]
-        # extent-only sharers: distinct heads, shared tail (btrfs boundary)
+        # extent-only sharers: distinct heads, shared tail
         tail = os.urandom(2 * MiB)
-        ext = []
-        for name in ("x", "y"):
-            p = self.path(f"tree/{name}")
-            with open(p, "wb") as f:
-                f.write(os.urandom(64 * 1024))
-                f.flush()
-                os.fsync(f.fileno())
-                f.write(tail)
-            ext.append(p)
+        ext = [self.head_and_tail(f"tree/{name}", os.urandom(64 * 1024), tail)
+               for name in ("x", "y")]
         self.sync()
 
         self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
@@ -191,6 +183,4 @@ class StreamingDedupeLayoutTest(_Streaming):
 
         self.assertShared(wf[0], wf[1], "whole-file triple deduped")
         self.assertShared(wf[1], wf[2], "whole-file triple deduped")
-        # The shared-tail extent boundary only forms under btrfs copy-on-write.
-        if BTRFS:
-            self.assertShared(ext[0], ext[1], "extent tail deduped")
+        self.assertShared(ext[0], ext[1], "extent tail deduped")

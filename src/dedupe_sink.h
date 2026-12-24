@@ -60,8 +60,9 @@ struct dedupe_sink_group {
 
 struct dedupe_sink_ops {
 	/* A member is gone (ENOENT at open), or its name or size is no longer
-	 * what the scan stored: forget its file. */
-	void	(*remove_file)(void *arg, const char *filename);
+	 * what the scan stored: forget its file. False when its row is kept
+	 * instead (its root is away): the next run is to try it again. */
+	bool	(*remove_file)(void *arg, const char *filename);
 	/*
 	 * One group, after its dedupe: called with the group's rows, every one
 	 * of them, even none. Takes the write lock, calls g->locked, applies

@@ -198,7 +198,7 @@ void filescan_release(struct filescan *fs);
  * Seed the walk with a root the user named. Returns nonzero on fatal errors
  * only.
  */
-int scan_file(struct filescan *fs, char *name, struct dbhandle *db);
+int scan_file(struct filescan *fs, char *name);
 
 /*
  * Parallel directory walk. Bracket the scan_file() seeding calls with

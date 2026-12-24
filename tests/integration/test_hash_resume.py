@@ -262,9 +262,9 @@ class HashResumeTest(_Resume):
 
     def build_gap_tree(self):
         tail = os.urandom(3 * MiB)
-        self.make_sparse("tree/gap", os.urandom(self.GAP_START),
-                         self.GAP_END - self.GAP_START, tail)
-        self.write("tree/ref", tail)      # the tail's bytes, as its own extent
+        self.head_and_tail("tree/gap", os.urandom(self.GAP_START), tail,
+                           hole=self.GAP_END - self.GAP_START)
+        self.contiguous("tree/ref", tail, max_extents=1)    # the tail's bytes
         self.sync()
         recs = [(l, n) for l, _p, n, _fl in
                 fiemap_extents(self.path("tree/gap")) if l == self.GAP_END]

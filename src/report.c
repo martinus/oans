@@ -212,11 +212,11 @@ int print_hashfile_stats(char *filename)
 	/* --- stored scan config (self-describing hashfile), if any --- */
 	if (r.have_sc) {
 		char *opts = scan_config_options_str(sc);
+		_cleanup_(freep) char *hf = shell_quote(filename);
 
-		/* escape-ok: the hashfile is oans's own --hashfile
-		 * argument, not a name found in a scanned tree. */
+		/* escape-ok: shell_quote() leaves no control byte. */
 		printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
-		       col_bold, col_blue, col_reset, col_dim, filename, col_reset);
+		       col_bold, col_blue, col_reset, col_dim, hf, col_reset);
 		printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
 		free(opts);
 		for (i = 0; i < sc->nroots; i++) {
@@ -671,9 +671,9 @@ void help(void)
 "  -q, --quiet                 print only errors and a one-line summary\n"
 "  -v                          verbose output\n"
 "      --progress=json         stream machine-readable progress (JSONL) to stderr\n"
-"      --skip-readonly-subvols\n"
+"      --skip-readonly-subvols, --no-skip-readonly-subvols\n"
 "                              keep read-only subvolumes (snapshots) out of\n"
-"                              the scan; off by default\n"
+"                              the scan, or scan them (default)\n"
 "      --no-color              disable colored output\n"
 "      --debug                 print debug messages (implies -v)\n"
 "      --version               print version and exit\n"

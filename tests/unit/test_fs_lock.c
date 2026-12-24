@@ -81,6 +81,11 @@ static void fl_restart(void)
 	fs_lock_init(&fl_lock, &fl_stats);
 }
 
+static bool fl_pinned(void)
+{
+	return !uuid_is_null(fs_lock_get(&fl_lock)->uuid);
+}
+
 static struct statx fl_dir(unsigned int major, unsigned int minor)
 {
 	struct statx st = { .stx_mode = S_IFDIR | 0755,
@@ -117,11 +122,11 @@ MU_TEST(test_fs_lock_the_first_root_locks_its_filesystem) {
 	char *err;
 
 	fl_begin();
-	pinned_before = fs_lock_pinned(&fl_lock);
+	pinned_before = fl_pinned();
 	fl_answers(FL_UUID_A, false, true);
 	taken = lock_root(&fl_lock, fl_probe, "/a", &st);
 	xfs = *fs_lock_get(&fl_lock);
-	pinned = fs_lock_pinned(&fl_lock);
+	pinned = fl_pinned();
 	calls = fl_calls;
 	asked_btrfs_only = fl_btrfs_only;
 
@@ -305,9 +310,9 @@ MU_TEST(test_fs_lock_the_hashfile_uuid_pins_the_filesystem) {
 		abort();
 	fl_begin();
 	fs_lock_pin(&fl_lock, null_uuid);
-	pinned_by_null = fs_lock_pinned(&fl_lock);
+	pinned_by_null = fl_pinned();
 	fs_lock_pin(&fl_lock, a);
-	pinned = fs_lock_pinned(&fl_lock);
+	pinned = fl_pinned();
 
 	skips_before = fl_unsupported_skips();
 	fl_answers(FL_UUID_B, false, true);
@@ -351,13 +356,14 @@ MU_TEST(test_fs_lock_the_hashfile_uuid_pins_the_filesystem) {
 /*
  * A root whose filesystem cannot be probed is locked onto nothing. With no
  * root seeded that is a seed failure, so the run fails loudly instead of
- * reporting nothing to do; it is not counted as an unusable root.
+ * reporting nothing to do. It is also a root the run does not cover: beside
+ * one that could be locked, it used to be dropped with exit 0.
  */
 MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	struct statx st = fl_dir(8, 1);
 	bool unpinned, pinned_probe, then_ok, failed, failed_pinned, failed_after;
-	unsigned int unusable, unusable_pinned;
-	bool pinned_after, unlocked_failed, counted;
+	unsigned int unusable, unusable_pinned, unusable_after;
+	bool pinned_after;
 	uuid_t a;
 	char *err;
 
@@ -368,7 +374,7 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	unpinned = lock_root(&fl_lock, fl_probe, "/a", &st);
 	failed = fs_lock_seed_failed(&fl_lock);
 	unusable = fs_lock_roots_unusable(&fl_lock);
-	pinned_after = fs_lock_pinned(&fl_lock);
+	pinned_after = fl_pinned();
 
 	fl_restart();
 	fs_lock_pin(&fl_lock, a);
@@ -380,27 +386,45 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	then_ok = lock_root(&fl_lock, fl_probe, "/a", &st);
 	fs_lock_root_seeded(&fl_lock);
 	failed_after = fs_lock_seed_failed(&fl_lock);
+	unusable_after = fs_lock_roots_unusable(&fl_lock);
 
-	fl_restart();
-	fs_lock_root_unlocked(&fl_lock);
-	unlocked_failed = fs_lock_seed_failed(&fl_lock);
-	fs_lock_root_unusable(&fl_lock);
-	counted = fs_lock_roots_unusable(&fl_lock) == 1;
 	err = fl_end();
 
 	mu_check(!unpinned);
 	mu_check(failed);
-	mu_check(unusable == 0);
+	mu_check(unusable == 1);
 	mu_check(!pinned_after);
 	mu_check(!pinned_probe);
 	mu_check(failed_pinned);
-	mu_check(unusable_pinned == 0);
+	mu_check(unusable_pinned == 1);
+	mu_check(unusable_after == 1);
 	mu_check(then_ok);
 	mu_check(!failed_after);
-	mu_check(unlocked_failed);
-	mu_check(counted);
 	mu_check(err[0] == '\0');
 	g_free(err);
+}
+
+/*
+ * Whether the run could use none of its roots, which is when it must not store
+ * them for a replay: a root failed, and none was seeded. With no root counted
+ * (the user's own filters dropped them all) the run did what it was asked.
+ */
+MU_TEST(test_fs_lock_none_usable_needs_a_root_that_failed) {
+	bool none, filtered, one_good;
+	char *err;
+
+	fl_begin();
+	filtered = fs_lock_none_usable(&fl_lock);
+	fs_lock_root_unusable(&fl_lock);
+	none = fs_lock_none_usable(&fl_lock);
+	fs_lock_root_seeded(&fl_lock);
+	one_good = fs_lock_none_usable(&fl_lock);
+	err = fl_end();
+	g_free(err);
+
+	mu_check(!filtered);
+	mu_check(none);
+	mu_check(!one_good);
 }
 
 /* Lock onto a filesystem oans does not know, as the settle tests need. */

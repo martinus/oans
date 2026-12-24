@@ -121,8 +121,8 @@ file is recorded once.
     Discovery is efficient and visits each file once, even ones already stored.
 
     Because the hashfile also records the run's options, paths, and **\--exclude**
-    patterns, you need not repeat them: **`oans --hashfile=FILE`** with no *file*
-    arguments **replays the last run**. The stored settings - **-r**, **-d**,
+    patterns (unless none of its paths could be scanned), you need not repeat
+    them: **`oans --hashfile=FILE`** with no *file* arguments **replays the last run**. The stored settings - **-r**, **-d**,
     the size limits, **\--skip-zeroes**, **\--skip-readonly-subvols**,
     **\--dedupe-options** and the excludes - win over the command line. Options
     that shape only this run (the thread options, **-B**,
@@ -135,6 +135,12 @@ file is recorded once.
     individually missing paths are skipped with a warning. A hashfile without
     a stored configuration, such as one from `duperemove`, is refused and left
     as it is.
+
+    A replay also keeps the entries below a stored path that is missing or is an
+    empty directory: it is probably a filesystem that is not mounted right now.
+    It says so and exits **2**. If the files are really gone, a run that names
+    the paths still there removes their entries. A stored path that was a single
+    file is removed like any deleted file while its directory is still there.
 
     When deduping from a hashfile, files that have not changed since they were
     last deduped are skipped. Files that could not be deduped, because they
@@ -204,7 +210,9 @@ file is recorded once.
     - A **trailing `/`** restricts the pattern to directories, so
       `--exclude 'cache/'` skips directories named `cache` but keeps files of
       that name.
-    - `*` matches any run of characters **except `/`**, `?` matches one
+    - `*` matches any run of characters **except `/`** (at least one where it
+      stands for a whole directory or file name: `*/tmp` does not match
+      `/tmp`), `?` matches one
       non-`/` character, `[a-z]`, `[!a-z]` and POSIX classes such as
       `[[:digit:]]` match one non-`/` character, and `**` crosses directory
       boundaries. A name that is not valid UTF-8 (an old Latin-1 name, say) is
@@ -219,12 +227,18 @@ file is recorded once.
 
     Excluding a directory prunes the walk there, so naming a directory also
     skips everything inside it — there is no need to add a wildcard for its
-    contents. Negation (`!`) is not supported.
+    contents. A path given as an argument is scanned even when it lies inside
+    an excluded directory, since naming it is explicit; the patterns still
+    apply to that path itself and to everything below it. Negation (`!`) is
+    not supported.
 
     <!-- -->
 
-    A pattern that matches nothing during the scan is reported as a warning; a
-    malformed one (an unterminated `[`) is an error and `oans` refuses to run.
+    A pattern that matches nothing during the scan is reported as a warning
+    (when a very large number of paths is excluded, only if it was checked
+    against all of them); a
+    malformed one (an unterminated `[`, or a single pattern of tens of
+    thousands of characters) is an error and `oans` refuses to run.
 
     <!-- -->
 
@@ -385,8 +399,9 @@ to, a replay included.
 <!-- -->
 
 **-R** *file*...
-  ~ Remove the named paths from the hashfile and exit; a single **-** reads the
-    list from standard input. Requires **\--hashfile**, which must exist, and
+  ~ Remove the named paths from the hashfile and exit; a **-** as the only
+    operand reads the list from standard input, one path per line, and beside
+    other operands it is a file of that name. Requires **\--hashfile**, which must exist, and
     at least one path. A relative path is resolved against the current
     directory first. A path the hashfile does not
     hold is reported, and the exit status is then 1. (Deleted files are also
@@ -696,7 +711,8 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
 
 **1**
   ~ A fatal error: invalid options, a hashfile that could not be opened or
-    written, a replay in which *none* of the stored paths still exist (`oans` refuses that
+    written, a list on standard input that could not be read, a
+    replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
     seconds with it. The next run hashes those files again. Also a write to the
@@ -710,9 +726,12 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named
     on the command line could not be resolved or stat'ed, lies on another
-    filesystem than the first one (one run scans one filesystem), or a
-    replayed configuration had lost one of its stored roots. Everything else was still
-    scanned and deduplicated. Typical causes are a typo, an unmounted path, a
+    filesystem than the first one (one run scans one filesystem) or on one
+    `oans` cannot identify, or a replayed configuration had lost one of its
+    stored roots: missing, or an empty directory although the hashfile has files
+    below it. Everything else was still
+    scanned and deduplicated; if *no* path could be scanned, the run stops
+    there and leaves the hashfile as it was. Typical causes are a typo, an unmounted path, a
     renamed share, or a shell glob that was quoted by accident.
 
     This is the status an unattended job should alarm on — the run looks
@@ -847,7 +866,7 @@ may not match unless block-level matching is enabled with
 Files nested arbitrarily deep are supported: `oans` hashes and dedupes files
 whose absolute path exceeds the kernel's `PATH_MAX` (4096 bytes), reaching them
 by walking down from a reachable ancestor. The one limit is the **root you name
-on the command line** (or feed to **\--file-list**): its own absolute path must
+on the command line** (or in a list on standard input): its own absolute path must
 fit in `PATH_MAX`, since `oans` canonicalises it up front. A root over the limit
 is skipped with an explicit message — scan a shorter ancestor instead, or
 bind-mount the directory somewhere shorter. Everything *below* a reachable root

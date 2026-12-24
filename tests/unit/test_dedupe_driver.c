@@ -591,6 +591,61 @@ static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 }
 
 /*
+ * What process_duplicates() does with a root a replay found away: its rows
+ * stay, one line says how many and why, and other deleted files go as ever. A
+ * root with no row is not mentioned.
+ */
+MU_TEST(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay) {
+	char dir[PATH_MAX], *path, *want;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .hashfile = path, .batch_size = 1024 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	int saved_q = quiet, ret;
+	struct capture c;
+	uint64_t left, left_other;
+	char *out, *err;
+
+	dd_file(db, "/oans-away/m\x1b/a", 1, 4096, 1);
+	dd_file(db, "/oans-away/m\x1b/b", 2, 4096, 1);
+	dd_file(db, "/oans-gone/c", 3, 4096, 1);
+	dd_file(db, "/oans-gone2/d", 4, 4096, 1);
+	prune_keep_add(&dd.away, "/oans-away/m\x1b", false);
+	prune_keep_add(&dd.away, "/oans-gone", true);
+	prune_keep_add(&dd.away, "/oans-unknown", true);
+	quiet = 1;
+	capture_start(&c);
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	capture_stop(&c, &out, &err);
+	quiet = saved_q;
+	left = dbfile_query_u64(db->db, "select count(*) from files");
+	left_other = dbfile_query_u64(db->db, "select count(*) from files "
+				      "where filename = '/oans-gone2/d'");
+	prune_keep_free(&dd.away);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+
+	want = g_strdup("Warning: stored path \"/oans-away/m\\x1b\" is empty, "
+			"but the hashfile holds 2 files of it. It is probably "
+			"not mounted, so this run removes nothing of it; one "
+			"that names the paths still there does.\n"
+			"Warning: stored path \"/oans-gone\" is missing, "
+			"but the hashfile holds 1 file of it. It is probably "
+			"not mounted, so this run removes nothing of it; one "
+			"that names the paths still there does.\n");
+	mu_assert_int_eq(0, ret);
+	mu_check(left == 3);
+	mu_check(left_other == 0);
+	mu_check(g_str_has_suffix(err, want));
+	mu_check(!strstr(err, "oans-unknown"));
+	g_free(want);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+}
+
+/*
  * Without -d, process_duplicates() prunes the rows of files gone from disk
  * and prints the groups it would dedupe: two files with one digest are a
  * group, the deleted third copy is pruned before the load so it is not in

@@ -59,3 +59,37 @@
 ===
 	static struct rm_run rm;
 >>>
+
+# a list that cannot be read is an empty list
+# `oans -R - </some/dir` removed nothing and exited 0. Caught by
+# test_hashfile_admin_an_unreadable_list_is_an_error.
+<<<
+		stdin_unreadable(errno);
+		ret = -1;
+===
+>>>
+
+# -R drops the reader's error
+# Printed, but the exit status stayed 0. Caught by
+# test_hashfile_admin_an_unreadable_list_is_an_error.
+<<<
+		if (for_each_stdin_line(rm_one_path, &rm))
+			return -1;
+===
+		for_each_stdin_line(rm_one_path, &rm);
+>>>
+
+# a file called "-" reads stdin
+# The man page gives "-" that meaning only as the sole operand; a scan reads it
+# so too. Caught by test_hashfile_admin_rm_a_dash_among_names_is_a_file.
+<<<
+	for (int i = 0; i < numfiles; i++)
+		rm_one_path(files[i], &rm);
+===
+	for (int i = 0; i < numfiles; i++) {
+		if (strcmp(files[i], "-") == 0)
+			for_each_stdin_line(rm_one_path, &rm);
+		else
+			rm_one_path(files[i], &rm);
+	}
+>>>

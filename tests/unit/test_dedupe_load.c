@@ -1017,6 +1017,29 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
 }
 
 /*
+ * A member that does not open because its root is away (prune.h) is not
+ * deleted: the prune kept its row, and so does the phase. Any other gone
+ * member's row still goes.
+ */
+MU_TEST(test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	static struct prune_keep_root root = { .path = "/sink/a" };
+	static const struct prune_keep keep = { .roots = &root, .n = 1 };
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	sink_hs.keep = &keep;
+	mu_check(!sink.remove_file(sink.arg, "/sink/a"));
+	mu_check(sink.remove_file(sink.arg, "/sink/b"));
+	mu_check(sink_lock_released());
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/a'") == 1);
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/b'") == 0);
+}
+
+/*
  * Groups share a transaction: it is committed by the group that fills it to
  * max_groups and by flush(); a flush with nothing open commits nothing. (A
  * gone member's removal, which joins it, is the test above's.)

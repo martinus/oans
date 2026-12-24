@@ -183,6 +183,47 @@ MU_TEST(test_sanitize_ctrl) {
 	free(dup);
 }
 
+/*
+ * One word for the shell a printed command is pasted into: the exact bytes
+ * come back, and no control byte reaches the terminal (test_replay_no_dedupe.py
+ * runs such a command through a shell).
+ */
+MU_TEST(test_shell_quote) {
+	static const struct { const char *in, *want; } rows[] = {
+		{ "/data/a-b_c.d+e,f:g=h@1%", "/data/a-b_c.d+e,f:g=h@1%" },
+		{ "", "''" },
+		{ "a b", "'a b'" },
+		{ "*.tmp", "'*.tmp'" },
+		{ "~x", "'~x'" },
+		{ "it's", "'it'\\''s'" },
+		{ "back\\slash", "'back\\slash'" },
+		{ "caf\xc3\xa9", "'caf\xc3\xa9'" },
+		/* With a control byte, the quoting that can spell one. */
+		{ "a\x1b" "7b", "$'a\\0337b'" },
+		{ "nl\n", "$'nl\\012'" },
+		{ "\x1b\\'", "$'\\033\\\\\\''" },
+		/* A C1 control is two bytes, and both must come back. */
+		{ "\xc2\x9b" "1m", "$'\\302\\2331m'" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(rows); i++) {
+		_cleanup_(freep) char *q = shell_quote(rows[i].in);
+
+		mu_assert_string_eq(rows[i].want, q);
+	}
+}
+
+/* The root itself and what is below it, never a sibling sharing its prefix. */
+MU_TEST(test_path_at_or_below) {
+	mu_check(path_at_or_below("/data", "/data"));
+	mu_check(path_at_or_below("/data/a/b", "/data"));
+	mu_check(!path_at_or_below("/database", "/data"));
+	mu_check(!path_at_or_below("/dat", "/data"));
+	mu_check(!path_at_or_below("/other/data", "/data"));
+	mu_check(path_at_or_below("/data", "/"));
+	mu_check(path_at_or_below("/", "/"));
+}
+
 MU_TEST(test_utf8_seq_len) {
 	static const struct { const char *s; size_t want; } cases[] = {
 		{ "a", 1 },

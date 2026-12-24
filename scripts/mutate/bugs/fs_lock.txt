@@ -79,18 +79,19 @@
 # btrfs_only is what keeps a squashfs or loop mount below a root from a
 # libblkid error and an unsupported-filesystem count.
 <<<
-	if (probe_fn(lock, path, &probe, true)) {
+	if (probe_fn(lock, path, &probe, true))
 ===
-	if (probe_fn(lock, path, &probe, false)) {
+	if (probe_fn(lock, path, &probe, false))
 >>>
 
-# a root that cannot be probed on a btrfs lock is not counted
+# a root that is refused is not counted
+# Whatever the reason: beside a usable root it was dropped and the run exited 0.
+# Caught by test_fs_lock_a_root_that_cannot_be_probed_locks_nothing.
 <<<
-	if (probe_fn(lock, path, &probe, true)) {
-		if (root)
-			lock->roots_unusable++;
+	lock->roots_unusable++;
+	return false;
 ===
-	if (probe_fn(lock, path, &probe, true)) {
+	return false;
 >>>
 
 # ------------------------------------------------------ the hashfile's UUID
@@ -112,28 +113,15 @@
 			declare_display_path(disp, path);
 >>>
 
-# a root refused against the hashfile's UUID is not counted as uncovered
-<<<
-			filescan_count_skip(lock->stats,
-					    SCAN_SKIP_UNSUPPORTED_FS);
-			lock->roots_unusable++;
-			return seed_reject(lock);
-===
-			filescan_count_skip(lock->stats,
-					    SCAN_SKIP_UNSUPPORTED_FS);
-			return seed_reject(lock);
->>>
-
 # a root that cannot be probed is no seed failure
 # With no root seeded, the run then reports "Nothing to deduplicate" and
 # exits 0 instead of failing.
 <<<
-static bool seed_reject(struct fs_lock *lock)
-{
 	lock->seed_failed = true;
+	return false;
 ===
-static bool seed_reject(struct fs_lock *lock)
-{
+	(void)lock;
+	return false;
 >>>
 
 # a seeded root does not clear the seed failure
@@ -237,4 +225,25 @@ static bool seed_reject(struct fs_lock *lock)
 ===
 	if (interrupted() || lock->fs.dedupe == DEDUPE_SUPPORT_NO)
 		return false;
+>>>
+
+# ------------------------------------------------ the stored configuration
+
+# a run that could use no root still stores its own
+# One mistyped path stored an empty root list over the good one, and the next
+# replay had nothing to run. Caught by
+# test_fs_lock_none_usable_needs_a_root_that_failed.
+<<<
+	return lock->roots_unusable && lock->roots_seeded == 0;
+===
+	return false;
+>>>
+
+# one failed root among usable ones keeps the stored configuration
+# Not a shipped bug: a run with a usable root stores what it scanned. Caught by
+# test_fs_lock_none_usable_needs_a_root_that_failed.
+<<<
+	return lock->roots_unusable && lock->roots_seeded == 0;
+===
+	return lock->roots_unusable;
 >>>

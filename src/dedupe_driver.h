@@ -21,6 +21,7 @@
 #include "dbfile.h"
 #include "file_scan.h"
 #include "opt.h"
+#include "prune.h"
 #include "run_dedupe.h"
 
 /*
@@ -56,6 +57,12 @@ struct dedupe_driver {
 	 */
 	bool			load_failed_any;
 	unsigned int		load_failed_at;
+	/*
+	 * The stored roots a replay found away (scan_config.h). The prune keeps
+	 * their rows, and the dedupe phase gives a copy there to the next run
+	 * to try again.
+	 */
+	struct prune_keep	away;
 	/*
 	 * The dedupe phase's hashfile sink, NULL outside the phase:
 	 * dedupe_advance_seq() asks it for files to try again next run. Its

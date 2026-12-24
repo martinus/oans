@@ -30,6 +30,9 @@ static const char *const cli_env_names[] = {
 };
 static const char *cli_env[ARRAY_SIZE(cli_env_names)];
 
+/* Parse as a process started without a stdin (`<&-`). */
+static bool cli_no_stdin;
+
 static void cli_setenv(const char *name, const char *value)
 {
 	if (value ? setenv(name, value, 1) : unsetenv(name))
@@ -70,7 +73,20 @@ static void cli(struct cli_run *r, ...)
 		saved_env[i] = v ? strdup(v) : NULL;
 		cli_setenv(cli_env_names[i], cli_env[i]);
 	}
+	int saved_stdin = -1;
+
+	if (cli_no_stdin) {
+		saved_stdin = dup(STDIN_FILENO);
+		if (saved_stdin < 0)
+			abort();
+		close(STDIN_FILENO);
+	}
 	r->status = cli_parse(argc, r->argv, &r->req);
+	if (cli_no_stdin) {
+		if (dup2(saved_stdin, STDIN_FILENO) < 0)
+			abort();
+		close(saved_stdin);
+	}
 	for (size_t i = 0; i < ARRAY_SIZE(cli_env_names); i++) {
 		cli_setenv(cli_env_names[i], saved_env[i]);
 		free(saved_env[i]);
@@ -558,6 +574,40 @@ MU_TEST(test_cli_file_list_and_replay) {
 	mu_assert_int_eq(1, r.req.nfiles);
 	mu_assert_string_eq("dir", r.req.files[0]);
 	cli_done(&r);
+}
+
+/* "" is SQLite's name for a private temporary database: the run hashed
+ * everything, stored nothing, found no duplicates and exited 0. */
+MU_TEST(test_cli_an_empty_hashfile_name_is_refused) {
+	struct cli_run r;
+
+	cli(&r, "-d", "--hashfile=", "dir", NULL);
+	cli_refuses(&r, "Error: --hashfile needs a file name\n");
+	cli_done(&r);
+	cli(&r, "-L", "--hashfile", "", NULL);
+	cli_refuses(&r, "Error: --hashfile needs a file name\n");
+	cli_done(&r);
+}
+
+/* Only a request that reads the list asks for a stdin. */
+MU_TEST(test_cli_a_list_on_a_closed_stdin_is_refused) {
+	struct cli_run list, rm, plain;
+	char *want = g_strdup_printf("Error: cannot read the list on standard "
+				     "input: %s\n", strerror(EBADF));
+
+	cli_no_stdin = true;
+	cli(&list, "-", NULL);
+	cli(&rm, "-R", "--hashfile=h.db", "-", NULL);
+	cli(&plain, "dir", NULL);
+	cli_no_stdin = false;
+
+	cli_refuses(&list, want);
+	cli_refuses(&rm, want);
+	mu_assert_int_eq(CLI_RUN, plain.status);
+	cli_done(&list);
+	cli_done(&rm);
+	cli_done(&plain);
+	g_free(want);
 }
 
 #define CLI_USAGE "Usage: oans [options] <file|dir>...\n" \

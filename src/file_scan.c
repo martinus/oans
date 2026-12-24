@@ -175,9 +175,9 @@ void filescan_walk_begin(struct filescan *fs)
 }
 
 /* The entry point for files passed by the user */
-int scan_file(struct filescan *fs, char *name, struct dbhandle *db)
+int scan_file(struct filescan *fs, char *name)
 {
-	return scan_roots_add(&fs->roots, name, db);
+	return scan_roots_add(&fs->roots, name);
 }
 
 /*
@@ -923,6 +923,10 @@ int filescan_init(struct filescan *fs, const struct filescan_params *p,
 
 void filescan_free(struct filescan *fs)
 {
+	/* Begun but never run: seeding failed, e.g. on a stdin list that could
+	 * not be read. */
+	if (fs->walk.dirq)
+		scan_walk_finish(&fs->walk);
 	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
 	/* The scan's stats end here: the dedupe phase reads no clock for them. */

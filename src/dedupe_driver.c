@@ -67,17 +67,9 @@ int dedupe_driver_load_config(struct dedupe_driver *dd, struct dbhandle *db)
 	return dbfile_get_config(db, &dd->config);
 }
 
-/* The scan and the hashfile a stdin list seeds. */
-struct stdin_scan {
-	struct filescan	*fs;
-	struct dbhandle	*db;
-};
-
 static int add_one_stdin_file(char *path, void *arg)
 {
-	struct stdin_scan *s = arg;
-
-	if (scan_file(s->fs, path, s->db)) {
+	if (scan_file(arg, path)) {
 		declare_display_path(disp, path);
 
 		eprintf("Error: cannot add %s into the lookup list\n",
@@ -87,22 +79,20 @@ static int add_one_stdin_file(char *path, void *arg)
 	return 0;
 }
 
-static int add_files_from_stdin(struct filescan *fs, struct dbhandle *db)
+static int add_files_from_stdin(struct filescan *fs)
 {
-	struct stdin_scan s = { .fs = fs, .db = db };
-
-	return for_each_stdin_line(add_one_stdin_file, &s);
+	return for_each_stdin_line(add_one_stdin_file, fs);
 }
 
 static int scan_files_from_cmdline(struct filescan *fs, int numfiles,
-				   char **files, struct dbhandle *db)
+				   char **files)
 {
 	int i;
 
 	for (i = 0; i < numfiles; i++) {
 		char *name = files[i];
 
-		if (scan_file(fs, name, db)) {
+		if (scan_file(fs, name)) {
 			/* escape-ok: a command-line argument, typed by whoever runs oans. */
 			eprintf("Error: cannot scan %s\n", name);
 			return 1;
@@ -151,15 +141,18 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 
 	if (filescan_init(fs, &params, dd->config.dedupe_seq))
 		return 1;
+	/* A hashfile stays on the filesystem it was written on. Pinned before
+	 * any root, so the UUID stored back below is it even when none locks. */
+	fs_lock_pin(&fs->lock, dd->config.fs_uuid);
 	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();
 
 	/* Seed the walk with the roots (this only queues them). */
 	if (stdin_list)
-		ret = add_files_from_stdin(fs, db);
+		ret = add_files_from_stdin(fs);
 	else
-		ret = scan_files_from_cmdline(fs, nroots, roots, db);
+		ret = scan_files_from_cmdline(fs, nroots, roots);
 
 	/* Run the parallel walk + scan over everything seeded above. */
 	if (!ret)
@@ -211,11 +204,13 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 		 * (process_duplicates returns before pdedupe_begin), so it must be
 		 * wiped here or the worker rows are stranded on screen - the #179
 		 * failure, which is what "a live block" and "a live printer" being
-		 * different things keeps producing.
+		 * different things keeps producing. So must one that could use
+		 * none of its roots, which run() ends after the scan.
 		 */
 		bool dedupe_live = cfg->run_dedupe && !verbose &&
 				   !cfg->progress_json && !interrupted() &&
-				   !ret && isatty(STDOUT_FILENO);
+				   !ret && isatty(STDOUT_FILENO) &&
+				   !fs_lock_none_usable(filescan_fs_lock(fs));
 
 		pscan_join(dedupe_live);
 	}
@@ -600,6 +595,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_for_run(&hs, db, cfg);
+	hs.keep = &dd->away;
 	dd->sink = &hs;
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
@@ -691,6 +687,26 @@ static int stream_duplicates(struct dedupe_driver *dd,
  */
 #define DEDUPE_FILES_PER_PASS	(64 * 1024)
 
+/* Say which stored roots look unmounted: rows below them, no files. */
+static void report_kept_rows(const struct prune_keep *away)
+{
+	for (int i = 0; i < away->n; i++) {
+		const struct prune_keep_root *r = &away->roots[i];
+
+		if (!r->rows)
+			continue;
+
+		declare_display_path(disp, r->path);
+
+		eprintf("Warning: stored path \"%s\" is %s, but the hashfile "
+			"holds %lld file%s of it. It is probably not mounted, "
+			"so this run removes nothing of it; one that names the "
+			"paths still there does.\n", disp,
+			r->missing ? "missing" : "empty", (long long)r->rows,
+			r->rows == 1 ? "" : "s");
+	}
+}
+
 /*
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
@@ -752,7 +768,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 
 	pdedupe_set_activity("checking for deleted files");
 	{
-		struct prune_report pr = {0};
+		struct prune_report pr = { .keep = &dd->away };
 		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 
 		if (pruned > 0)
@@ -773,6 +789,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 				(long long)pr.in_gone_dirs, dir);
 		}
 		free(pr.gone_dir);
+		report_kept_rows(&dd->away);
 	}
 
 	/*
