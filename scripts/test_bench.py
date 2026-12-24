@@ -267,10 +267,12 @@ class ForgetTree(unittest.TestCase):
             class Args:
                 workdir, cold, rerun, hashfile, rounds = d, False, False, None, 1
             seen = []
+            (work / ".bench.1.db").write_text("another run's")
 
             def run_once(cmd, env, cold):
                 seen.append(manifest.exists())
                 db = next(a for a in cmd if a.startswith("--hashfile="))
+                self.assertEqual(f"--hashfile={work}/.bench.{os.getpid()}.db", db)
                 Path(db.partition("=")[2]).write_text("db")     # a run's hashfile
                 raise KeyboardInterrupt
             saved = bench.run_once
@@ -283,7 +285,9 @@ class ForgetTree(unittest.TestCase):
             finally:
                 bench.run_once = saved
             self.assertEqual(seen, [False])
-            self.assertFalse((work / ".bench.db").exists())   # cleaned on Ctrl+C
+            # Its own files are gone on Ctrl+C, another run's are not.
+            self.assertEqual([".bench.1.db"],
+                             [p.name for p in work.glob(".bench.*")])
 
             manifest.write_text(json.dumps(bench.tree_key(prof, 1)))
             bench.run_once = run_once

@@ -191,6 +191,16 @@
 "where e.digest = extents.digest and e.rowid = extents.rowid "	\
 >>>
 
+# the nondupe scan returns a file of an older generation
+# The partial search would then move blocks that are the storage of others since
+# an earlier run. Caught by
+# test_nondupe_extents_are_the_ones_nothing_else_shares.
+<<<
+"where files.id = ?1 and files.dedupe_seq > ?2 "			\
+===
+"where files.id = ?1 and ?2 = ?2 "			\
+>>>
+
 # ---------------------------------------------------------------- #272, #279
 
 # a whole-file group counts only the members up to the window's end
@@ -293,19 +303,19 @@
 # fresh run in ten never searched it.
 <<<
 "where e.digest = extents.digest and e.rowid <> extents.rowid "	\
-"and not " FILEDUP_MEMBER("ef") ");"
+"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
 ===
-"where e.digest = extents.digest and e.rowid <> extents.rowid);"
+"where e.digest = extents.digest and e.rowid <> extents.rowid) order by extents.loff;"
 >>>
 
 # a whole-file member is a partial-mode search start while its rows last
 # Same race from the other side: a member whose extent no one else has is
 # searched only if its whole-file dedupe has not committed yet.
 <<<
-"where files.id = ?1 and not " FILEDUP_MEMBER("files")		\
+"and not " FILEDUP_MEMBER("files")					\
 "and not exists "							\
 ===
-"where files.id = ?1 and not exists "					\
+"and not exists "							\
 >>>
 
 # a handle never knows it is the in-memory database

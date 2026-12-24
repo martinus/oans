@@ -2409,7 +2409,7 @@ MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
 	mu_check(dbfile_store_extent_hashes(db, a, 3, mine) == 0);
 	mu_check(dbfile_store_extent_hashes(db, b, 1, theirs) == 0);
 
-	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) == 0);
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 0, &got, &n) == 0);
 	mu_check(n == 2);		/* the shared one is not a candidate */
 	mu_check(got != NULL);
 
@@ -2417,6 +2417,17 @@ MU_TEST(test_nondupe_extents_are_the_ones_nothing_else_shares) {
 	 * returns the right number of extents describing the wrong bytes. */
 	mu_check(got[0].loff == 0 && got[0].poff == 4096 && got[0].len == 4096);
 	mu_check(got[1].loff == 8192 && got[1].poff == 16384 && got[1].len == 8192);
+
+	/* In the order of the offsets, whatever that of the rows. */
+	freep(&got);
+	exec(db, "update extents set loff = 12288 where loff = 0 and poff = 4096");
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 0, &got, &n) == 0);
+	mu_check(n == 2 && got[0].loff == 8192 && got[1].loff == 12288);
+
+	/* None once the file's generation is behind the window. */
+	freep(&got);
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 1, &got, &n) == 0);
+	mu_check(n == 0);
 }
 
 /*
@@ -2446,7 +2457,7 @@ MU_TEST(test_nondupe_extents_grow_past_the_initial_capacity) {
 	}
 	mu_check(dbfile_store_extent_hashes(db, a, ARRAY_SIZE(ext), ext) == 0);
 
-	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) == 0);
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 0, &got, &n) == 0);
 	mu_check(n == ARRAY_SIZE(ext));
 
 	/* Every one of them, at its own offsets: a lost tail would still leave
@@ -2495,7 +2506,7 @@ MU_TEST(test_an_interrupted_load_publishes_nothing) {
 	mu_check(dbfile_store_extent_hashes(db, a, ARRAY_SIZE(ext), ext) == 0);
 
 	db_abort_queries_after(db, 4000);
-	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) != 0);
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 0, &got, &n) != 0);
 	db_allow_queries(db);
 
 	/* Both, because clearing one and not the other is its own footgun: a
@@ -2530,7 +2541,7 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
 	mu_check(dbfile_store_extent_hashes(db, a, 1, mine) == 0);
 	mu_check(dbfile_store_extent_hashes(db, b, 1, theirs) == 0);
 
-	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) == 0);
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 0, &got, &n) == 0);
 	mu_check(n == 0);
 	mu_check(got == NULL);		/* nothing allocated, nothing to free */
 }
@@ -2539,11 +2550,10 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
  * #357: whole-file group members count as having no extent rows, on both
  * sides, whether or not the whole-file dedupe has dropped them yet.
  *
- * That dedupe commits on a worker while the same window is searched, and the
- * extent loader already leaves members out (FILEDUP_MEMBER). Reading their
- * rows made the answer depend on the commit: about one run in ten missed a
- * file holding a member's extent. Here the rows are all still there - the
- * losing order - so each answer must already be the one the dropped rows give.
+ * The extent loader leaves members out too (FILEDUP_MEMBER). Reading their rows
+ * made the answer depend on whether that dedupe had committed. Here the rows are
+ * all still there, as in a run without -d, so each answer must already be the
+ * one the dropped rows give.
  *
  * a's middle extent is also w1's, and w1 is in a whole-file group: it is a
  * start. a's last extent is also c's, and c is in no group: still not one.
@@ -2583,34 +2593,16 @@ MU_TEST(test_nondupe_extents_ignore_whole_file_members) {
 	mu_check(dbfile_store_extent_hashes(db, w2, 1, w2x) == 0);
 	mu_check(dbfile_store_extent_hashes(db, c, 1, cx) == 0);
 
-	mu_check(dbfile_load_nondupe_file_extents(db, a, &got, &n) == 0);
+	mu_check(dbfile_load_nondupe_file_extents(db, a, 0, &got, &n) == 0);
 	mu_check(n == 2);
 	mu_check(got != NULL);
 	mu_check(got[0].loff == 0 && got[0].poff == 4096 && got[0].len == 4096);
 	mu_check(got[1].loff == 4096 && got[1].poff == 12288 &&
 		 got[1].len == 8192);
 
-	mu_check(dbfile_load_nondupe_file_extents(db, w2, &gw, &nw) == 0);
+	mu_check(dbfile_load_nondupe_file_extents(db, w2, 0, &gw, &nw) == 0);
 	mu_check(nw == 0);
 }
-
-/*
- * ---------------------------------------------------------------------------
- * The extent search (find_dupes.c)
- *
- * What `--dedupe-options=partial` runs: for a file extent nothing else shares,
- * walk two files' block trees in lockstep looking for runs of blocks that
- * carry the same digest *and* sit contiguously in both files. It was 237 of
- * 247 mutants surviving - 4% killed - and the whole of it is reachable from
- * here, because compare_extents() and record_match() are static in a file
- * tests.c #includes, so they can be called directly rather than through the
- * thread pool and the database that normally drive them.
- *
- * A run found too long is a dedupe request the kernel byte-verify rejects;
- * one found too short is a duplicate nobody ever finds. Neither says anything
- * at the time.
- * ---------------------------------------------------------------------------
- */
 
 /*
  * What every `perror_sqlite` + `goto out` pair is for.

@@ -15,6 +15,8 @@
 
 #ifndef __HASH_TREE__
 #define __HASH_TREE__
+#include <stdint.h>
+
 #include "csum.h"
 #include "debug.h"
 #include "list.h"
@@ -27,6 +29,10 @@ struct hash_tree {
 	struct rb_root	root;
 	uint64_t	num_blocks;
 	uint64_t	num_hashes;
+	struct list_head	files;	/* filerecs that have a block here, by
+					 * filerec->block_files; the order in
+					 * which their first one came */
+	uint64_t	num_files;
 };
 
 struct dupe_blocks_list {
@@ -43,6 +49,18 @@ struct file_block {
 	struct filerec	*b_file;
 	uint64_t	b_loff;
 
+	/*
+	 * The partial search's (find_dupes.c): the worker that has b_file sets
+	 * the state to BLOCK_TODO; the rest is the producer's, after them.
+	 */
+	enum block_state {
+		BLOCK_STAYS = 0,	/* for good, may be a source */
+		BLOCK_TODO,		/* not decided yet */
+		BLOCK_MOVED,		/* in a recorded run, onto another */
+	} __attribute__((packed)) b_state;
+	uint8_t		b_uses;		/* as a source of area b_used_by */
+	uint32_t	b_used_by;	/* an area's number in the search */
+
 	/* All blocks with this hash: on dupe_blocks_list->dl_list. */
 	struct list_head	b_list;
 
@@ -55,8 +73,9 @@ struct dupe_blocks_list *find_block_list(struct hash_tree *tree,
 int insert_hashed_block(struct hash_tree *tree, unsigned char *digest,
 			struct filerec *file, uint64_t loff);
 int remove_hashed_block(struct hash_tree *tree, struct file_block *block);
-struct file_block *find_filerec_block(struct filerec *file,
-				      uint64_t loff);
+/* The file's first block at or after @loff, or NULL. */
+struct file_block *first_filerec_block_from(struct filerec *file,
+					    uint64_t loff);
 
 void init_hash_tree(struct hash_tree *tree);
 void free_hash_tree(struct hash_tree *tree);

@@ -365,6 +365,26 @@
 	size_t want = buffer->size + buffer->dl_len;
 >>>
 
+# --skip-zeroes keeps a final partial block of zeroes
+# Shipped: the check was only on whole blocks, so the zero tails of files were
+# still matched with each other. Caught by
+# test_hash_core_skip_zeroes_skips_a_partial_block.
+<<<
+	    (hc->p.skip_zeroes && is_block_zeroed(buf, bsize)))
+===
+	    (hc->p.skip_zeroes && bsize == hc->p.blocksize &&
+	     is_block_zeroed(buf, bsize)))
+>>>
+
+# a tail of zeroes shorter than an int is no block of zeroes
+# Its first bytes were read as an int, past the end of the data. Caught by
+# test_hash_core_skip_zeroes_skips_a_partial_block.
+<<<
+	return buf && ((char *)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
+===
+	return buf && ((int *)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # Not shipped: the test hook that hashes as binaries before

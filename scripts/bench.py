@@ -1011,7 +1011,9 @@ def run_profile(name: str, prof: Profile, cells: list[Cell], args) -> None:
         print("note: cold requested but `sudo -n tee drop_caches` failed; running WARM",
               file=sys.stderr)
     workdir = Path(args.workdir).expanduser()
-    db = str(workdir / ".bench.db")
+    # Named after this process: two runs may share the workdir.
+    scratch = f".bench.{os.getpid()}"
+    db = str(workdir / f"{scratch}.db")
     for c in cells:
         c.samples.clear()
 
@@ -1028,7 +1030,7 @@ def run_profile(name: str, prof: Profile, cells: list[Cell], args) -> None:
     # run, so each run is a rerun of an up-to-date hashfile its binary wrote.
     # --hashfile: every cell starts from one given hashfile, seeded into the
     # workdir once (the original is only read, never scanned into).
-    primes = [str(workdir / f".bench.prime{i}.db") for i in range(len(cells))]
+    primes = [str(workdir / f"{scratch}.prime{i}.db") for i in range(len(cells))]
     if dedupes(cells[0].extra) and not prof.external:
         forget_tree(tree)
     try:

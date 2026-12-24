@@ -407,8 +407,9 @@ struct file_extent {
 };
 
 /*
- * Extents of file `fileid` that nothing else shares, malloc'd for the caller to
- * free.
+ * Extents of file `fileid` that nothing else shares, in the order of their
+ * offsets, malloc'd for the caller to free. None for a file of a generation up
+ * to `seq_lo`.
  *
  * On failure both out-parameters are left as NULL and 0, so there is nothing to
  * read and nothing to free: an error and an empty answer are the same state.
@@ -417,6 +418,7 @@ struct file_extent {
  * length, which is exactly what this used to do (#238).
  */
 int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
+				     unsigned int seq_lo,
 				     struct file_extent **ret_extents,
 				     unsigned int *num_extents);
 

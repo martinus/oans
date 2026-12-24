@@ -19,6 +19,7 @@ racing a signal against a read.
 """
 
 import os
+
 from harness import (DuperemoveTest, fiemap_extents, punch_hole,
                      requires_reflink)
 
@@ -125,6 +126,36 @@ class HashResumeTest(_Resume):
 
         self.assertEqual(expected, self.fingerprints(),
                          "block hashes differ after resuming")
+
+    def test_a_checkpoint_without_block_hashes_is_no_use_to_a_partial_run(self):
+        """A plain run's checkpoint has no block rows before it, and with a
+        block size that does not divide the read buffer its offset is off the
+        block grid. A partial run must end up with the rows of a straight one,
+        also when a plain run got in between two partial ones, or when the
+        block hashes were pruned after the interruption."""
+        tree = self.build_tree()
+        # Finished by the first run, so no checkpoint of it is ever resumed.
+        os.unlink(self.path("tree/small"))
+        opts = ("-b", "96K", "--dedupe-options=partial")
+        expected = self.scan_straight_through(tree, *opts)
+        self.assertGreater(self.hf_count("blocks"), 0, "no block hashes stored")
+
+        for name, before in (("plain", [("-b", "96K")]),
+                             ("partial, plain", [opts, ("-b", "96K",
+                              "--dedupe-options=nopartial")]),
+                             ("partial, pruned", [opts, None])):
+            with self.subTest(before=name):
+                self.drop_hashfile()
+                for args in before:
+                    if args:
+                        self.interrupt_after_one_checkpoint(tree, *args)
+                    else:
+                        self.dm("--prune-block-hashes")
+                        self.assertDmOk("prune")
+                self.dm("-r", tree, *opts, env=CKPT)
+                self.assertDmOk("resumed scan")
+                self.assertEqual(0, self.hf_count("scan_checkpoints"))
+                self.assertEqual(expected, self.fingerprints())
 
     def test_resume_starts_where_it_stopped(self):
         """The point of the exercise: the second run does not re-read the part

@@ -67,9 +67,9 @@ class StreamingDedupeTest(_Streaming):
         must not return while its pool still holds filerecs the producer is
         about to free (#123).
 
-        The block-hash search walks the GLOBAL filerec list, so the producer
-        drains prior batches before running it (partial mode gives up
-        cross-batch pipelining); many small windows exercise that drain path.
+        The producer drains prior batches before the block-hash search (partial
+        mode gives up cross-batch pipelining); many small windows exercise that
+        drain path.
         The search runs on a persistent pool, and the producer reaps the
         previous batches right afterwards -- which frees their filerecs. The
         search used to rely on psearch_join() to wait, but that is a
