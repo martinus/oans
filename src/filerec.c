@@ -305,44 +305,28 @@ void free_all_filerecs(void)
 
 /*
  * Open the scanned file for reading: the same file, or FILEREC_REPLACED. The
- * dedupe may run long after the scan, and anything can be at the name by then,
- * so this opens as the scan does (open_listed(), scan_walk.c): O_NONBLOCK, or
- * a FIFO waits for a writer that never comes; O_NOFOLLOW, or a symlink brings
- * in a file outside the tree; and what it opened must be a regular file. The
- * inode number catches the rest, a directory above it swapped for a symlink
- * included. O_NOATIME, which only the owner may ask, so an EPERM is retried
- * without it.
- *
+ * dedupe may run long after the scan, so dedupe_open_listed(), and the inode
+ * number catches the rest, a directory above it swapped for a symlink included.
  * O_NONBLOCK stays set: it means nothing on a regular file. Returns 0 and *fd,
  * or an errno.
  */
 static int open_scanned(const struct filerec *file,
 			const struct dedupe_io_ops *io, int *fd)
 {
-	const int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
 	struct stat st;
-	int ret = 0;
+	bool not_regular;
 
-	*fd = io->longpath_open(file->filename, flags | O_NOATIME);
-	if (*fd == -1 && errno == EPERM)
-		*fd = io->longpath_open(file->filename, flags);
-	if (*fd == -1) {
-		/* A symlink; a socket. */
-		if (errno == ELOOP || errno == ENXIO)
-			return FILEREC_REPLACED;
-		return errno;
-	}
-
-	if (io->fstat(*fd, &st))
-		ret = errno;
-	else if (!S_ISREG(st.st_mode) ||
-		 (file->ino && st.st_ino != file->ino))
-		ret = FILEREC_REPLACED;
-	if (ret) {
+	*fd = dedupe_open_listed(io, file->filename, O_RDONLY, &st,
+				 &not_regular);
+	if (*fd == -1)
+		/* ELOOP: a symlink; ENXIO: a socket. */
+		return not_regular || errno == ELOOP || errno == ENXIO ?
+		       FILEREC_REPLACED : errno;
+	if (file->ino && st.st_ino != file->ino) {
 		io->close(*fd);
-		*fd = -1;
+		return FILEREC_REPLACED;
 	}
-	return ret;
+	return 0;
 }
 
 /*

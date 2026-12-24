@@ -53,61 +53,12 @@
 
 # ------------------------------------------------- the file that was scanned
 
-# the dedupe phase opens a name as it finds it
-# Without O_NONBLOCK a FIFO put at a scanned name hangs the run for good, in an
-# uninterruptible phase. Caught by
-# test_filerec_open_takes_only_the_file_that_was_scanned (its alarm).
-<<<
-	const int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
-===
-	const int flags = O_RDONLY | O_NOFOLLOW;
->>>
-
-# a symlink put at a scanned name is followed
-# To a file outside the tree, which is then deduped and rewritten. Caught by
-# test_filerec_open_takes_only_the_file_that_was_scanned.
-<<<
-	const int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
-===
-	const int flags = O_RDONLY | O_NONBLOCK;
->>>
-
 # what was opened is taken for the scanned file whatever its inode
 # O_NOFOLLOW guards the last component only: a directory above it swapped for a
 # symlink opened the file of that name in another tree. Caught by
 # test_filerec_open_takes_only_the_file_that_was_scanned.
 <<<
-	else if (!S_ISREG(st.st_mode) ||
-		 (file->ino && st.st_ino != file->ino))
+	if (file->ino && st.st_ino != file->ino) {
 ===
-	else if (!S_ISREG(st.st_mode))
->>>
-
-# a FIFO or a directory is taken when the inode agrees
-# (not shipped: half of the check above.) An inode number is used again soon on
-# xfs, so it may agree. Caught by
-# test_filerec_open_takes_only_the_file_that_was_scanned.
-<<<
-	else if (!S_ISREG(st.st_mode) ||
-		 (file->ino && st.st_ino != file->ino))
-===
-	else if (file->ino && st.st_ino != file->ino)
->>>
-
-# the dedupe phase updates every member's access time
-# The scan reads with O_NOATIME, and then the prefetch stamped each file it
-# deduped. Caught by test_filerec_open_asks_for_noatime_and_falls_back.
-<<<
-	*fd = io->longpath_open(file->filename, flags | O_NOATIME);
-===
-	*fd = io->longpath_open(file->filename, flags);
->>>
-
-# a file of another user is not deduped, since O_NOATIME is refused
-# (not shipped: the fix above without its fallback.) Caught by
-# test_filerec_open_asks_for_noatime_and_falls_back.
-<<<
-	if (*fd == -1 && errno == EPERM)
-		*fd = io->longpath_open(file->filename, flags);
-===
+	if (0) {
 >>>
