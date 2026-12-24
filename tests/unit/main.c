@@ -237,6 +237,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_run_never_overlaps_its_source);
 	MU_RUN(test_a_source_is_used_a_limited_number_of_times_per_area);
 	MU_RUN(test_a_large_area_moves_onto_its_start);
+	MU_RUN(test_how_much_of_an_area_stays);
 	MU_RUN(test_the_start_of_a_large_area_is_a_source);
 	MU_RUN(test_single_blocks_all_move_onto_the_first);
 	MU_RUN(test_the_first_of_many_versions_is_the_source);

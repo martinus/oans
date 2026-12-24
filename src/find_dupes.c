@@ -266,8 +266,6 @@ static struct run_use use_run(const struct file_block *x, struct file_block *src
 	if (src->b_file != x->b_file || src->b_loff > x->b_loff)
 		return use;
 	dist = (x->b_loff - src->b_loff) / blocksize;
-	if (len <= dist)
-		return use;
 	most = dist * (SEARCH_MAX_USES + 1);
 	use.step = (dist + len + most - 1) / most * dist;
 	use.keep = use.step - dist;

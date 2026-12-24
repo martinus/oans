@@ -73,10 +73,11 @@
 # The kernel refuses the request, and the blocks count as moved. Caught by
 # test_a_run_never_overlaps_its_source.
 <<<
-	if (len <= dist)
+	if (src->b_file != x->b_file || src->b_loff > x->b_loff)
 		return use;
 ===
-	return use;
+	if (true)
+		return use;
 >>>
 
 # a large area is moved one period at a time

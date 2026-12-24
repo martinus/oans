@@ -569,6 +569,29 @@ MU_TEST(test_a_large_area_moves_onto_its_start) {
 	mu_check(!fd_group_of(&f, b, FD_BLOCK * (FULL + 5)));
 }
 
+/* As much stays as SEARCH_MAX_USES steps need, no block more. */
+MU_TEST(test_how_much_of_an_area_stays) {
+	static const struct {
+		unsigned int blocks, stay;
+	} cases[] = { { 2, 1 }, { 17, 1 }, { 18, 2 }, { 34, 2 }, { 35, 3 } };
+	static const unsigned int zeroes[35] = { 0 };
+
+	for (unsigned int c = 0; c < ARRAY_SIZE(cases); c++) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		struct filerec *a;
+		unsigned int stay = 0;
+
+		fd_begin(&f);
+		a = fd_file(&f, 1, zeroes, cases[c].blocks, 0);
+		fd_mark(a, 0, a->size);
+		fd_settle(&f, true);
+		for (struct file_block *b = first_filerec_block_from(a, 0); b;
+		     b = next_block(b))
+			stay += b->b_state == BLOCK_KEPT;
+		mu_assert_int_eq((int)cases[c].stay, (int)stay);
+	}
+}
+
 /* What stays of a large area is the source of the next file's, too. */
 MU_TEST(test_the_start_of_a_large_area_is_a_source) {
 	_cleanup_(fd_end) struct fd_fixture f;
