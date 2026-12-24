@@ -755,8 +755,9 @@ static int scanw_slow_work(struct dbhandle *wdb, void *arg)
 }
 
 /*
- * At the real threshold a quick hold prints nothing, and one over
- * SCANW_SLOW_HOLD_NS prints its line, with the commit's share.
+ * A hold under the threshold prints nothing, and one over SCANW_SLOW_HOLD_NS,
+ * the default, prints its line, with the commit's share. The first is measured
+ * against a threshold no hold reaches: on a busy machine a quick one is long.
  */
 MU_TEST(test_scanw_stats_a_slow_hold_says_what_held_the_lock)
 {
@@ -773,6 +774,8 @@ MU_TEST(test_scanw_stats_a_slow_hold_says_what_held_the_lock)
 	char *err;
 
 	scanw_set_stats(w, &st);
+	mu_check(w->slow_hold_ns == SCANW_SLOW_HOLD_NS);
+	w->slow_hold_ns = UINT64_MAX;
 	scanw_err = g_string_new(NULL);
 	log_set_sink(scanw_sink);
 	mu_assert_int_eq(0, scanw_unit(w, &scanw_put, &a));
@@ -782,6 +785,7 @@ MU_TEST(test_scanw_stats_a_slow_hold_says_what_held_the_lock)
 	mu_check(!*err);
 	g_free(err);
 
+	w->slow_hold_ns = SCANW_SLOW_HOLD_NS;
 	scanw_capture();
 	mu_assert_int_eq(0, scanw_unit(w, &slow, &b));
 	mu_check(scanw_captured(&l));
