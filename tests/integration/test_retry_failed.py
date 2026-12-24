@@ -120,6 +120,34 @@ class RetryFailedTest(RetryTest):
         self.assertAllShared(files)
         self.assertNothingLeft()
 
+    def test_many_failures_do_not_become_one_window(self):
+        """The next run loads them a few at a time, a pair always together."""
+        pairs = [self.mkdup(f"tree/a{i}", f"tree/b{i}", 128 * KiB)
+                 for i in range(6)]
+        files = [f for pair in pairs for f in pair]
+        opts = ("-B", "2")
+        self.scan_tree(*opts)
+        for f in files:
+            os.chmod(f, 0)
+        self.dedupe_tree(*opts)
+        for f in files:
+            os.chmod(f, 0o644)
+        seqs, first = self.seqs(), self.watermark() + 1
+        self.assertEqual(sorted(2 * list(range(first, first + 6))),
+                         sorted(seqs.values()))
+        for a, b in pairs:
+            self.assertEqual(seqs[a], seqs[b])
+
+        # The scan hands out the same generations to what is new.
+        with open(pairs[0][0], "rb") as f:
+            new = self.write("tree/new", f.read())
+        self.dedupe_tree(*opts, env=WINDOWS)
+        self.assertDmOk()
+        self.assertAllShared([*pairs[0], new])
+        for a, b in pairs:
+            self.assertShared(a, b)
+        self.assertNothingLeft()
+
     def test_a_shared_extent_is_tried_again_too(self):
         """An extent group: three different heads before one common tail."""
         tail = os.urandom(MiB)
@@ -219,6 +247,60 @@ class RetryFailedTest(RetryTest):
         self.assertNothingLeft()
 
 
+@requires_reflink
+class ChangedTargetTest(RetryTest):
+    """The target every window elects is not the file it was any more.
+
+    Each window then settles on a target of its own, like for one that will not
+    open. The runs here scan none of the tree, so no scan rehashes the changed
+    file and takes it out of the group: the dedupe has to.
+    """
+
+    def dedupe_as_recorded(self, env=None):
+        os.makedirs(self.path("empty"), exist_ok=True)
+        self.dm("-rd", "-B", "1", self.path("empty"), quiet=False, env=env)
+        self.assertDmOk()
+
+    def check(self, change):
+        data = os.urandom(MiB)
+        files = [self.write(f"tree/f{i}", data) for i in range(8)]
+        self.dm("-r", "-B", "1", self.path("tree"), env=WINDOWS)
+        self.assertDmOk()
+        self.assertGreater(len(set(self.seqs().values())), 2)
+        target = self.hf_scalar(
+            "select filename from files order by nr_extents, id limit 1")
+        change(target)
+        rest = [f for f in files if f != target]
+
+        # Loads run ahead of the group's work, so both windows meet it.
+        self.dedupe_as_recorded(
+            env=dict(WINDOWS, DUPEREMOVE_DEDUPE_DELAY_MS="100"))
+        self.assertIn("changed since scan", self.out)
+        self.assertNotIn(target, self.seqs())
+        self.dedupe_as_recorded(env=WINDOWS)
+        self.assertAllShared(rest)
+
+        # Out of the group, it is no reason to load that ever again.
+        seqs = self.seqs()
+        self.assertLessEqual(max(seqs.values()), self.watermark())
+        self.dedupe_as_recorded()
+        self.assertReclaimedNothing()
+        self.assertNotIn("Already shared", self.out)
+        self.assertEqual(seqs, self.seqs())
+
+    def test_another_size(self):
+        def change(path):
+            with open(path, "wb") as f:
+                f.write(b"short")
+        self.check(change)
+
+    def test_another_file(self):
+        def change(path):
+            new = self.write("new", os.urandom(MiB))
+            os.rename(new, path)
+        self.check(change)
+
+
 @requires_btrfs
 class RefusedMembersTest(RetryTest):
     """The kernel shares nothing between a NOCOW file and a normal one."""
@@ -231,6 +313,11 @@ class RefusedMembersTest(RetryTest):
         with open(path, "wb") as f:
             f.write(data)
         return path
+
+    def refused(self):
+        """Files the next run asks about before it reads them."""
+        return [f for f, in self.hf_query(
+            "select filename from files where flags & 32")]
 
     def test_each_kind_is_deduped_among_itself(self):
         data = os.urandom(MiB)
@@ -246,6 +333,7 @@ class RefusedMembersTest(RetryTest):
         self.assertNotIn("Not deduped", self.out,
                          "a member deduped in the end counts as failed")
         self.assertEqual("2.0 MiB", self.reclaimed_summary()[0])
+        self.assertEqual(sorted(normal), sorted(self.refused()))
         for _ in range(2):
             self.dedupe_tree()
             self.assertDmOk()

@@ -959,7 +959,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 	dbfile_prepare_stmt(remove_extent_hashes, REMOVE_EXTENT_HASHES);
 
 #define LOAD_FILEREC							\
-"select filename, size, ino from files where id = ?1;"
+"select filename, size, ino, flags from files where id = ?1;"
 	dbfile_prepare_stmt(load_filerec, LOAD_FILEREC);
 
 /*
@@ -1153,7 +1153,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 "		and (m.dedupe_seq <= ?3 "				\
 "		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
 "select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
-"       (f.id = t.fileid) as is_target, f.ino "				\
+"       (f.id = t.fileid) as is_target, f.ino, f.flags "		\
 "from files f join tgt t on t.digest = f.digest and t.size = f.size "	\
 "where not (f.flags & 1) and ( "					\
 "	(f.dedupe_seq > ?1 and f.dedupe_seq <= ?2) or f.id = t.fileid "	\
@@ -1237,14 +1237,18 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 #define UPDATE_DEDUPE_SEQ "update files set dedupe_seq = ?2 where id = ?1;"
 	dbfile_prepare_stmt(update_dedupe_seq, UPDATE_DEDUPE_SEQ);
 
-	/* A file the dedupe failed on, back above the watermark ?2. */
+	/* A file the dedupe failed on, from at or below the watermark ?3 to
+	 * generation ?2 above it. */
 #define REQUEUE_FILE							\
-"update files set dedupe_seq = ?2 + 1 where id = ?1 and dedupe_seq <= ?2;"
+"update files set dedupe_seq = ?2 where id = ?1 and dedupe_seq <= ?3;"
 	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
 
 	/* Mark an up-to-date row as rechecked (#273). */
 #define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
+
+#define CLEAR_FILE_FLAGS "update files set flags = flags & ~?2 where id = ?1;"
+	dbfile_prepare_stmt(clear_file_flags, CLEAR_FILE_FLAGS);
 
 	/* Snapshot-aware scan (#206). The donor's stored extent rows are the
 	 * record array its fiemap reported, so they double as the exact

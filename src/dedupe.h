@@ -62,6 +62,13 @@ struct dedupe_ctxt {
 	bool			retry;
 
 	/*
+	 * The current call asks one block of the destinations refused in an
+	 * earlier run (struct filerec's `refused`), and nothing is read ahead
+	 * for it.
+	 */
+	bool			probing;
+
+	/*
 	 * request tracking.
 	 *	queued: request is awaiting dedupe
 	 *	in_progress: currently undergoing dedupe operations

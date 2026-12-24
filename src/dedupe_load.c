@@ -9,12 +9,14 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "debug.h"
 #include "filerec.h"
 #include "hash-tree.h"
 #include "results-tree.h"
 #include "dbfile.h"
+#include "file_flags.h"
 #include "dedupe_sink.h"
 #include "dedupe_load.h"
 #include "util.h"
@@ -27,6 +29,7 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 	if (!*file)
 		return ENOMEM;
 	(*file)->ino = row->ino;
+	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
 	return 0;
 }
 
@@ -119,12 +122,8 @@ static int load_file_row(const struct dbfile_file_row *row, void *priv)
 	struct filerec *file;
 
 	file = filerec_find(row->fileid);
-	if (!file) {
-		file = filerec_new(row->filename, row->fileid, row->size);
-		if (!file)
-			return ENOMEM;
-		file->ino = row->ino;
-	}
+	if (!file && new_filerec_row(row, &file))
+		return ENOMEM;
 
 	/*
 	 * The order of these calls *is* the target election (#197).
@@ -152,8 +151,8 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 }
 
 /*
- * A gone member's files row: in the open transaction when there is one, else
- * committed by itself.
+ * Drop the files row of a member that is gone, or no longer what was scanned:
+ * in the open transaction when there is one, else committed by itself.
  */
 static void sink_remove_file(void *arg, const char *filename)
 {
@@ -288,13 +287,31 @@ static void sink_flush(void *arg)
 	dbfile_unlock();
 }
 
-static void sink_retry_files(void *arg, const int64_t *fileids, unsigned int n)
+static void sink_retry_files(void *arg, const unsigned char *digest,
+			     const struct dedupe_sink_retry *files,
+			     unsigned int n)
+{
+	struct dedupe_sink_hashfile *s = arg;
+	struct dbfile_requeue r = {0};
+
+	/* Two groups that agree in it only share a generation. */
+	memcpy(&r.group, digest, sizeof(r.group));
+	g_mutex_lock(&s->mu);
+	for (unsigned int i = 0; i < n; i++) {
+		r.fileid = files[i].fileid;
+		r.refused = files[i].refused;
+		g_array_append_val(s->retry, r);
+	}
+	g_mutex_unlock(&s->mu);
+}
+
+static void sink_accept_file(void *arg, int64_t fileid)
 {
 	struct dedupe_sink_hashfile *s = arg;
 
-	g_mutex_lock(&s->mu);
-	g_array_append_vals(s->retry, fileids, n);
-	g_mutex_unlock(&s->mu);
+	dbfile_lock();
+	dbfile_clear_file_flags(s->db, fileid, FILE_DEDUPE_REFUSED);
+	dbfile_unlock();
 }
 
 bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
@@ -308,6 +325,7 @@ bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
 }
 
 int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
+				 unsigned int per_generation,
 				 struct dbfile_config *cfg)
 {
 	int ret;
@@ -315,8 +333,8 @@ int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
 	sink_flush(s);
 	dbfile_lock();
 	ret = dbfile_requeue_files(s->db,
-				   (const int64_t *)(void *)s->retry->data,
-				   s->retry->len, cfg);
+				   (struct dbfile_requeue *)(void *)s->retry->data,
+				   s->retry->len, per_generation, cfg);
 	dbfile_unlock();
 	return ret;
 }
@@ -328,7 +346,8 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.db		= db,
 		.max_groups	= DEDUPE_COMMIT_GROUPS,
 		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
-		.retry		= g_array_new(FALSE, FALSE, sizeof(int64_t)),
+		.retry		= g_array_new(FALSE, FALSE,
+					      sizeof(struct dbfile_requeue)),
 	};
 	g_mutex_init(&s->mu);
 	g_cond_init(&s->cond);
@@ -336,6 +355,7 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
 		.retry_files	= sink_retry_files,
+		.accept_file	= sink_accept_file,
 		.flush		= sink_flush,
 		.arg		= s,
 	};

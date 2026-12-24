@@ -17,6 +17,7 @@
 #define __FILEREC__
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
 #include <glib.h>
@@ -52,6 +53,9 @@ struct filerec {
 	int64_t fileid;
 	/* The inode the scan recorded, set by the loaders; 0 is not checked. */
 	uint64_t		ino;
+	/* The kernel refused it as a destination when last asked
+	 * (FILE_DEDUPE_REFUSED); set by the loaders too. */
+	bool			refused;
 
 	struct rb_node		fileid_node;
 

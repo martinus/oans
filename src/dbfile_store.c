@@ -14,6 +14,7 @@
 #include "debug.h"
 #include "term.h"
 #include "dbfile.h"
+#include "file_flags.h"
 #include "dbfile_int.h"
 
 int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
@@ -403,17 +404,56 @@ int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq)
 	return run_by_fileid_arg(stmt, fileid, seq);
 }
 
-int dbfile_requeue_files(struct dbhandle *db, const int64_t *fileids,
-			 unsigned int n, struct dbfile_config *cfg)
+static int cmp_requeue(const void *a, const void *b)
+{
+	const struct dbfile_requeue *x = a, *y = b;
+
+	return (x->group > y->group) - (x->group < y->group);
+}
+
+/* Put a file at or below `watermark` into generation `seq`; *moved says
+ * whether it was one. */
+static int requeue_file(struct dbhandle *db, int64_t fileid, uint64_t seq,
+			uint64_t watermark, bool *moved)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.requeue_file;
+	int ret = sqlite3_bind_int64(stmt, 3, watermark);
+
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return ret;
+	}
+	ret = run_by_fileid_arg(stmt, fileid, seq);
+	*moved = !ret && sqlite3_changes(db->db);
+	return ret;
+}
+
+int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
+			 unsigned int n, unsigned int per_generation,
+			 struct dbfile_config *cfg)
+{
+	uint64_t seq = (uint64_t)cfg->dedupe_seq + 1;
+	unsigned int in_seq = 0;
 	int ret = dbfile_begin_trans(db->db);
 
 	if (ret)
 		return ret;
+	if (n)
+		qsort(files, n, sizeof(*files), cmp_requeue);
 	for (unsigned int i = 0; !ret && i < n; i++) {
-		ret = run_by_fileid_arg(stmt, fileids[i], cfg->dedupe_seq);
-		sqlite3_reset(stmt);
+		bool moved;
+
+		if (i && files[i].group != files[i - 1].group &&
+		    in_seq >= per_generation) {
+			seq++;
+			in_seq = 0;
+		}
+		ret = requeue_file(db, files[i].fileid, seq, cfg->dedupe_seq,
+				   &moved);
+		in_seq += moved;
+		if (!ret && files[i].refused)
+			ret = dbfile_add_file_flags(db, files[i].fileid,
+						    FILE_DEDUPE_REFUSED);
 	}
 	if (!ret)
 		ret = dbfile_sync_config(db, cfg);
@@ -429,6 +469,13 @@ int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.add_file_flags;
+	return run_by_fileid_arg(stmt, fileid, flags);
+}
+
+int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
+			    unsigned int flags)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.clear_file_flags;
 	return run_by_fileid_arg(stmt, fileid, flags);
 }
 

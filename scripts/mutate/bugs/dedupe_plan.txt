@@ -119,7 +119,7 @@
 <<<
 	declare_display_path(disp, plan->target->e_file->filename);
 ===
-	declare_display_path(disp, next->e_file->filename);
+	declare_display_path(disp, (*next)->e_file->filename);
 >>>
 
 # a member that cannot be opened (EACCES, EIO) is skipped without a count
@@ -128,9 +128,9 @@
 # test_dedupe_io_counts_a_member_that_cannot_be_opened.
 <<<
 			atomic_fetch_add(&env->tally.dest_errors, 1);
-			plan_retry(plan, file);
+			plan_retry(plan, file, false);
 ===
-			plan_retry(plan, file);
+			plan_retry(plan, file, false);
 >>>
 
 # ---------------------------------------------------------------- #280
@@ -179,8 +179,10 @@
 # loads it into its groups, finds it gone and skips it again. Caught by
 # test_dedupe_sink_forgets_a_member_that_is_gone.
 <<<
-			env->sink->remove_file(env->sink->arg, file->filename);
+	if (p->fate == MEMBER_GONE || p->fate == MEMBER_CHANGED ||
+	    p->fate == MEMBER_REPLACED)
 ===
+	if (p->fate == MEMBER_CHANGED || p->fate == MEMBER_REPLACED)
 >>>
 
 # ------------------------------------------------- the members a target is refused for
@@ -200,7 +202,7 @@
 # contents changed. Caught by test_dedupe_io_reports_the_files_to_try_again.
 <<<
 			atomic_fetch_add(&env->tally.dest_errors, 1);
-			plan_retry(plan, file);
+			plan_retry(plan, file, false);
 ===
 			atomic_fetch_add(&env->tally.dest_errors, 1);
 >>>
@@ -209,7 +211,7 @@
 # The same for an error from the kernel (EROFS, EIO, a refusal). Caught by
 # test_dedupe_io_reports_the_files_to_try_again.
 <<<
-			plan_retry(plan, f);
+			plan_retry(plan, f, !target_done);
 			/* Refused: counted once no target is left for it. */
 ===
 			/* Refused: counted once no target is left for it. */
@@ -220,18 +222,61 @@
 # window to the one it met first; with only the target loaded again the two
 # never come together. Caught by test_dedupe_io_reports_the_files_to_try_again.
 <<<
-				plan->retry_all = true;
+				       struct extent, e_list))
+		plan->retry_all = true;
 ===
-				(void)0;
+				       struct extent, e_list))
+		(void)0;
 >>>
 
 # a group whose target would not open again is not tried again
 # Caught by test_dedupe_io_reports_the_files_to_try_again.
 <<<
-	atomic_fetch_add(&plan->env->tally.dest_errors, dropped);
 	plan->retry_all = true;
+	p = (struct member_plan)
 ===
-	atomic_fetch_add(&plan->env->tally.dest_errors, dropped);
+	p = (struct member_plan)
+>>>
+
+# only a target that will not open has its group tried again
+# One that changed, is gone or is another file strands the copies of each window
+# on a target of that window's own just the same, and no run brought them
+# together. Caught by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+	if (p->fate != MEMBER_READY && p->fate != MEMBER_SHARED &&
+===
+	if (p->fate == MEMBER_UNOPENABLE &&
+>>>
+
+# a changed target keeps its row
+# A file the scan does not look at again (empty now, excluded, outside the
+# run's roots) stays the group's target, and every run tries the group again.
+# Caught by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+	if (p->fate == MEMBER_GONE || p->fate == MEMBER_CHANGED ||
+	    p->fate == MEMBER_REPLACED)
+===
+	if (p->fate == MEMBER_GONE || p->fate == MEMBER_REPLACED)
+>>>
+
+# a target replaced by another file keeps its row
+# Caught by test_dedupe_io_skips_a_member_that_is_another_file.
+<<<
+	    p->fate == MEMBER_REPLACED)
+		env->sink
+===
+	    0)
+		env->sink
+>>>
+
+# a target gone or replaced between two batches is a failure
+# "Could not re-open as target: Stale file handle", and the rest of the group
+# was left alone. Caught by
+# test_dedupe_io_goes_on_when_the_target_is_replaced.
+<<<
+	if (p.fate != MEMBER_UNOPENABLE) {
+===
+	if (p.fate == MEMBER_READY) {
 >>>
 
 # ---------------------------------------------------------------- not shipped
@@ -246,6 +291,67 @@
 ===
 			if (refused_by_target(target_status, target_done))
 				atomic_fetch_add(&tally->dest_errors, 1);
+>>>
+
+# the members left elect a target though a copy of the old one is there
+# The group ends on two copies, and the next run dedupes it again. Caught by
+# test_dedupe_io_goes_on_when_the_target_is_replaced.
+<<<
+	if (copy && plan_member(plan, copy).fate == MEMBER_READY)
+===
+	if (!copy && plan_member(plan, copy).fate == MEMBER_READY)
+>>>
+
+# a copy that is gone as well is made the target
+# Caught by test_dedupe_io_elects_among_the_rest_without_a_copy_of_the_target.
+<<<
+	if (copy && plan_member(plan, copy).fate == MEMBER_READY)
+===
+	if (copy)
+>>>
+
+# a copy of the first target stands in for one of the refused members' kind
+# They were refused for its storage just before. Caught by
+# test_dedupe_io_replaces_a_later_target_by_one_of_its_kind.
+<<<
+	plan->target = NULL;
+	plan->copy = NULL;
+===
+	plan->target = NULL;
+>>>
+
+# a member refused in the run is not told apart from one that failed
+# The next run reads its data again before the kernel refuses it again. Caught
+# by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+			plan_retry(plan, f, !target_done);
+===
+			plan_retry(plan, f, false);
+>>>
+
+# a member that failed after some bytes counts as refused
+# Caught by test_dedupe_io_tries_no_other_target_after_a_partial_dedupe.
+<<<
+			plan_retry(plan, f, !target_done);
+===
+			plan_retry(plan, f, true);
+>>>
+
+# a member the kernel takes again is never forgiven
+# Caught by test_dedupe_io_forgives_a_member_the_kernel_takes_again.
+<<<
+		sink->accept_file(sink->arg, member->e_file->fileid);
+===
+		(void)sink;
+>>>
+
+# a member another target of its kind took is forgiven
+# The elected target refuses it again next run, after its data was read. Caught
+# by test_dedupe_io_does_not_forgive_a_member_another_target_took.
+<<<
+	if (member->e_file->refused && !plan->only)
+===
+	if (member->e_file->refused)
 >>>
 
 # EINVAL after bytes got through counts as a refusal
@@ -294,7 +400,7 @@
 # A run over the unchanged tree then reports the target as failed. Caught by
 # test_dedupe_io_dedupes_refused_members_among_themselves.
 <<<
-		plan->took++;
+		plan_took(plan, member);
 		group_tick(gp, plan->len); /* skipped, but credit its work */
 ===
 		group_tick(gp, plan->len); /* skipped, but credit its work */
@@ -372,6 +478,7 @@
 # error is reported, also under -q. Caught by
 # test_dedupe_io_skips_a_member_that_is_another_file.
 <<<
-			 err == FILEREC_REPLACED ? MEMBER_REPLACED :
+	       err == FILEREC_REPLACED ? MEMBER_REPLACED : MEMBER_UNOPENABLE;
 ===
+	       MEMBER_UNOPENABLE;
 >>>

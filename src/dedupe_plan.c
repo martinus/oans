@@ -270,20 +270,25 @@ struct group_plan {
 	 * collects the members this target was refused for, `only` is the set
 	 * the current target was elected from (NULL: the whole group).
 	 * next_round() turns one into the other. `took` counts the members the
-	 * current target got, by a dedupe or because they shared it already;
-	 * `fruitless` the targets in a row that got none.
+	 * current target got, by a dedupe or because they shared it already,
+	 * and `copy` is the last of them; `fruitless` the targets in a row that
+	 * got none.
 	 */
 	GHashTable			*refused;
 	GHashTable			*only;
 	unsigned int			took;
+	struct extent			*copy;
 	unsigned int			fruitless;
 
 	/*
-	 * The files the next run has to try again (their fileids, repeats
-	 * allowed): every member an error kept from being deduped, refused ones
-	 * included. retry_all adds the whole group: its target failed, so its
-	 * members may now sit on another one than the group's members of other
-	 * windows, and only a run that loads them all together merges them.
+	 * The files the next run has to try again (struct dedupe_sink_retry,
+	 * repeats allowed): every member an error kept from being deduped,
+	 * refused ones included. retry_all adds the whole group: its target
+	 * failed, or is not the file it was, so its members may now sit on
+	 * another one than the group's members of other windows, and only a run
+	 * that loads them all together merges them. That ends once the target
+	 * opens again or is out of the group, which a changed one is at once:
+	 * its row is dropped.
 	 */
 	GArray				*retry;
 	bool				retry_all;
@@ -305,6 +310,7 @@ static void group_plan_drop_target(struct group_plan *plan)
 	plan->tgt_map = NULL;
 	plan->tgt_mapped = plan->seen_built = false;
 	plan->target = NULL;
+	plan->copy = NULL;
 }
 
 static void group_plan_release(struct group_plan *plan)
@@ -315,6 +321,13 @@ static void group_plan_release(struct group_plan *plan)
 	if (plan->retry)
 		g_array_free(plan->retry, TRUE);
 	plan->retry = NULL;
+}
+
+/* What an open that failed with `err` makes of a member. */
+static enum member_fate open_failed_fate(int err)
+{
+	return err == ENOENT ? MEMBER_GONE :
+	       err == FILEREC_REPLACED ? MEMBER_REPLACED : MEMBER_UNOPENABLE;
 }
 
 /*
@@ -338,9 +351,7 @@ static struct member_plan plan_member(struct group_plan *plan,
 
 	err = filerec_open_once(file, plan->open_files);
 	if (err) {
-		p.fate = err == ENOENT ? MEMBER_GONE :
-			 err == FILEREC_REPLACED ? MEMBER_REPLACED :
-			 MEMBER_UNOPENABLE;
+		p.fate = open_failed_fate(err);
 		return p;
 	}
 
@@ -426,17 +437,42 @@ static struct member_plan plan_member(struct group_plan *plan,
 }
 
 /* Report `file` to the hashfile as one the next run tries again. */
-static void plan_retry(struct group_plan *plan, const struct filerec *file)
+static void plan_retry(struct group_plan *plan, const struct filerec *file,
+		       bool refused)
 {
+	struct dedupe_sink_retry r = {
+		.fileid = file->fileid, .refused = refused,
+	};
+
 	if (!plan->retry)
-		plan->retry = g_array_new(FALSE, FALSE, sizeof(int64_t));
-	g_array_append_val(plan->retry, file->fileid);
+		plan->retry = g_array_new(FALSE, FALSE, sizeof(r));
+	g_array_append_val(plan->retry, r);
+}
+
+/*
+ * `member` is on the current target's storage. One the kernel refused in an
+ * earlier run is forgiven, unless an earlier target of this group was refused
+ * for it just now.
+ */
+static void plan_took(struct group_plan *plan, struct extent *member)
+{
+	const struct dedupe_sink_ops *sink = plan->env->sink;
+
+	plan->took++;
+	plan->copy = member;
+	if (member->e_file->refused && !plan->only)
+		sink->accept_file(sink->arg, member->e_file->fileid);
 }
 
 /*
  * Count and report a member plan_member() did not find READY. A changed or
  * already-shared one was opened and stays open with the rest of its batch; a
  * gone, replaced or unopenable one never was.
+ *
+ * The row of a changed or replaced one goes like a gone one's: it describes no
+ * file any more, and the scan replaces it only if it still scans that name (not
+ * one now empty, excluded, or outside this run's roots). Kept, it could be the
+ * group's target for good, and have the group tried again by every run.
  */
 static void account_skip(struct group_plan *plan, const struct member_plan *p,
 			 struct extent *member, struct group_progress *gp)
@@ -444,27 +480,26 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 	struct dedupe_env *env = plan->env;
 	struct filerec *file = member->e_file;
 
+	/* The group's target, which every window elects. */
+	if (p->fate != MEMBER_READY && p->fate != MEMBER_SHARED &&
+	    member == list_first_entry(&member->e_parent->de_extents,
+				       struct extent, e_list))
+		plan->retry_all = true;
+
+	if (p->fate == MEMBER_GONE || p->fate == MEMBER_CHANGED ||
+	    p->fate == MEMBER_REPLACED)
+		env->sink->remove_file(env->sink->arg, file->filename);
+
 	switch (p->fate) {
 	case MEMBER_READY:
 		break;
 	case MEMBER_GONE:
 	case MEMBER_UNOPENABLE:
-		if (p->fate == MEMBER_GONE) {
-			/*
-			 * File were deleted. Maybe it was scanned
-			 * a long time ago. Let's clean the db.
-			 */
-			env->sink->remove_file(env->sink->arg, file->filename);
-		} else {
+		if (p->fate == MEMBER_UNOPENABLE) {
 			/* Still there, and not deduped: a failure the
 			 * summary has to name (EACCES, EIO, ...). */
 			atomic_fetch_add(&env->tally.dest_errors, 1);
-			plan_retry(plan, file);
-			/* The group's target, which every window elects. */
-			if (member == list_first_entry(
-					&member->e_parent->de_extents,
-					struct extent, e_list))
-				plan->retry_all = true;
+			plan_retry(plan, file, false);
 		}
 		/*
 		 * Verbose-only: worker threads run while the in-place
@@ -503,7 +538,7 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 		break;
 	case MEMBER_SHARED:
 		atomic_fetch_add(&env->tally.dest_already_shared, 1);
-		plan->took++;
+		plan_took(plan, member);
 		group_tick(gp, plan->len); /* skipped, but credit its work */
 		if (verbose) {
 			declare_display_path(disp, file->filename);
@@ -684,7 +719,7 @@ static void process_dedupe_results(struct group_plan *plan,
 		 */
 		if (target_status == 0 && target_done) {
 			atomic_fetch_add(&tally->dest_deduped, 1);
-			plan->took++;
+			plan_took(plan, next_result_member(plan, f, loff));
 		}
 
 		/*
@@ -709,7 +744,7 @@ static void process_dedupe_results(struct group_plan *plan,
 		} else {
 			if (target_status < 0)
 				status_str = strerror(-target_status);
-			plan_retry(plan, f);
+			plan_retry(plan, f, !target_done);
 			/* Refused: counted once no target is left for it. */
 			if (refused_by_target(target_status, target_done)) {
 				if (!plan->refused)
@@ -766,27 +801,54 @@ static void run_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 }
 
 /*
- * Re-open the target for the batch starting at `next`: closing the last batch
- * closed it. If it cannot be, nothing from `next` on is deduped, so those
- * members are counted as failed (#317), the next run gets the whole group
- * again, and this returns false.
+ * The target is gone or another file now, with members from *next on still to
+ * dedupe. The next one is a member already deduped onto its storage, which
+ * keeps the group on one copy; without one, elect it from the members left.
+ * False when that finds none.
+ */
+static bool replace_target(struct group_plan *plan, struct dupe_extents *dext,
+			   struct extent **next, struct group_progress *gp)
+{
+	struct extent *copy = plan->copy;
+
+	group_plan_drop_target(plan);
+	if (copy && plan_member(plan, copy).fate == MEMBER_READY)
+		plan->target = copy;
+	else
+		plan->target = elect_target(plan, dext, next, gp);
+	return plan->target != NULL;
+}
+
+/*
+ * Re-open the target for the batch starting at *next: closing the last batch
+ * closed it. One that is no longer the file it was makes room for another
+ * (replace_target()). If it cannot be opened, nothing from *next on is deduped,
+ * so those members are counted as failed (#317). Either way the next run gets
+ * the whole group again. False when no target is open.
  */
 static bool reopen_target(struct group_plan *plan, struct dupe_extents *dext,
-			  struct extent *next)
+			  struct extent **next, struct group_progress *gp)
 {
 	struct extent *rest;
 	uint64_t dropped = 0;
+	struct member_plan p;
 	int err = filerec_open_once(plan->target->e_file, plan->open_files);
 
 	if (!err)
 		return true;
 
+	plan->retry_all = true;
+	p = (struct member_plan) { .fate = open_failed_fate(err) };
+	if (p.fate != MEMBER_UNOPENABLE) {
+		account_skip(plan, &p, plan->target, gp);
+		return replace_target(plan, dext, next, gp);
+	}
+
 	declare_display_path(disp, plan->target->e_file->filename);
 
-	for (rest = next; rest; rest = next_member(plan, dext, rest))
+	for (rest = *next; rest; rest = next_member(plan, dext, rest))
 		dropped++;
 	atomic_fetch_add(&plan->env->tally.dest_errors, dropped);
-	plan->retry_all = true;
 	eprintf("%s: Could not re-open as target: %s; %"PRIu64" remaining "
 		"duplicates not deduped.\n", disp, strerror(err), dropped);
 	return false;
@@ -829,10 +891,11 @@ static void report_retries(struct group_plan *plan, struct dupe_extents *dext)
 
 	if (plan->retry_all)
 		list_for_each_entry(member, &dext->de_extents, e_list)
-			plan_retry(plan, member->e_file);
+			plan_retry(plan, member->e_file, false);
 	if (plan->retry)
-		sink->retry_files(sink->arg,
-				  (const int64_t *)(void *)plan->retry->data,
+		sink->retry_files(sink->arg, dext->de_hash,
+				  (const struct dedupe_sink_retry *)
+				  (void *)plan->retry->data,
 				  plan->retry->len);
 }
 
@@ -938,7 +1001,7 @@ int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
 			free_dedupe_ctxt(ctxt);
 			ctxt = NULL;
 
-			if (next && !reopen_target(&plan, dext, next))
+			if (next && !reopen_target(&plan, dext, &next, gp))
 				break;
 		}
 	} while (next_round(&plan));

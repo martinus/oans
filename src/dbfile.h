@@ -335,6 +335,7 @@ struct dbfile_file_row {
 	int64_t			fileid;
 	uint64_t		size;
 	uint64_t		ino;
+	unsigned int		flags;		/* FILE_*, file_flags.h */
 	const unsigned char	*digest;
 	const char		*filename;
 };
@@ -492,18 +493,33 @@ int dbfile_load_checkpointed_paths(struct dbhandle *db, char ***out, int *nout);
 /* Put a resumed file in this run's dedupe generation, leaving its row (and so
  * its checkpoint and stored hashes) otherwise intact. */
 int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq);
+/* A file the next run tries again. */
+struct dbfile_requeue {
+	uint64_t	group;		/* files of one group have one value */
+	int64_t		fileid;
+	bool		refused;	/* set FILE_DEDUPE_REFUSED */
+};
 /*
  * At the end of a dedupe phase: give each file that is at or below the
- * watermark cfg->dedupe_seq the generation above it, so the next run loads it
- * as new, and store cfg. One transaction, rolled back on an error, which is
- * returned. A file already above the watermark, or gone, is left alone. The
+ * watermark cfg->dedupe_seq a generation above it, so the next run loads it as
+ * new, and store cfg. One transaction, rolled back on an error, which is
+ * returned. A file already above the watermark, or gone, keeps its place. The
  * caller holds dbfile_lock(), with no transaction open.
+ *
+ * A generation is what the next run loads and finishes at a time, so they get
+ * several: the next one starts once `per_generation` files are in the last. It
+ * starts between two groups, never inside one, since the windows of a group
+ * whose target fails again each settle on another. A file repeated, in one
+ * group or in several, goes with the first. Sorts `files` by group.
  */
-int dbfile_requeue_files(struct dbhandle *db, const int64_t *fileids,
-			 unsigned int n, struct dbfile_config *cfg);
-/* Set FILE_* bits on a row, leaving the others as they are. */
+int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
+			 unsigned int n, unsigned int per_generation,
+			 struct dbfile_config *cfg);
+/* Set or clear FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
+int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
+			    unsigned int flags);
 
 unsigned int get_max_dedupe_seq(struct dbhandle *db);
 

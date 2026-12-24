@@ -392,6 +392,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_splits_a_long_extent_into_32m_rounds);
 	MU_RUN(test_dedupe_io_closes_the_target_when_the_last_member_is_skipped);
 	MU_RUN(test_dedupe_io_counts_members_a_target_reopen_failure_drops);
+	MU_RUN(test_dedupe_io_goes_on_when_the_target_is_replaced);
+	MU_RUN(test_dedupe_io_elects_among_the_rest_without_a_copy_of_the_target);
+	MU_RUN(test_dedupe_io_replaces_a_later_target_by_one_of_its_kind);
 	MU_RUN(test_dedupe_io_counts_a_member_that_cannot_be_opened);
 	MU_RUN(test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later);
 	MU_RUN(test_dedupe_io_reports_earlier_rounds_when_the_ioctl_fails);
@@ -413,6 +416,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_round_next_retries_einval_in_whole_blocks);
 	MU_RUN(test_dedupe_round_next_continues_each_destination_where_it_stands);
 	MU_RUN(test_dedupe_round_next_ends_each_destination_on_its_own);
+	MU_RUN(test_dedupe_round_next_probes_a_destination_refused_before);
 	MU_RUN(test_dedupe_io_finishes_a_destination_shared_piecemeal);
 	MU_RUN(test_dedupe_io_skips_a_member_that_is_another_file);
 	MU_RUN(test_dedupe_io_dedupes_refused_members_among_themselves);
@@ -423,6 +427,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_batches_the_refused_members_too);
 	MU_RUN(test_dedupe_io_reports_the_files_to_try_again);
 	MU_RUN(test_dedupe_io_tries_no_other_target_after_a_partial_dedupe);
+	MU_RUN(test_dedupe_io_reads_nothing_of_a_member_refused_again);
+	MU_RUN(test_dedupe_io_forgives_a_member_the_kernel_takes_again);
+	MU_RUN(test_dedupe_io_does_not_forgive_a_member_another_target_took);
 	MU_RUN(test_dedupe_io_tells_two_extents_of_one_refused_file_apart);
 	MU_RUN(test_dedupe_io_culls_members_on_the_targets_extent_unopened);
 	MU_RUN(test_dedupe_io_does_not_prefetch_a_retry_again);
@@ -509,6 +516,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_files_to_retry_move_above_the_watermark);
+	MU_RUN(test_dedupe_driver_files_to_retry_fill_several_generations);
 	MU_RUN(test_dedupe_driver_a_failed_requeue_moves_nothing);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);

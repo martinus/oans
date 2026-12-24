@@ -31,6 +31,12 @@ struct dedupe_sink_row {
 	uint64_t	poff;	/* and its physical offset, rescanned after */
 };
 
+/* A file for the next run to try again. */
+struct dedupe_sink_retry {
+	int64_t		fileid;
+	bool		refused;	/* by the kernel, as a destination */
+};
+
 /* A deduped group's update, members in the group's order. */
 struct dedupe_sink_group {
 	/*
@@ -50,7 +56,8 @@ struct dedupe_sink_group {
 };
 
 struct dedupe_sink_ops {
-	/* A member is gone (ENOENT at open): forget its file. */
+	/* A member is gone (ENOENT at open), or its name or size is no longer
+	 * what the scan stored: forget its file. */
 	void	(*remove_file)(void *arg, const char *filename);
 	/*
 	 * One group, after its dedupe: called with the group's rows, every one
@@ -62,14 +69,18 @@ struct dedupe_sink_ops {
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
 	/*
-	 * Files an error kept a group's dedupe from finishing (one that would
-	 * not open, or that the kernel refused), for the next run to load
+	 * Files of the group with digest `digest` whose dedupe did not finish
+	 * (an error, or the group's target failed), for the next run to load
 	 * again though they do not change: called before the group's
-	 * commit_group(), only when there are any; an id may repeat. The
+	 * commit_group(), only when there are any; a file may repeat. The
 	 * hashfile sink keeps them until the phase is over.
 	 */
-	void	(*retry_files)(void *arg, const int64_t *fileids,
+	void	(*retry_files)(void *arg, const unsigned char *digest,
+			       const struct dedupe_sink_retry *files,
 			       unsigned int n);
+	/* The kernel took a file (struct filerec's `refused`) that it refused
+	 * in an earlier run. */
+	void	(*accept_file)(void *arg, int64_t fileid);
 	/*
 	 * Commit whatever commit_group() and remove_file() left waiting. The
 	 * phase calls it as it reaps each batch, before the batch's generations

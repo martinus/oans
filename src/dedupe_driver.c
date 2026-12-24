@@ -598,7 +598,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	/* On an error the hashfile keeps its old watermark, from before the
 	 * first of those files, so the next run still gets to them. */
 	if (dedupe_sink_hashfile_retries(&hs) &&
-	    dedupe_sink_hashfile_requeue(&hs, &dd->config)) {
+	    dedupe_sink_hashfile_requeue(&hs, cfg->batch_size,
+					 &dd->config)) {
 		eprintf("Error storing the files to try again; the next run "
 			"repeats this one's dedupe\n");
 		ret = -1;

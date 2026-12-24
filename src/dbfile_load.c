@@ -40,6 +40,7 @@ int dbfile_get_file_row(struct dbhandle *db, int64_t fileid,
 	row.filename = (const char *)sqlite3_column_text(stmt, 0);
 	row.size = sqlite3_column_int64(stmt, 1);
 	row.ino = sqlite3_column_int64(stmt, 2);
+	row.flags = sqlite3_column_int(stmt, 3);
 
 	return fn(&row, priv);
 }
@@ -198,6 +199,7 @@ int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
 		row.digest = sqlite3_column_blob(stmt, 2);
 		row.filename = (const char *)sqlite3_column_text(stmt, 3);
 		row.ino = sqlite3_column_int64(stmt, 6);
+		row.flags = sqlite3_column_int(stmt, 7);
 
 		ret = fn(&row, priv);
 		if (ret)

@@ -97,3 +97,57 @@
 		ret = dbfile_sync_config(db, cfg);
 ===
 >>>
+
+# every file to try again gets one generation
+# One window of the next run loads them all, however many, and Ctrl+C loses its
+# work. Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+			seq++;
+			in_seq = 0;
+===
+			in_seq = 0;
+>>>
+
+# a group is split where a generation is full
+# Each part settles on a copy of its own when the target fails again. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (i && files[i].group != files[i - 1].group &&
+		    in_seq >= per_generation) {
+===
+		if (i && in_seq >= per_generation) {
+>>>
+
+# a group reported in pieces is not put together
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		qsort(files, n, sizeof(*files), cmp_requeue);
+===
+		(void)cmp_requeue;
+>>>
+
+# a file reported twice fills a generation twice
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		in_seq += moved;
+===
+		in_seq++;
+>>>
+
+# a refusal is not recorded
+# The next run reads the file before the kernel refuses it again. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (!ret && files[i].refused)
+===
+		if (0)
+>>>
+
+# a file to try again stays at the watermark
+# The next run starts above it, so it would not load the file. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	uint64_t seq = (uint64_t)cfg->dedupe_seq + 1;
+===
+	uint64_t seq = cfg->dedupe_seq;
+>>>

@@ -45,6 +45,7 @@ struct dedupe_req {
 	uint64_t		req_unshared; /* of which was not already shared */
 	int			req_status;
 	int			req_idx; /* index into same->info */
+	bool			req_probe; /* first ask for one block */
 };
 
 static struct dedupe_req *new_dedupe_req(struct filerec *file, uint64_t loff,
@@ -57,6 +58,7 @@ static struct dedupe_req *new_dedupe_req(struct filerec *file, uint64_t loff,
 		req->req_file = file;
 		req->req_loff = loff;
 		req->req_unshared = unshared;
+		req->req_probe = file->refused;
 	}
 	return req;
 }
@@ -327,21 +329,35 @@ static void populate_dedupe_request(struct dedupe_ctxt *ctxt,
 	 * The call has one source offset, so it asks only the destinations that
 	 * got the least far, and at most up to where the next one stands: from
 	 * there on they go together again. Usually all stand at one offset.
+	 *
+	 * Before all that, the ones to probe, by themselves and for one block.
 	 */
-	list_for_each_entry(req, &ctxt->queued, req_list)
+	ctxt->probing = false;
+	list_for_each_entry(req, &ctxt->queued, req_list) {
 		base = req->req_total < base ? req->req_total : base;
+		if (req->req_probe)
+			ctxt->probing = true;
+	}
 	list_for_each_entry(req, &ctxt->queued, req_list)
 		if (req->req_total > base && req->req_total < ahead)
 			ahead = req->req_total;
 
 	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
 	ctxt->len = ahead - base;
+	if (ctxt->probing) {
+		unsigned int bs = cached_blocksize(ctxt->io,
+						   ctxt->ioctl_file->fd);
+
+		if (ctxt->len > bs)
+			ctxt->len = bs;
+	}
 	set_aligned_same_length(ctxt, same);
 	same->src_offset = ctxt->ioctl_file_off;
 
 	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
-		if (req->req_total != base)
+		if (req->req_total != base || req->req_probe != ctxt->probing)
 			continue;
+		req->req_probe = false;
 		add_dedupe_request(ctxt, same, req);
 
 		list_move_tail(&req->req_list, &ctxt->in_progress);
@@ -393,6 +409,28 @@ static void process_dedupes(struct dedupe_ctxt *ctxt,
 			 * put us back on the queued list for another
 			 * go around
 			 */
+			list_move_tail(&req->req_list, &ctxt->queued);
+			ctxt->num_queued++;
+		}
+	}
+}
+
+/*
+ * The answer to a probe that asked for less than the request: a destination
+ * turned down again is done, one that is not gets its rounds from the start.
+ * That compares its first block twice, and keeps it going in one call with the
+ * others.
+ */
+static void process_probe(struct dedupe_ctxt *ctxt,
+			  struct file_dedupe_range *same)
+{
+	struct dedupe_req *req, *tmp;
+
+	list_for_each_entry_safe(req, tmp, &ctxt->in_progress, req_list) {
+		req->req_status = same->info[req->req_idx].status;
+		if (req->req_status) {
+			list_move_tail(&req->req_list, &ctxt->completed);
+		} else {
 			list_move_tail(&req->req_list, &ctxt->queued);
 			ctxt->num_queued++;
 		}
@@ -535,7 +573,10 @@ static void fail_in_flight(struct dedupe_ctxt *ctxt, int err)
  * back to dedupe_round_done(); these two decide what the next call asks.
  *
  * The next call is the whole-block retry of the last one when
- * dedupe_round_done() asked for it, unchanged but for its length; else the
+ * dedupe_round_done() asked for it, unchanged but for its length; else, once
+ * and first, one block for the destinations refused in an earlier run, since
+ * the kernel says no again before it reads anything (EPERM, a NOCOW file and a
+ * normal one) and so nothing is read for them here either; else the
  * destinations that got the least far (all of them, unless the kernel shared
  * less for one), at the source offset they stand at, for at most
  * DEDUPE_ROUND_LEN. A request's destinations all fit one call (at most
@@ -572,6 +613,11 @@ static void dedupe_round_done(struct dedupe_ctxt *ctxt)
 	struct file_dedupe_range *same = ctxt->same;
 	uint64_t round = 0;
 
+	if (ctxt->probing && same->src_length < ctxt->orig_len) {
+		process_probe(ctxt, same);
+		return;
+	}
+
 	if (same->info[0].status == -EINVAL && !ctxt->aligned) {
 		uint64_t asked = same->src_length;
 
@@ -600,8 +646,9 @@ int dedupe_extents(struct dedupe_ctxt *ctxt)
 	while (dedupe_round_next(ctxt)) {
 		int ret;
 
-		/* A retry asks for what the first try already read. */
-		if (!ctxt->retry)
+		/* A retry asks for what the first try already read, a probe
+		 * may be refused without a read. */
+		if (!ctxt->retry && !ctxt->probing)
 			prefetch_dedupe_round(ctxt, ctxt->same);
 
 		ret = ctxt->io->ioctl(ctxt->ioctl_file->fd, FIDEDUPERANGE,
