@@ -1310,13 +1310,13 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(delete_file_by_id, DELETE_FILE_BY_ID);
 
 	/*
-	 * `digest is not null` distinguishes a fully hashed file from one left
+	 * Whether `digest` is null distinguishes a fully hashed file from one left
 	 * partway through by an interrupted run (#159). Without it, matching
 	 * mtime and size would read as "up to date" for a file that has no
 	 * digest at all - the row is written before hashing starts, not after.
 	 */
 #define SELECT_FILE_CHANGES						\
-"select mtime, size, filename, id, digest is not null, flags from files " \
+"select mtime, size, filename, id, digest, flags from files "		\
 "where ino = ?1 and subvol = ?2;"
 	dbfile_prepare_stmt(select_file_changes, SELECT_FILE_CHANGES);
 
@@ -1373,16 +1373,24 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(set_file_flags, SET_FILE_FLAGS);
 
 	/*
-	 * (extents, blocks) for dbfile_stored_hash_kinds(). Without the index
-	 * no dedupe phase ran, so none deleted extent rows, and the probe for
-	 * another member would read the whole table.
+	 * FILEDUP_MEMBER for one row at a time. Without the index no dedupe
+	 * phase ran, so none deleted extent rows, and the probe for another
+	 * member would read the whole table.
 	 */
+#define FILEDUP_MEMBER_IF_INDEXED(F)					\
+"case when exists (select 1 from sqlite_master "				\
+"		where name = 'idx_files_digest_size') "			\
+"	then " FILEDUP_MEMBER(F) " else 0 end "
+
+#define IN_WHOLE_FILE_GROUP						\
+"select " FILEDUP_MEMBER_IF_INDEXED("f") "from files f where f.id = ?1;"
+	dbfile_prepare_stmt(in_whole_file_group, IN_WHOLE_FILE_GROUP);
+
+	/* (extents, blocks) for dbfile_stored_hash_kinds(). */
 #define STORED_HASH_KINDS						\
 "select f.flags & 1 "							\
 "or exists (select 1 from extents where fileid = f.id) "		\
-"or case when exists (select 1 from sqlite_master "			\
-"		where name = 'idx_files_digest_size') "			\
-"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+"or " FILEDUP_MEMBER_IF_INDEXED("f") ", "				\
 "f.flags & 1 or exists (select 1 from blocks where fileid = f.id) "	\
 "from files f where f.id = ?1;"
 	dbfile_prepare_stmt(stored_hash_kinds, STORED_HASH_KINDS);

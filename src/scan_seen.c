@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "debug.h"
+#include "csum.h"
 #include "u128set.h"
 
 #include "scan_seen.h"
@@ -49,6 +50,7 @@
  */
 void scan_seen_init(struct scan_seen *s)
 {
+	*s = (struct scan_seen){0};
 	abort_on(!u128set_init(&s->inodes, 1024, false));
 	abort_on(!u128set_init(&s->links, 64, false));
 }
@@ -57,6 +59,7 @@ void scan_seen_free_inodes(struct scan_seen *s)
 {
 	u128set_free(&s->inodes);
 	u128set_free(&s->links);
+	scan_seen_free_copies(s);
 }
 
 bool scan_seen_inode(const struct scan_seen *s, uint64_t ino, uint64_t subvol)
@@ -130,6 +133,67 @@ bool scan_seen_file(const struct scan_seen *s, int64_t id)
 	if (id < 0 || word >= s->files_nwords)
 		return false;
 	return (s->files[word] >> ((size_t)id % 64)) & 1;
+}
+
+_Static_assert(sizeof(struct u128) == DIGEST_LEN, "a digest is a set's key");
+
+/*
+ * Out of memory, a file goes unrecorded. It then keeps doing without extent
+ * hashes for this run, which is what it did before anything looked for it.
+ */
+void scan_seen_deduped(struct scan_seen *s, const unsigned char *digest,
+		       uint64_t ino, uint64_t subvol, bool stands)
+{
+	struct u128 key;
+	int64_t at;
+
+	memcpy(&key, digest, sizeof(key));
+	if (u128set_find(&s->copies, key, &at)) {
+		struct u128 *first = &s->lone[at];
+
+		/* One file under two roots is no copy of itself. */
+		if (first->lo != ino || first->hi != subvol)
+			first->lo = 0;
+		return;
+	}
+	if (!s->copies.cap && !u128set_init(&s->copies, 1024, true))
+		return;
+	if (s->nlone == s->lone_cap) {
+		size_t cap = s->lone_cap ? 2 * s->lone_cap : 1024;
+		struct u128 *tmp = realloc(s->lone, cap * sizeof(*tmp));
+
+		if (!tmp)
+			return;
+		s->lone = tmp;
+		s->lone_cap = cap;
+	}
+	if (!u128set_add(&s->copies, key, (int64_t)s->nlone))
+		return;
+	s->lone[s->nlone++] = (struct u128){ .lo = stands ? ino : 0,
+					     .hi = subvol };
+}
+
+bool scan_seen_next_lone(const struct scan_seen *s, size_t *pos, uint64_t *ino,
+			 uint64_t *subvol)
+{
+	while (*pos < s->nlone) {
+		const struct u128 *f = &s->lone[(*pos)++];
+
+		if (!f->lo)
+			continue;
+		*ino = f->lo;
+		*subvol = f->hi;
+		return true;
+	}
+	return false;
+}
+
+void scan_seen_free_copies(struct scan_seen *s)
+{
+	u128set_free(&s->copies);
+	free(s->lone);
+	s->lone = NULL;
+	s->nlone = s->lone_cap = 0;
 }
 
 void scan_seen_free_files(struct scan_seen *s)

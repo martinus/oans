@@ -171,3 +171,38 @@
 ===
 	return x->fileid == y->fileid ? cmp_u64(&y->group, &x->group) :
 >>>
+
+# ---------------------------------------------------------------- #469
+
+# a row whose extent hashes were deleted still claims them
+# Shipped up to 1.16.1: a file whose whole-file copies went was current for ever,
+# without a row for the extent pass to find it by. Caught by
+# test_dbfile_removing_extent_hashes_clears_their_flag.
+<<<
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
+===
+	return 0;
+>>>
+
+# the digest of a described file stays zero
+# Every deduped file is then a copy of every other, so none is ever found alone.
+# Caught by the round trip of a file's row in test_dbfile.c.
+<<<
+	if (dbfile->digest_valid)
+		memcpy(dbfile->digest, sqlite3_column_blob(stmt, 4), DIGEST_LEN);
+===
+>>>
+
+# a file with copies counts as left alone, and one left alone as having them
+# Caught by test_dbfile_in_whole_file_group_asks_for_a_copy.
+<<<
+	return sqlite3_column_int(stmt, 0);
+}
+
+int dbfile_clear_file_flags(
+===
+	return !sqlite3_column_int(stmt, 0);
+}
+
+int dbfile_clear_file_flags(
+>>>

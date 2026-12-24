@@ -5,6 +5,7 @@ paths:
   - "tests/integration/test_appid.py"
   - "tests/integration/test_hashfile_mode.py"
   - "tests/integration/test_hashfile_open.py"
+  - "tests/integration/test_copies_gone.py"
   - "tests/integration/test_readonly_reports.py"
   - "tests/integration/test_hashfile_compat.py"
   - "tests/integration/hashfile_fixtures.py"
@@ -39,7 +40,14 @@ paths:
 # Which hashes a row has
 
 - `files.flags` says which kinds the hashing run computed: `FILE_EXTENT_HASHES`, `FILE_BLOCK_HASHES`, and `FILE_HASH_KINDS_KNOWN` that the two are meaningful. A row lacking a kind the run needs (`hash_core_kinds()`) is rehashed (`row_is_current()`, `file_scan.c`) unless the file cannot be opened (then it keeps the hashes it has); one with more is left alone. Before, a partial run after an ordinary one or after `--prune-block-hashes` found nothing, exit 0.
-- Never judge a current row by its `extents`/`blocks` rows: zeroes under `--skip-zeroes` and inlined files have none, and whole-file dedupe deletes its members' extent rows; such files would be rehashed every run.
+- Never judge a current row by its `extents`/`blocks` rows: zeroes under `--skip-zeroes` (no block row), preallocated-only files (no extent row) and inlined files (neither) would be rehashed every run.
+- The dedupe of a whole-file group deletes its members' extent rows and clears their `FILE_EXTENT_HASHES` in one transaction (`dbfile_remove_extent_hashes()`). Up to 1.16.1 the bit stayed, so a member whose copies went was current for ever without an extent row, and what its extents share was never found (#469). Do not keep the rows instead: the layout copy re-checks a donor's `(loff, poff, len)` against them, and they are stale after a dedupe.
+  - A row lacking only the extent bit (`row_was_deduped()`) stands during the walk; `rehash_lone_files()` (`file_scan.c`) decides after it. The walk matches such rows by digest in memory (`scan_seen_deduped()`); only a file it saw no copy of is looked up (`dbfile_in_whole_file_group()`: a copy outside this scan's roots counts), and one without a copy is hashed again. The bit then stays, so this happens once.
+  - One lookup per file in `row_is_current()` instead: 0.30 -> 0.68 s for a warm rerun of `many` (250k files, 200k of them deduped). In memory: 27 interleaved rounds, fastest 0.291 -> 0.315 s, quartile 0.317 -> 0.330 s, user instructions +2.5%.
+  - A copy deleted or rewritten before run N still has its old row while N walks (the prune and the csum workers come later), so run N+1 hashes the file left alone. Not worth a `stat()` per unseen copy in run N: rows of a root that is away stay too, and would have their copies hashed on every run.
+  - A copy that is hashed again in this run counts as a copy (`stands` false), or a pair of which one file is touched daily had the other hashed daily.
+  - Not repaired: rows an older binary deduped, before the upgrade or on the same hashfile after it. With the known bit they claim extent hashes they lack; without it the first run stores the bit for a member (next bullets).
+  - Pinned by `test_copies_gone.py`, `test_file_scan.c`, `test_scan_seen.c`.
 - An older binary's row (no known bit) is asked for its rows once (`row_kinds()`, `dbfile_stored_hash_kinds()`), and the answer is stored. A whole-file member counts as having its extents, or an upgrade rehashes every duplicate; that also covers members hashed by an old `only_whole_files` run, which nothing tells apart.
 - Whatever deletes hash rows of a kind for good clears its bit in the same transaction (`dbfile_drop_block_hashes()`, also when `blocks` is empty already: an older binary may have emptied it).
 - A new `--dedupe-options` value that stores less needs a bit here. `--skip-zeroes` has none: toggling it does not rehash.

@@ -49,6 +49,7 @@ struct stmts {
 	sqlite3_stmt *add_file_flags;
 	sqlite3_stmt *set_file_flags;
 	sqlite3_stmt *stored_hash_kinds;
+	sqlite3_stmt *in_whole_file_group;
 	sqlite3_stmt *clear_file_flags;
 	sqlite3_stmt *select_layout;
 	sqlite3_stmt *copy_extent_hashes;

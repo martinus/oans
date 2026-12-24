@@ -34,6 +34,15 @@ struct scan_seen {
 	 */
 	uint64_t	*files;
 	size_t		files_nwords;
+	/*
+	 * The files without extent hashes since a dedupe deleted them, one per
+	 * digest: digest -> its index in `lone`, which holds (ino, subvol), or
+	 * ino 0 once a copy was visited too. Freed when the walk is over.
+	 */
+	struct u128set	copies;
+	struct u128	*lone;
+	size_t		nlone;
+	size_t		lone_cap;
 };
 
 void scan_seen_init(struct scan_seen *s);
@@ -53,6 +62,22 @@ bool scan_seen_first_link(struct scan_seen *s, uint64_t ino, uint64_t subvol);
 /* Record that file `id`'s row names a file on disk; the prune can skip it. */
 void scan_seen_mark_file(struct scan_seen *s, int64_t id);
 bool scan_seen_file(const struct scan_seen *s, int64_t id);
+
+/*
+ * The walk visits (ino, subvol), whose stored digest is `digest` and whose
+ * extent hashes the dedupe deleted. `stands`: its row is up to date; when not,
+ * the file is hashed again anyway, but may well turn out the same. Files with
+ * one digest are copies of each other and need no extent hashes, so what is
+ * left once the walk is over is the files whose copies it did not come across:
+ * only those are worth a lookup in the hashfile, which for every file doubled
+ * the time of a rerun over a deduped tree (.claude/rules/hashfile-schema.md).
+ */
+void scan_seen_deduped(struct scan_seen *s, const unsigned char *digest,
+		       uint64_t ino, uint64_t subvol, bool stands);
+/* The next of them from *pos on (start at 0); false when there is none. */
+bool scan_seen_next_lone(const struct scan_seen *s, size_t *pos, uint64_t *ino,
+			 uint64_t *subvol);
+void scan_seen_free_copies(struct scan_seen *s);
 
 /* Free the file set, once the prune has read it or a run ends before that. */
 void scan_seen_free_files(struct scan_seen *s);

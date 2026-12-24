@@ -461,6 +461,8 @@ int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 typedef void (*iter_files_func)(char *filename, char *ino, char *subvol);
 int dbfile_iter_files(struct dbhandle *db, iter_files_func func);
 
+/* Delete a file's extent rows, and FILE_EXTENT_HASHES with them: the row says
+ * what it has. Two statements, in the caller's transaction. */
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid);
 int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
@@ -562,6 +564,13 @@ int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
  * which costs hashing the file again.
  */
 unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
+
+/*
+ * Whether another row holds a whole-file copy of the file (FILEDUP_MEMBER). No
+ * while the search indexes do not exist, which would make it read every row,
+ * and on an error: that costs hashing the file again.
+ */
+bool dbfile_in_whole_file_group(struct dbhandle *db, int64_t fileid);
 
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags);

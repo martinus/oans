@@ -781,9 +781,94 @@ MU_TEST(test_a_row_lacking_a_needed_kind_is_not_up_to_date) {
 			fs.params.hash.block_hashes = has[j] & blk;
 			mu_assert_int_eq(0, __scan_file(&fs, row.filename, db,
 							&st));
+			/* Without only the extent hashes it may be a deduped
+			 * file with copies: settled once the walk is over. */
+			mu_assert_int_eq((has[j] & ~has[i] & blk) != 0,
+					 fs.rows.n);
+			rehash_lone_files(&fs, db);
 			mu_assert_int_eq((has[j] & ~has[i]) != 0, fs.rows.n);
 		}
 	}
+}
+
+/*
+ * Files whose extent rows the dedupe deleted (#469). One with a copy stands,
+ * whether the walk came across it or only the hashfile knows it; also when the
+ * copy is hashed again in this run and has no row to be found by, as it may
+ * turn out the same. One left alone is hashed again, in a generation of this
+ * run, unless it cannot be opened.
+ */
+MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
+	enum { PAIR1, PAIR2, SEEN, UNSEEN, CHANGED, ITS_COPY, ALONE, GONE, N };
+	static const unsigned char group[N] = { 1, 1, 2, 2, 3, 3, 4, 5 };
+	const uint64_t ino = 910970;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	g_autofree char *out = NULL, *err = NULL;
+	g_autofree char *gone = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	struct walk_stat st[N];
+	struct capture cap;
+	int before;
+
+	scratch_make(dir, "lone");
+	rb_init(&fs);
+	fs.params.hash.extent_hashes = true;
+	fs.watermark = 7;
+	mu_check(!dbfile_create_search_indexes(db));
+	capture_start(&cap);
+	for (int i = 0; i < N; i++) {
+		_cleanup_(file_cleanup) struct file row = {0};
+		unsigned char digest[DIGEST_LEN];
+
+		st[i] = kinds_row(db, dir, ino + i, 0, &row);
+		digest_of(digest, 200 + group[i]);
+		if (dbfile_update_scanned_file(db, row.id, digest,
+					       FILE_SCAN_CHECKED |
+					       FILE_HASH_KINDS_KNOWN, 1))
+			abort();
+		if (i == CHANGED)
+			st[i].mtime++;
+		if (i == GONE) {
+			unlink(row.filename);
+			gone = g_strdup(row.filename);
+		}
+		if (i != UNSEEN)
+			__scan_file(&fs, row.filename, db, &st[i]);
+		if (i == ALONE)		/* below two roots */
+			__scan_file(&fs, row.filename, db, &st[i]);
+	}
+	before = (int)fs.rows.n;
+	exec(db, "delete from files where ino = 910974");	/* CHANGED */
+	rehash_lone_files(&fs, db);
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_int_eq(1, before);
+	mu_check(fs.rows.rows[0].f.ino == ino + CHANGED);
+	mu_assert_int_eq(2, (int)fs.rows.n);
+	mu_check(fs.rows.rows[1].f.ino == ino + ALONE);
+	mu_check(fs.rows.rows[1].f.dedupe_seq == 8);
+	mu_check(fs.rows.rows[1].f.mtime == st[ALONE].mtime);
+	mu_check(strstr(err, gone) != NULL);
+	mu_check(fs.seen.nlone == 0);
+}
+
+/* An only_whole_files run has no use for extent hashes, and looks for no copy. */
+MU_TEST(test_an_only_whole_files_run_leaves_a_deduped_file_alone) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(file_cleanup) struct file row = {0};
+	_cleanup_(rb_free) struct filescan fs;
+	struct walk_stat st;
+
+	scratch_make(dir, "whole");
+	rb_init(&fs);
+	st = kinds_row(db, dir, 910980,
+		       FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN, &row);
+	__scan_file(&fs, row.filename, db, &st);
+	mu_check(fs.seen.nlone == 0);
+	rehash_lone_files(&fs, db);
+	mu_assert_int_eq(0, (int)fs.rows.n);
 }
 
 /*

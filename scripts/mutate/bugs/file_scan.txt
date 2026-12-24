@@ -328,18 +328,18 @@
 # block-level duplicate, and an ordinary run after an only_whole_files one no
 # extent. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
 <<<
-	if (hash_core_kinds(&fs->params.hash) & ~has) {
+	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row))) {
 ===
-	if (0 & (hash_core_kinds(&fs->params.hash) & ~has)) {
+	if (lacks && 0) {
 >>>
 
 # a run that needs fewer hashes than the row has hashes the file again
 # Not a shipped bug: an ordinary run after a partial one reads the whole tree
 # and drops its block hashes. Caught by the same test.
 <<<
-	if (hash_core_kinds(&fs->params.hash) & ~has) {
+	unsigned int lacks = hash_core_kinds(&fs->params.hash) & ~has;
 ===
-	if (hash_core_kinds(&fs->params.hash) != (has & ~FILE_SCAN_CHECKED)) {
+	unsigned int lacks = hash_core_kinds(&fs->params.hash) ^ has;
 >>>
 
 # a file that cannot be opened loses the hashes it has
@@ -416,4 +416,63 @@
 	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 ===
 	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
+>>>
+
+# ------------------------------------------ files left alone by their copies
+
+# a deduped file whose copies went is never hashed again
+# Shipped up to 1.16.1 (#469): it has no extent rows, so an extent it shares with
+# another file is never found. Caught by
+# test_a_deduped_file_left_alone_is_hashed_again; that the walk calls it at all
+# only by the integration tests (test_copies_gone.py).
+<<<
+	while (!interrupted() && !filescan_batch_lost(fs) &&
+	       scan_seen_next_lone(&fs->seen, &pos, &ino, &subvol)) {
+===
+	while (0 &&
+	       scan_seen_next_lone(&fs->seen, &pos, &ino, &subvol)) {
+>>>
+
+# a deduped file with a copy outside this scan is hashed again
+# Not shipped, as are the rest: on every run, since its next dedupe deletes the
+# extent rows again. Caught by the same test.
+<<<
+		    !row_was_deduped(&row) ||
+		    dbfile_in_whole_file_group(db, row.id))
+===
+		    !row_was_deduped(&row))
+>>>
+
+# a copy that is hashed again in this run is not counted
+# A pair of which one file is touched before every run had the other hashed on
+# every run too. Caught by the same test.
+<<<
+	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+===
+	if (current && fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+>>>
+
+# a file left alone keeps its generation
+# At or below the watermark, no dedupe looks at it. Caught by the same test.
+<<<
+		row.dedupe_seq = scan_next_seq(fs);
+===
+>>>
+
+# an only_whole_files run hashes every file left alone
+# On every run, since it stores no extent hashes. Caught by
+# test_an_only_whole_files_run_leaves_a_deduped_file_alone.
+<<<
+	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+===
+	if (row_was_deduped(&dbfile))
+>>>
+
+# a deduped file is hashed again with its copies still there
+# Every rerun hashed every duplicate. Caught by
+# test_a_deduped_file_left_alone_is_hashed_again.
+<<<
+	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row))) {
+===
+	if (lacks) {
 >>>

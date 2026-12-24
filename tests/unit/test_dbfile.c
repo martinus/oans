@@ -1464,6 +1464,7 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 	mu_check(got.mtime == 444);
 	mu_check(got.filename && !strcmp(got.filename, "/tree/distinctive-name"));
 	mu_check(got.digest_valid);	/* it has been hashed all the way through */
+	mu_check(!memcmp(got.digest, digest, DIGEST_LEN));
 
 	/* The columns describe_file does not return, and the ones only
 	 * update_scanned_file writes. */
@@ -1521,6 +1522,47 @@ MU_TEST(test_dbfile_stored_hash_kinds_go_by_the_rows) {
 	mu_check(dbfile_stored_hash_kinds(db, m1) == e);
 	mu_check(dbfile_stored_hash_kinds(db, m2) == e);
 	mu_check(dbfile_stored_hash_kinds(db, none) == 0);
+}
+
+/* Whether the hashfile knows a whole-file copy of the file: an inlined one is
+ * none, and without the search index the answer is no. */
+MU_TEST(test_dbfile_in_whole_file_group_asks_for_a_copy) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t a = put_dupe(db, "/g/a", 1, 81, 4096, 1, 0, 1);
+	int64_t b = put_dupe(db, "/g/b", 2, 81, 4096, 1, 0, 1);
+	int64_t lone = put_dupe(db, "/g/lone", 3, 82, 4096, 1, 0, 1);
+	int64_t in = put_dupe(db, "/g/in", 4, 82, 4096, 1, FILE_INLINED, 1);
+
+	mu_check(!dbfile_in_whole_file_group(db, a));
+	mu_check(!dbfile_create_search_indexes(db));
+	mu_check(dbfile_in_whole_file_group(db, a));
+	mu_check(dbfile_in_whole_file_group(db, b));
+	mu_check(!dbfile_in_whole_file_group(db, lone));
+	mu_check(!dbfile_in_whole_file_group(db, in));
+	mu_check(!dbfile_in_whole_file_group(db, 999));
+}
+
+/* A row without extent rows does not claim them (#469), nor lose anything
+ * else; another file's keeps both. */
+MU_TEST(test_dbfile_removing_extent_hashes_clears_their_flag) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct extent_csum ext = { .loff = 0, .poff = 4096, .len = 4096 };
+	const unsigned int rest = FILE_SCAN_CHECKED | FILE_BLOCK_HASHES |
+				  FILE_HAS_HOLE | FILE_HASH_KINDS_KNOWN;
+	int64_t a = put_dupe(db, "/x/a", 1, 1, 4096, 1,
+			     rest | FILE_EXTENT_HASHES, 1);
+	int64_t b = put_dupe(db, "/x/b", 2, 1, 4096, 1,
+			     rest | FILE_EXTENT_HASHES, 1);
+	_cleanup_(file_cleanup) struct file got = {0}, other = {0};
+
+	mu_check(!dbfile_store_extent_hashes(db, a, 1, &ext));
+	mu_check(!dbfile_store_extent_hashes(db, b, 1, &ext));
+	mu_check(!dbfile_remove_extent_hashes(db, a));
+	mu_check(stats_of(db).num_e_hashes == 1);
+	mu_check(!dbfile_describe_file(db, 1, 1, &got));
+	mu_check(!dbfile_describe_file(db, 2, 1, &other));
+	mu_check(got.flags == rest);
+	mu_check(other.flags == (rest | FILE_EXTENT_HASHES));
 }
 
 /* Dropping the block hashes leaves no row claiming them, and only that. */

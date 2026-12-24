@@ -108,6 +108,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_two_swapped_files_each_get_a_row_of_their_own);
 	MU_RUN(test_seen_inode);
 	MU_RUN(test_seen_files);
+	MU_RUN(test_seen_deduped_files_without_a_copy);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
 	MU_RUN(test_a_walk_that_never_ran_is_freed_with_the_scan);
@@ -126,6 +127,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_row_hashed_with_a_hole_in_it_is_rehashed);
 	MU_RUN(test_a_seeded_file_is_scanned_once);
 	MU_RUN(test_a_row_lacking_a_needed_kind_is_not_up_to_date);
+	MU_RUN(test_a_deduped_file_left_alone_is_hashed_again);
+	MU_RUN(test_an_only_whole_files_run_leaves_a_deduped_file_alone);
 	MU_RUN(test_a_file_that_cannot_be_opened_keeps_its_hashes);
 	MU_RUN(test_an_older_row_is_asked_for_its_hashes_once);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
@@ -340,6 +343,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
 	MU_RUN(test_dbfile_stored_hash_kinds_go_by_the_rows);
+	MU_RUN(test_dbfile_in_whole_file_group_asks_for_a_copy);
+	MU_RUN(test_dbfile_removing_extent_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_dropping_block_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_a_lookup_runs_in_the_handles_lookaside);
 	MU_RUN(test_a_refused_write_is_reported_rather_than_swallowed);

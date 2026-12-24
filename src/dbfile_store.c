@@ -138,7 +138,11 @@ static int run_by_fileid_arg(sqlite3_stmt *stmt, int64_t fileid, uint64_t arg)
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.remove_extent_hashes;
-	return run_by_fileid_arg(stmt, fileid, 0);
+	int ret = run_by_fileid_arg(stmt, fileid, 0);
+
+	if (ret)
+		return ret;
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
 }
 
 int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff)
@@ -513,6 +517,24 @@ unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid)
 	       (sqlite3_column_int(stmt, 1) ? FILE_BLOCK_HASHES : 0);
 }
 
+bool dbfile_in_whole_file_group(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.in_whole_file_group;
+	int ret = sqlite3_bind_int64(stmt, 1, fileid);
+
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return false;
+	}
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		if (ret != SQLITE_DONE)
+			perror_sqlite(ret, "looking for a file's copies");
+		return false;
+	}
+	return sqlite3_column_int(stmt, 0);
+}
+
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags)
 {
@@ -656,7 +678,10 @@ int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 	}
 
 	dbfile->id = sqlite3_column_int64(stmt, 3);
-	dbfile->digest_valid = sqlite3_column_int(stmt, 4) != 0;
+	/* A digest of another length is a damaged row: hash the file again. */
+	dbfile->digest_valid = sqlite3_column_bytes(stmt, 4) == DIGEST_LEN;
+	if (dbfile->digest_valid)
+		memcpy(dbfile->digest, sqlite3_column_blob(stmt, 4), DIGEST_LEN);
 	dbfile->flags = sqlite3_column_int(stmt, 5);
 
 	ret = 0;

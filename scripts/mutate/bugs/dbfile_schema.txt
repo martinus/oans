@@ -112,9 +112,9 @@
 # the column and every started-but-unhashed file reads as up to date: it is
 # never hashed again, and it silently never takes part in dedupe.
 <<<
-"select mtime, size, filename, id, digest is not null, flags from files " \
+"select mtime, size, filename, id, digest, flags from files "		\
 ===
-"select mtime, size, filename, id, 1, flags from files "		\
+"select mtime, size, filename, id, ifnull(digest, zeroblob(16)), flags from files " \
 >>>
 
 # ---------------------------------------------------------------- loaders
@@ -702,9 +702,19 @@ name = 'config') or "
 # an upgrade hashes every duplicate again. Caught by
 # test_dbfile_stored_hash_kinds_go_by_the_rows.
 <<<
-"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+"or " FILEDUP_MEMBER_IF_INDEXED("f") ", "				\
 ===
-"	then 0 else 0 end, "						\
+"or 0, "								\
+>>>
+
+# the search for a copy reads the whole table without the index
+# Not a shipped bug: after an only_whole_files scan without -d, which builds no
+# index, the next ordinary run read every row once per file. Caught by
+# test_dbfile_in_whole_file_group_asks_for_a_copy.
+<<<
+"select " FILEDUP_MEMBER_IF_INDEXED("f") "from files f where f.id = ?1;"
+===
+"select " FILEDUP_MEMBER("f") "from files f where f.id = ?1;"
 >>>
 
 # an inlined file counts as lacking the block hashes no run stores
