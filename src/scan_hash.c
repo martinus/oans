@@ -459,32 +459,6 @@ err:
 }
 
 /*
- * The staged rows of one file, for a unit to store. They stay staged: whether
- * they are in the hashfile is known only once the unit is kept, and one that
- * fails after this rolls them back (write_checkpoint()).
- */
-static int store_block_batch(struct hash_rows *rows, int64_t fileid,
-			     struct dbhandle *db)
-{
-	if (!rows->blocks_index)
-		return 0;
-
-	return dbfile_store_block_hashes(db, fileid, rows->blocks_index,
-					 rows->blocks);
-}
-
-/* The same, for the extent digests staged so far. */
-static int store_extent_batch(struct hash_rows *rows, int64_t fileid,
-			      struct dbhandle *db)
-{
-	if (!rows->extents_index)
-		return 0;
-
-	return dbfile_store_extent_hashes(db, fileid, rows->extents_index,
-					  rows->extents);
-}
-
-/*
  * One file on a csum worker: what the hashing core's sink and source need.
  */
 struct hash_job {
@@ -558,6 +532,9 @@ static void job_progress(void *arg, uint64_t bytes)
 }
 
 struct checkpoint_unit {
+	/* Staged, and still so after the unit stored them: whether they are in
+	 * the hashfile is known only once the unit is kept, and one that fails
+	 * after this rolls them back (write_checkpoint()). */
 	struct hash_rows *rows;
 	int64_t fileid;
 	const struct scan_checkpoint *cp;
@@ -568,9 +545,12 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
 	struct checkpoint_unit *u = arg;
 	int ret;
 
-	ret = store_extent_batch(u->rows, u->fileid, wdb);
+	ret = dbfile_store_extent_hashes(wdb, u->fileid, u->rows->extents_index,
+					 u->rows->extents);
 	if (!ret)
-		ret = store_block_batch(u->rows, u->fileid, wdb);
+		ret = dbfile_store_block_hashes(wdb, u->fileid,
+						u->rows->blocks_index,
+						u->rows->blocks);
 	if (!ret)
 		ret = dbfile_store_checkpoint(wdb, u->fileid, u->cp);
 	return ret;
@@ -807,24 +787,15 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 	 * reached sits behind a hole it may have read. Only here: a checkpoint
 	 * saved again has this binary's version, and the evidence is gone.
 	 */
-	if (r->version == 1) {
-		for (unsigned int i = 0; i < hc->fiemap->fm_mapped_extents; i++) {
-			const struct fiemap_extent *x =
-				&hc->fiemap->fm_extents[i];
-
-			if (x->fe_logical >= r->off)
-				break;
-			if (!(x->fe_flags & FIEMAP_SKIP_FLAGS) &&
-			    hash_core_hole_read_before(hc->fiemap, i,
-						       hc->p.blocksize))
-				return decline_resume(w, hc, file, tprogress,
-					"an older binary's checkpoint follows a hole it may have hashed");
-		}
-	}
+	if (r->version == 1 &&
+	    hash_core_extent_digests_changed(hc->fiemap, hc->p.blocksize,
+					     r->off))
+		return decline_resume(w, hc, file, tprogress,
+			"an older binary's checkpoint follows a hole it may have hashed");
 
 	/* The same for the file digest, up to version 2: a hole it passed is in
 	 * it as an offset and a length instead of the zeroes. */
-	if (r->version < CSUM_STATE_VERSION &&
+	if (r->version <= 2 &&
 	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
 					hc->p.blocksize, hc->p.zero_max,
 					r->off))
@@ -917,9 +888,13 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	 */
 	abort_on(u->inlined && u->rows.blocks_flushed != 0);
 
-	ret = u->inlined ? 0 : store_block_batch(&u->rows, fileid, wdb);
+	ret = u->inlined ? 0 :
+	      dbfile_store_block_hashes(wdb, fileid, u->rows.blocks_index,
+					u->rows.blocks);
 	if (!ret)
-		ret = store_extent_batch(&u->rows, fileid, wdb);
+		ret = dbfile_store_extent_hashes(wdb, fileid,
+						 u->rows.extents_index,
+						 u->rows.extents);
 	if (!ret)
 		ret = scanw_fault_point(u->writer);
 	if (ret)
@@ -1413,9 +1388,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.tprogress = tprogress,
 		.rows = hash_core_take_rows(&hc),
 		.fileid = file->fileid,
-		.flags = FILE_SCAN_CHECKED |
-			 (fiemap_has_hole(hc.fiemap, hc.filesize) ?
-			  FILE_HAS_HOLE : 0) |
+		.flags = hash_core_row_flags(hc.fiemap, hc.filesize) |
 			 (inlined ? FILE_INLINED : 0) |
 			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
 		.nr_extents = hc.fiemap->fm_mapped_extents,

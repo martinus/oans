@@ -162,8 +162,8 @@ void hash_rows_blocks_stored(struct hash_rows *rows)
  * case that was always right; any other gap before an extent may have been
  * read. Erring wide costs one rehash.
  */
-bool hash_core_hole_read_before(const struct fiemap *fiemap, unsigned int i,
-				unsigned int bsize)
+static bool hole_read_before(const struct fiemap *fiemap, unsigned int i,
+			     unsigned int bsize)
 {
 	const struct fiemap_extent *e = &fiemap->fm_extents[i];
 	uint64_t prev_end = 0;
@@ -177,6 +177,27 @@ bool hash_core_hole_read_before(const struct fiemap *fiemap, unsigned int i,
 	}
 	return e->fe_logical > prev_end &&
 	       (prev_skip || prev_end % bsize || e->fe_logical % bsize);
+}
+
+bool hash_core_extent_digests_changed(const struct fiemap *fiemap,
+				      unsigned int bsize, uint64_t upto)
+{
+	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+
+		if (e->fe_logical >= upto)
+			break;
+		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS) &&
+		    hole_read_before(fiemap, i, bsize))
+			return true;
+	}
+	return false;
+}
+
+unsigned int hash_core_row_flags(const struct fiemap *fiemap, size_t filesize)
+{
+	return FILE_SCAN_CHECKED |
+	       (fiemap_has_hole(fiemap, filesize) ? FILE_HAS_HOLE : 0);
 }
 
 /* Check if the block starting at buf is full of zeroes */
@@ -320,14 +341,12 @@ static struct zero_run zero_run_at(struct fiemap *fiemap, size_t filesize,
 	size_t hole = SIZE_MAX, prealloc = SIZE_MAX;
 	size_t pos = off, end = filesize;
 	unsigned int cur = *cursor;
-	bool first = true;
 
 	while (pos < filesize) {
 		struct fiemap_extent *e = get_extent(fiemap, pos, &cur);
 
-		if (first)		/* a later one is stale for `off` */
+		if (pos == off)		/* a later one is stale for `off` */
 			*cursor = cur;
-		first = false;
 
 		if (hole == SIZE_MAX && (!e || e->fe_logical > pos))
 			hole = pos;
@@ -368,9 +387,10 @@ static size_t next_zero_run(struct fiemap *fiemap, size_t filesize,
 		if (zero_run_at(fiemap, filesize, bsize, b, &cursor).len)
 			return b;
 
-		/* Past the extent at b, or a block that starts without data. */
+		/* Past the extent at b, or a block that starts without data.
+		 * There is one: with none left, a run starts at b. */
 		e = get_extent(fiemap, b, &cursor);
-		if (e && !(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN) &&
+		if (!(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN) &&
 		    e->fe_logical + e->fe_length > b + bsize)
 			b = e->fe_logical + e->fe_length;
 		else
@@ -390,6 +410,8 @@ static bool too_many_zeroes(const struct fiemap *fiemap, size_t filesize,
 {
 	uint64_t data = 0;
 
+	if (filesize <= zero_max)
+		return false;
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
 		const struct fiemap_extent *e = &fiemap->fm_extents[i];
 

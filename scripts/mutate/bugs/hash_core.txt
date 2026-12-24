@@ -130,6 +130,14 @@
 	pos = 0;
 >>>
 
+# the extent digests' recheck looks past the checkpoint
+# Every checkpoint of an older binary before a hole is then thrown away.
+<<<
+		if (e->fe_logical >= upto)
+			break;
+===
+>>>
+
 # ---------------------------------------------------------------- #134
 
 # is_area_ignored() rescans the extent array from index 0 on every call

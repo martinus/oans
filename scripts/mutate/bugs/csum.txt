@@ -75,29 +75,25 @@
 # of a hole it read from one that cannot; read as current, such a state is
 # resumed and its wrong digest kept for good.
 <<<
-	case CSUM_STATE_MAGIC_V1:
-		return 1;
+	return v;
 ===
-	case CSUM_STATE_MAGIC_V1:
-		return 3;
+	return v == 1 ? CSUM_STATE_VERSION : v;
 >>>
 
 # the same for version 2, whose file digest holds a hole's offset and length
 <<<
-	case CSUM_STATE_MAGIC_V2:
-		return 2;
+	return v;
 ===
-	case CSUM_STATE_MAGIC_V2:
-		return 3;
+	return v == 2 ? CSUM_STATE_VERSION : v;
 >>>
 
 # a state is saved with the older binaries' version
 # Every checkpoint this binary writes is then taken for one an older binary
 # wrote, and an interrupted extent behind a hole starts over on every run.
 <<<
-		.magic		= magic[running_checksum_old_version()],
+		.magic		= state_magic[old ? old : CSUM_STATE_VERSION],
 ===
-		.magic		= magic[1],
+		.magic		= state_magic[1],
 >>>
 
 # ---------------------------------------------------------------- not shipped

@@ -36,8 +36,9 @@ struct filescan_params {
 	bool		layout_copy;	/* false: DUPEREMOVE_NO_LAYOUT_COPY */
 	bool		stats;		/* DUPEREMOVE_SCAN_STATS: time the consumer */
 	/*
-	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test hooks'
-	 * block_batch_max, zero_max and old_digests are scan_hash_start()'s.
+	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
+	 * hooks' block_batch_max and old_digests, and zero_max, are
+	 * scan_hash_start()'s.
 	 */
 	struct hash_params hash;
 };

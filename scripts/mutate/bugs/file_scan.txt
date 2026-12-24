@@ -252,12 +252,11 @@
 		if (0)
 >>>
 
-# a rechecked row does not say that its file has a hole
+# a row the recheck keeps is not marked as having a hole
 # Not shipped: the file loses the election to a dense copy, and its holes are
 # filled. Caught by test_a_row_says_that_its_file_has_a_hole.
 <<<
-				(fiemap_has_hole(fiemap, size) ?
-				 FILE_HAS_HOLE : 0) });
+					hash_core_row_flags(fiemap, size) });
 ===
-				0 });
+					FILE_SCAN_CHECKED });
 >>>

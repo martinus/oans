@@ -1697,40 +1697,45 @@ MU_TEST(test_hole_read_before) {
 	struct fiemap *fm;
 
 	fm = mkmap(clean, 3);
-	mu_check(!hash_core_hole_read_before(fm, 0, B));
-	mu_check(!hash_core_hole_read_before(fm, 1, B));
-	mu_check(!hash_core_hole_read_before(fm, 2, B));
+	mu_check(!hole_read_before(fm, 0, B));
+	mu_check(!hole_read_before(fm, 1, B));
+	mu_check(!hole_read_before(fm, 2, B));
 	free(fm);
 
 	fm = mkmap(lead_aligned, 1);
-	mu_check(!hash_core_hole_read_before(fm, 0, B));
+	mu_check(!hole_read_before(fm, 0, B));
 	/* At another block size the same hole ends mid-block. */
-	mu_check(hash_core_hole_read_before(fm, 0, 96 * K));
+	mu_check(hole_read_before(fm, 0, 96 * K));
 	free(fm);
 
 	fm = mkmap(lead_unaligned, 1);
-	mu_check(hash_core_hole_read_before(fm, 0, B));
+	mu_check(hole_read_before(fm, 0, B));
 	free(fm);
 
 	fm = mkmap(after_short, 2);
-	mu_check(hash_core_hole_read_before(fm, 1, B));
+	mu_check(hole_read_before(fm, 1, B));
+	/* Up to a checkpoint, only the extents it has begun count. */
+	mu_check(!hash_core_extent_digests_changed(fm, B,
+						fm->fm_extents[1].fe_logical));
+	mu_check(hash_core_extent_digests_changed(fm, B,
+					fm->fm_extents[1].fe_logical + 1));
 	free(fm);
 
 	/* It is the extent *before* that decides. */
 	fm = mkmap(after_short_3, 3);
-	mu_check(hash_core_hole_read_before(fm, 1, B));
-	mu_check(!hash_core_hole_read_before(fm, 2, B));
+	mu_check(hole_read_before(fm, 1, B));
+	mu_check(!hole_read_before(fm, 2, B));
 	free(fm);
 
 	fm = mkmap(into_block, 2);
-	mu_check(hash_core_hole_read_before(fm, 1, B));
+	mu_check(hole_read_before(fm, 1, B));
 	free(fm);
 
 	fm = mkmap(after_prealloc, 2);
-	mu_check(hash_core_hole_read_before(fm, 1, B));
+	mu_check(hole_read_before(fm, 1, B));
 	free(fm);
 
 	fm = mkmap(no_gap, 2);
-	mu_check(!hash_core_hole_read_before(fm, 1, B));
+	mu_check(!hole_read_before(fm, 1, B));
 	free(fm);
 }

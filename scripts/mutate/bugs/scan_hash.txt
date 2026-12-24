@@ -253,7 +253,7 @@
 # matches no other copy, and its row says it was checked. Caught by
 # test_an_older_checkpoint_past_a_hole_is_declined.
 <<<
-	if (r->version < CSUM_STATE_VERSION &&
+	if (r->version <= 2 &&
 	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
 					hc->p.blocksize, hc->p.zero_max,
 					r->off))
@@ -266,7 +266,7 @@
 # the holes are filled with references to zeroes on disk. Caught by
 # test_a_row_says_that_its_file_has_a_hole.
 <<<
-			 (fiemap_has_hole(hc.fiemap, hc.filesize) ?
-			  FILE_HAS_HOLE : 0) |
+		.flags = hash_core_row_flags(hc.fiemap, hc.filesize) |
 ===
+		.flags = FILE_SCAN_CHECKED |
 >>>

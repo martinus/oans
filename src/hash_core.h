@@ -279,13 +279,17 @@ void hash_rows_free(struct hash_rows *rows);
 /* Take over the staged rows; `hc` holds none after, so frees none. */
 struct hash_rows hash_core_take_rows(struct hash_core *hc);
 
+/* The files.flags bits that hashing a file with this map, or rechecking its row
+ * against it, earns: FILE_SCAN_CHECKED, and FILE_HAS_HOLE if it has one. */
+unsigned int hash_core_row_flags(const struct fiemap *fiemap, size_t filesize);
+
 /*
- * Whether a binary older than FILE_HOLE_EXTENT_CHECKED read the gap before
- * extent `i` into its digest, at hash block size `bsize`. Erring wide costs
- * one rehash.
+ * Whether a binary older than FILE_HOLE_EXTENT_CHECKED may have read a hole into
+ * the digest of a data extent that starts before `upto`, at hash block size
+ * `bsize`. Erring wide costs one rehash.
  */
-bool hash_core_hole_read_before(const struct fiemap *fiemap, unsigned int i,
-				unsigned int bsize);
+bool hash_core_extent_digests_changed(const struct fiemap *fiemap,
+				      unsigned int bsize, uint64_t upto);
 
 /*
  * Whether a binary older than FILE_ZERO_RUN_CHECKED gave the first `upto` bytes

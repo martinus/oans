@@ -235,12 +235,11 @@ static void cull_by_poff(struct dupe_extents **ret_dext,
  *
  * Nothing in this file ranks the members. GET_DUPLICATE_FILES does, ranking
  * each group by FILES_TARGET_ORDER (dbfile_int.h) and sorting that member
- * first: read-only, because the kernel will not write into one (#172), then one
- * with a hole, then least-fragmented, then lowest id to break the tie. Every
- * column is fixed at scan time, so every window elects the same target and the
- * copies converge on one physical extent instead of one cluster per pass (#197).
+ * first. Its columns are fixed at scan time, so every window elects the same
+ * target and the copies converge on one physical extent instead of one cluster
+ * per pass (#197).
  *
- * Why it matters that it is the least fragmented: deduping every copy against a
+ * Why fragmentation is part of that order: deduping every copy against a
  * fragmented target makes each copy inherit that fragmentation - one extent-tree
  * op per target extent per copy, and all copies left fragmented on disk
  * (measured ~linear in target extents once past a fixed per-copy floor).

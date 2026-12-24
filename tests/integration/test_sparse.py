@@ -217,6 +217,23 @@ class SparseTest(DuperemoveTest):
             0, self.hf_scalar("select count(*) from files where digest is null"),
             "unaligned files all digested")
 
+    @requires_reflink
+    def test_the_hole_is_recorded_however_the_row_is_written(self):
+        """Hashed, and copied from a file with the same layout."""
+        head, tail = os.urandom(MiB), os.urandom(MiB)
+        self.make_sparse("tree/sparse", head, 4 * MiB, tail)
+        self.sync()
+        self.reflink("tree/sparse", "tree/clone")
+        self.write("tree/a-dense", head + bytes(4 * MiB) + tail)
+        self.sync()
+        self.scan(self.path("tree"), "--io-threads=1")
+        self.assertDmOk()
+        self.assertEqual(
+            [(self.path("tree", n), h) for n, h in
+             (("a-dense", 0), ("clone", 1024), ("sparse", 1024))],
+            self.hf_query("select filename, flags & 1024 from files "
+                          "order by filename"))
+
 
 @requires_reflink
 class SparseTargetTest(DuperemoveTest):
@@ -279,7 +296,7 @@ class SparseTargetTest(DuperemoveTest):
         self.dedupe(self.path("tree"))
         self.assertDmOk()
         self.assertReclaimedNothing("with the hashfile")
-        os.unlink(self.hf)
+        self.drop_hashfile()
         self.dedupe(self.path("tree"))
         self.assertDmOk()
         self.assertReclaimedNothing("looking at every file again")
@@ -312,26 +329,3 @@ class SparseTargetTest(DuperemoveTest):
         self.assertAllSparse(self.sparse, *early)
         self.dm("-rd", self.path("tree"), env=one)
         self.assertReclaimedNothing()
-
-    def test_the_hole_is_recorded_however_the_row_is_written(self):
-        """Hashed, copied from a file with the same layout, and rechecked."""
-        self.sync()
-        self.reflink("tree/sparse", "tree/clone")
-        self.dense("a-dense")
-        self.sync()
-        want = [(self.path("tree", n), h) for n, h in
-                (("a-dense", 0), ("clone", 1024), ("sparse", 1024))]
-        rows = "select filename, flags & 1024 from files order by filename"
-        self.scan(self.path("tree"), "--io-threads=1")
-        self.assertDmOk()
-        self.assertEqual(want, self.hf_query(rows))
-        # An older binary's row that stands is marked by its recheck: a hole
-        # that does not fill a block of 1 MiB changes no digest.
-        os.unlink(self.hf)
-        p = self.make_sparse("small/f", b"x" * 65536, 65536, b"y" * 65536)
-        self.sync()
-        self.scan(os.path.dirname(p), "-b", "1M")
-        self.hf_exec("update files set flags = flags & ~(512 | 1024)")
-        self.scan(os.path.dirname(p), "-b", "1M")
-        self.assertDmOk()
-        self.assertEqual([(p, 1024)], self.hf_query(rows))

@@ -555,8 +555,8 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
  * Hash the file at `path` (its row is ids[0]) on this thread, as a csum worker
  * does, and write its final unit.
  */
-static void hf_hash(struct filescan *fs, struct csum_worker *wk, int64_t id,
-		    const char *path, uint64_t size)
+static void hf_hash(struct csum_worker *wk, int64_t id, const char *path,
+		    uint64_t size)
 {
 	struct file_to_scan *f = calloc(1, sizeof(*f));
 
@@ -638,7 +638,7 @@ MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
 		hf_init(&fs, &wk, ids, 931000 + i, &slot);
 		hf.path = path;
 		hf.when = when[i];
-		hf_hash(&fs, &wk, ids[0], path, size);
+		hf_hash(&wk, ids[0], path, size);
 		touched[i] = hf.when == HF_NEVER;
 		hf.path = NULL;
 		donors[i] = fs.layout.donors.count;
@@ -751,7 +751,7 @@ MU_TEST(test_a_file_that_cannot_be_mapped_is_named_and_counted) {
 
 	hf_init(&fs, &wk, ids, 931100, &slot);
 	capture_start(&c);
-	hf_hash(&fs, &wk, ids[0], "/proc/self/status", 4096);
+	hf_hash(&wk, ids[0], "/proc/self/status", 4096);
 	capture_stop(&c, &out, &err);
 	/* procfs has no FIEMAP. */
 	want = g_strdup_printf("/proc/self/status: %s.", strerror(EOPNOTSUPP));
@@ -840,7 +840,7 @@ MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
 		mapped = mapped && fm && fiemap_has_hole(fm, size) == (i == 1);
 
 		hf_init(&fs, &wk, ids, 932000 + i, &slot);
-		hf_hash(&fs, &wk, ids[0], path, size);
+		hf_hash(&wk, ids[0], path, size);
 		f.id = ids[0];
 		scanw_unit(fs.writer, &ops, &f);
 		hashed[i] = f.flags;

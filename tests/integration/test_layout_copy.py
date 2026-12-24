@@ -241,7 +241,6 @@ class DonorRewrittenTest(DuperemoveTest):
     clone still has. Copied, that clone kept a digest of bytes it never held,
     and nothing hashed it again.
     """
-    serial = True
 
     @requires_real_binary   # the hook stops oans, not a wrapper around it
     def test_a_clone_does_not_take_a_rewritten_donors_digest(self):

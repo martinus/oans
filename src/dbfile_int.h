@@ -15,6 +15,7 @@
 #include <sqlite3.h>
 
 #include "debug.h"
+#include "file_flags.h"
 
 struct dbfile_config;
 
@@ -105,6 +106,8 @@ struct dbhandle {
  *
  * F prefixes the columns: "" or an alias with its dot, as a string literal.
  */
+_Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
+	       "FILES_TARGET_ORDER spells the flags as numbers");
 #define FILES_TARGET_ORDER(F)						\
 "(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
 

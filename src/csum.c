@@ -159,17 +159,20 @@ struct csum_state_hdr {
 	uint32_t	state_size;	/* sizeof(XXH3_state_t) at save time */
 };
 
+/* By version. */
+static const uint64_t state_magic[] = {
+	[1] = CSUM_STATE_MAGIC_V1,
+	[2] = CSUM_STATE_MAGIC_V2,
+	[CSUM_STATE_VERSION] = CSUM_STATE_MAGIC,
+};
+
 static unsigned int state_version(uint64_t magic)
 {
-	switch (magic) {
-	case CSUM_STATE_MAGIC_V1:
-		return 1;
-	case CSUM_STATE_MAGIC_V2:
-		return 2;
-	case CSUM_STATE_MAGIC:
-		return 3;
-	}
-	return 0;
+	unsigned int v = CSUM_STATE_VERSION;
+
+	while (v && state_magic[v] != magic)
+		v--;
+	return v;
 }
 
 unsigned int running_checksum_old_version(void)
@@ -198,10 +201,9 @@ size_t running_checksum_state_size(void)
 
 int running_checksum_save(struct running_checksum *c, void *buf, size_t len)
 {
-	static const uint64_t magic[] = { CSUM_STATE_MAGIC, CSUM_STATE_MAGIC_V1,
-					  CSUM_STATE_MAGIC_V2 };
+	unsigned int old = running_checksum_old_version();
 	struct csum_state_hdr hdr = {
-		.magic		= magic[running_checksum_old_version()],
+		.magic		= state_magic[old ? old : CSUM_STATE_VERSION],
 		.xxh_version	= XXH_versionNumber(),
 		.state_size	= sizeof(XXH3_state_t),
 	};

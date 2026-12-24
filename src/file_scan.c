@@ -586,7 +586,7 @@ static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
  *   preallocated extent, got no row (FILE_EOF_EXTENT_CHECKED);
  * - a hole the scan read rather than skipped was hashed into the next data
  *   extent's digest (FILE_HOLE_EXTENT_CHECKED,
- *   hash_core_hole_read_before());
+ *   hash_core_extent_digests_changed());
  * - a hole went into the file digest as its offset and length
  *   (FILE_ZERO_RUN_CHECKED, hash_core_zero_runs_changed()).
  *
@@ -626,15 +626,12 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 	    hash_core_zero_runs_changed(fiemap, size, blocksize,
 					HASH_ZERO_MAX, UINT64_MAX))
 		return false;
+	if (!(flags & FILE_HOLE_EXTENT_CHECKED) &&
+	    hash_core_extent_digests_changed(fiemap, blocksize, size))
+		return false;
 
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
 		struct fiemap_extent *e = &fiemap->fm_extents[i];
-
-		if (!(flags & FILE_HOLE_EXTENT_CHECKED) &&
-		    !(e->fe_flags & FIEMAP_SKIP_FLAGS) &&
-		    e->fe_logical < size &&
-		    hash_core_hole_read_before(fiemap, i, blocksize))
-			return false;
 
 		if (e->fe_flags & FIEMAP_EXTENT_UNWRITTEN) {
 			if (!(flags & FILE_UNWRITTEN_CHECKED))
@@ -648,9 +645,8 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 	}
 
 	scanw_unit(fs->writer, &mark_checked_ops,
-		   &(struct mark_unit){ fileid, FILE_SCAN_CHECKED |
-				(fiemap_has_hole(fiemap, size) ?
-				 FILE_HAS_HOLE : 0) });
+		   &(struct mark_unit){ fileid,
+					hash_core_row_flags(fiemap, size) });
 	return true;
 }
 
