@@ -454,6 +454,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_finds_the_holes_of_each_batch);
 	MU_RUN(test_dedupe_io_ends_a_batch_of_fragmented_files_early);
 	MU_RUN(test_dedupe_round_next_passes_over_holes);
+	MU_RUN(test_dedupe_round_next_takes_short_holes_along);
 	MU_RUN(test_a_groups_work_has_a_limit);
 	MU_RUN(test_dedupe_io_reports_each_skip_under_verbose);
 	MU_RUN(test_dedupe_io_debug_output_escapes_names);

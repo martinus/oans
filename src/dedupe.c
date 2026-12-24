@@ -303,17 +303,32 @@ static void add_dedupe_request(struct dedupe_ctxt *ctxt,
 #define DEDUPE_ROUND_LEN	(32ULL * 1024 * 1024)
 
 /*
+ * A hole shorter than this is asked about with the data around it: comparing it
+ * (0.2 ms for so many zeros) costs less than reading what follows on its own,
+ * which the page cache does not read ahead. A pair of 64 MiB files with a hole
+ * after each block took 11.5 s instead of 0.4 s.
+ */
+#define SHORT_HOLE	(256ULL * 1024)
+
+/*
  * The first position at or after `pos` where a file of the request has data,
- * or the request's end; *end is where that stretch of data ends.
+ * or the request's end; *end is where that stretch of data ends, short holes
+ * included, or a place past what one round takes.
  */
 static uint64_t next_data(const struct dedupe_ctxt *ctxt, uint64_t pos,
 			  uint64_t *end)
 {
-	struct range r = { pos, ctxt->orig_len };
+	struct range r = { pos, ctxt->orig_len }, next;
 
 	*end = ctxt->orig_len;
-	if (ctxt->data && !range_set_next(ctxt->data, pos, &r))
-		return ctxt->orig_len;
+	if (ctxt->data) {
+		if (!range_set_next(ctxt->data, pos, &r))
+			return ctxt->orig_len;
+		while (r.end - pos < DEDUPE_ROUND_LEN &&
+		       range_set_next(ctxt->data, r.end, &next) &&
+		       next.start - r.end < SHORT_HOLE)
+			r.end = next.end;
+	}
 	if (r.end < *end)
 		*end = r.end;
 	if (r.start < pos)

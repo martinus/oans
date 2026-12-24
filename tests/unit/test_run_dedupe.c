@@ -3163,7 +3163,7 @@ MU_TEST(test_dedupe_io_ends_a_batch_of_fragmented_files_early) {
  * the request, and what is shared ends with the data.
  */
 MU_TEST(test_dedupe_round_next_passes_over_holes) {
-	const uint64_t len = 10 * FK_BS;
+	const uint64_t unit = SHORT_HOLE, len = 10 * unit;
 	_cleanup_(ri_file_end) struct filerec *t =
 		filerec_new("/ri/t", 92000, len);
 	_cleanup_(ri_file_end) struct filerec *d =
@@ -3173,36 +3173,67 @@ MU_TEST(test_dedupe_round_next_passes_over_holes) {
 
 	t->fd = 7;
 	d->fd = 8;
-	range_set_add(&data, 2 * FK_BS, 3 * FK_BS);
-	range_set_add(&data, 6 * FK_BS, 8 * FK_BS);
+	range_set_add(&data, 2 * unit, 3 * unit);
+	range_set_add(&data, 6 * unit, 8 * unit);
 	ctxt = ri_request(t, d, 3, 2, len);
 	ctxt->data = &data;
 	skip_leading_hole(ctxt);
 	mu_assert_int_eq(1, ri_nticks);
-	mu_check(ri_ticks[0] == 2 * 2 * FK_BS);
+	mu_check(ri_ticks[0] == 2 * 2 * unit);
 
 	mu_check(dedupe_round_next(ctxt));
-	mu_check(ri_call_is(ctxt, 2 * FK_BS, FK_BS, 2, 2 * FK_BS));
-	ri_answer(ctxt, FK_BS, 0);
+	mu_check(ri_call_is(ctxt, 2 * unit, unit, 2, 2 * unit));
+	ri_answer(ctxt, unit, 0);
 	dedupe_round_done(ctxt);
-	mu_check(ri_ticks[1] == 2 * 4 * FK_BS);
+	mu_check(ri_ticks[1] == 2 * 4 * unit);
 
 	mu_check(dedupe_round_next(ctxt));
-	mu_check(ri_call_is(ctxt, 6 * FK_BS, 2 * FK_BS, 2, 6 * FK_BS));
-	ri_answer_one(ctxt, 0, 2 * FK_BS);
-	ri_answer_one(ctxt, 1, FK_BS);
+	mu_check(ri_call_is(ctxt, 6 * unit, 2 * unit, 2, 6 * unit));
+	ri_answer_one(ctxt, 0, 2 * unit);
+	ri_answer_one(ctxt, 1, unit);
 	dedupe_round_done(ctxt);
-	mu_check(ri_ticks[2] == (4 + 1) * FK_BS);
+	mu_check(ri_ticks[2] == (4 + 1) * unit);
 
 	mu_check(dedupe_round_next(ctxt));
-	mu_check(ri_call_is(ctxt, 7 * FK_BS, FK_BS, 1, len + 7 * FK_BS));
-	ri_answer(ctxt, FK_BS, 0);
+	mu_check(ri_call_is(ctxt, 7 * unit, unit, 1, len + 7 * unit));
+	ri_answer(ctxt, unit, 0);
 	dedupe_round_done(ctxt);
-	mu_check(ri_ticks[3] == 3 * FK_BS);
+	mu_check(ri_ticks[3] == 3 * unit);
 
 	mu_check(!dedupe_round_next(ctxt));
-	mu_check(ri_result_is(ctxt, 0, 8 * FK_BS, d));
-	mu_check(ri_result_is(ctxt, 0, 8 * FK_BS, d));
+	mu_check(ri_result_is(ctxt, 0, 8 * unit, d));
+	mu_check(ri_result_is(ctxt, 0, 8 * unit, d));
+}
+
+/*
+ * A hole shorter than SHORT_HOLE is asked about with the data around it, one as
+ * long is not; and a round ends at 32 MiB, whatever comes together.
+ */
+MU_TEST(test_dedupe_round_next_takes_short_holes_along) {
+	const uint64_t round = 32 * FK_MIB, len = 2 * round;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, len);
+	_cleanup_(range_set_free) struct range_set data = {0};
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+	const uint64_t second = 3 * FK_BS + SHORT_HOLE;
+
+	t->fd = 7;
+	d->fd = 8;
+	range_set_add(&data, 0, FK_BS);
+	range_set_add(&data, 2 * FK_BS, 3 * FK_BS);
+	for (uint64_t at = second; at < len; at += SHORT_HOLE)
+		range_set_add(&data, at, at + FK_BS);
+	ctxt = ri_request(t, d, 2, 1, len);
+	ctxt->data = &data;
+
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 0, 3 * FK_BS, 1, 0));
+	ri_answer(ctxt, 3 * FK_BS, 0);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, second, round, 1, second));
 }
 
 /*

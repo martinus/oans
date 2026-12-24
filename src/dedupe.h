@@ -38,9 +38,10 @@ struct dedupe_ctxt {
 
 	/*
 	 * Where, from the start of the ranges, any file of this request has
-	 * data (fiemap_data()). The rest is a hole in all of them and is not
-	 * asked about, so the work follows the data and not the length. The
-	 * caller's; NULL when nothing is known to be a hole.
+	 * data (fiemap_data()). The rest is a hole in all of them and, but
+	 * for short ones, is not asked about, so the work follows the data and
+	 * not the length. The caller's; NULL when nothing is known to be a
+	 * hole.
 	 */
 	const struct range_set		*data;
 
