@@ -3014,18 +3014,24 @@ MU_TEST(test_dedupe_io_takes_back_storage_a_later_target_is_on) {
 }
 
 /*
- * One of two reflinked destinations fails: their extent stays in use as far as
- * that one did not get, though the other left it.
+ * One of two reflinked destinations fails, the first or the second: their
+ * storage, in two extents, stays in use as far as that one did not get, though
+ * the other left it.
  */
 MU_TEST(test_dedupe_io_counts_no_storage_a_failed_destination_is_on) {
 	const uint64_t round = 32 * FK_MIB, len = 2 * round;
 	int idx[3];
 	struct dedupe_report r;
 
-	for (unsigned int fail_call = 1; fail_call <= 2; fail_call++) {
+	for (unsigned int k = 0; k < 4; k++) {
+		unsigned int fail_call = 1 + k / 2, fails = 1 + k % 2;
+
 		fk_two_classes(idx, len);
-		fk.files[idx[2]].fail_call = fail_call;
-		fk.files[idx[2]].fail_errno = EIO;
+		for (uint64_t b = 100; b < len / FK_BS; b++)
+			fk.files[idx[1]].phys[b] += 1ULL << 40;
+		fk_reflink(idx[2], idx[1]);
+		fk.files[idx[fails]].fail_call = fail_call;
+		fk.files[idx[fails]].fail_errno = EIO;
 		r = fk_dedupe_group(false, idx, 3, len);
 		mu_check(r.dest_deduped == 1 && r.dest_errors == 1);
 		mu_check(r.reclaimed == (fail_call - 1) * round);

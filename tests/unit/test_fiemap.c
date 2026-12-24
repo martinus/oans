@@ -336,7 +336,7 @@ MU_TEST(test_fiemap_storage_cuts_records_to_the_range) {
  * filesystem frees it whole.
  */
 MU_TEST(test_fiemap_storage_of_a_compressed_extent) {
-	const uint64_t phys = 1 << 20, k = 1024;
+	const uint64_t phys = 4097 * 4096, k = 1024;
 	const uint32_t ENC = FIEMAP_EXTENT_ENCODED;
 	struct fm_rec recs[] = {
 		{0, phys, 128 * k, ENC},
@@ -373,7 +373,7 @@ MU_TEST(test_fiemap_data_covers_every_record_in_whole_blocks) {
 	struct fm_rec recs[] = {
 		{0, 1 << 20, 8192, 0},
 		{40960, 0, 4096, FIEMAP_EXTENT_DELALLOC},
-		{81920, 0, 1000, FIEMAP_EXTENT_DATA_INLINE},
+		{81920, 0, 1, FIEMAP_EXTENT_DATA_INLINE},
 		{122880, 2 << 20, 8192, 0},
 	};
 	struct fiemap *fm = mkmap(recs, 4);
@@ -1135,6 +1135,7 @@ MU_TEST(test_fiemap_range_answers_for_the_range_asked_for) {
 	mu_assert(past != NULL && past->fm_mapped_extents == 0,
 		  "a range past EOF was not reported as empty");
 	mu_check(do_fiemap_range(&dedupe_io_sys, -1, 0, FM_CHUNK) == NULL);
+	mu_assert_int_eq(0, fiemap_count_extents(-1, 0, ~0ULL));
 
 	/* The first chunk, which is there. */
 	first = do_fiemap_range(&dedupe_io_sys, f.fd, 0, FM_CHUNK);
