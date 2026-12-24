@@ -57,6 +57,10 @@ class InlineTargetTest(DuperemoveTest):
     def run_fresh(self, *options):
         """Dedupe the tree with a hashfile that knows nothing."""
         self.drop_hashfile()
+        return self.run_again(*options)
+
+    def run_again(self, *options):
+        """Dedupe the tree: files deduped, bytes reclaimed, files skipped."""
         self.dm("-rd", *options, self.path("t"), quiet=False)
         self.assertDmOk()
         self.sync()
@@ -103,6 +107,66 @@ class InlineTargetTest(DuperemoveTest):
         self.assertEqual(("0", 0, 1), self.run_fresh())
         self.assertEqual([e[1] for e in mapped],
                          [e[1] for e in fiemap_extents(b)])
+
+    def left_of_a_longer_extent(self, relpath, tail):
+        """FIRST and `tail`, FIRST in what is left of an 8 MiB extent. The map
+        shows a block like any other."""
+        p = self.path(relpath)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(FIRST + os.urandom(8 * MiB))
+            f.flush()
+            os.fsync(f.fileno())
+            f.truncate(len(FIRST))
+            os.fsync(f.fileno())
+            f.seek(len(FIRST))
+            f.write(tail)
+            f.flush()
+            os.fsync(f.fileno())
+        if [e[2] for e in fiemap_extents(p)] != [len(FIRST), len(tail)]:
+            self.skipTest("free space too fragmented for a file of two extents")
+        return p
+
+    def run_electing(self, target):
+        """run_fresh(), with the lowest id for `target`: of files with as many
+        extents each it is the one elected."""
+        self.drop_hashfile()
+        self.dm(target)
+        self.assertDmOk("one file, no dedupe")
+        return self.run_again()
+
+    def test_a_first_block_left_of_a_longer_extent_leaves_it(self):
+        """It keeps the rest on disk, truncated or not: 6 files of 100 MiB cut
+        to a block gave back 6 MiB of 605."""
+        tail = os.urandom(MiB)
+        a = self.inline_first("t/a", tail)
+        b = self.left_of_a_longer_extent("t/b", tail)
+        was = block_map(b)[0]
+        self.assertEqual(("1", MiB, 0), self.run_electing(a))
+        self.assertTrue(has_inline_first_block(a), "a was not the target")
+        moved = block_map(b)
+        self.assertNotEqual(was, moved[0])
+
+        for target in (a, b, a):
+            self.assertEqual(("0", 0, 1), self.run_electing(target))
+        self.assertTrue(has_inline_first_block(a))
+        self.assertEqual(moved, block_map(b))
+
+    def test_three_files_settle_whichever_is_the_target(self):
+        """Two copies of an inline target get a block each. The first run that
+        elects one of them frees the other's, and no run after it does."""
+        tail = os.urandom(MiB)
+        a = self.inline_first("t/a", tail)
+        b = self.left_of_a_longer_extent("t/b", tail)
+        c = self.left_of_a_longer_extent("t/c", tail)
+        self.assertEqual(("2", 2 * MiB, 0), self.run_electing(a))
+        self.assertNotEqual(block_map(b)[0], block_map(c)[0])
+        self.assertEqual(("0", 0, 2), self.run_electing(a))
+
+        self.assertEqual(("1", 4 * KiB, 1), self.run_electing(b))
+        self.assertEqual(block_map(b), block_map(c))
+        for target in (c, a, b):
+            self.assertEqual(("0", 0, 2), self.run_electing(target))
 
     def test_only_the_copy_is_inline(self):
         """The copy moves to the target's block and stays there."""

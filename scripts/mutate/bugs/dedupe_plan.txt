@@ -559,9 +559,9 @@
 # Its reflink in the same batch left it, which freed nothing. Caught by
 # test_dedupe_io_counts_no_storage_a_failed_destination_is_on.
 <<<
-		list_held(plan, d->piece, d->nr_pieces,
-			  MAX(d->from, d->shared), UINT64_MAX, held);
+		list_held(plan, d->piece, d->nr_pieces, d->shared, held);
 ===
+		(void)d;
 >>>
 
 # storage another batch freed during the compare is taken back
@@ -723,22 +723,26 @@
 
 # ---------------------------------------------------------------- inline data, not shipped
 
-# a first block that is part of a longer extent stays there
-# It keeps all of the extent on disk: 0 of 320 MiB came free. Caught by
+# a first block stays, whatever it is on
+# It can be all that is left of a longer extent, or a part of one, and keeps all
+# of that on disk: 0 of 320 MiB came free, 6 of 605. Caught by
+# test_dedupe_io_leaves_out_the_targets_inline_data and
 # test_dedupe_io_takes_the_first_block_off_a_longer_extent.
 <<<
-		.from = fiemap_head_is_part(map, member->e_loff,
-					    plan->tgt_inline) ?
-			0 : plan->tgt_inline,
+		.from = fiemap_inline_head(map, member->e_loff, plan->len,
+					   plan->bs) ? plan->tgt_inline : 0,
 ===
 		.from = plan->tgt_inline,
 >>>
 
-# a first block that was left alone is not in use
-# Caught by test_dedupe_io_counts_no_storage_a_first_block_left_is_on.
+# a copy that has its first block inline too is asked for it
+# It gets a block of its own, 4 KiB more on disk. Caught by
+# test_dedupe_io_leaves_out_the_targets_inline_data.
 <<<
-		list_held(plan, d->piece, d->nr_pieces, 0, d->from, held);
+		.from = fiemap_inline_head(map, member->e_loff, plan->len,
+					   plan->bs) ? plan->tgt_inline : 0,
 ===
+		.from = 0,
 >>>
 
 # a target that is inline as a whole differs from everything

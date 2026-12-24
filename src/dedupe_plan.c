@@ -238,9 +238,10 @@ struct group_plan {
 	 * The first tgt_inline bytes of the target are inline (0: none are).
 	 * The kernel cannot share those: a dedupe gives the destination a new
 	 * block with the same data, each time. So they are no difference to a
-	 * member that shares the rest, and freeing them is not counted. They
-	 * are asked for only to get a member off a longer extent
-	 * (fiemap_head_is_part()), which its first block would keep on disk.
+	 * member that shares the rest, and freeing them is not counted. Any
+	 * other member is asked for them, once, unless it has them inline too:
+	 * its first block can be all that is left of a long extent, which it
+	 * keeps on disk, and no map tells.
 	 */
 	struct fiemap			*tgt_map;
 	bool				tgt_mapped;
@@ -726,9 +727,8 @@ static void batch_take(struct group_plan *plan, struct extent *member,
 	*dest = (struct batch_dest) {
 		.member = member,
 		.piece = plan->storage->len,
-		.from = fiemap_head_is_part(map, member->e_loff,
-					    plan->tgt_inline) ?
-			0 : plan->tgt_inline,
+		.from = fiemap_inline_head(map, member->e_loff, plan->len,
+					   plan->bs) ? plan->tgt_inline : 0,
 	};
 	fiemap_storage(map, member->e_loff, plan->store_len, plan->storage);
 	dest->nr_pieces = plan->storage->len - dest->piece;
@@ -809,17 +809,17 @@ static bool piece_within(struct storage_piece *p, uint64_t from, uint64_t to)
 	return true;
 }
 
-/* Add to `held` the storage of `n` pieces from `first` on, as far as it is in
- * [from, to) of their range. */
+/* Add to `held` the storage of `n` pieces from `first` on, but for what is in
+ * the first `from` bytes of their range. */
 static void list_held(const struct group_plan *plan, unsigned int first,
-		      unsigned int n, uint64_t from, uint64_t to, GArray *held)
+		      unsigned int n, uint64_t from, GArray *held)
 {
 	for (unsigned int k = first; k < first + n; k++) {
 		struct storage_piece p = g_array_index(plan->storage,
 						       struct storage_piece, k);
 		struct range r;
 
-		if (!piece_within(&p, from, to))
+		if (!piece_within(&p, from, UINT64_MAX))
 			continue;
 		r = storage_held(&p);
 		g_array_append_val(held, r);
@@ -833,7 +833,7 @@ static void list_mapped(struct group_plan *plan, const struct fiemap *fm,
 	unsigned int first = plan->storage->len;
 
 	fiemap_storage(fm, loff, plan->store_len, plan->storage);
-	list_held(plan, first, plan->storage->len - first, 0, UINT64_MAX, held);
+	list_held(plan, first, plan->storage->len - first, 0, held);
 	g_array_set_size(plan->storage, first);
 }
 
@@ -845,9 +845,7 @@ static void held_as_planned(struct group_plan *plan, GArray *held)
 	for (unsigned int i = 0; i < plan->nr_dests; i++) {
 		const struct batch_dest *d = &plan->dest[i];
 
-		list_held(plan, d->piece, d->nr_pieces, 0, d->from, held);
-		list_held(plan, d->piece, d->nr_pieces,
-			  MAX(d->from, d->shared), UINT64_MAX, held);
+		list_held(plan, d->piece, d->nr_pieces, d->shared, held);
 	}
 }
 

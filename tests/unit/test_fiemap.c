@@ -511,28 +511,6 @@ MU_TEST(test_fiemap_inline_head) {
 	free(fm);
 }
 
-/* Whether the head of a range is on storage that goes on outside of it. */
-MU_TEST(test_fiemap_head_is_part) {
-	struct fm_rec recs[] = {
-		{0, 1 << 20, 8192, 0},
-		{8192, 2 << 20, 4096, 0},
-		{16384, 0, 8192, FIEMAP_EXTENT_DATA_INLINE},
-		{24576, 3 << 20, 8192, FIEMAP_EXTENT_ENCODED},
-	};
-	struct fiemap *fm = mkmap(recs, 4);
-
-	mu_check(fiemap_head_is_part(fm, 0, 4096));	/* goes on behind */
-	mu_check(fiemap_head_is_part(fm, 4096, 4096));	/* begins before */
-	mu_check(!fiemap_head_is_part(fm, 0, 8192));	/* all of it */
-	mu_check(!fiemap_head_is_part(fm, 8192, 4096));
-	mu_check(!fiemap_head_is_part(fm, 12288, 4096));	/* a hole */
-	mu_check(!fiemap_head_is_part(fm, 16384, 4096));	/* inline */
-	mu_check(fiemap_head_is_part(fm, 24576, 4096));
-	mu_check(!fiemap_head_is_part(fm, 0, 0));
-	mu_check(!fiemap_head_is_part(NULL, 0, 4096));
-	free(fm);
-}
-
 /*
  * How much deduping a destination frees, the figure a run reports as
  * reclaimed. The kernel's own byte count cannot answer it: FIDEDUPERANGE

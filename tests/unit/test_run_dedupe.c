@@ -3522,14 +3522,16 @@ MU_TEST(test_dedupe_io_dedupes_zeros_against_an_all_hole_target) {
 
 /*
  * #477: the target's first block is inline, which the kernel cannot share: it
- * gives a destination a new block each time. So one whose own copy of it is a
- * block apart, or inline, is asked for the rest only, and one that differs in
- * nothing else is done. Neither block is counted as freed. The next run, which
- * knows nothing of this one, finds nothing to do.
+ * gives a destination a new block each time. So one that has it inline too is
+ * asked for the rest only, and one that differs in nothing else is done. One on
+ * a block apart gets a new one: that can be all a file still maps of a longer
+ * extent, which it keeps on disk (6 MiB of 605 came free). The block is not
+ * counted as freed. The next run, which knows nothing of this one, finds
+ * nothing to do.
  */
 MU_TEST(test_dedupe_io_leaves_out_the_targets_inline_data) {
 	const uint64_t len = 8 * FK_BS;
-	uint64_t apart;
+	uint64_t apart, moved;
 	int idx[4];
 	struct dedupe_report r;
 
@@ -3541,20 +3543,24 @@ MU_TEST(test_dedupe_io_leaves_out_the_targets_inline_data) {
 	fk.files[idx[3]].phys[0] = 1ULL << 41;
 
 	r = fk_dedupe_group(true, idx, 4, len);
-	mu_assert_int_eq(1, fk.ncalls);
-	mu_check(fk_call_is(0, idx[0], FK_BS, len - FK_BS, idx + 1, 2));
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS, idx + 2, 1));
+	mu_check(fk_call_is(1, idx[0], FK_BS, len - FK_BS, idx + 1, 2));
 	for (int i = 1; i < 4; i++)
 		mu_check(!memcmp(fk.files[idx[i]].phys + 1,
 				 fk.files[idx[0]].phys + 1, 7 * sizeof(apart)));
 	mu_check(fk.files[idx[1]].phys[0] == FK_INLINE);
-	mu_check(fk.files[idx[2]].phys[0] == apart);
+	moved = fk.files[idx[2]].phys[0];
+	mu_check(moved != apart && moved != FK_INLINE);
+	mu_check(fk.files[idx[3]].phys[0] == 1ULL << 41);
 	mu_check(r.dest_deduped == 2 && r.dest_already_shared == 1);
 	mu_check(r.dest_errors == 0 && r.dest_changed == 0);
 	mu_check(r.reclaimed == 2 * (len - FK_BS));
 	mu_assert_int_eq(0, rs.retry_calls);
 
 	r = fk_dedupe_group(true, idx, 4, len);
-	mu_assert_int_eq(1, fk.ncalls);
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk.files[idx[2]].phys[0] == moved);
 	mu_check(r.dest_deduped == 0 && r.dest_already_shared == 3);
 	mu_check(r.dest_errors == 0 && r.reclaimed == 0);
 	mu_assert_int_eq(0, rs.retry_calls);
@@ -3719,26 +3725,6 @@ MU_TEST(test_piece_within_cuts_a_piece_to_a_part) {
 		mu_check(!any || (p.off == w->off && p.addr == w->addr &&
 				  p.len == w->len));
 	}
-}
-
-/* A destination stays on the block the target has inline, so what another one
- * leaves is not free if it is that block. */
-MU_TEST(test_dedupe_io_counts_no_storage_a_first_block_left_is_on) {
-	const uint64_t len = 8 * FK_BS;
-	int idx[3];
-	struct dedupe_report r;
-
-	fk_copies(idx, 3, len);
-	for (int i = 0; i < 3; i++)	/* block 5 reads like block 0 */
-		fk.files[idx[i]].tok[5] = fk.files[idx[i]].tok[0];
-	fk_inline(idx[0]);
-	fk_inline(idx[2]);
-	fk.files[idx[1]].phys[0] = fk.files[idx[2]].phys[5] = 1ULL << 40;
-	r = fk_dedupe_group(true, idx, 3, len);
-	mu_check(r.dest_deduped == 2);
-	mu_check(fk.files[idx[1]].phys[0] == 1ULL << 40);
-	mu_check(r.reclaimed == 7 * FK_BS + 6 * FK_BS);
-	mu_check(fk_all_closed());
 }
 
 /*

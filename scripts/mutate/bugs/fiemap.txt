@@ -293,12 +293,3 @@
 ===
 	    !record_in_range(e, off, len, &r))
 >>>
-
-# a first block that ends an extent counts as one of its own
-# Caught by test_fiemap_head_is_part.
-<<<
-		    (e->fe_logical < off ||
-		     e->fe_logical + e->fe_length > off + head))
-===
-		    e->fe_logical + e->fe_length > off + head)
->>>

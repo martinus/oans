@@ -140,7 +140,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_storage_of_a_compressed_extent);
 	MU_RUN(test_fiemap_data_covers_every_record_in_whole_blocks);
 	MU_RUN(test_fiemap_inline_head);
-	MU_RUN(test_fiemap_head_is_part);
 	MU_RUN(test_fiemap_storage_measures_what_a_dedupe_frees);
 	MU_RUN(test_sanitize_ctrl);
 	MU_RUN(test_shell_quote);
@@ -563,7 +562,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_dedupes_a_tail_behind_inline_data);
 	MU_RUN(test_dedupe_io_asks_a_refused_member_behind_inline_data);
 	MU_RUN(test_piece_within_cuts_a_piece_to_a_part);
-	MU_RUN(test_dedupe_io_counts_no_storage_a_first_block_left_is_on);
 	MU_RUN(test_dedupe_io_finds_the_holes_of_each_batch);
 	MU_RUN(test_dedupe_io_ends_a_batch_of_fragmented_files_early);
 	MU_RUN(test_dedupe_round_next_passes_over_holes);

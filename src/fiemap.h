@@ -91,11 +91,6 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 uint64_t fiemap_inline_head(const struct fiemap *fm, uint64_t off, uint64_t len,
 			    unsigned int bs);
 
-/* Whether storage used by the first `head` bytes from `off` is also used right
- * before or behind them: one extent, which stays on disk as long as any part of
- * it is in use. */
-bool fiemap_head_is_part(const struct fiemap *fm, uint64_t off, uint64_t head);
-
 /*
  * Where a piece of a range is stored. `addr` names the bytes: two pieces at one
  * address are the same storage, and it is the disk address of an uncompressed

@@ -473,21 +473,6 @@ uint64_t fiemap_inline_head(const struct fiemap *fm, uint64_t off, uint64_t len,
 	return MIN(r.end, len);
 }
 
-bool fiemap_head_is_part(const struct fiemap *fm, uint64_t off, uint64_t head)
-{
-	for (unsigned int i = 0; fm && i < fm->fm_mapped_extents; i++) {
-		const struct fiemap_extent *e = &fm->fm_extents[i];
-		struct range r;
-
-		if (!(e->fe_flags & FIEMAP_EXTENT_DATA_INLINE) &&
-		    record_in_range(e, off, head, &r) &&
-		    (e->fe_logical < off ||
-		     e->fe_logical + e->fe_length > off + head))
-			return true;
-	}
-	return false;
-}
-
 /*
  * A compressed extent has one address, whichever part of it a record refers
  * to, so its bytes get addresses of their own: 128 KiB (btrfs's limit for one)
