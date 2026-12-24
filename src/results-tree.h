@@ -24,6 +24,7 @@
 #include "list.h"
 #include "rbtree.h"
 #include "memstats.h"
+#include "progress.h"
 
 /*
  * The locking, one policy per tree:
@@ -95,11 +96,16 @@ struct dupe_extents {
  * dedupe against the target. The single definition of a group's "work" - the
  * largest-first sort key, the per-thread status total, the byte-progress
  * settlement target, and (restated in SQL) the upfront progress total all use
- * it, so they must agree.
+ * it, so they must agree. Cut at PDEDUPE_GROUP_WORK_MAX: the lengths of sparse
+ * files times the copies pass 2^64.
  */
 static inline uint64_t dext_work(const struct dupe_extents *d)
 {
-	return d->de_len * (d->de_num_dupes - 1);
+	uint64_t work;
+
+	if (__builtin_mul_overflow(d->de_len, d->de_num_dupes - 1, &work))
+		return PDEDUPE_GROUP_WORK_MAX;
+	return MIN(work, PDEDUPE_GROUP_WORK_MAX);
 }
 
 struct extent {

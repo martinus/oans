@@ -465,10 +465,14 @@ void pdedupe_add_pushed_work(uint64_t bytes)
 	atomic_fetch_add(&pstate.dd.pushed_bytes, bytes);
 }
 
-void pdedupe_group_done(uint64_t reclaimed_bytes, uint64_t net_shared_bytes)
+void pdedupe_add_reclaimed(uint64_t added, uint64_t removed)
+{
+	atomic_fetch_add(&pstate.dd.reclaimed, added - removed);
+}
+
+void pdedupe_group_done(uint64_t net_shared_bytes)
 {
 	atomic_fetch_add(&pstate.dd.done, 1);
-	atomic_fetch_add(&pstate.dd.reclaimed, reclaimed_bytes);
 	atomic_fetch_add(&pstate.dd.net_shared, net_shared_bytes);
 }
 

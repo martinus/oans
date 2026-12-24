@@ -201,7 +201,14 @@ void pdedupe_set_activity(const char *activity);
 
 /* A group was pushed to / finished by the dedupe pool. */
 void pdedupe_add_queued(uint64_t ngroups);
-void pdedupe_group_done(uint64_t reclaimed_bytes, uint64_t net_shared_bytes);
+void pdedupe_group_done(uint64_t net_shared_bytes);
+
+/*
+ * Correct the phase's "Reclaimed" by storage found freed and storage counted
+ * so earlier that is in use after all. The caller makes the calls one at a
+ * time, or the figure could pass below zero.
+ */
+void pdedupe_add_reclaimed(uint64_t added, uint64_t removed);
 
 /*
  * Byte-weighted progress for the dedupe bar. The total is the kernel byte-verify
@@ -211,7 +218,11 @@ void pdedupe_group_done(uint64_t reclaimed_bytes, uint64_t net_shared_bytes);
  * the block-hash search discovers mid-phase are not in the upfront total; each is
  * added via pdedupe_add_pushed_work at push time and the renderer clamps the
  * total up to that running sum.
+ *
+ * One group counts for at most PDEDUPE_GROUP_WORK_MAX (1 PiB): only sparse
+ * files are longer, their holes cost nothing, and the sums stay far from 2^64.
  */
+#define	PDEDUPE_GROUP_WORK_MAX	1125899906842624
 void pdedupe_set_work_total(uint64_t bytes);
 void pdedupe_add_work_done(uint64_t bytes);
 void pdedupe_add_pushed_work(uint64_t bytes);

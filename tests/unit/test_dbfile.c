@@ -1466,6 +1466,29 @@ MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
 }
 
 /*
+ * Three sparse files of 4 EiB, and four of 1 PiB: a group's work is cut at
+ * PDEDUPE_GROUP_WORK_MAX as dext_work() cuts it, and the sum does not overflow
+ * SQLite's integers, which fails the query and leaves no total at all.
+ */
+MU_TEST(test_the_work_estimate_cuts_a_groups_work) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	const uint64_t pib = 1ULL << 50;
+	uint64_t groups, bytes;
+	char name[32];
+
+	for (unsigned int i = 0; i < 9; i++) {
+		snprintf(name, sizeof(name), "/work/huge%u", i);
+		put_dupe(db, name, 340 + i, i < 3 ? 341 : i < 7 ? 342 : 343,
+			 i < 3 ? 1ULL << 62 : i < 7 ? pib : 5000, 91, 0, 1);
+	}
+	dbfile_count_dupe_work(db, 90, true, &groups, &bytes);
+	mu_check(groups == 3);
+	mu_check(bytes == 2 * pib + 5000);
+
+	work_cleanup(db);
+}
+
+/*
  * The first scan (seq_lo = 0) counts every group, with its own form of the
  * query (#270): no window, no older member to ask for. Everything is new, so a
  * group of n members is n - 1 copies.

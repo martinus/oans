@@ -249,166 +249,207 @@ MU_TEST(test_fiemap_maps_share) {
 	mu_check(!share(big, 1, 8192, offset, 1, 8192, 4096));
 }
 
-/* Sort the target's addresses, measure the destination against them, free. */
+/* The storage of a range of `n` records, in a fresh array. */
+static GArray *storage_of(const struct fm_rec *r, unsigned int n, uint64_t off,
+			  uint64_t len)
+{
+	GArray *out = g_array_new(FALSE, FALSE, sizeof(struct storage_piece));
+	struct fiemap *fm = mkmap(r, n);
+
+	fiemap_storage(fm, off, len, out);
+	free(fm);
+	return out;
+}
+
+static bool piece_is(const GArray *a, unsigned int i, uint64_t off,
+		     uint64_t addr, uint64_t len)
+{
+	const struct storage_piece *p =
+		&g_array_index(a, struct storage_piece, i);
+
+	return p->off == off && p->addr == addr && p->len == len;
+}
+
+/* What releasing the destination frees while the target stays: its storage
+ * less the target's, as account_freed() does it. */
 static uint64_t unshared(const struct fm_rec *rt, unsigned int nt,
 			 const struct fm_rec *rd, unsigned int nd,
 			 uint64_t dest_off, uint64_t len)
 {
-	struct fiemap *t = mkmap(rt, nt), *d = nd ? mkmap(rd, nd) : NULL;
-	struct fiemap_phys_set seen;
-	uint64_t bytes;
+	g_autoptr(GArray) t = storage_of(rt, nt, 0, len);
+	g_autoptr(GArray) d = storage_of(rd, nd, dest_off, len);
+	struct range_set freed = {0};
+	uint64_t bytes = 0;
 
-	fiemap_phys_set_init(&seen, t);
-	bytes = fiemap_unshared_bytes(&seen, d, dest_off, len);
-	fiemap_phys_set_free(&seen);
-	free(t);
-	free(d);
+	for (unsigned int i = 0; i < d->len; i++) {
+		struct storage_piece *p =
+			&g_array_index(d, struct storage_piece, i);
+
+		bytes += range_set_add(&freed, p->addr, p->addr + p->len);
+	}
+	for (unsigned int i = 0; i < t->len; i++) {
+		struct range held = storage_held(
+			&g_array_index(t, struct storage_piece, i));
+
+		bytes -= range_set_remove(&freed, held.start, held.end);
+	}
+	range_set_free(&freed);
 	return bytes;
 }
 
 /*
- * fiemap_unshared_bytes() answers "how much would deduping this destination
- * actually stop duplicating" - the figure a run reports as reclaimed. The
- * kernel's own byte count cannot answer it: FIDEDUPERANGE reports the whole
- * compared length even for a range that already shared the target's storage
- * (#187).
+ * The pieces a range is stored in, cut to the range, each with the disk address
+ * of its first byte: a record that begins before the range is entered part way.
+ * A hole has none, nor has a record without an address: delayed and inline
+ * data hold no block that a dedupe could free.
  */
-MU_TEST(test_fiemap_unshared_bytes) {
+MU_TEST(test_fiemap_storage_cuts_records_to_the_range) {
+	struct fm_rec recs[] = {
+		{0, 1 << 20, 16384, 0},
+		{32768, 2 << 20, 8192, FIEMAP_EXTENT_SHARED},
+		{40960, 0, 4096, FIEMAP_EXTENT_DELALLOC},
+		{45056, 0, 4096, FIEMAP_EXTENT_DATA_INLINE},
+		{49152, 0, 4096, FIEMAP_EXTENT_UNKNOWN},
+		{53248, 3 << 20, 8192, 0},
+	};
+	g_autoptr(GArray) all = storage_of(recs, 6, 0, 61440);
+	g_autoptr(GArray) mid = storage_of(recs, 6, 4096, 32768);
+	g_autoptr(GArray) edge = storage_of(recs, 6, 16384, 16384);
+
+	mu_assert_int_eq(3, all->len);
+	mu_check(piece_is(all, 0, 0, 1 << 20, 16384));
+	mu_check(piece_is(all, 1, 32768, 2 << 20, 8192));
+	mu_check(piece_is(all, 2, 53248, 3 << 20, 8192));
+
+	mu_assert_int_eq(2, mid->len);
+	mu_check(piece_is(mid, 0, 0, (1 << 20) + 4096, 12288));
+	mu_check(piece_is(mid, 1, 28672, 2 << 20, 4096));
+
+	/* The records either side touch the hole, and are not in it. */
+	mu_assert_int_eq(0, edge->len);
+}
+
+/*
+ * A compressed extent's records all name its one address. The bytes of a piece
+ * get addresses of their own, that no other extent's and no uncompressed
+ * piece's meet, and whoever holds a part of the extent holds all of it: the
+ * filesystem frees it whole.
+ */
+MU_TEST(test_fiemap_storage_of_a_compressed_extent) {
+	const uint64_t phys = 1 << 20, k = 1024;
+	const uint32_t ENC = FIEMAP_EXTENT_ENCODED;
+	struct fm_rec recs[] = {
+		{0, phys, 128 * k, ENC},
+		{128 * k, phys + 4096, 128 * k, ENC},
+		{256 * k, phys, 128 * k, 0},
+	};
+	g_autoptr(GArray) a = storage_of(recs, 3, 4 * k, 380 * k);
+	struct storage_piece *p = &g_array_index(a, struct storage_piece, 0);
+	struct range first, second, plain;
+
+	mu_assert_int_eq(3, a->len);
+	mu_check(p[0].off == 0 && p[0].len == 124 * k);
+	mu_check(p[1].len == 128 * k && p[2].len == 128 * k);
+
+	first = storage_held(&p[0]);
+	second = storage_held(&p[1]);
+	plain = storage_held(&p[2]);
+	mu_check(first.end - first.start == 128 * k);
+	mu_check(p[0].addr == first.start + 4 * k);
+	mu_check(p[0].addr + p[0].len == first.end);
+	mu_check(second.start == first.end);
+	mu_check(second.end - second.start == 128 * k);
+	mu_check(p[1].addr == second.start);
+	mu_check(plain.start == phys && plain.end == phys + 128 * k);
+	mu_check(plain.end < first.start);
+}
+
+/*
+ * Where a range has data: every record, whether it has an address or not, in
+ * whole blocks but for the range's own end, so no call starts inside a block.
+ * Without a map all of it may be data.
+ */
+MU_TEST(test_fiemap_data_covers_every_record_in_whole_blocks) {
+	struct fm_rec recs[] = {
+		{0, 1 << 20, 8192, 0},
+		{40960, 0, 4096, FIEMAP_EXTENT_DELALLOC},
+		{81920, 0, 1000, FIEMAP_EXTENT_DATA_INLINE},
+		{122880, 2 << 20, 8192, 0},
+	};
+	struct fiemap *fm = mkmap(recs, 4);
+	struct range_set data = {0};
+	struct range r;
+
+	fiemap_data(fm, 4096, 122880, 4096, &data);
+	mu_check(range_set_next(&data, 0, &r) && r.start == 0 && r.end == 4096);
+	mu_check(range_set_next(&data, r.end, &r) &&
+		 r.start == 36864 && r.end == 40960);
+	mu_check(range_set_next(&data, r.end, &r) &&
+		 r.start == 77824 && r.end == 81920);
+	mu_check(range_set_next(&data, r.end, &r) &&
+		 r.start == 118784 && r.end == 122880);
+	mu_check(!range_set_next(&data, r.end, &r));
+	range_set_free(&data);
+
+	/* Larger blocks than the records; the range ends inside one. */
+	fiemap_data(fm, 0, 45000, 16384, &data);
+	mu_check(range_set_next(&data, 0, &r) && r.start == 0 && r.end == 16384);
+	mu_check(range_set_next(&data, r.end, &r) &&
+		 r.start == 32768 && r.end == 45000);
+	mu_check(!range_set_next(&data, r.end, &r));
+	range_set_free(&data);
+
+	fiemap_data(NULL, 4096, 10000, 4096, &data);
+	mu_check(range_set_next(&data, 0, &r) && r.start == 0 && r.end == 10000);
+	range_set_free(&data);
+	free(fm);
+}
+
+/*
+ * How much deduping a destination frees, the figure a run reports as
+ * reclaimed. The kernel's own byte count cannot answer it: FIDEDUPERANGE
+ * reports the whole compared length even for a range that already shared the
+ * target's storage (#187).
+ */
+MU_TEST(test_fiemap_storage_measures_what_a_dedupe_frees) {
 	const uint32_t SH = FIEMAP_EXTENT_SHARED;
+	const uint64_t other_at = 1 << 20;
 	struct fm_rec tgt[] = {{0, 4096, 8192, SH}};
+	struct fm_rec other[] = {{0, other_at, 8192, 0}};
 
-	/* Already on the target's extent: nothing would be freed. */
+	/* Already on the target's extent: nothing. A copy of its own: all. */
 	mu_check(unshared(tgt, 1, tgt, 1, 0, 8192) == 0);
-
-	/* A copy of its own: all of it. */
-	struct fm_rec other[] = {{0, 99999, 8192, 0}};
-
 	mu_check(unshared(tgt, 1, other, 1, 0, 8192) == 8192);
 
 	/*
 	 * The case the reported figure got wrong: half the destination already
 	 * sits on the target's extent, so only the other half is duplicated.
 	 */
-	struct fm_rec half[] = {{0, 4096, 4096, SH}, {4096, 99999, 4096, 0}};
+	struct fm_rec half[] = {{0, 4096, 4096, SH}, {4096, other_at, 4096, 0}};
 
-	mu_check(unshared(tgt, 1, half, 2, 0, 4096 * 2) == 4096);
+	mu_check(unshared(tgt, 1, half, 2, 0, 8192) == 4096);
 
-	/* Position is irrelevant: the same stored extent frees nothing wherever
-	 * the destination references it. */
-	struct fm_rec elsewhere[] = {{0, 4096, 4096, SH}};
+	/* The target's second block, wherever the destination refers to it. */
+	struct fm_rec elsewhere[] = {{0, 8192, 4096, SH}};
 
-	mu_check(unshared(tgt, 1, elsewhere, 1, 0, 4096) == 0);
+	mu_check(unshared(tgt, 1, elsewhere, 1, 0, 8192) == 0);
 
-	/* Records are clipped to the range, not counted whole. */
-	struct fm_rec wide[] = {{0, 99999, 1 << 20, 0}};
+	/* One block twice in a destination is one block on the disk. */
+	struct fm_rec twice[] = {{0, other_at, 4096, SH},
+				 {4096, other_at, 4096, SH}};
 
-	mu_check(unshared(tgt, 1, wide, 1, 0, 8192) == 8192);
+	mu_check(unshared(tgt, 1, twice, 2, 0, 8192) == 4096);
 
-	/* A hole frees nothing - there is nothing there to stop duplicating. */
-	struct fm_rec late[] = {{65536, 99999, 4096, 0}};
+	/* An all-hole target holds nothing, an all-hole destination frees
+	 * nothing. */
+	mu_check(unshared(NULL, 0, other, 1, 0, 8192) == 8192);
+	mu_check(unshared(tgt, 1, NULL, 0, 0, 8192) == 0);
 
-	mu_check(unshared(tgt, 1, late, 1, 0, 8192) == 0);
+	/* A compressed extent the target refers to a part of is not freed. */
+	struct fm_rec part[] = {{0, 4096, 4096, FIEMAP_EXTENT_ENCODED}};
+	struct fm_rec whole[] = {{0, 4096, 8192, FIEMAP_EXTENT_ENCODED}};
 
-	/* No usable address on either side: cannot prove anything is shared, so
-	 * report it all as duplicated rather than over-claiming a saving. */
-	struct fm_rec delalloc[] = {{0, 0, 8192, FIEMAP_EXTENT_DELALLOC}};
-
-	mu_check(unshared(tgt, 1, delalloc, 1, 0, 8192) == 8192);
-	mu_check(unshared(delalloc, 1, tgt, 1, 0, 8192) == 8192);
-
-	/* No destination map at all (fiemap failed): same fallback. */
-	mu_check(unshared(tgt, 1, NULL, 0, 0, 8192) == 8192);
-
-	/*
-	 * The two measures gate different things - one a skip, one a number -
-	 * but they must agree at the boundary: anything fiemap_maps_share()
-	 * calls fully shared has nothing left to free. Shared fixtures, so a
-	 * future relaxation of one cannot silently drift from the other.
-	 */
-	struct fm_rec tail[] = {{0, 4096, 8192, SH}, {8192, 99999, 4096, 0}};
-
-	/* Identical maps. */
-	mu_check(share(tgt, 1, 0, tgt, 1, 0, 8192));
-	mu_check(unshared(tgt, 1, tgt, 1, 0, 8192) == 0);
-	/* A tail split off past the compared range. */
-	mu_check(share(tgt, 1, 0, tail, 2, 0, 8192));
-	mu_check(unshared(tgt, 1, tail, 2, 0, 8192) == 0);
-	/* Matching holes to the end of the range. */
-	mu_check(share(tgt, 1, 0, tgt, 1, 0, 262144));
-	mu_check(unshared(tgt, 1, tgt, 1, 0, 262144) == 0);
-}
-
-/*
- * Storage two destinations of one group already share with *each other* must
- * be credited once, not once each: releasing that one extent frees its length
- * once (#191). The set the measure carries is what makes that work, so drive
- * it across several destinations the way a group does.
- */
-MU_TEST(test_fiemap_unshared_bytes_accumulates) {
-	const uint32_t SH = FIEMAP_EXTENT_SHARED;
-	struct fm_rec tgt[] = {{0, 4096, 8192, SH}};
-	struct fm_rec on_b[] = {{0, 50000, 8192, SH}};
-	struct fm_rec on_c[] = {{0, 90000, 8192, 0}};
-	struct fiemap *t = mkmap(tgt, 1), *b = mkmap(on_b, 1), *c = mkmap(on_c, 1);
-	struct fiemap_phys_set seen;
-
-	fiemap_phys_set_init(&seen, t);
-
-	/* First destination on extent B: its length is genuinely duplicated. */
-	mu_check(fiemap_unshared_bytes(&seen, b, 0, 8192) == 8192);
-	/* A second destination on the same extent frees nothing further. */
-	mu_check(fiemap_unshared_bytes(&seen, b, 0, 8192) == 0);
-	/* A third, on storage of its own, is credited again. */
-	mu_check(fiemap_unshared_bytes(&seen, c, 0, 8192) == 8192);
-	mu_check(fiemap_unshared_bytes(&seen, c, 0, 8192) == 0);
-	/* The target's own storage was never creditable. */
-	mu_check(fiemap_unshared_bytes(&seen, t, 0, 8192) == 0);
-
-	/*
-	 * A record with no usable address must be credited *every* time, not
-	 * remembered after the first. fe_physical is zero-or-meaningless there,
-	 * so remembering it would make one unwritten extent stand in for every
-	 * later one - and the figure this feeds is a saving, where guessing high
-	 * is the way to be wrong that a user cannot check.
-	 */
-	struct fm_rec pending[] = {{0, 0, 8192, FIEMAP_EXTENT_DELALLOC}};
-	struct fiemap *d = mkmap(pending, 1);
-
-	mu_check(fiemap_unshared_bytes(&seen, d, 0, 8192) == 8192);
-	mu_check(fiemap_unshared_bytes(&seen, d, 0, 8192) == 8192);
-	free(d);
-
-	fiemap_phys_set_free(&seen);
-	free(t);
-	free(b);
-	free(c);
-}
-
-/* The set has to stay sorted and unique across many merges, or bsearch starts
- * missing addresses and the over-count creeps back in one destination at a
- * time. Drive enough destinations to force it through several growths. */
-MU_TEST(test_fiemap_phys_set_grows) {
-	struct fiemap *t = mkmap((struct fm_rec[]){{0, 4096, 4096, 0}}, 1);
-	struct fiemap_phys_set seen;
-
-	fiemap_phys_set_init(&seen, t);
-	free(t);
-
-	for (unsigned int i = 0; i < 200; i++) {
-		/* Descending addresses, so every merge prepends. */
-		struct fm_rec r[] = {{0, 1000000 - i * 4096, 4096, 0}};
-		struct fiemap *d = mkmap(r, 1);
-
-		mu_check(fiemap_unshared_bytes(&seen, d, 0, 4096) == 4096);
-		mu_check(fiemap_unshared_bytes(&seen, d, 0, 4096) == 0);
-		free(d);
-	}
-
-	mu_check(seen.n == 201);		/* target + 200 distinct */
-	for (unsigned int i = 1; i < seen.n; i++)
-		mu_check(seen.v[i - 1] < seen.v[i]);	/* sorted, unique */
-
-	fiemap_phys_set_free(&seen);
+	mu_check(unshared(part, 1, whole, 1, 0, 8192) == 0);
 }
 
 #define PROP_MAX_RECS	5
@@ -520,90 +561,103 @@ MU_TEST(test_prop_maps_never_share_without_a_real_address) {
 	}
 }
 
-/*
- * The two measures gate different things - one a skip, one a reported number -
- * and the fixed tests already pin them together at a handful of points. This
- * is the same statement over whatever the generator produces: anything
- * fiemap_maps_share() calls fully shared has, by definition, nothing left to
- * free, and a figure claiming otherwise is #187 again.
- *
- * Only one direction is asserted. The converse - nothing left to free implies
- * fully shared - is not a promise either function makes: fiemap_unshared_bytes
- * matches addresses in any order while fiemap_maps_share walks the two maps in
- * step and refuses what it cannot line up, so a destination holding the
- * target's extents in a different order is 0 bytes and not shared.
- */
-MU_TEST(test_prop_shared_ranges_have_nothing_left_to_free) {
-	declare_prop(p, 20000);
+/* The disk block behind block `b` of a layout, 0 for none; *data says whether
+ * a record covers it at all. The plain reading of a map, block by block. */
+static uint64_t layout_block(const struct fm_rec *r, unsigned int n, uint64_t b,
+			     bool *data)
+{
+	uint64_t at = b * PROP_BLOCK;
 
-	while (prop_next(&p)) {
-		struct fm_rec tgt[PROP_MAX_RECS], dst[PROP_MAX_RECS];
-		unsigned int nt = gen_layout(&p, tgt), nd;
-		uint64_t len;
+	*data = false;
+	for (unsigned int i = 0; i < n; i++) {
+		if (at < r[i].log || at >= r[i].log + r[i].len)
+			continue;
+		*data = true;
+		if (r[i].flags & FIEMAP_NO_PHYS)
+			return 0;
+		return (r[i].phys + at - r[i].log) / PROP_BLOCK;
+	}
+	return 0;
+}
 
-		/* The destination is mostly a variation on the target, because
-		 * two independently drawn layouts almost never share anything
-		 * and the interesting half of this property would never run. */
-		nd = nt;
-		memcpy(dst, tgt, nt * sizeof(*tgt));
-		switch (prop_below(&p, 4)) {
-		case 0:				/* identical */
-			break;
-		case 1:				/* one address moved */
-			dst[prop_below(&p, nd)].phys += PROP_BLOCK;
-			break;
-		case 2:				/* a split tail */
-			nd = split_last_record(dst, nd);
-			break;
-		default:			/* something else entirely */
-			nd = gen_layout(&p, dst);
-			break;
-		}
-
-		len = PROP_BLOCK * prop_range(&p, 1, 8);
-		if (share(tgt, nt, 0, dst, nd, 0, len))
-			prop_check(&p, unshared(tgt, nt, dst, nd, 0, len) == 0);
+/* A second layout, mostly a variation on `src`: two drawn independently almost
+ * never share anything. */
+static unsigned int gen_variation(struct prop *p, const struct fm_rec *src,
+				  unsigned int n, struct fm_rec *out)
+{
+	memcpy(out, src, n * sizeof(*src));
+	switch (prop_below(p, 4)) {
+	case 0:				/* identical */
+		return n;
+	case 1:				/* one address moved */
+		out[prop_below(p, n)].phys += PROP_BLOCK;
+		return n;
+	case 2:				/* a split tail */
+		return split_last_record(out, n);
+	default:			/* something else entirely */
+		return gen_layout(p, out);
 	}
 }
 
 /*
- * What a destination can be credited with is bounded by the range submitted,
- * and a second destination on storage already accounted for adds nothing.
- * Both are #191: crediting two destinations in full for one extent claimed
- * twice what releasing it frees.
- *
- * The second statement holds only where every record has a real address, and
- * the generator produces plenty that do not. A DELALLOC or inline record has
- * no stable address to remember, so it is never merged into the set and every
- * pass credits it again - which is the conservative direction (the figure it
- * feeds is a saving, and over-claiming one is #187) but it does mean the
- * unrestricted form of this property is false by design. What is true
- * unconditionally is that a second pass can never credit *more* than the
- * first, since it is measured against a superset of what has been seen.
+ * What a dedupe frees is the disk blocks the destination is on and the target
+ * is not, each once however often a range refers to it (#187, #191), counted
+ * here block by block. And a range fiemap_maps_share() calls fully shared,
+ * which is then skipped, has nothing to free. Not the converse: it walks the
+ * maps in step, so a destination on the target's blocks in another order frees
+ * nothing and is not shared.
  */
-MU_TEST(test_prop_unshared_bytes_are_bounded_and_credited_once) {
+MU_TEST(test_prop_what_a_dedupe_frees_is_what_only_the_destination_is_on) {
 	declare_prop(p, 20000);
 
 	while (prop_next(&p)) {
 		struct fm_rec tgt[PROP_MAX_RECS], dst[PROP_MAX_RECS];
 		unsigned int nt = gen_layout(&p, tgt);
-		unsigned int nd = gen_layout(&p, dst);
-		uint64_t len = PROP_BLOCK * prop_range(&p, 1, 8);
-		struct fiemap *t = mkmap(tgt, nt), *d = mkmap(dst, nd);
-		struct fiemap_phys_set seen;
-		uint64_t first, again;
+		unsigned int nd = gen_variation(&p, tgt, nt, dst);
+		uint64_t blocks = prop_range(&p, 1, 10);
+		uint64_t off = prop_below(&p, 3);
+		uint64_t len = blocks * PROP_BLOCK, freed, expect = 0;
+		bool only[128] = {0}, data;
 
-		fiemap_phys_set_init(&seen, t);
-		first = fiemap_unshared_bytes(&seen, d, 0, len);
-		again = fiemap_unshared_bytes(&seen, d, 0, len);
-		fiemap_phys_set_free(&seen);
-		free(t);
-		free(d);
+		for (uint64_t b = 0; b < blocks; b++)
+			only[layout_block(dst, nd, off + b, &data)] = true;
+		for (uint64_t b = 0; b < blocks; b++)
+			only[layout_block(tgt, nt, b, &data)] = false;
+		for (unsigned int b = 1; b < ARRAY_SIZE(only); b++)
+			expect += only[b] ? PROP_BLOCK : 0;
 
-		prop_check(&p, first <= len);
-		prop_check(&p, again <= first);
-		if (layout_has_phys(dst, nd))
-			prop_check(&p, again == 0);
+		freed = unshared(tgt, nt, dst, nd, off * PROP_BLOCK, len);
+		prop_check(&p, freed == expect);
+		if (share(tgt, nt, 0, dst, nd, off * PROP_BLOCK, len))
+			prop_check(&p, freed == 0);
+	}
+}
+
+/* A block of a range is data exactly if a record covers it. */
+MU_TEST(test_prop_fiemap_data_is_all_but_the_holes) {
+	declare_prop(p, 20000);
+
+	while (prop_next(&p)) {
+		struct fm_rec recs[PROP_MAX_RECS];
+		unsigned int n = gen_layout(&p, recs);
+		uint64_t off = prop_below(&p, 4), blocks = prop_range(&p, 1, 20);
+		struct fiemap *fm = mkmap(recs, n);
+		struct range_set set = {0};
+
+		fiemap_data(fm, off * PROP_BLOCK, blocks * PROP_BLOCK,
+			    PROP_BLOCK, &set);
+		for (uint64_t b = 0; b < blocks; b++) {
+			struct range r;
+			bool data, in;
+
+			layout_block(recs, n, off + b, &data);
+			in = range_set_next(&set, b * PROP_BLOCK, &r) &&
+			     r.start <= b * PROP_BLOCK;
+			prop_check(&p, in == data);
+			prop_check(&p, !in || r.end <= blocks * PROP_BLOCK);
+		}
+		range_set_free(&set);
+		free(fm);
 	}
 }
 
@@ -795,14 +849,6 @@ MU_TEST(test_fiemap_maps_a_real_file) {
 	}
 }
 
-/*
- * A range query maps the range asked for, and answers "hole" rather than
- * "error" where there is nothing.
- *
- * do_fiemap_range() returning NULL for both is deliberate and is why
- * fiemap_count_shared() can treat NULL as zero shared bytes rather than as a
- * failure - a distinction that would otherwise turn every hole into an error.
- */
 /*
  * Fewer slots than extents is what a file that gained extents between the
  * count pass and the map looks like. With no slots the kernel only counts and
@@ -1059,6 +1105,11 @@ MU_TEST(test_fiemap_map_complete) {
 	free(fl);
 }
 
+/*
+ * A range query maps the range asked for. A hole gets a map without records,
+ * not NULL: the caller has to tell it from an error, after which nothing is
+ * known of the range.
+ */
 MU_TEST(test_fiemap_range_answers_for_the_range_asked_for) {
 	_cleanup_(fm_close) struct fm_file f = fm_open(__func__, 2, true);
 	_cleanup_(freep) struct fiemap *first = NULL;
@@ -1074,13 +1125,16 @@ MU_TEST(test_fiemap_range_answers_for_the_range_asked_for) {
 
 	/* The hole between the two written chunks. */
 	hole = do_fiemap_range(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK);
-	mu_assert(hole == NULL, "a hole was reported as an extent");
+	mu_assert(hole != NULL, "a hole was reported as an error");
+	mu_assert(hole->fm_mapped_extents == 0, "a hole was reported as an extent");
 	mu_assert(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
 		  "the shortcut found an extent in a hole");
 
 	/* Past the end of the file. */
 	past = do_fiemap_range(&dedupe_io_sys, f.fd, f.size + FM_CHUNK, FM_CHUNK);
-	mu_assert(past == NULL, "a range past EOF was reported as an extent");
+	mu_assert(past != NULL && past->fm_mapped_extents == 0,
+		  "a range past EOF was not reported as empty");
+	mu_check(do_fiemap_range(&dedupe_io_sys, -1, 0, FM_CHUNK) == NULL);
 
 	/* The first chunk, which is there. */
 	first = do_fiemap_range(&dedupe_io_sys, f.fd, 0, FM_CHUNK);
@@ -1109,7 +1163,7 @@ MU_TEST(test_fiemap_counts_nothing_shared_in_a_fresh_file) {
 	/*
 	 * Establish that there was something to look at first. Without this,
 	 * `shared == 0` is equally satisfied by fiemap mapping nothing at all -
-	 * fiemap_count_shared() takes an early return on a NULL map - so the
+	 * fiemap_count_shared() has nothing to walk then - so the
 	 * test would stay green with fiemap_count_extents() stubbed to zero,
 	 * and would say nothing about the SHARED test inside the loop.
 	 */
@@ -1120,8 +1174,7 @@ MU_TEST(test_fiemap_counts_nothing_shared_in_a_fresh_file) {
 	mu_check(fiemap_count_shared(&dedupe_io_sys, f.fd, 0, f.size, &shared) == 0);
 	mu_assert(shared == 0, "a freshly written file was reported as sharing");
 
-	/* A range that is entirely hole answers zero rather than failing - the
-	 * NULL-is-not-an-error path. */
+	/* A range that is entirely hole answers zero rather than failing. */
 	shared = 99;
 	mu_check(fiemap_count_shared(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK * 2, &shared) == 0);
 	mu_check(shared == 0);

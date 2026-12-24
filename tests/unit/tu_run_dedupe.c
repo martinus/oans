@@ -15,6 +15,9 @@
 #define	pool_push		rd_pool_push
 #define	pdedupe_add_pushed_work	rd_add_pushed_work
 
+/* Small enough for a fragmented fake file. */
+#define	BATCH_MAX_PIECES	1024
+
 #include "suite.h"
 
 #include "dedupe.c"

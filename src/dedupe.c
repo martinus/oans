@@ -40,16 +40,16 @@ struct dedupe_req {
 	struct filerec		*req_file;
 	struct list_head	req_list; /* see comment in dedupe.h */
 
-	uint64_t		req_loff;
-	uint64_t		req_total; /* total bytes processed by kernel */
-	uint64_t		req_unshared; /* of which was not already shared */
+	uint64_t		req_loff; /* as queued */
+	uint64_t		req_pos; /* how far it got, passed holes included */
+	uint64_t		req_shared; /* the end of the last part shared */
 	int			req_status;
 	int			req_idx; /* index into same->info */
 	void			*req_tag; /* the caller's, handed back */
 };
 
 static struct dedupe_req *new_dedupe_req(struct filerec *file, uint64_t loff,
-					 uint64_t unshared, void *tag)
+					 void *tag)
 {
 	struct dedupe_req *req = calloc(1, sizeof(*req));
 
@@ -57,7 +57,6 @@ static struct dedupe_req *new_dedupe_req(struct filerec *file, uint64_t loff,
 		INIT_LIST_HEAD(&req->req_list);
 		req->req_file = file;
 		req->req_loff = loff;
-		req->req_unshared = unshared;
 		req->req_tag = tag;
 	}
 	return req;
@@ -241,10 +240,10 @@ struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
 	ctxt->same_size = same_size;
 
 	ctxt->max_queable = max_dest_files;
-	ctxt->len = ctxt->orig_len = elen;
+	ctxt->orig_len = elen;
 	ctxt->ioctl_file = ioctl_file;
 	ctxt->io = io;
-	ctxt->ioctl_file_off = ctxt->orig_file_off = loff;
+	ctxt->orig_file_off = loff;
 	INIT_LIST_HEAD(&ctxt->queued);
 	INIT_LIST_HEAD(&ctxt->in_progress);
 	INIT_LIST_HEAD(&ctxt->completed);
@@ -253,9 +252,9 @@ struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
 }
 
 int add_extent_to_dedupe(struct dedupe_ctxt *ctxt, uint64_t loff,
-			 struct filerec *file, uint64_t unshared, void *tag)
+			 struct filerec *file, void *tag)
 {
-	struct dedupe_req *req = new_dedupe_req(file, loff, unshared, tag);
+	struct dedupe_req *req = new_dedupe_req(file, loff, tag);
 
 	abort_on(ctxt->num_queued >= ctxt->max_queable);
 
@@ -281,7 +280,7 @@ static void add_dedupe_request(struct dedupe_ctxt *ctxt,
 	req->req_idx = same_idx;
 	info = &same->info[same_idx];
 	info->dest_fd = file->fd;
-	info->dest_offset = req->req_loff;
+	info->dest_offset = req->req_loff + req->req_pos;
 	info->bytes_deduped = 0;
 	same->dest_count++;
 
@@ -290,7 +289,7 @@ static void add_dedupe_request(struct dedupe_ctxt *ctxt,
 
 		dprintf("add ioctl request %s, off: %llu, dest: %d\n",
 			disp,
-			(unsigned long long)req->req_loff, same->dest_count);
+			(unsigned long long)info->dest_offset, same->dest_count);
 	}
 }
 
@@ -303,10 +302,48 @@ static void add_dedupe_request(struct dedupe_ctxt *ctxt,
  */
 #define DEDUPE_ROUND_LEN	(32ULL * 1024 * 1024)
 
-static void set_aligned_same_length(struct dedupe_ctxt *ctxt,
+/*
+ * The first position at or after `pos` where a file of the request has data,
+ * or the request's end; *end is where that stretch of data ends.
+ */
+static uint64_t next_data(const struct dedupe_ctxt *ctxt, uint64_t pos,
+			  uint64_t *end)
+{
+	struct range r = { pos, ctxt->orig_len };
+
+	*end = ctxt->orig_len;
+	if (ctxt->data && !range_set_next(ctxt->data, pos, &r))
+		return ctxt->orig_len;
+	if (r.end < *end)
+		*end = r.end;
+	if (r.start < pos)
+		return pos;
+	return r.start < ctxt->orig_len ? r.start : ctxt->orig_len;
+}
+
+static void populate_dedupe_request(struct dedupe_ctxt *ctxt,
 				    struct file_dedupe_range *same)
 {
-	same->src_length = ctxt->len;
+	struct dedupe_req *req, *tmp;
+	uint64_t base = UINT64_MAX, end;
+
+	memset(same, 0, ctxt->same_size);
+
+	/*
+	 * The call has one source offset, so it asks only the destinations that
+	 * got the least far, and at most up to where the next one stands: from
+	 * there on they go together again. Usually all stand at one offset.
+	 * Nor past the data there: a hole in every file is not asked about.
+	 */
+	list_for_each_entry(req, &ctxt->queued, req_list)
+		base = req->req_pos < base ? req->req_pos : base;
+	next_data(ctxt, base, &end);
+	list_for_each_entry(req, &ctxt->queued, req_list)
+		if (req->req_pos > base && req->req_pos < end)
+			end = req->req_pos;
+
+	same->src_offset = ctxt->orig_file_off + base;
+	same->src_length = end - base;
 	if (same->src_length > DEDUPE_ROUND_LEN)
 		same->src_length = DEDUPE_ROUND_LEN;
 	/* Only once this request came back EINVAL, rather than shortened for
@@ -315,34 +352,9 @@ static void set_aligned_same_length(struct dedupe_ctxt *ctxt,
 		same->src_length = dedupe_shareable_len(ctxt->io,
 							ctxt->ioctl_file->fd,
 							same->src_length);
-}
-
-static void populate_dedupe_request(struct dedupe_ctxt *ctxt,
-				    struct file_dedupe_range *same)
-{
-	struct dedupe_req *req, *tmp;
-	uint64_t base = UINT64_MAX, ahead = ctxt->orig_len;
-
-	memset(same, 0, ctxt->same_size);
-
-	/*
-	 * The call has one source offset, so it asks only the destinations that
-	 * got the least far, and at most up to where the next one stands: from
-	 * there on they go together again. Usually all stand at one offset.
-	 */
-	list_for_each_entry(req, &ctxt->queued, req_list)
-		base = req->req_total < base ? req->req_total : base;
-	list_for_each_entry(req, &ctxt->queued, req_list)
-		if (req->req_total > base && req->req_total < ahead)
-			ahead = req->req_total;
-
-	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
-	ctxt->len = ahead - base;
-	set_aligned_same_length(ctxt, same);
-	same->src_offset = ctxt->ioctl_file_off;
 
 	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
-		if (req->req_total != base)
+		if (req->req_pos != base)
 			continue;
 		add_dedupe_request(ctxt, same, req);
 
@@ -352,23 +364,80 @@ static void populate_dedupe_request(struct dedupe_ctxt *ctxt,
 }
 
 /*
+ * `req` needs no more, or goes on where its request next has data: queue it for
+ * that, or complete it. Returns the hole it passed.
+ */
+static uint64_t queue_or_complete(struct dedupe_ctxt *ctxt,
+				  struct dedupe_req *req, bool done)
+{
+	uint64_t end, from = req->req_pos;
+
+	if (!done)
+		req->req_pos = next_data(ctxt, from, &end);
+	/* In whole blocks, less than one left only gets EINVAL. */
+	if (ctxt->aligned && ctxt->orig_len - req->req_pos <
+	    cached_blocksize(ctxt->io, ctxt->ioctl_file->fd))
+		done = true;
+
+	if (done || req->req_pos >= ctxt->orig_len) {
+		list_move_tail(&req->req_list, &ctxt->completed);
+	} else {
+		list_move_tail(&req->req_list, &ctxt->queued);
+		ctxt->num_queued++;
+	}
+	return req->req_pos - from;
+}
+
+static bool ends_at_eof(const struct dedupe_ctxt *ctxt, int fd, uint64_t end)
+{
+	struct stat st;
+
+	return ctxt->io->fstat(fd, &st) == 0 && (uint64_t)st.st_size == end;
+}
+
+/*
+ * How much of what the kernel says it deduped for `req` it did share. It takes
+ * the last, partial block of a range only if both files end there, and leaves
+ * it out without a word when one does not: the target shrank, or grew, since
+ * the scan.
+ */
+static uint64_t bytes_shared(const struct dedupe_ctxt *ctxt,
+			     const struct dedupe_req *req, uint64_t bytes)
+{
+	uint64_t tail = bytes % cached_blocksize(ctxt->io, ctxt->ioctl_file->fd);
+	uint64_t end = req->req_pos + bytes;
+
+	if (!tail || (ends_at_eof(ctxt, ctxt->ioctl_file->fd,
+				  ctxt->orig_file_off + end) &&
+		      ends_at_eof(ctxt, req->req_file->fd, req->req_loff + end)))
+		return bytes;
+	return bytes - tail;
+}
+
+/*
  * Applies one round of ioctl results: each destination moves on by what it got
  * itself, and is queued again if it needs more. One shared less than another is
  * asked next from its own offset (populate_dedupe_request()); moving them all
- * by the largest answer compared it with the wrong part of the source.
+ * by the largest answer compared it with the wrong part of the source. Returns
+ * how far they moved, summed.
  */
-static void process_dedupes(struct dedupe_ctxt *ctxt,
-			    struct file_dedupe_range *same)
+static uint64_t process_dedupes(struct dedupe_ctxt *ctxt,
+				struct file_dedupe_range *same)
 {
 	struct file_dedupe_range_info *info;
 	struct dedupe_req *req, *tmp;
+	uint64_t moved = 0;
 
 	list_for_each_entry_safe(req, tmp, &ctxt->in_progress, req_list) {
-		bool done;
+		uint64_t shared;
 
 		info = &same->info[req->req_idx];
-		req->req_loff += info->bytes_deduped;
-		req->req_total += info->bytes_deduped;
+		shared = bytes_shared(ctxt, req, info->bytes_deduped);
+		if (shared)
+			req->req_shared = req->req_pos + shared;
+		req->req_pos += info->bytes_deduped;
+		/* Only the last one matters: the rest are 0. */
+		req->req_status = info->status;
 
 		/*
 		 * No bytes and no error: the same call would get the same
@@ -376,29 +445,11 @@ static void process_dedupes(struct dedupe_ctxt *ctxt,
 		 * dedupe always moves on (a large extent in fs-block chunks),
 		 * so this never cuts real work short.
 		 */
-		done = info->status || !info->bytes_deduped ||
-		       req->req_total >= ctxt->orig_len;
-		/* In whole blocks, less than one left only gets EINVAL. */
-		if (ctxt->aligned && ctxt->orig_len - req->req_total <
-		    cached_blocksize(ctxt->io, ctxt->ioctl_file->fd))
-			done = true;
-
-		if (done) {
-			/*
-			 * Only bother taking the final status (the
-			 * rest will be 0)
-			 */
-			req->req_status = info->status;
-			list_move_tail(&req->req_list, &ctxt->completed);
-		} else {
-			/*
-			 * put us back on the queued list for another
-			 * go around
-			 */
-			list_move_tail(&req->req_list, &ctxt->queued);
-			ctxt->num_queued++;
-		}
+		moved += info->bytes_deduped +
+			 queue_or_complete(ctxt, req, info->status ||
+						      !info->bytes_deduped);
 	}
+	return moved;
 }
 
 /*
@@ -417,22 +468,22 @@ static void process_dedupes(struct dedupe_ctxt *ctxt,
 static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
 {
 	struct stat st;
-	uint64_t src_size;
+	uint64_t src_size, off = ctxt->orig_file_off;
 
 	if (ctxt->io->fstat(ctxt->ioctl_file->fd, &st))
 		return; /* Let the ioctl surface whatever the real error is */
 
 	src_size = st.st_size;
 
-	if (ctxt->ioctl_file_off + ctxt->len <= src_size)
+	if (off + ctxt->orig_len <= src_size)
 		return;
 
-	if (ctxt->ioctl_file_off >= src_size) {
+	if (off >= src_size) {
 		/*
 		 * The source range no longer exists at all. Move every queued
 		 * request to the completed list so the caller cleans up without
 		 * issuing a doomed ioctl. These reqs keep their initial state
-		 * (req_status 0, req_total 0), so pop_one_dedupe_result() reports
+		 * (req_status 0, req_shared 0), so pop_one_dedupe_result() reports
 		 * each as a quiet 0-byte no-op rather than an error - which is
 		 * what we want, since nothing was (or could be) deduped here.
 		 */
@@ -441,7 +492,7 @@ static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
 
 			dprintf("Skipping dedupe: source offset %llu is past "
 				"the end of file \"%s\" (size %llu)\n",
-				(unsigned long long)ctxt->ioctl_file_off, disp,
+				(unsigned long long)off, disp,
 				(unsigned long long)src_size);
 		}
 		list_splice_init(&ctxt->queued, &ctxt->completed);
@@ -458,12 +509,28 @@ static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
 
 		dprintf("Clamping dedupe length for \"%s\" from %llu to %llu "
 			"to fit source file size %llu\n", disp,
-			(unsigned long long)ctxt->len,
-			(unsigned long long)(src_size - ctxt->ioctl_file_off),
+			(unsigned long long)ctxt->orig_len,
+			(unsigned long long)(src_size - off),
 			(unsigned long long)src_size);
 	}
 
-	ctxt->len = ctxt->orig_len = src_size - ctxt->ioctl_file_off;
+	ctxt->orig_len = src_size - off;
+}
+
+/* Move every request to where its data starts: a hole in all of their files is
+ * neither read nor compared. */
+static void skip_leading_hole(struct dedupe_ctxt *ctxt)
+{
+	struct list_head start = LIST_HEAD_INIT(start);
+	struct dedupe_req *req, *tmp;
+	uint64_t moved = 0;
+
+	list_splice_init(&ctxt->queued, &start);
+	ctxt->num_queued = 0;
+	list_for_each_entry_safe(req, tmp, &start, req_list)
+		moved += queue_or_complete(ctxt, req, false);
+	if (moved && ctxt->progress_fn)
+		ctxt->progress_fn(ctxt->progress_arg, moved);
 }
 
 /*
@@ -551,8 +618,10 @@ static void fail_in_flight(struct dedupe_ctxt *ctxt, int err)
  *  - the last one again in whole blocks, when dedupe_round_done() asked for it;
  *  - else the destinations that got the least far (all of them, unless the
  *    kernel shared less for one), at the source offset they stand at, for at
- *    most DEDUPE_ROUND_LEN. The last round asks for what is left, unaligned
- *    tail included: the kernel shares it when both ranges end at EOF.
+ *    most DEDUPE_ROUND_LEN and no further than the data there: none stands in a
+ *    hole of all the files (queue_or_complete()). The last round asks for what
+ *    is left, unaligned tail included: the kernel shares it when both ranges
+ *    end at EOF.
  *
  * A request's destinations all fit one call (at most max_queable,
  * MAX_DEDUPES_PER_IOCTL - 1; the caller splits a larger group into requests),
@@ -584,13 +653,15 @@ static bool dedupe_round_next(struct dedupe_ctxt *ctxt)
 static void dedupe_round_done(struct dedupe_ctxt *ctxt)
 {
 	struct file_dedupe_range *same = ctxt->same;
-	uint64_t round = 0;
+	uint64_t moved;
 
 	if (same->info[0].status == -EINVAL && !ctxt->aligned) {
 		uint64_t asked = same->src_length;
 
 		ctxt->aligned = true;
-		set_aligned_same_length(ctxt, same);
+		same->src_length = dedupe_shareable_len(ctxt->io,
+							ctxt->ioctl_file->fd,
+							asked);
 		if (same->src_length != asked) {
 			ctxt->retry = true;
 			return;
@@ -598,18 +669,16 @@ static void dedupe_round_done(struct dedupe_ctxt *ctxt)
 	}
 	ctxt->retry = false;
 
-	for (unsigned int i = 0; i < same->dest_count; i++)
-		round += same->info[i].bytes_deduped;
-
-	process_dedupes(ctxt, same);
+	moved = process_dedupes(ctxt, same);
 
 	if (ctxt->progress_fn)
-		ctxt->progress_fn(ctxt->progress_arg, round);
+		ctxt->progress_fn(ctxt->progress_arg, moved);
 }
 
 int dedupe_extents(struct dedupe_ctxt *ctxt)
 {
 	clamp_len_to_ioctl_file(ctxt);
+	skip_leading_hole(ctxt);
 
 	while (dedupe_round_next(ctxt)) {
 		int ret;
@@ -638,8 +707,7 @@ int dedupe_extents(struct dedupe_ctxt *ctxt)
  * Returns 1 when we have no more items.
  */
 int pop_one_dedupe_result(struct dedupe_ctxt *ctxt, int *status,
-			  uint64_t *bytes_freed, uint64_t *bytes_done,
-			  void **tag)
+			  uint64_t *shared, void **tag)
 {
 	struct dedupe_req *req;
 
@@ -653,10 +721,7 @@ int pop_one_dedupe_result(struct dedupe_ctxt *ctxt, int *status,
 	list_del_init(&req->req_list);
 
 	*status = req->req_status;
-	/* Never more than the kernel processed, in the rounds it accepted. */
-	*bytes_freed = req->req_unshared < req->req_total ?
-		       req->req_unshared : req->req_total;
-	*bytes_done = req->req_total;
+	*shared = req->req_shared;
 	*tag = req->req_tag;
 
 	free_dedupe_req(req);

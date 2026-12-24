@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include <glib.h>
+
+#include "range_set.h"
+
 struct dedupe_io_ops;
 
 /*
@@ -32,9 +36,8 @@ struct fiemap *do_fiemap(int fd);
  * (dedupe_io.h): dedupe_io_sys, or a test's in-memory filesystem.
  *
  * Extract the extent mapping for a specific byte range. Only returns extents
- * overlapping [start, start+length). Returns NULL on error OR when the range
- * maps no extents (a hole/unwritten prealloc) - unlike do_fiemap(), which hands
- * back a valid empty map - so callers must not treat NULL as strictly an error.
+ * overlapping [start, start+length); one that is all hole gets an empty map.
+ * NULL on error.
  */
 struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 			       uint64_t start, uint64_t length);
@@ -62,9 +65,10 @@ int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
  *
  * Compares coverage, not extent records: the same storage may be described
  * with different record boundaries in each file. Matching holes count as
- * shared. Conservative otherwise - returns false on any missing map, any
- * difference it cannot prove away, or any extent without a real physical
- * location - so a caller only ever skips a genuine no-op, never a real dedupe.
+ * shared, and so do two ranges that are all hole. Conservative otherwise -
+ * returns false on any missing map, any difference it cannot prove away, or any
+ * extent without a real physical location - so a caller only ever skips a
+ * genuine no-op, never a real dedupe.
  *
  * `len` must be what the kernel would actually dedupe, i.e. run it through
  * dedupe_shareable_len() first. A trailing partial block is never shared, so
@@ -74,31 +78,37 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 		       const struct fiemap *dm, uint64_t dest_off, uint64_t len);
 
 /*
- * The physical addresses a group has already accounted for, sorted and unique.
- * Seeded from the dedupe target's map, then grown by fiemap_unshared_bytes()
- * as each destination is measured, so storage two destinations already share
- * with each other is only ever credited once (#191).
+ * Where a piece of a range is stored. `addr` names the bytes: two pieces at one
+ * address are the same storage, and it is the disk address of an uncompressed
+ * extent. Only a reported figure may depend on it, never a decision to skip
+ * work: a compressed extent does not tell which part of it a record refers to,
+ * so two parts of one can come out as the same bytes.
  */
-struct fiemap_phys_set {
-	uint64_t	*v;
-	unsigned int	n;
-	unsigned int	cap;
+struct storage_piece {
+	uint64_t	off;	/* in the range */
+	uint64_t	addr;
+	uint64_t	len;
 };
 
-void fiemap_phys_set_init(struct fiemap_phys_set *set, const struct fiemap *fm);
-void fiemap_phys_set_free(struct fiemap_phys_set *set);
+/* Append the storage of [off, off+len), as mapped by `fm`, to `out`, an array of
+ * struct storage_piece, in the order of the range. Without a map (NULL) none is
+ * known, and nothing is added. */
+void fiemap_storage(const struct fiemap *fm, uint64_t off, uint64_t len,
+		    GArray *out);
 
 /*
- * Bytes of [dest_off, dest_off+len) not already on storage `seen` accounts
- * for - what deduplicating this destination would actually stop duplicating,
- * as opposed to what the kernel reports having compared. Adds the
- * destination's own addresses to `seen`. See the definition for where it
- * approximates; it must only ever feed a reported figure, never a decision to
- * skip work.
+ * The addresses that stay in use as long as a file refers to `p`: its own, and
+ * for a compressed extent all of the extent's.
  */
-uint64_t fiemap_unshared_bytes(struct fiemap_phys_set *seen,
-			       const struct fiemap *dm, uint64_t dest_off,
-			       uint64_t len);
+struct range storage_held(const struct storage_piece *p);
+
+/*
+ * Add the parts of [off, off+len) that are no hole, relative to `off` and in
+ * whole blocks of `bs` but for the range's end, to `out`. Without a map (NULL)
+ * nothing is known to be a hole, and that is all of it.
+ */
+void fiemap_data(const struct fiemap *fm, uint64_t off, uint64_t len,
+		 unsigned int bs, struct range_set *out);
 
 /*
  * Number of physical extents overlapping [start, start+length), via a single
