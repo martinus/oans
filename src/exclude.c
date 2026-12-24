@@ -91,13 +91,13 @@ void add_exclude_path(const char *path)
 void filescan_report_excludes(void)
 {
 	const char *pattern;
-	bool matched;
+	bool unmatched;
 
 	if (!excludes)
 		return;
 
-	for (unsigned int i = 0; glob_set_stat(excludes, i, &pattern, &matched); i++) {
-		if (matched)
+	for (unsigned int i = 0; glob_set_stat(excludes, i, &pattern, &unmatched); i++) {
+		if (!unmatched)
 			continue;
 
 		declare_display_path(disp, pattern);

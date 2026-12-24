@@ -191,6 +191,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_glob_a_backslash_in_a_class_escapes);
 	MU_RUN(test_glob_a_repeated_pattern_is_one_pattern);
 	MU_RUN(test_glob_every_matching_pattern_counts);
+	MU_RUN(test_glob_the_search_for_overlapping_patterns_ends);
 	MU_RUN(test_glob_any_number_of_patterns_works);
 	MU_RUN(test_glob_a_pattern_too_long_is_refused_by_name);
 	MU_RUN(test_glob_a_star_component_is_never_empty);
@@ -288,6 +289,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file);
 	MU_RUN(test_prune_grows_past_its_initial_capacity);
 	MU_RUN(test_prune_keeps_the_rows_of_a_root_that_is_away);
+	MU_RUN(test_prune_removes_a_deleted_root_that_was_a_file);
 	/* The report modes' queries (dbfile_report.c). Each stores its own rows
 	 * and closes its handle, so they come after every test that needs the
 	 * file empty. */
@@ -505,10 +507,12 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_an_empty_root_is_away_but_scanned);
 	MU_RUN(test_scan_config_a_replay_without_d_prints_the_whole_command);
 	MU_RUN(test_scan_config_the_printed_command_leaves_out_missing_roots);
+	MU_RUN(test_scan_config_the_printed_command_keeps_empty_roots);
+	MU_RUN(test_scan_config_is_stored_only_after_a_store);
 	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
-	MU_RUN(test_dedupe_driver_the_watermark_holds_while_a_root_is_away);
+	MU_RUN(test_dedupe_driver_a_run_that_used_no_root_prunes_nothing);
 	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
 	MU_RUN(test_dedupe_driver_a_scan_that_locked_nothing_keeps_the_stored_fs);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);

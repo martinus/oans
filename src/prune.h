@@ -9,7 +9,8 @@ struct dbhandle;
 /*
  * The stored roots a replay found missing, or present as an empty directory:
  * what an unmounted filesystem leaves behind. Nobody named them for this run,
- * so nothing says their files were deleted, and the run keeps their rows.
+ * so nothing says their files were deleted, and the run keeps their rows. The
+ * exception is a root that was a single file, with its directory still there.
  */
 struct prune_keep {
 	struct prune_keep_root {

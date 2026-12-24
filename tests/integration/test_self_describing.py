@@ -146,6 +146,19 @@ class SelfDescribingConfigTest(DuperemoveTest):
         self.dm()
         self.assertDmOk()
 
+        # Nor did it look at anything, so it prunes nothing either: "disk"
+        # is not mounted right now.
+        self._seed_tree("disk")
+        self.dm("-r", self.path("tree"), self.path("disk"))
+        rows = self.hf_count("files")
+        before = stored()
+        os.rename(self.path("disk"), self.path("away"))
+        self.dm("-r", self.path("tree-typo"))
+        self.assertEqual(2, self.rc, self.out)
+        self.assertEqual(rows, self.hf_count("files"))
+        self.assertEqual(before, stored())
+        before = (before[0][:1], None)
+
         # One usable root is enough to store the run's configuration.
         self.dm("-r", "--skip-zeroes", self.path("tree"), self.path("typo"))
         self.assertEqual(2, self.rc, self.out)
@@ -188,6 +201,25 @@ class SelfDescribingConfigTest(DuperemoveTest):
                 shutil.rmtree(self.path("away"))
                 shutil.rmtree(self.path("here"))
 
+    def test_a_first_run_with_a_mistyped_path_claims_no_stored_config(self):
+        self.dm("-r", self.path("typo"))
+        self.assertEqual(2, self.rc, self.out)
+        self.assertNotIn("stays as it was", self.out)
+
+    def test_a_deleted_root_that_was_a_file_is_pruned(self):
+        """Its directory is still there, so nothing was unmounted: the row
+        stayed for good."""
+        self._seed_tree()
+        self.write("img/disk.img", b"i" * 8192)
+        self.dm("-r", self.path("tree"), self.path("img/disk.img"))
+        self.assertDmOk()
+        os.unlink(self.path("img/disk.img"))
+        self.dm()
+        self.assertEqual(2, self.rc, self.out)
+        self.assertNotIn("probably not mounted", self.out)
+        self.assertEqual(0, self.hf_scalar(
+            "select count(*) from files where filename like '%/img/%'"))
+
     def test_an_empty_root_the_hashfile_has_no_files_of_is_healthy(self):
         self._seed_tree()
         os.mkdir(self.path("empty"))
@@ -195,7 +227,7 @@ class SelfDescribingConfigTest(DuperemoveTest):
         self.assertDmOk()
         self.dm()
         self.assertDmOk()
-        self.assertNotIn("not mounted", self.out)
+        self.assertNotIn("probably not mounted", self.out)
 
     def test_stats_shows_stored_config(self):
         os.makedirs(self.path("tree/skip"))
@@ -260,17 +292,22 @@ class SelfDescribingConfigTest(DuperemoveTest):
 
 @requires_reflink
 class SelfDescribingReplayDedupeTest(DuperemoveTest):
-    def test_a_copy_on_an_unmounted_root_is_deduped_once_it_is_back(self):
-        """While the root is away its copies do not open. The dedupe phase
-        must not delete their rows as gone, nor count the group as done: once
-        the root is back nothing about the copy has changed, so no scan would
-        bring the group up again."""
+    """A bare replay must actually re-scan the stored root and dedupe."""
+
+    def test_an_unmounted_root_does_not_hold_the_dedupe_back(self):
+        """While the root is away its copies do not open. Their rows stay, the
+        other copies are deduped, and the group is done: a root that is gone
+        for good must not make every run look at the same groups again."""
+        def watermark():
+            return self.hf_scalar("select keyval from config "
+                                  "where keyname = 'dedupe_sequence'")
         data = os.urandom(100000)
         self.write("here/a", os.urandom(100000))
         self.write("disk/old", data)
         self.sync()
         self.dm("-rd", self.path("here"), self.path("disk"))
         self.assertDmOk()
+        before = watermark()
 
         os.rename(self.path("disk"), self.path("away"))
         os.mkdir(self.path("disk"))
@@ -280,16 +317,17 @@ class SelfDescribingReplayDedupeTest(DuperemoveTest):
         self.assertEqual(2, self.rc, self.out)
         self.assertShared(self.path("here/new"), self.path("here/new2"))
         self.assertEqual(4, self.hf_count("files"))
+        self.assertGreater(watermark(), before)
+        self.assertEqual(watermark(),
+                         self.hf_scalar("select max(dedupe_seq) from files"))
 
+        # Back again, its old copy serves the next one that comes in.
         os.rmdir(self.path("disk"))
         os.rename(self.path("away"), self.path("disk"))
+        self.write("here/new3", data)
         self.dm()
         self.assertDmOk()
-        self.assertShared(self.path("here/new"), self.path("disk/old"))
-        self.dm(quiet=False)
-        self.assertReclaimedNothing()
-
-    """A bare replay must actually re-scan the stored root and dedupe."""
+        self.assertShared(self.path("here/new3"), self.path("disk/old"))
 
     def test_replay_dedupes_new_duplicates(self):
         d = self.path("tree")

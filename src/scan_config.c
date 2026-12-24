@@ -203,16 +203,22 @@ static int drop_missing_roots(struct scan_config *sc, int *dropped,
  * deduplicate - exactly what the job was set up to skip. Every word is quoted
  * for the shell it gets pasted into, byte for byte. `sc` holds the roots that
  * are left: with a missing one in it, the command exits 2 and does not store it.
+ * One that is an empty directory stays in the command, or it would be out of
+ * the stored configuration for good. But the command names its paths, so it
+ * prunes by existence, that root's rows included: hence the advice to wait.
  */
 static void print_rerun_hint(const struct scan_config *sc, const char *hashfile,
-			     int dropped)
+			     int dropped, const struct prune_keep *away)
 {
 	struct scan_config with_d = *sc;
 	_cleanup_(freep) char *opts = NULL;
 	_cleanup_(freep) char *hf = shell_quote(hashfile);
 	GString *cmd = g_string_new(NULL);
+	int empty = 0;
 	int i;
 
+	for (i = 0; i < away->n; i++)
+		empty += !away->roots[i].missing;
 	with_d.run_dedupe = 1;
 	opts = scan_config_options_str(&with_d);
 	g_string_append_printf(cmd, "oans %s --hashfile=%s", opts, hf);
@@ -240,7 +246,21 @@ static void print_rerun_hint(const struct scan_config *sc, const char *hashfile,
 			dropped == 1 ? "" : "s", dropped == 1 ? "s" : "",
 			dropped == 1 ? "it" : "them",
 			dropped == 1 ? "it is" : "they are");
+	if (empty)
+		eprintf("         %d of its paths %s empty now. If that is a "
+			"filesystem that is not mounted, wait until it is "
+			"back, or its files are hashed again.\n", empty,
+			empty == 1 ? "is" : "are");
 	g_string_free(cmd, TRUE);
+}
+
+bool scan_config_is_stored(struct dbhandle *db)
+{
+	struct scan_config sc = {0};
+	bool stored = dbfile_load_scan_config(db, &sc) > 0;
+
+	scan_config_free(&sc);
+	return stored;
 }
 
 /*
@@ -334,7 +354,7 @@ int replay_scan_config(struct dbhandle *db, struct options *o,
 		return 1;
 	}
 	if (!replay->run_dedupe)
-		print_rerun_hint(replay, o->hashfile, *dropped);
+		print_rerun_hint(replay, o->hashfile, *dropped, away);
 	qprintf("Replaying stored scan of %d path%s from the hashfile.\n",
 		live, live == 1 ? "" : "s");
 	return 0;

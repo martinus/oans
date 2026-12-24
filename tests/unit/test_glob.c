@@ -203,7 +203,7 @@ MU_TEST(test_glob_reports_matching_pattern_and_counts) {
 	char *err = NULL;
 	struct glob_set *gs = glob_set_new();
 	const char *which = NULL, *pat = NULL;
-	bool matched = false;
+	bool unmatched = true;
 
 	mu_check(glob_set_add(gs, "*.log", &err) == 0);
 	mu_check(glob_set_add(gs, "@eaDir", &err) == 0);
@@ -216,9 +216,9 @@ MU_TEST(test_glob_reports_matching_pattern_and_counts) {
 	mu_check(which && strcmp(which, "@eaDir") == 0);
 
 	/* Per-pattern flags back the "matched nothing" warning (#147). */
-	mu_check(glob_set_stat(gs, 0, &pat, &matched) && matched);
-	mu_check(glob_set_stat(gs, 1, &pat, &matched) && matched);
-	mu_check(!glob_set_stat(gs, 2, &pat, &matched));
+	mu_check(glob_set_stat(gs, 0, &pat, &unmatched) && !unmatched);
+	mu_check(glob_set_stat(gs, 1, &pat, &unmatched) && !unmatched);
+	mu_check(!glob_set_stat(gs, 2, &pat, &unmatched));
 	glob_set_free(gs);
 }
 
@@ -255,15 +255,15 @@ MU_TEST(test_glob_a_backslash_in_a_class_escapes) {
 MU_TEST(test_glob_a_repeated_pattern_is_one_pattern) {
 	char *err = NULL;
 	const char *pat = NULL;
-	bool matched = false;
+	bool unmatched = true;
 	struct glob_set *gs = glob_set_new();
 
 	mu_check(glob_set_add(gs, "*.log", &err) == 0);
 	mu_check(glob_set_add(gs, "*.log", &err) == 0);
 	glob_set_compile(gs);
 	mu_check(glob_set_match(gs, "/a/x.log", false, NULL));
-	mu_check(glob_set_stat(gs, 0, &pat, &matched) && matched);
-	mu_check(!glob_set_stat(gs, 1, &pat, &matched));
+	mu_check(glob_set_stat(gs, 0, &pat, &unmatched) && !unmatched);
+	mu_check(!glob_set_stat(gs, 1, &pat, &unmatched));
 	glob_set_free(gs);
 
 	/* A user pattern naming an internal literal, in either order. */
@@ -276,10 +276,10 @@ MU_TEST(test_glob_a_repeated_pattern_is_one_pattern) {
 			mu_check(glob_set_add(gs, "/d/h.db", &err) == 0);
 		glob_set_compile(gs);
 		mu_check(glob_set_match(gs, "/d/h.db", false, NULL));
-		mu_check(glob_set_stat(gs, 0, &pat, &matched));
+		mu_check(glob_set_stat(gs, 0, &pat, &unmatched));
 		mu_assert_string_eq("/d/h.db", pat);
-		mu_check(matched);
-		mu_check(!glob_set_stat(gs, 1, &pat, &matched));
+		mu_check(!unmatched);
+		mu_check(!glob_set_stat(gs, 1, &pat, &unmatched));
 		glob_set_free(gs);
 	}
 }
@@ -298,7 +298,7 @@ MU_TEST(test_glob_every_matching_pattern_counts) {
 	static const bool want[] = { true, true, false, true, false };
 	struct glob_set *gs = glob_set_new();
 	const char *which = NULL, *which_after = NULL;
-	bool file, dir, cache_after, matched[ARRAY_SIZE(pats)];
+	bool file, dir, cache_unmatched, unmatched[ARRAY_SIZE(pats)];
 	char *err = NULL;
 
 	for (size_t i = 0; i < ARRAY_SIZE(pats); i++)
@@ -308,22 +308,68 @@ MU_TEST(test_glob_every_matching_pattern_counts) {
 	for (unsigned int i = 0; i < ARRAY_SIZE(pats); i++) {
 		const char *pat;
 
-		mu_check(glob_set_stat(gs, i, &pat, &matched[i]));
+		mu_check(glob_set_stat(gs, i, &pat, &unmatched[i]));
 	}
 	/* The path is reported under its first pattern the second time too,
 	 * when the others are marked already. */
 	mu_check(glob_set_match(gs, "/e/x.iso", false, &which));
 	mu_check(glob_set_match(gs, "/f/x.iso", false, &which_after));
 	dir = glob_set_match(gs, "/d/cache", true, NULL);
-	mu_check(glob_set_stat(gs, 2, &(const char *){ NULL }, &cache_after));
+	mu_check(glob_set_stat(gs, 2, &(const char *){ NULL }, &cache_unmatched));
 
 	mu_check(file);
 	for (size_t i = 0; i < ARRAY_SIZE(pats); i++)
-		mu_check(matched[i] == want[i]);
+		mu_check(unmatched[i] == !want[i]);
 	mu_assert_string_eq("*.iso", which);
 	mu_assert_string_eq("*.iso", which_after);
 	mu_check(dir);
-	mu_check(cache_after);
+	mu_check(!cache_unmatched);
+	glob_set_free(gs);
+}
+
+/*
+ * The search for the other patterns that match an excluded path ends once it
+ * has cost max_tries: a pattern that never matches was tried on every such
+ * path. The path is excluded as before, and a pattern then passed over is not
+ * said to have matched nothing, where one before the hit was still tried.
+ */
+MU_TEST(test_glob_the_search_for_overlapping_patterns_ends) {
+	static const char *const pats[] = { "typo1", "*.o", "typo2", "x*" };
+	bool within[ARRAY_SIZE(pats)], past[ARRAY_SIZE(pats)], hit = true;
+	struct glob_set *gs = glob_set_new();
+	const char *pat, *which = NULL;
+	unsigned int tries, tries_after;
+	char *err = NULL;
+
+	for (size_t i = 0; i < ARRAY_SIZE(pats); i++)
+		mu_check(glob_set_add(gs, pats[i], &err) == 0);
+	glob_set_compile(gs);
+	mu_check(gs->max_tries == OVERLAP_TRIES_MAX);
+	/* Two tries for each path, typo2 and x*, so the second runs over. */
+	gs->max_tries = 3;
+	hit &= glob_set_match(gs, "/d/a.o", false, NULL);
+	hit &= glob_set_match(gs, "/d/b.o", false, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(pats); i++)
+		mu_check(glob_set_stat(gs, i, &pat, &within[i]));
+	tries = gs->tries;
+	hit &= glob_set_match(gs, "/d/x.o", false, &which);
+	hit &= !glob_set_match(gs, "/d/other", false, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(pats); i++)
+		mu_check(glob_set_stat(gs, i, &pat, &past[i]));
+	tries_after = gs->tries;
+
+	mu_check(hit);
+	mu_assert_string_eq("*.o", which);
+	mu_assert_int_eq(4, (int)tries);
+	mu_assert_int_eq(4, (int)tries_after);
+	mu_check(within[0] && !within[1] && within[2] && within[3]);
+	mu_check(past[0] && !past[1] && !past[2] && !past[3]);
+
+	/* The lowest index passed over counts, whatever came after it. */
+	mark_unchecked(gs, 3);
+	mu_assert_int_eq(2, (int)gs->unchecked);
+	mark_unchecked(gs, 0);
+	mu_assert_int_eq(0, (int)gs->unchecked);
 	glob_set_free(gs);
 }
 

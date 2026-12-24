@@ -158,6 +158,12 @@ static void sink_remove_file(void *arg, const char *filename)
 {
 	struct dedupe_sink_hashfile *s = arg;
 
+	/*
+	 * On a stored root that is away: the row stays. This is the place to
+	 * hand the file to the next run as one to try again. Until it is, a
+	 * file that came in while the root was away is not matched with it
+	 * (hashfile-config-history.md).
+	 */
 	if (s->keep && prune_keep_find(s->keep, filename))
 		return;
 	dbfile_lock();

@@ -110,6 +110,22 @@ static char *gone_ancestor(prune_stat_fn stat_fn, const char *path)
 	return dir;
 }
 
+/*
+ * Whether the root away at `path` was a file, and is deleted rather than
+ * unmounted: `path` is a files row, so it was no directory, and the directory
+ * it was in is still there.
+ */
+static bool root_file_is_gone(const struct prune_walk *w,
+			      const struct prune_keep_root *r, const char *path)
+{
+	_cleanup_(freep) char *dir = NULL;
+
+	if (strcmp(path, r->path))
+		return false;
+	dir = gone_ancestor(w->stat_fn, path);
+	return !dir;
+}
+
 /* One files row: collect its id if the file is gone. */
 static int prune_row(const struct dbfile_path_row *row, void *priv)
 {
@@ -123,7 +139,7 @@ static int prune_row(const struct dbfile_path_row *row, void *priv)
 
 	if (w->report && w->report->keep)
 		kept = prune_keep_find(w->report->keep, fn);
-	if (kept) {
+	if (kept && !root_file_is_gone(w, kept, fn)) {
 		kept->rows++;
 		return 0;
 	}

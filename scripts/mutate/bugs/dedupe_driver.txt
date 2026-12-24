@@ -151,14 +151,13 @@
 
 # ---------------------------------------------------------------- unmounted roots
 
-# the watermark moves while a root is away
-# Not a shipped bug: before the prune kept the rows, the root was hashed again
-# and its groups came up by themselves. Caught by
-# test_dedupe_driver_the_watermark_holds_while_a_root_is_away.
+# a run that could use none of its roots prunes
+# One mistyped path, and every row of a filesystem that was not mounted went.
+# Caught by test_dedupe_driver_a_run_that_used_no_root_prunes_nothing.
 <<<
-	if (prune_keep_any(&dd->away))
-		return;
+	if (!fs_lock_none_usable(filescan_fs_lock(fs))) {
 ===
+	if (true) {
 >>>
 
 # the prune is not told which roots are away

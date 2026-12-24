@@ -77,19 +77,20 @@ void glob_set_compile(struct glob_set *gs);
  * True if `path` (absolute) is matched. `is_dir` selects whether trailing-'/'
  * directory-only patterns apply. When it matches and `which` is non-NULL,
  * *which is set to the first matching pattern, owned by the set, for
- * diagnostics; every one that matches counts for glob_set_stat().
+ * diagnostics; the others that match count for glob_set_stat() as well.
  */
 bool glob_set_match(struct glob_set *gs, const char *path, bool is_dir,
 		    const char **which);
 
 /*
- * Whether a pattern has matched anything, indexed over the *user's* patterns in
- * add order, so callers can report one that never matched. Entries added via
+ * Whether a pattern has matched nothing, indexed over the *user's* patterns in
+ * add order, so callers can report it. False too for one that was not tried on
+ * every excluded path (glob.c, OVERLAP_TRIES_MAX): nothing is known of it. Entries added via
  * glob_set_add_literal() are oans's own and are skipped. Returns false once `i`
  * runs past the end.
  */
 bool glob_set_stat(const struct glob_set *gs, unsigned int i,
-		   const char **pattern, bool *matched);
+		   const char **pattern, bool *unmatched);
 
 void glob_set_free(struct glob_set *gs);
 

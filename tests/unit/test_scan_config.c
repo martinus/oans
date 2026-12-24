@@ -436,6 +436,79 @@ MU_TEST(test_scan_config_the_printed_command_leaves_out_missing_roots) {
 	g_free(all.err);
 }
 
+/*
+ * A root that is an empty directory, perhaps a mount point, stays in the
+ * command: left out, it would be out of the stored config for good. The command
+ * prunes its rows though, so the hint says to wait; a missing root is counted
+ * in its own line only.
+ */
+MU_TEST(test_scan_config_the_printed_command_keeps_empty_roots) {
+	char dir[PATH_MAX], root[PATH_MAX], *path, *want;
+	char *gone, *empty, *empty2;
+	struct scan_config sc = { .recurse = 1, .min_filesize = 1,
+				  .dedupe_same_file = 1 };
+	struct sc_replayed one, two;
+
+	scratch_make(dir, "scancfg");
+	scratch_file(dir, "x", 1, 'a', root);
+	gone = g_strdup_printf("%s/gone", dir);
+	empty = g_strdup_printf("%s/empty", dir);
+	empty2 = g_strdup_printf("%s/empty2", dir);
+	path = g_strdup_printf("%s/h.db", dir);
+	if (mkdir(empty, 0700) || mkdir(empty2, 0700))
+		abort();
+	{
+		char *r1[] = { root, empty }, *r2[] = { gone, empty, empty2 };
+
+		sc.roots = r1;
+		sc.nroots = 2;
+		sc_store_and_replay(&sc, path, &one);
+		sc.roots = r2;
+		sc.nroots = 3;
+		sc_store_and_replay(&sc, path, &two);
+	}
+	exclude_free();
+	rmdir(empty);
+	rmdir(empty2);
+	scratch_remove(dir);
+
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/x %1$s/empty\n         1 of its paths is empty now. If that "
+		"is a filesystem that is not mounted, wait until it is back, or "
+		"its files are hashed again.\n", dir);
+	mu_assert_int_eq(0, one.ret);
+	mu_check(g_str_has_suffix(one.err, want));
+	g_free(want);
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/empty %1$s/empty2\n         It leaves out 1 stored path "
+		"that no longer exists; to keep it, wait until it is back.\n"
+		"         2 of its paths are empty now. If that is a filesystem "
+		"that is not mounted, wait until it is back, or its files are "
+		"hashed again.\n", dir);
+	mu_assert_int_eq(0, two.ret);
+	mu_check(g_str_has_suffix(two.err, want));
+	g_free(want);
+	g_free(gone);
+	g_free(empty);
+	g_free(empty2);
+	g_free(path);
+	g_free(one.out);
+	g_free(one.err);
+	g_free(two.out);
+	g_free(two.err);
+}
+
+/* Only a hashfile that holds a config can keep it. */
+MU_TEST(test_scan_config_is_stored_only_after_a_store) {
+	char *roots[] = { "/r" };
+	struct scan_config sc = { .recurse = 1, .roots = roots, .nroots = 1 };
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+
+	mu_check(!scan_config_is_stored(db));
+	mu_check(dbfile_store_scan_config(db, &sc) == 0);
+	mu_check(scan_config_is_stored(db));
+}
+
 /* A stored pattern that no longer parses stops the replay: this is the
  * unattended path, and scanning a wider tree than the job was set up for
  * would go unseen. */

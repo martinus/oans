@@ -110,32 +110,36 @@ static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 }
 
 /*
- * While a stored root is away and the hashfile has files of it, the watermark
- * stays: a group with a copy there is not done, and nothing about that copy
- * changes when it is back, so a watermark past it left the group unloaded. A
- * root away that no row belongs to holds nothing.
+ * A run that could use none of its roots (one mistyped path) looked at
+ * nothing, so it prunes nothing either: another filesystem that is not mounted
+ * lost its rows to a typo. With one root used it prunes as ever.
  */
-MU_TEST(test_dedupe_driver_the_watermark_holds_while_a_root_is_away) {
+MU_TEST(test_dedupe_driver_a_run_that_used_no_root_prunes_nothing) {
 	char dir[PATH_MAX], *path;
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
-	unsigned int before, held;
+	struct options cfg = { .hashfile = path, .batch_size = 1024 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	int saved_q = quiet, ret;
+	uint64_t none_used, one_used;
 
-	dd.write_db = db;
-	dd.config.dedupe_seq = 0;
-	prune_keep_add(&dd.away, "/away", false);
-	dedupe_advance_seq(&dd, 5);
-	before = dd_stored_seq(db);
-	dd.away.roots[0].rows = 1;
-	dedupe_advance_seq(&dd, 9);
-	held = dd_stored_seq(db);
-	prune_keep_free(&dd.away);
+	dd_file(db, "/oans-gone/a", 1, 4096, 1);
+	quiet = 1;
+	fs.lock.roots_unusable = 1;
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	none_used = dbfile_query_u64(db->db, "select count(*) from files");
+	fs.lock.roots_seeded = 1;
+	ret |= process_duplicates(&dd, &fs, &cfg, db, &report);
+	one_used = dbfile_query_u64(db->db, "select count(*) from files");
+	quiet = saved_q;
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(path);
 
-	mu_assert_int_eq(5, (int)before);
-	mu_assert_int_eq(5, (int)held);
+	mu_assert_int_eq(0, ret);
+	mu_check(none_used == 1);
+	mu_check(one_used == 0);
 }
 
 /*
@@ -177,11 +181,11 @@ MU_TEST(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay) {
 	want = g_strdup("Warning: stored path \"/oans-away/m\\x1b\" is empty, "
 			"but the hashfile holds 2 files of it. It is probably "
 			"not mounted, so this run removes nothing of it; one "
-			"that names its paths does.\n"
+			"that names the paths still there does.\n"
 			"Warning: stored path \"/oans-gone\" is missing, "
 			"but the hashfile holds 1 file of it. It is probably "
 			"not mounted, so this run removes nothing of it; one "
-			"that names its paths does.\n");
+			"that names the paths still there does.\n");
 	mu_assert_int_eq(0, ret);
 	mu_check(left == 3);
 	mu_check(left_other == 0);

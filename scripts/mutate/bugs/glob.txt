@@ -221,3 +221,23 @@ void glob_set_add_literal(struct glob_set *gs, const char *path)
 			(void)whole;
 			g_string_append(re, "[^/]*");
 >>>
+
+# the search for overlapping patterns never ends
+# A pattern that never matches is tried on every excluded path: three times the
+# cost per path with 1,000 patterns. Caught by
+# test_glob_the_search_for_overlapping_patterns_ends.
+<<<
+		if (found && spent) {
+===
+		if (0 && spent) {
+>>>
+
+# a pattern passed over is said to have matched nothing (not shipped)
+# A false warning, on a tree too large to check it by hand. Caught by
+# test_glob_the_search_for_overlapping_patterns_ends.
+<<<
+			mark_unchecked(gs, i);
+			break;
+===
+			break;
+>>>

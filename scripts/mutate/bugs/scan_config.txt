@@ -95,7 +95,7 @@
 	live = drop_missing_roots(replay, dropped, away);
 ===
 	if (!replay->run_dedupe)
-		print_rerun_hint(replay, o->hashfile, 0);
+		print_rerun_hint(replay, o->hashfile, 0, away);
 	live = drop_missing_roots(replay, dropped,
 				  away);
 >>>
@@ -109,6 +109,25 @@
 ===
 	if (0)
 		eprintf("         It leaves
+>>>
+
+# the replay hint does not say that a root is empty
+# The pasted command prunes the rows of a filesystem that is not mounted, and
+# nothing advised to wait. Caught by
+# test_scan_config_the_printed_command_keeps_empty_roots.
+<<<
+		empty += !away->roots[i].missing;
+===
+		empty += 0;
+>>>
+
+# a hashfile without a stored config is said to keep it
+# Shown on a first run with a mistyped path. Caught by
+# test_scan_config_is_stored_only_after_a_store.
+<<<
+	bool stored = dbfile_load_scan_config(db, &sc) > 0;
+===
+	bool stored = dbfile_load_scan_config(db, &sc) >= 0;
 >>>
 
 # the replay hint's command drops --skip-zeroes

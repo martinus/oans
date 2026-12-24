@@ -27,6 +27,7 @@
  * General Public License for more details.
  */
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
@@ -61,7 +62,22 @@ struct glob_set {
 	 */
 	GPtrArray	*re;
 	GPtrArray	*re_raw;	/* the same, compiled over bytes */
+	/* attribute()'s search for overlapping patterns; see OVERLAP_TRIES_MAX. */
+	unsigned int	max_tries;
+	_Atomic unsigned int tries;
+	/* Patterns from this index on were not tried on every excluded path. */
+	_Atomic unsigned int unchecked;
 };
+
+/*
+ * How many regex runs a whole run may spend on finding the *other* patterns that
+ * match a path already excluded, which only the "matched nothing" warning
+ * needs. A pattern that never matches is tried again on every such path, so
+ * without an end a long list cost three times as much per excluded path; this
+ * many take about 0.2 s of CPU. Past it the search stops at the first hit, and
+ * a pattern it then passed over is not said to have matched nothing.
+ */
+#define OVERLAP_TRIES_MAX	(1u << 20)
 
 static void glob_pat_free(gpointer p)
 {
@@ -86,6 +102,8 @@ struct glob_set *glob_set_new(void)
 	gs->re = g_ptr_array_new_with_free_func(regex_free);
 	gs->re_raw = g_ptr_array_new_with_free_func(regex_free);
 	gs->literals = g_hash_table_new(g_str_hash, g_str_equal);
+	gs->max_tries = OVERLAP_TRIES_MAX;
+	gs->unchecked = UINT_MAX;
 	return gs;
 }
 
@@ -472,6 +490,18 @@ static void mark_matched(struct glob_pat *gp)
 		atomic_store_explicit(&gp->matched, true, memory_order_relaxed);
 }
 
+/* The patterns from index i on were passed over for some excluded path. */
+static void mark_unchecked(struct glob_set *gs, unsigned int i)
+{
+	unsigned int cur = atomic_load_explicit(&gs->unchecked,
+						memory_order_relaxed);
+
+	while (i < cur && !atomic_compare_exchange_weak_explicit(
+				&gs->unchecked, &cur, i, memory_order_relaxed,
+				memory_order_relaxed))
+		;
+}
+
 /*
  * Which pattern matched? The first in add order. Only reached for a path some
  * regex or literal already matched, so this linear scan runs at most once per
@@ -481,26 +511,39 @@ static void mark_matched(struct glob_pat *gp)
  * Every other pattern that matches the path is marked as well, or the second
  * of two that overlap was reported as having matched nothing. One marked
  * before is not asked again once the path has its answer (`found`, a literal,
- * or the first hit).
+ * or the first hit), and none is once OVERLAP_TRIES_MAX is spent.
  */
 static struct glob_pat *attribute(struct glob_set *gs, const char *path,
 				  bool is_dir, bool raw, struct glob_pat *found)
 {
+	bool spent = atomic_load_explicit(&gs->tries, memory_order_relaxed) >=
+		     gs->max_tries;
+	unsigned int extra = 0;
+
 	for (unsigned int i = 0; i < gs->pats->len; i++) {
 		struct glob_pat *gp = g_ptr_array_index(gs->pats, i);
 		GRegex *re = raw ? gp->re_raw : gp->re;
 
+		if (found && spent) {
+			mark_unchecked(gs, i);
+			break;
+		}
 		if (!re || (gp->dir_only && !is_dir))
 			continue;
 		if (found && atomic_load_explicit(&gp->matched,
 						  memory_order_relaxed))
 			continue;
+		if (found)
+			extra++;
 		if (!g_regex_match(re, path, 0, NULL))
 			continue;
 		mark_matched(gp);
 		if (!found)
 			found = gp;
 	}
+	if (extra)
+		atomic_fetch_add_explicit(&gs->tries, extra,
+					  memory_order_relaxed);
 	return found;
 }
 
@@ -533,7 +576,7 @@ bool glob_set_match(struct glob_set *gs, const char *path, bool is_dir,
 }
 
 bool glob_set_stat(const struct glob_set *gs, unsigned int i,
-		   const char **pattern, bool *matched)
+		   const char **pattern, bool *unmatched)
 {
 	unsigned int seen = 0;
 
@@ -545,8 +588,10 @@ bool glob_set_stat(const struct glob_set *gs, unsigned int i,
 		if (seen++ != i)
 			continue;
 		*pattern = gp->pattern;
-		*matched = atomic_load_explicit(&gp->matched,
-						memory_order_relaxed);
+		*unmatched = !atomic_load_explicit(&gp->matched,
+						   memory_order_relaxed) &&
+			     j < atomic_load_explicit(&gs->unchecked,
+						      memory_order_relaxed);
 		return true;
 	}
 	return false;

@@ -335,8 +335,6 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
-	if (prune_keep_any(&dd->away))
-		return;
 	if (seq_hi <= dd->config.dedupe_seq)
 		return;
 	dd->config.dedupe_seq = seq_hi;
@@ -635,8 +633,8 @@ static void report_kept_rows(const struct prune_keep *away)
 
 		eprintf("Warning: stored path \"%s\" is %s, but the hashfile "
 			"holds %lld file%s of it. It is probably not mounted, "
-			"so this run removes nothing of it; one that names its "
-			"paths does.\n", disp,
+			"so this run removes nothing of it; one that names the "
+			"paths still there does.\n", disp,
 			r->missing ? "missing" : "empty", (long long)r->rows,
 			r->rows == 1 ? "" : "s");
 	}
@@ -702,7 +700,9 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		pdedupe_begin(passes, cfg->dedupe_threads);
 
 	pdedupe_set_activity("checking for deleted files");
-	{
+	/* A run that could use none of its roots looked at nothing. A mistyped
+	 * path must not cost the rows of another filesystem that is away. */
+	if (!fs_lock_none_usable(filescan_fs_lock(fs))) {
 		struct prune_report pr = { .keep = &dd->away };
 		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 

@@ -114,6 +114,23 @@ class ReplayNoDedupeTest(DuperemoveTest):
         proc = self.paste()
         self.assertEqual(0, proc.returncode, proc.stdout)
 
+    @requires_reflink
+    def test_the_command_it_prints_keeps_an_empty_root(self):
+        """It may be a mount point. Left out of the command, it would be out
+        of the stored configuration for good; run now, the command prunes its
+        files either way, so the hint says to wait."""
+        tree = self._tree()
+        self.write("disk/f", b"f" * 8192)
+        self.dm("-r", tree, self.path("disk"))
+        self.assertDmOk()
+        roots = self.hf_query("select * from scan_roots")
+        os.unlink(self.path("disk/f"))
+        self.dm()
+        self.assertIn("1 of its paths is empty now", self.out)
+        proc = self.paste()
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertEqual(roots, self.hf_query("select * from scan_roots"))
+
     def stored(self):
         return (self.hf_scalar("select keyval from config "
                                "where keyname = 'opt_run_dedupe'"),

@@ -148,12 +148,12 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 
 	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
 	if (!sr->replaying && !req->stdin_list && cfg->hashfile) {
-		if (fs_lock_none_usable(filescan_fs_lock(&fs)))
+		if (!fs_lock_none_usable(filescan_fs_lock(&fs)))
+			persist_scan_config(req, db, sr->roots, sr->n);
+		else if (scan_config_is_stored(db))
 			eprintf("Warning: none of the given paths could be "
 				"scanned, so the scan configuration stored in "
 				"the hashfile stays as it was.\n");
-		else
-			persist_scan_config(req, db, sr->roots, sr->n);
 	}
 
 	/*

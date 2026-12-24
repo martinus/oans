@@ -45,6 +45,9 @@ int replay_scan_config(struct dbhandle *db, struct options *o,
 		       struct scan_config *replay, int *dropped,
 		       struct prune_keep *away);
 
+/* Whether the hashfile holds a scan config that a replay could read. */
+bool scan_config_is_stored(struct dbhandle *db);
+
 /* Store this run's options, roots and --exclude patterns, for a later
  * replay. Best-effort: a failure is a warning. */
 void persist_scan_config(const struct run_request *req,

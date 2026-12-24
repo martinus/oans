@@ -133,7 +133,8 @@ file is recorded once.
     A replay also keeps the entries below a stored path that is missing or is an
     empty directory: it is probably a filesystem that is not mounted right now.
     It says so and exits **2**. If the files are really gone, a run that names
-    its paths removes their entries.
+    the paths still there removes their entries. A stored path that was a single
+    file is removed like any deleted file while its directory is still there.
 
     When deduping from a hashfile, files that have not changed since they were
     last deduped are skipped.
@@ -226,7 +227,9 @@ file is recorded once.
 
     <!-- -->
 
-    A pattern that matches nothing during the scan is reported as a warning; a
+    A pattern that matches nothing during the scan is reported as a warning
+    (when a very large number of paths is excluded, only if it was checked
+    against all of them); a
     malformed one (an unterminated `[`, or a single pattern of tens of
     thousands of characters) is an error and `oans` refuses to run.
 

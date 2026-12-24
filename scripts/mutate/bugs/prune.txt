@@ -65,12 +65,12 @@
 # hashed again once it was back. Caught by
 # test_prune_keeps_the_rows_of_a_root_that_is_away.
 <<<
-	if (kept) {
+	if (kept && !root_file_is_gone(w, kept, fn)) {
 		kept->rows++;
 		return 0;
 	}
 ===
-	if (kept)
+	if (kept && !root_file_is_gone(w, kept, fn))
 		kept->rows++;
 >>>
 
@@ -93,4 +93,23 @@
 			return true;
 ===
 		return true;
+>>>
+
+# a deleted root that was a single file is kept
+# Its directory is still there, so nothing was unmounted; the row stayed for
+# good. Caught by test_prune_removes_a_deleted_root_that_was_a_file.
+<<<
+	if (kept && !root_file_is_gone(w, kept, fn)) {
+===
+	(void)root_file_is_gone;
+	if (kept) {
+>>>
+
+# a file root is taken for deleted though its directory is gone as well
+# Not a shipped bug: that is an unmounted filesystem. Caught by
+# test_prune_removes_a_deleted_root_that_was_a_file.
+<<<
+	return !dir;
+===
+	return true;
 >>>
