@@ -91,24 +91,21 @@
 # The pasted command then exits 2, and stores a config that has silently lost
 # the root. Caught by
 # test_scan_config_the_printed_command_leaves_out_missing_roots.
-<<<
-	live = drop_missing_roots(replay, dropped, away);
+<<< additive
+	live = drop_missing_roots(replay, away);
 ===
 	if (!replay->run_dedupe)
-		print_rerun_hint(replay, o->hashfile, 0, away);
-	live = drop_missing_roots(replay, dropped,
-				  away);
+		print_rerun_hint(replay, o->hashfile, away);
+	live = drop_missing_roots(replay, away);
 >>>
 
 # the replay hint says nothing of the roots it leaves out
 # Not a shipped bug: written with the hint's new place. Caught by
 # test_scan_config_the_printed_command_leaves_out_missing_roots.
 <<<
-	if (dropped)
-		eprintf("         It leaves
+	if (away->missing)
 ===
 	if (0)
-		eprintf("         It leaves
 >>>
 
 # the replay hint does not say that a root is empty
@@ -116,18 +113,9 @@
 # nothing advised to wait. Caught by
 # test_scan_config_the_printed_command_keeps_empty_roots.
 <<<
-		empty += !away->roots[i].missing;
+	int empty = away->n - away->missing;
 ===
-		empty += 0;
->>>
-
-# a hashfile without a stored config is said to keep it
-# Shown on a first run with a mistyped path. Caught by
-# test_scan_config_is_stored_only_after_a_store.
-<<<
-	bool stored = dbfile_load_scan_config(db, &sc) > 0;
-===
-	bool stored = dbfile_load_scan_config(db, &sc) >= 0;
+	int empty = 0;
 >>>
 
 # the replay hint's command drops --skip-zeroes
@@ -164,18 +152,6 @@
 >>>
 
 # ---------------------------------------------------------------- #146
-
-# a vanished replayed root is not counted
-# #146: the run then exits 0 instead of 2, so a timer whose stored config lost
-# one share to an unmount narrows every run and nothing notices. Caught by
-# test_scan_config_missing_roots_are_dropped_and_counted and
-# test_scan_config_store_then_replay.
-<<<
-			free(sc->roots[i]);
-			(*dropped)++;
-===
-			free(sc->roots[i]);
->>>
 
 # the dropped roots stay in the count
 # The array is compacted but nroots is not shrunk: the scan walks freed

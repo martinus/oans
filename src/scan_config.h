@@ -37,16 +37,12 @@ char *scan_config_options_str(const struct scan_config *sc);
  * the caller with scan_config_free() either way). Answers 1 when the run must
  * stop, having said why: a stored config it cannot read, none stored, a
  * stored --exclude that no longer parses, or none of the roots left. On 0,
- * replay->roots holds the roots that still exist and *dropped how many did
- * not (#146). `away` gets those, and the roots that are an empty directory:
- * whatever the hashfile holds of them is not to be pruned (prune.h).
+ * replay->roots holds the roots that still exist. `away` gets the others
+ * (#146), and the roots that are an empty directory: whatever the hashfile
+ * holds of them is not to be pruned (prune.h).
  */
 int replay_scan_config(struct dbhandle *db, struct options *o,
-		       struct scan_config *replay, int *dropped,
-		       struct prune_keep *away);
-
-/* Whether the hashfile holds a scan config that a replay could read. */
-bool scan_config_is_stored(struct dbhandle *db);
+		       struct scan_config *replay, struct prune_keep *away);
 
 /* Store this run's options, roots and --exclude patterns, for a later
  * replay. Best-effort: a failure is a warning. */

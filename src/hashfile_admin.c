@@ -77,16 +77,16 @@ int for_each_stdin_line(int (*cb)(char *line, void *arg), void *arg)
 	while (!ret) {
 		errno = 0;
 		len = getline(&line, &buflen, stdin);
-		if (ferror(stdin) || (len == -1 && !feof(stdin))) {
-			stdin_unreadable(errno);
-			return -1;
-		}
-		if (len == -1)
+		if (len == -1 || ferror(stdin))
 			break;
 		if (len > 0 && line[len - 1] == '\n')
 			line[--len] = '\0';
 
 		ret = cb(line, arg);
+	}
+	if (!ret && (ferror(stdin) || !feof(stdin))) {
+		stdin_unreadable(errno);
+		ret = -1;
 	}
 	return ret;
 }
@@ -130,7 +130,7 @@ static int rm_one_path(char *path, void *arg)
 	return 0;
 }
 
-int rm_db_files(char *hashfile, int numfiles, char **files)
+int rm_db_files(char *hashfile, bool stdin_list, int numfiles, char **files)
 {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct rm_run rm = {0};
@@ -144,8 +144,7 @@ int rm_db_files(char *hashfile, int numfiles, char **files)
 	}
 
 	rm.db = db;
-	/* As for a scan: beside other paths, "-" is a file of that name. */
-	if (numfiles == 1 && strcmp(files[0], "-") == 0) {
+	if (stdin_list) {
 		if (for_each_stdin_line(rm_one_path, &rm))
 			return -1;
 		return rm.status;

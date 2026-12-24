@@ -59,9 +59,9 @@ struct dedupe_driver {
 	unsigned int		load_failed_at;
 	/*
 	 * The stored roots a replay found away (scan_config.h). The prune keeps
-	 * their rows, and while it kept any the watermark holds: a group with a
-	 * copy there is not done, and that copy's row will not change when it is
-	 * back, so nothing else would load the group again.
+	 * their rows. The watermark still advances past a group with a copy
+	 * there: held back, a root gone for good would make every run load the
+	 * same groups again.
 	 */
 	struct prune_keep	away;
 	/* What the scan covered, latched at its end for the dedupe summary. */

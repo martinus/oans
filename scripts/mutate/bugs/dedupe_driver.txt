@@ -151,30 +151,10 @@
 
 # ---------------------------------------------------------------- unmounted roots
 
-# a run that could use none of its roots prunes
-# One mistyped path, and every row of a filesystem that was not mounted went.
-# Caught by test_dedupe_driver_a_run_that_used_no_root_prunes_nothing.
-<<<
-	if (!fs_lock_none_usable(filescan_fs_lock(fs))) {
-===
-	if (true) {
->>>
-
 # the prune is not told which roots are away
 # Caught by test_dedupe_driver_the_rows_of_a_root_that_is_away_stay.
 <<<
 		struct prune_report pr = { .keep = &dd->away };
 ===
 		struct prune_report pr = {0};
->>>
-
-# a scan that locked no filesystem stores a null one
-# One mistyped path, and the hashfile was no longer tied to its filesystem.
-# Caught by
-# test_dedupe_driver_a_scan_that_locked_nothing_keeps_the_stored_fs.
-<<<
-	if (fs_lock_pinned(lock))
-		uuid_copy(cfg->fs_uuid, fs_lock_get(lock)->uuid);
-===
-	uuid_copy(cfg->fs_uuid, fs_lock_get(lock)->uuid);
 >>>

@@ -213,6 +213,17 @@ MU_TEST(test_shell_quote) {
 	}
 }
 
+/* The root itself and what is below it, never a sibling sharing its prefix. */
+MU_TEST(test_path_at_or_below) {
+	mu_check(path_at_or_below("/data", "/data"));
+	mu_check(path_at_or_below("/data/a/b", "/data"));
+	mu_check(!path_at_or_below("/database", "/data"));
+	mu_check(!path_at_or_below("/dat", "/data"));
+	mu_check(!path_at_or_below("/other/data", "/data"));
+	mu_check(path_at_or_below("/data", "/"));
+	mu_check(path_at_or_below("/", "/"));
+}
+
 MU_TEST(test_utf8_seq_len) {
 	static const struct { const char *s; size_t want; } cases[] = {
 		{ "a", 1 },

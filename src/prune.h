@@ -19,6 +19,7 @@ struct prune_keep {
 		int64_t	rows;		/* what the prune kept of it */
 	}	*roots;
 	int	n;
+	int	missing;	/* how many of them are gone */
 };
 
 void prune_keep_add(struct prune_keep *k, const char *path, bool missing);

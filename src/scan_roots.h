@@ -63,7 +63,7 @@ void scan_roots_free(struct scan_rootset *r);
  * the walkers start. Returns nonzero on fatal errors only; a root that cannot
  * be used is counted (fs_lock_root_unusable()) and skipped.
  */
-int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db);
+int scan_roots_add(struct scan_rootset *r, char *in_path);
 
 /*
  * Whether to take an entry met below a root: the filter, then, for a

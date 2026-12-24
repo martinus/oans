@@ -17,7 +17,6 @@ rather than refuses.
 import json
 import os
 import subprocess
-import shlex
 import unittest
 
 from harness import DUPEREMOVE, DuperemoveTest, requires_reflink
@@ -59,12 +58,7 @@ class ReplayNoDedupeTest(DuperemoveTest):
                 "--dedupe-options=nosame", tree)
         before = self.stored()
         self.dm()
-        line = next(l for l in self.out.splitlines()
-                    if l.strip().startswith("oans "))
-        argv = shlex.split(line.strip())
-        argv[0] = DUPEREMOVE
-        proc = subprocess.run(argv, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True)
+        proc = self.paste()
         self.assertEqual(0, proc.returncode, proc.stdout)
         after = self.stored()
         self.assertEqual(before[1:], after[1:], "a stored setting was lost")
@@ -110,7 +104,7 @@ class ReplayNoDedupeTest(DuperemoveTest):
         self.assertDmOk()
         os.rmdir(gone)
         self.dm()
-        self.assertIn("leaves out 1 stored path", self.out)
+        self.assertIn("leaves out because they no longer exist: 1.", self.out)
         proc = self.paste()
         self.assertEqual(0, proc.returncode, proc.stdout)
 
@@ -126,14 +120,13 @@ class ReplayNoDedupeTest(DuperemoveTest):
         roots = self.hf_query("select * from scan_roots")
         os.unlink(self.path("disk/f"))
         self.dm()
-        self.assertIn("1 of its paths is empty now", self.out)
+        self.assertIn("that are empty now: 1.", self.out)
         proc = self.paste()
         self.assertEqual(0, proc.returncode, proc.stdout)
         self.assertEqual(roots, self.hf_query("select * from scan_roots"))
 
     def stored(self):
-        return (self.hf_scalar("select keyval from config "
-                               "where keyname = 'opt_run_dedupe'"),
+        return (self.hf_config("opt_run_dedupe"),
                 self.hf_query("select * from scan_excludes"),
                 self.hf_query("select keyname, keyval from config "
                               "where keyname like 'opt_%' "

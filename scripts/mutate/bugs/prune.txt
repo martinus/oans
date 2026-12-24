@@ -78,10 +78,18 @@
 # Not a shipped bug: written with prune_keep_find(). Caught by
 # test_prune_keeps_the_rows_of_a_root_that_is_away.
 <<<
-		if (!strcmp(path, r->path) ||
-		    path_is_below(path, r->path, strlen(r->path)))
+		if (path_at_or_below(path, r->path))
 ===
 		if (path_is_below(path, r->path, strlen(r->path)))
+>>>
+
+# a missing root is not counted as one
+# #146: the run then exits 0 instead of 2, so a timer whose stored config lost
+# one share to an unmount narrows every run and nothing notices. Caught by
+# test_scan_config_missing_roots_are_dropped_and_counted.
+<<<
+	k->missing += missing;
+===
 >>>
 
 # a root away that kept no row counts as unmounted

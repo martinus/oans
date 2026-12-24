@@ -300,23 +300,21 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 }
 
 /*
- * A root refused before it could be locked onto a supported filesystem, which
- * is also one the run does not cover. Returns false, which the seeding hands
- * back.
+ * A root refused before it could be locked onto a supported filesystem.
+ * Returns false, which the seeding hands back.
  */
 static bool seed_reject(struct fs_lock *lock)
 {
 	lock->seed_failed = true;
-	lock->roots_unusable++;
 	return false;
 }
 
 /*
  * `path` is not on the filesystem this run is locked to (#282). A root the user
  * named - on the command line or the stdin list - is then a root the run does
- * not cover: say so, and count it so the run exits 2. It used to be dropped
- * with no message and exit 0, and a replay kept dropping it. A filesystem
- * mounted below a root stays out as before, and -v says so.
+ * not cover: say so (lock_root() counts it). It used to be dropped with no
+ * message and exit 0, and a replay kept dropping it. A filesystem mounted
+ * below a root stays out as before, and -v says so.
  */
 static bool other_fs(struct fs_lock *lock, const char *path, bool root)
 {
@@ -325,7 +323,6 @@ static bool other_fs(struct fs_lock *lock, const char *path, bool root)
 
 		eprintf("Skipping %s: it is on another filesystem than the "
 			"first path, and one run scans one filesystem\n", disp);
-		lock->roots_unusable++;
 	} else if (verbose) {
 		declare_display_path(disp, path);
 
@@ -358,11 +355,8 @@ static bool same_fs(struct fs_lock *lock, fs_probe_fn probe_fn,
 	if (verified_dev_get(lock, dev))
 		return true;
 
-	if (probe_fn(lock, path, &probe, true)) {
-		if (root)
-			lock->roots_unusable++;
+	if (probe_fn(lock, path, &probe, true))
 		return false;
-	}
 
 	if (!probe.is_btrfs || uuid_compare(probe.uuid, lock->fs.uuid) != 0)
 		return other_fs(lock, path, root);
@@ -397,8 +391,8 @@ static void lock_onto(struct fs_lock *lock, const struct statx *st,
 					    : DEDUPE_SUPPORT_UNKNOWN;
 }
 
-static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
-		      const char *path, const struct statx *st)
+static bool lock_or_check_root(struct fs_lock *lock, fs_probe_fn probe_fn,
+			       const char *path, const struct statx *st)
 {
 	struct fs_probe probe = {0,};
 
@@ -441,9 +435,15 @@ static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
 	return same_fs(lock, probe_fn, path, st, true);
 }
 
-bool fs_lock_pinned(const struct fs_lock *lock)
+/* A root refused for whatever reason is one the run does not cover: counted
+ * here, once, so the run exits 2. */
+static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
+		      const char *path, const struct statx *st)
 {
-	return !uuid_is_null(lock->fs.uuid);
+	if (lock_or_check_root(lock, probe_fn, path, st))
+		return true;
+	lock->roots_unusable++;
+	return false;
 }
 
 void fs_lock_pin(struct fs_lock *lock, const uuid_t uuid)
@@ -456,11 +456,6 @@ bool fs_lock_root(struct fs_lock *lock, const char *path,
 		  const struct statx *st)
 {
 	return lock_root(lock, probe_fs, path, st);
-}
-
-void fs_lock_root_unlocked(struct fs_lock *lock)
-{
-	seed_reject(lock);
 }
 
 void fs_lock_root_unusable(struct fs_lock *lock)

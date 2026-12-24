@@ -163,22 +163,17 @@ void fs_lock_free(struct fs_lock *lock);
 const struct locked_fs *fs_lock_get(const struct fs_lock *lock);
 
 /*
- * Seeding, on the main thread. fs_lock_pinned() is true once the filesystem's
- * UUID is known; until then the caller looks for one in the hashfile and
- * hands it to fs_lock_pin() (a null UUID pins nothing).
+ * Seeding, on the main thread. fs_lock_pin() comes first, with the UUID the
+ * hashfile stores (a null one pins nothing): every root must be on it.
  */
-bool fs_lock_pinned(const struct fs_lock *lock);
 void fs_lock_pin(struct fs_lock *lock, const uuid_t uuid);
 
 /*
  * A root the user named: lock onto its filesystem, or check it against the
- * lock. False refuses it, having said why and counted it as the case is.
+ * lock. False refuses it, having said why and counted it as unusable.
  */
 bool fs_lock_root(struct fs_lock *lock, const char *path,
 		  const struct statx *st);
-/* A root that could not be locked before fs_lock_root() could ask; counted as
- * unusable, like every root fs_lock_root() refuses. */
-void fs_lock_root_unlocked(struct fs_lock *lock);
 /* A root that could not be resolved or stat()ed (#146). */
 void fs_lock_root_unusable(struct fs_lock *lock);
 /* A root that was seeded into the walk. */
@@ -222,7 +217,7 @@ unsigned int fs_lock_roots_unusable(const struct fs_lock *lock);
 /*
  * True when the run could use none of its roots, at least one of them not for a
  * reason the user asked for (fs_lock_roots_unusable()): it scanned nothing, so
- * it says nothing about what a replay should scan.
+ * it stops there and leaves the hashfile alone.
  */
 bool fs_lock_none_usable(const struct fs_lock *lock);
 

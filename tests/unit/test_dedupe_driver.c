@@ -110,39 +110,6 @@ static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 }
 
 /*
- * A run that could use none of its roots (one mistyped path) looked at
- * nothing, so it prunes nothing either: another filesystem that is not mounted
- * lost its rows to a typo. With one root used it prunes as ever.
- */
-MU_TEST(test_dedupe_driver_a_run_that_used_no_root_prunes_nothing) {
-	char dir[PATH_MAX], *path;
-	struct dedupe_driver dd;
-	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
-	struct options cfg = { .hashfile = path, .batch_size = 1024 };
-	struct dedupe_report report = {0};
-	struct filescan fs = {0};
-	int saved_q = quiet, ret;
-	uint64_t none_used, one_used;
-
-	dd_file(db, "/oans-gone/a", 1, 4096, 1);
-	quiet = 1;
-	fs.lock.roots_unusable = 1;
-	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
-	none_used = dbfile_query_u64(db->db, "select count(*) from files");
-	fs.lock.roots_seeded = 1;
-	ret |= process_duplicates(&dd, &fs, &cfg, db, &report);
-	one_used = dbfile_query_u64(db->db, "select count(*) from files");
-	quiet = saved_q;
-	dbfile_close_handle(db);
-	scratch_remove(dir);
-	g_free(path);
-
-	mu_assert_int_eq(0, ret);
-	mu_check(none_used == 1);
-	mu_check(one_used == 0);
-}
-
-/*
  * What process_duplicates() does with a root a replay found away: its rows
  * stay, one line says how many and why, and other deleted files go as ever. A
  * root with no row is not mentioned.
@@ -195,29 +162,6 @@ MU_TEST(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay) {
 	g_free(path);
 	g_free(out);
 	g_free(err);
-}
-
-/* A scan that locked no filesystem keeps the stored one: a null UUID let the
- * next run take the hashfile to another filesystem. */
-MU_TEST(test_dedupe_driver_a_scan_that_locked_nothing_keeps_the_stored_fs) {
-	struct dbfile_config cfg = {0};
-	struct fs_lock lock;
-	uuid_t a, b;
-	bool kept, taken;
-
-	if (uuid_parse("11111111-2222-3333-4444-555555555555", a) ||
-	    uuid_parse("66666666-7777-8888-9999-aaaaaaaaaaaa", b))
-		abort();
-	uuid_copy(cfg.fs_uuid, a);
-	fs_lock_init(&lock, NULL);
-	config_take_fs(&cfg, &lock);
-	kept = !uuid_compare(cfg.fs_uuid, a);
-	fs_lock_pin(&lock, b);
-	config_take_fs(&cfg, &lock);
-	taken = !uuid_compare(cfg.fs_uuid, b);
-	fs_lock_free(&lock);
-	mu_check(kept);
-	mu_check(taken);
 }
 
 /*

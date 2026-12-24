@@ -175,9 +175,9 @@ void filescan_walk_begin(struct filescan *fs)
 }
 
 /* The entry point for files passed by the user */
-int scan_file(struct filescan *fs, char *name, struct dbhandle *db)
+int scan_file(struct filescan *fs, char *name)
 {
-	return scan_roots_add(&fs->roots, name, db);
+	return scan_roots_add(&fs->roots, name);
 }
 
 /*

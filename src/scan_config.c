@@ -149,12 +149,9 @@ static bool is_empty_dir(const char *path, const struct stat *st)
  * `away` gets every dropped root, and each one left as an empty directory,
  * which stays in the scan.
  */
-static int drop_missing_roots(struct scan_config *sc, int *dropped,
-			      struct prune_keep *away)
+static int drop_missing_roots(struct scan_config *sc, struct prune_keep *away)
 {
 	int i, live = 0;
-
-	*dropped = 0;
 
 	for (i = 0; i < sc->nroots; i++) {
 		struct stat st;
@@ -172,7 +169,6 @@ static int drop_missing_roots(struct scan_config *sc, int *dropped,
 				"skipping.\n", disp);
 			prune_keep_add(away, sc->roots[i], true);
 			free(sc->roots[i]);
-			(*dropped)++;
 		}
 	}
 	/* Shrink the count to the compacted survivors; scan_config_free() then
@@ -182,43 +178,23 @@ static int drop_missing_roots(struct scan_config *sc, int *dropped,
 }
 
 /*
- * A replay inherits -d from the run that seeded the hashfile, and the setup
- * flow makes that easy to get wrong: the docs walk the user through a first run
- * to establish the hashfile, and the man page actively suggests a preview run
- * *without* -d. Seed it that way and the timer inherits run_dedupe = 0 - after
- * which it walks the tree, updates hashes, records a run, exits 0 and reclaims
- * nothing, every week, indistinguishably from a healthy job. --history shows a
- * growing list of runs with 0 B reclaimed, which is also what a healthy job on
- * an already-deduped tree looks like.
- *
- * Not an error: a hash-only scheduled job is a legitimate setup (keeping a
- * hashfile warm so a later -d run is fast), so refusing would break working
- * configurations. Just say so, with the command that fixes it - the whole point
- * of a replay is that the user no longer remembers the arguments. On stderr, so
- * -q (what the shipped unit runs) still shows it.
- *
- * The command has to carry every stored setting, not only -r and the roots
- * (#285): it is a normal run, so it stores its own configuration, and one
- * without the stored excludes and size limits would from then on scan - and
- * deduplicate - exactly what the job was set up to skip. Every word is quoted
- * for the shell it gets pasted into, byte for byte. `sc` holds the roots that
- * are left: with a missing one in it, the command exits 2 and does not store it.
- * One that is an empty directory stays in the command, or it would be out of
- * the stored configuration for good. But the command names its paths, so it
- * prunes by existence, that root's rows included: hence the advice to wait.
+ * A stored config without -d replays as a hash-only job, which looks like a
+ * healthy one: say so on stderr, so -q (the shipped unit) shows it too. The
+ * command that fixes it stores its own config, so it carries every stored
+ * setting (#285). `sc` holds the roots that are left: a missing one would make
+ * it exit 2. An empty one stays in, or the stored config would lose it; but a
+ * run that names it prunes its rows, hence the advice to wait.
  */
 static void print_rerun_hint(const struct scan_config *sc, const char *hashfile,
-			     int dropped, const struct prune_keep *away)
+			     const struct prune_keep *away)
 {
 	struct scan_config with_d = *sc;
 	_cleanup_(freep) char *opts = NULL;
 	_cleanup_(freep) char *hf = shell_quote(hashfile);
 	GString *cmd = g_string_new(NULL);
-	int empty = 0;
+	int empty = away->n - away->missing;
 	int i;
 
-	for (i = 0; i < away->n; i++)
-		empty += !away->roots[i].missing;
 	with_d.run_dedupe = 1;
 	opts = scan_config_options_str(&with_d);
 	g_string_append_printf(cmd, "oans %s --hashfile=%s", opts, hf);
@@ -240,27 +216,15 @@ static void print_rerun_hint(const struct scan_config *sc, const char *hashfile,
 	/* escape-ok: shell_quote() left no control byte in the command. */
 	eprintf("         Re-run once with -d and the paths to update "
 		"it:\n           %s\n", cmd->str);
-	if (dropped)
-		eprintf("         It leaves out %d stored path%s that no longer "
-			"exist%s; to keep %s, wait until %s back.\n", dropped,
-			dropped == 1 ? "" : "s", dropped == 1 ? "s" : "",
-			dropped == 1 ? "it" : "them",
-			dropped == 1 ? "it is" : "they are");
+	if (away->missing)
+		eprintf("         Stored paths it leaves out because they no "
+			"longer exist: %d. To keep them, wait until they are "
+			"back.\n", away->missing);
 	if (empty)
-		eprintf("         %d of its paths %s empty now. If that is a "
-			"filesystem that is not mounted, wait until it is "
-			"back, or its files are hashed again.\n", empty,
-			empty == 1 ? "is" : "are");
+		eprintf("         Paths in it that are empty now: %d. If a "
+			"filesystem is not mounted there, wait until it is "
+			"back, or its files are hashed again.\n", empty);
 	g_string_free(cmd, TRUE);
-}
-
-bool scan_config_is_stored(struct dbhandle *db)
-{
-	struct scan_config sc = {0};
-	bool stored = dbfile_load_scan_config(db, &sc) > 0;
-
-	scan_config_free(&sc);
-	return stored;
 }
 
 /*
@@ -317,14 +281,12 @@ void persist_scan_config(const struct run_request *req,
 /*
  * A bare `oans --hashfile=X`: read the scan config (options + roots +
  * excludes) the last run stored into `replay`, apply its options to `o`, and
- * drop the roots that are gone (*dropped counts them, #146; `away` lists them
- * and the empty ones). Answers 1, having
- * said why, when there is nothing to replay or nothing left to scan; 0 with the
- * surviving roots in replay->roots.
+ * drop the roots that are gone (#146; `away` lists them and the empty ones).
+ * Answers 1, having said why, when there is nothing to replay or nothing left
+ * to scan; 0 with the surviving roots in replay->roots.
  */
 int replay_scan_config(struct dbhandle *db, struct options *o,
-		       struct scan_config *replay, int *dropped,
-		       struct prune_keep *away)
+		       struct scan_config *replay, struct prune_keep *away)
 {
 	int have = dbfile_load_scan_config(db, replay);
 	int live;
@@ -347,14 +309,14 @@ int replay_scan_config(struct dbhandle *db, struct options *o,
 
 	if (apply_scan_config(o, replay))
 		return 1;
-	live = drop_missing_roots(replay, dropped, away);
+	live = drop_missing_roots(replay, away);
 	if (live == 0) {
 		eprintf("Error: none of the stored paths exist; refusing "
 			"to run (this would prune the whole hashfile).\n");
 		return 1;
 	}
 	if (!replay->run_dedupe)
-		print_rerun_hint(replay, o->hashfile, *dropped, away);
+		print_rerun_hint(replay, o->hashfile, away);
 	qprintf("Replaying stored scan of %d path%s from the hashfile.\n",
 		live, live == 1 ? "" : "s");
 	return 0;

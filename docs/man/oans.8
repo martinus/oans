@@ -818,7 +818,8 @@ on another filesystem than the first one (one run scans one filesystem)
 or on one \f[CR]oans\f[R] cannot identify, or a replayed configuration
 had lost one of its stored roots: missing, or an empty directory
 although the hashfile has files below it.
-Everything else was still scanned and deduplicated.
+Everything else was still scanned and deduplicated; if \f[I]no\f[R] path
+could be scanned, the run stops there and leaves the hashfile as it was.
 Typical causes are a typo, an unmounted path, a renamed share, or a
 shell glob that was quoted by accident.
 .RS

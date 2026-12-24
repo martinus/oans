@@ -67,17 +67,9 @@ int dedupe_driver_load_config(struct dedupe_driver *dd, struct dbhandle *db)
 	return dbfile_get_config(db, &dd->config);
 }
 
-/* The scan and the hashfile a stdin list seeds. */
-struct stdin_scan {
-	struct filescan	*fs;
-	struct dbhandle	*db;
-};
-
 static int add_one_stdin_file(char *path, void *arg)
 {
-	struct stdin_scan *s = arg;
-
-	if (scan_file(s->fs, path, s->db)) {
+	if (scan_file(arg, path)) {
 		declare_display_path(disp, path);
 
 		eprintf("Error: cannot add %s into the lookup list\n",
@@ -87,22 +79,20 @@ static int add_one_stdin_file(char *path, void *arg)
 	return 0;
 }
 
-static int add_files_from_stdin(struct filescan *fs, struct dbhandle *db)
+static int add_files_from_stdin(struct filescan *fs)
 {
-	struct stdin_scan s = { .fs = fs, .db = db };
-
-	return for_each_stdin_line(add_one_stdin_file, &s);
+	return for_each_stdin_line(add_one_stdin_file, fs);
 }
 
 static int scan_files_from_cmdline(struct filescan *fs, int numfiles,
-				   char **files, struct dbhandle *db)
+				   char **files)
 {
 	int i;
 
 	for (i = 0; i < numfiles; i++) {
 		char *name = files[i];
 
-		if (scan_file(fs, name, db)) {
+		if (scan_file(fs, name)) {
 			/* escape-ok: a command-line argument, typed by whoever runs oans. */
 			eprintf("Error: cannot scan %s\n", name);
 			return 1;
@@ -126,17 +116,6 @@ static void release_scan_memory(void)
 #endif
 }
 
-/*
- * The filesystem the hashfile is from now on locked to. A scan that could use
- * none of its roots locked none, and leaves the stored one alone: a null UUID
- * let the next run take the hashfile to another filesystem.
- */
-static void config_take_fs(struct dbfile_config *cfg, const struct fs_lock *lock)
-{
-	if (fs_lock_pinned(lock))
-		uuid_copy(cfg->fs_uuid, fs_lock_get(lock)->uuid);
-}
-
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
@@ -150,15 +129,18 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	bool want_progress = !quiet || cfg->progress_json;
 
 	filescan_init(fs, &params, dd->config.dedupe_seq);
+	/* A hashfile stays on the filesystem it was written on. Pinned before
+	 * any root, so the UUID stored back below is it even when none locks. */
+	fs_lock_pin(&fs->lock, dd->config.fs_uuid);
 	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();
 
 	/* Seed the walk with the roots (this only queues them). */
 	if (stdin_list)
-		ret = add_files_from_stdin(fs, db);
+		ret = add_files_from_stdin(fs);
 	else
-		ret = scan_files_from_cmdline(fs, nroots, roots, db);
+		ret = scan_files_from_cmdline(fs, nroots, roots);
 
 	/* Run the parallel walk + scan over everything seeded above. */
 	if (!ret)
@@ -210,11 +192,13 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 		 * (process_duplicates returns before pdedupe_begin), so it must be
 		 * wiped here or the worker rows are stranded on screen - the #179
 		 * failure, which is what "a live block" and "a live printer" being
-		 * different things keeps producing.
+		 * different things keeps producing. So must one that could use
+		 * none of its roots, which run() ends after the scan.
 		 */
 		bool dedupe_live = cfg->run_dedupe && !verbose &&
 				   !cfg->progress_json && !interrupted() &&
-				   !ret && isatty(STDOUT_FILENO);
+				   !ret && isatty(STDOUT_FILENO) &&
+				   !fs_lock_none_usable(filescan_fs_lock(fs));
 
 		pscan_join(dedupe_live);
 	}
@@ -247,7 +231,7 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 *
 	 * Sync the locked filesystem informations in the hashfile
 	 */
-	config_take_fs(&dd->config, filescan_fs_lock(fs));
+	uuid_copy(dd->config.fs_uuid, fs_lock_get(filescan_fs_lock(fs))->uuid);
 	ret = dbfile_sync_config(db, &dd->config);
 	if (ret)
 		return ret;
@@ -700,9 +684,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		pdedupe_begin(passes, cfg->dedupe_threads);
 
 	pdedupe_set_activity("checking for deleted files");
-	/* A run that could use none of its roots looked at nothing. A mistyped
-	 * path must not cost the rows of another filesystem that is away. */
-	if (!fs_lock_none_usable(filescan_fs_lock(fs))) {
+	{
 		struct prune_report pr = { .keep = &dd->away };
 		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 

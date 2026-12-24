@@ -49,6 +49,13 @@ int parse_size(const char *s, uint64_t *out);
  * free(); NULL only when out of memory.
  */
 char *absolute_path(const char *path);
+
+/*
+ * Whether `path` is `dir` or lies below it, and not merely shares its prefix
+ * ("/data" and "/database"). `dir` has no trailing slash, except for "/".
+ */
+bool path_at_or_below(const char *path, const char *dir);
+
 /* Monotonic seconds since the process recorded its start (see start_timer). */
 void start_timer(void);
 double elapsed_seconds(void);

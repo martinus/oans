@@ -18,6 +18,7 @@
 #include "longpath.h"
 #include "dbfile.h"
 #include "prune.h"
+#include "util.h"
 
 /* stat(), or a test's stand-in that sets errno without a filesystem. */
 typedef int (*prune_stat_fn)(const char *path, struct stat *st);
@@ -53,6 +54,7 @@ void prune_keep_add(struct prune_keep *k, const char *path, bool missing)
 	k->roots[k->n++] = (struct prune_keep_root){
 		.path = g_strdup(path), .missing = missing,
 	};
+	k->missing += missing;
 }
 
 void prune_keep_free(struct prune_keep *k)
@@ -69,8 +71,7 @@ struct prune_keep_root *prune_keep_find(const struct prune_keep *k,
 	for (int i = 0; i < k->n; i++) {
 		struct prune_keep_root *r = &k->roots[i];
 
-		if (!strcmp(path, r->path) ||
-		    path_is_below(path, r->path, strlen(r->path)))
+		if (path_at_or_below(path, r->path))
 			return r;
 	}
 	return NULL;

@@ -62,7 +62,6 @@ struct scan_roots {
 	char	**roots;
 	int	n;
 	bool	replaying;	/* from the hashfile's stored scan config */
-	int	dropped;	/* replayed roots that no longer exist (#146) */
 };
 
 /*
@@ -77,7 +76,8 @@ static int run_hashfile_mode(const struct run_request *req)
 	case RUN_LIST:
 		return list_db_files(req->opts.hashfile);
 	case RUN_REMOVE:
-		return rm_db_files(req->opts.hashfile, req->nfiles, req->files);
+		return rm_db_files(req->opts.hashfile, req->stdin_list,
+				   req->nfiles, req->files);
 	case RUN_STATS:
 		return print_hashfile_stats(req->opts.hashfile);
 	case RUN_HISTORY:
@@ -146,15 +146,22 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 		report_scan_skips(scan_skips, &copied);
 	}
 
-	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
-	if (!sr->replaying && !req->stdin_list && cfg->hashfile) {
-		if (!fs_lock_none_usable(filescan_fs_lock(&fs)))
-			persist_scan_config(req, db, sr->roots, sr->n);
-		else if (scan_config_is_stored(db))
-			eprintf("Warning: none of the given paths could be "
-				"scanned, so the scan configuration stored in "
-				"the hashfile stays as it was.\n");
+	/*
+	 * The run looked at nothing, so it says nothing about the hashfile: one
+	 * mistyped path must not replace the stored config with an empty root
+	 * list, nor cost the rows of another filesystem that is not mounted.
+	 */
+	if (fs_lock_none_usable(filescan_fs_lock(&fs))) {
+		eprintf("Error: none of the paths could be scanned%s.\n",
+			cfg->hashfile ? "; the hashfile is unchanged" : "");
+		pscan_json_done(files_scanned, 0, 0);
+		*incomplete = true;
+		return EXIT_INCOMPLETE;
 	}
+
+	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
+	if (!sr->replaying && !req->stdin_list && cfg->hashfile)
+		persist_scan_config(req, db, sr->roots, sr->n);
 
 	/*
 	 * process_duplicates() does the post-scan prep (prune deleted files,
@@ -223,7 +230,7 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	 * unmount usually leaves the mount point behind.
 	 */
 	if (!ret && (fs_lock_roots_unusable(filescan_fs_lock(&fs)) ||
-		     sr->dropped || prune_keep_any(&dd->away))) {
+		     dd->away.missing || prune_keep_any(&dd->away))) {
 		ret = EXIT_INCOMPLETE;
 		*incomplete = true;
 	}
@@ -268,8 +275,7 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	 * config (options + roots + excludes) the last run stored.
 	 */
 	if (sr->n == 0 && !req->stdin_list) {
-		if (replay_scan_config(*db, &req->opts, replay, &sr->dropped,
-				       &dd->away))
+		if (replay_scan_config(*db, &req->opts, replay, &dd->away))
 			return 1;
 		sr->n = replay->nroots;
 		sr->roots = replay->roots;

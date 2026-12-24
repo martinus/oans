@@ -117,8 +117,8 @@ file is recorded once.
     Discovery is efficient and visits each file once, even ones already stored.
 
     Because the hashfile also records the run's options, paths, and **\--exclude**
-    patterns (unless none of its paths could be scanned), you need not repeat them: **`oans --hashfile=FILE`** with no *file*
-    arguments **replays the last run**. The stored settings - **-r**, **-d**,
+    patterns (unless none of its paths could be scanned), you need not repeat
+    them: **`oans --hashfile=FILE`** with no *file* arguments **replays the last run**. The stored settings - **-r**, **-d**,
     the size limits, **\--skip-zeroes**, **\--skip-readonly-subvols**,
     **\--dedupe-options** and the excludes - win over the command line. Options
     that shape only this run (the thread options, **-B**,
@@ -704,7 +704,8 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
     `oans` cannot identify, or a replayed configuration had lost one of its
     stored roots: missing, or an empty directory although the hashfile has files
     below it. Everything else was still
-    scanned and deduplicated. Typical causes are a typo, an unmounted path, a
+    scanned and deduplicated; if *no* path could be scanned, the run stops
+    there and leaves the hashfile as it was. Typical causes are a typo, an unmounted path, a
     renamed share, or a shell glob that was quoted by accident.
 
     This is the status an unattended job should alarm on — the run looks

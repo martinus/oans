@@ -127,14 +127,14 @@ MU_TEST(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses) {
 		abort();
 
 	capture_start(&c);
-	ret[0] = rm_db_files(path, 3, files);
+	ret[0] = rm_db_files(path, false, 3, files);
 	capture_stop(&c, &out[0], &err[0]);
 	left = ha_count(path, NULL);
 	left_f3 = ha_count(path, f3);
 
 	verbose = 1;
 	capture_start(&c);
-	ret[1] = rm_db_files(path, 1, files_v);
+	ret[1] = rm_db_files(path, false, 1, files_v);
 	capture_stop(&c, &out[1], &err[1]);
 	verbose = saved_v;
 	left_v = ha_count(path, NULL);
@@ -191,7 +191,7 @@ MU_TEST(test_hashfile_admin_rm_reads_names_from_stdin) {
 
 	saved = ha_stdin_from(list);
 	capture_start(&c);
-	ret = rm_db_files(path, 1, files);
+	ret = rm_db_files(path, true, 1, files);
 	capture_stop(&c, &out, &err);
 	ha_stdin_restore(saved);
 	left = ha_count(path, NULL);
@@ -208,8 +208,8 @@ MU_TEST(test_hashfile_admin_rm_reads_names_from_stdin) {
 }
 
 /*
- * Beside other names "-" is a file called that, as the man page says and as a
- * scan reads it: a list on stdin is not touched. It used to be removed too.
+ * Without stdin_list "-" is a file called that, as the man page says of one
+ * beside other names: a list on stdin is not touched. It used to be removed too.
  */
 MU_TEST(test_hashfile_admin_rm_a_dash_among_names_is_a_file) {
 	static const char *const names[] = { "a", "b", "-" };
@@ -229,7 +229,7 @@ MU_TEST(test_hashfile_admin_rm_a_dash_among_names_is_a_file) {
 
 	saved = ha_stdin_from(list);
 	capture_start(&c);
-	ret = rm_db_files(path, 2, files);
+	ret = rm_db_files(path, false, 2, files);
 	capture_stop(&c, &out, &err);
 	ha_stdin_restore(saved);
 	left = ha_count(path, NULL);
@@ -273,7 +273,7 @@ MU_TEST(test_hashfile_admin_an_unreadable_list_is_an_error) {
 	capture_start(&c);
 	ret_lines = for_each_stdin_line(ha_collect, &l);
 	clearerr(stdin);
-	ret_rm = rm_db_files(path, 1, files);
+	ret_rm = rm_db_files(path, true, 1, files);
 	capture_stop(&c, &out, &err);
 	ha_stdin_restore(saved);
 	scratch_remove(dir);
@@ -306,7 +306,7 @@ MU_TEST(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none) {
 	scratch_make(dir, "admin");
 	path = g_strdup_printf("%s/typo.db", dir);
 	capture_start(&c);
-	ret = rm_db_files(path, 1, files);
+	ret = rm_db_files(path, false, 1, files);
 	capture_stop(&c, &out, &err);
 	created = stat(path, &st) == 0;
 	scratch_remove(dir);

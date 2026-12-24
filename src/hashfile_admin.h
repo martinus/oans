@@ -34,9 +34,9 @@ int for_each_stdin_line(int (*cb)(char *line, void *arg), void *arg);
 void stdin_unreadable(int err);
 
 /*
- * -R: remove each named path from the hashfile, a lone "-" reading the paths
- * from stdin. Answers 0, 1 when a path was not in it, -1 on an error.
+ * -R: remove each named path from the hashfile, or with stdin_list each path
+ * on stdin. Answers 0, 1 when a path was not in it, -1 on an error.
  */
-int rm_db_files(char *hashfile, int numfiles, char **files);
+int rm_db_files(char *hashfile, bool stdin_list, int numfiles, char **files);
 
 #endif	/* OANS_HASHFILE_ADMIN_H */

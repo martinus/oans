@@ -64,10 +64,9 @@
 # `oans -R - </some/dir` removed nothing and exited 0. Caught by
 # test_hashfile_admin_an_unreadable_list_is_an_error.
 <<<
-			stdin_unreadable(errno);
-			return -1;
+		stdin_unreadable(errno);
+		ret = -1;
 ===
-			break;
 >>>
 
 # -R drops the reader's error
@@ -80,7 +79,7 @@
 		for_each_stdin_line(rm_one_path, &rm);
 >>>
 
-# a "-" among other names reads stdin
+# a file called "-" reads stdin
 # The man page gives "-" that meaning only as the sole operand; a scan reads it
 # so too. Caught by test_hashfile_admin_rm_a_dash_among_names_is_a_file.
 <<<
