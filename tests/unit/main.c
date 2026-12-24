@@ -144,6 +144,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_summary_apportion_by_largest_remainder);
 	MU_RUN(test_progress_json_scanning_record_from_a_fixed_state);
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
+	MU_RUN(test_progress_json_scan_ends_with_its_settled_totals);
+	MU_RUN(test_progress_json_done_record_carries_the_exit_status);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
 	MU_RUN(test_storage_recommend_hash_and_walk_threads_on_an_ssd);
@@ -161,6 +163,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
+	MU_RUN(test_a_copied_layout_credits_the_files_bytes);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);

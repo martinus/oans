@@ -189,9 +189,11 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 		return false;
 
 	/*
-	 * Credit the whole file: nothing was read, so pscan_finish_file() would
-	 * otherwise fake-fill it, and the per-file row would sit at 0%.
+	 * Credit the file to the run's bytes as well as to its row, as
+	 * job_progress() does for bytes read: the listing counted it in the
+	 * total, and pscan_finish_file() sees a full row and adds nothing.
 	 */
+	f->tprogress->total_scanned_bytes += f->filesize;
 	f->tprogress->file_scanned_bytes = f->filesize;
 	atomic_fetch_add(&lc->copied_files, 1);
 	atomic_fetch_add(&lc->copied_bytes, f->filesize);

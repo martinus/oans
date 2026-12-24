@@ -65,6 +65,14 @@ struct scan_roots {
 	int	dropped;	/* replayed roots that no longer exist (#146) */
 };
 
+/* What a run did, for the --progress=json done event. */
+struct run_result {
+	uint64_t	files_scanned;
+	uint64_t	groups;
+	uint64_t	reclaimed;
+	bool		incomplete;	/* it exits EXIT_INCOMPLETE */
+};
+
 /*
  * The modes that read or change the hashfile without a scan, or INT_MIN for a
  * scan. They answer -1 when the hashfile cannot be opened, which a shell sees
@@ -113,18 +121,17 @@ static void set_priority(bool normal)
 
 /*
  * The run proper, on the frozen config: scan the roots, store the config,
- * find and (with -d) dedupe the duplicates, record the run. Sets *incomplete
- * when it exits EXIT_INCOMPLETE.
+ * find and (with -d) dedupe the duplicates, record the run. `res` (zeroed)
+ * has what was done, also after a failure.
  */
 static int run(const struct run_request *req, struct dedupe_driver *dd,
 	       struct dbhandle *db, const struct scan_roots *sr,
-	       bool *incomplete)
+	       struct run_result *res)
 {
 	const struct options *cfg = &req->opts;
 	/* The scan's state; the prune in process_duplicates() reads its seen-set. */
 	_cleanup_(filescan_release) struct filescan fs = {0};
 	int ret;
-	uint64_t files_scanned = 0;
 	uint64_t scan_skips[SCAN_SKIP__COUNT] = {0};
 
 	print_header(cfg);
@@ -136,7 +143,7 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	}
 
 	ret = scan_files(dd, &fs, cfg, req->stdin_list, sr->roots, sr->n, db,
-			 &files_scanned, scan_skips);
+			 &res->files_scanned, scan_skips);
 	if (ret)
 		return ret;
 
@@ -157,16 +164,11 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	 */
 	{
 		struct dedupe_report report = { 0 };
-		uint64_t groups, reclaimed;
 
 		if (process_duplicates(dd, &fs, cfg, db, &report))
 			ret = 1;
-		groups = report.groups;
-		reclaimed = report.reclaimed;
-
-		/* Terminal event for --progress=json (a no-op otherwise); before the
-		 * hashfile-only history record so in-memory runs report it too. */
-		pscan_json_done(files_scanned, groups, reclaimed);
+		res->groups = report.groups;
+		res->reclaimed = report.reclaimed;
 
 		/*
 		 * Append this run to the hashfile's history (fuels
@@ -179,9 +181,9 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 			struct run_record rec = {
 				.ts = time(NULL),
 				.duration_ms = (int64_t)(elapsed_seconds() * 1000.0),
-				.files_scanned = files_scanned,
-				.reclaimed = reclaimed,
-				.groups = groups,
+				.files_scanned = res->files_scanned,
+				.reclaimed = res->reclaimed,
+				.groups = res->groups,
 				.deduped = cfg->run_dedupe,
 				.skip_permission = scan_skips[SCAN_SKIP_PERMISSION],
 				.skip_unreadable = scan_skips[SCAN_SKIP_UNREADABLE],
@@ -217,7 +219,7 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	if (!ret && (fs_lock_roots_unusable(filescan_fs_lock(&fs)) ||
 		     sr->dropped)) {
 		ret = EXIT_INCOMPLETE;
-		*incomplete = true;
+		res->incomplete = true;
 	}
 	return ret;
 }
@@ -282,7 +284,8 @@ int main(int argc, char **argv)
 {
 	int ret;
 	struct scan_roots sr = {0};
-	bool incomplete = false, signalled = false;
+	struct run_result res = {0};
+	bool signalled = false;
 	struct scan_config replay = {0};
 	struct dedupe_driver dd = {0};
 	_cleanup_(run_request_free) struct run_request req = {0};
@@ -360,23 +363,11 @@ int main(int argc, char **argv)
 	 * it only through `const`, and each layer gets its slice as an argument.
 	 */
 	if (!ret)
-		ret = run(&req, &dd, db, &sr, &incomplete);
+		ret = run(&req, &dd, db, &sr, &res);
 
 	/* Whatever block a phase did not end - a failed scan, a signal in the
 	 * gap before the dedupe phase - goes, and the cursor comes back (#286). */
 	progress_abandon();
-
-	/*
-	 * What a shell reports for a signalled child, so a wrapper sees
-	 * "interrupted" rather than a distinct oans failure. Last, and only over
-	 * a success or an incomplete run (#284: a replay that had lost a root
-	 * exited 2 when interrupted): a real error found on the way out is the
-	 * more useful status, and it is not the signal's doing.
-	 */
-	if (interrupted() && (!ret || incomplete)) {
-		ret = 128 + interrupt_signo();
-		signalled = true;
-	}
 
 	scan_config_free(&replay);
 	free_all_filerecs();
@@ -389,11 +380,27 @@ int main(int argc, char **argv)
 #endif
 
 	/*
+	 * What a shell reports for a signalled child, so a wrapper sees
+	 * "interrupted" rather than a distinct oans failure. Last, and only over
+	 * a success or an incomplete run (#284: a replay that had lost a root
+	 * exited 2 when interrupted): a real error found on the way out is the
+	 * more useful status, and it is not the signal's doing.
+	 */
+	if (interrupted() && (!ret || res.incomplete)) {
+		ret = 128 + interrupt_signo();
+		signalled = true;
+	}
+
+	/*
 	 * Every other failure carries whatever its source returned - a SQLite
 	 * code, an errno - and SQLITE_INTERNAL is 2, which reads as
 	 * EXIT_INCOMPLETE. EXIT STATUS says 1 for all of them.
 	 */
-	if (ret && !incomplete && !signalled)
+	if (ret && !res.incomplete && !signalled)
 		ret = 1;
+
+	/* Here and nowhere else, so that a run that failed or was interrupted
+	 * ends its --progress=json stream like any other (a no-op without). */
+	pscan_json_done(res.files_scanned, res.groups, res.reclaimed, ret);
 	return ret;
 }

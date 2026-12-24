@@ -11,7 +11,8 @@ import os
 import subprocess
 import unittest
 
-from harness import DuperemoveTest, requires_reflink, DUPEREMOVE
+from harness import (DuperemoveTest, requires_reflink, DUPEREMOVE,
+                     skip_without_hooks)
 
 
 class ProgressJsonTest(DuperemoveTest):
@@ -107,6 +108,65 @@ class ProgressJsonTest(DuperemoveTest):
         done = [e for e in events if e.get("event") == "done"]
         self.assertEqual(len(done), 1)
         self.assertEqual(done[0]["files_scanned"], 3)
+
+    def _ends_with_done(self, *args, env=None, hashfile=None):
+        """Run a run that need not succeed; its one done event, checked to be
+        the last line and to carry the status the process exited with."""
+        skip_without_hooks(env)
+        p = subprocess.run(
+            [DUPEREMOVE, "-q", "--hash-threads=2", "--progress=json",
+             "--hashfile", hashfile or self.hf, *args],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ, **(env or {})))
+        lines = p.stderr.splitlines()
+        self.assertEqual(1, sum('"event":"done"' in ln for ln in lines),
+                         p.stderr)
+        done = json.loads(lines[-1])
+        self.assertEqual("done", done["event"])
+        self.assertEqual(p.returncode, done["exit_status"], p.stderr)
+        for k in ("elapsed_sec", "files_scanned", "groups_deduped",
+                  "reclaimed_bytes"):
+            self.assertIn(k, done)
+        return done
+
+    def test_every_run_ends_with_one_done_event(self):
+        """A monitor waits for the done line, so a run that failed or was
+        stopped must print it too, and say how it ended: a failed scan ended
+        the stream without one."""
+        for i in range(20):
+            self.write(f"tree/f{i}", os.urandom(65536))
+        self.sync()
+        d = self.path("tree")
+
+        self.assertEqual(0, self._ends_with_done("-r", d)["exit_status"])
+        # A root that is not there: complete, but less than asked.
+        self.assertEqual(
+            2, self._ends_with_done("-r", d, self.path("no"))["exit_status"])
+        # The scan fails: /proc is no filesystem oans can dedupe.
+        done = self._ends_with_done("-r", "/proc/self",
+                                    hashfile=self.path("other.db"))
+        self.assertEqual((1, 0), (done["exit_status"], done["files_scanned"]))
+        # It fails before the scan: the hashfile cannot be created.
+        done = self._ends_with_done("-r", d, hashfile="/nonexistent/x.db")
+        self.assertEqual(1, done["exit_status"])
+
+    def test_an_interrupted_run_ends_with_a_done_event(self):
+        for i in range(40):
+            self.write(f"tree/f{i}", os.urandom(65536))
+        self.sync()
+        done = self._ends_with_done("-r", self.path("tree"),
+                                    env={"DUPEREMOVE_INTERRUPT_AFTER": "3"})
+        self.assertEqual(130, done["exit_status"])
+
+    def test_the_last_hashing_record_is_complete(self):
+        for i in range(8):
+            self.write(f"tree/f{i}", os.urandom(65536))
+        self.sync()
+        _p, events = self._run("-r", self.path("tree"))
+        last = [e for e in events if e.get("phase") == "hashing"][-1]
+        self.assertEqual((8, 8, 8 * 65536, 8 * 65536),
+                         (last["files"], last["files_total"], last["bytes"],
+                          last["bytes_total"]))
 
     @requires_reflink
     def test_tty_stdout_has_no_progress_block(self):

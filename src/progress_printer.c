@@ -182,9 +182,15 @@ void pscan_join(bool continues)
 	/* The listing is done (STAGE_SCAN) and the csum pool has drained. */
 	progress_stage_set(ps, STAGE_HASH, ST_DONE);
 
-	/* JSON mode draws no block: nothing to leave or wipe, just release the
-	 * scan slots (the dedupe phase re-claims its own). */
+	/*
+	 * JSON mode draws no block: nothing to leave or wipe. One last hashing
+	 * record has the settled totals, as pdedupe_end() does for its phase:
+	 * at the printer's ~1/s a fast run's last one showed mid-phase figures.
+	 * Then release the scan slots (the dedupe phase re-claims its own).
+	 */
 	if (ps->json) {
+		progress_sum_scanned(ps);
+		progress_json_emit(ps, JP_HASH);
 		pscan_free_threads(ps);
 		return;
 	}
@@ -323,9 +329,11 @@ void progress_log_sink(FILE *stream, const char *fmt, va_list args)
 }
 
 /* Emitted once at the end of a run when --progress=json is set. */
-void pscan_json_done(uint64_t files_scanned, uint64_t groups, uint64_t reclaimed)
+void pscan_json_done(uint64_t files_scanned, uint64_t groups,
+		     uint64_t reclaimed, int exit_status)
 {
-	progress_json_done(&pstate, files_scanned, groups, reclaimed);
+	progress_json_done(&pstate, files_scanned, groups, reclaimed,
+			   exit_status);
 }
 
 void pdedupe_begin(unsigned int batches, unsigned int workers)

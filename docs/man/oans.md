@@ -482,8 +482,15 @@ to, a replay included.
     (computed exactly up front) and `work_done_bytes` counts up to it; these
     drive the smooth dedupe progress bar and are emitted raw (never clamped
     backwards), so `work_done_bytes` is non-decreasing and reaches
-    `work_total_bytes` on the last dedupe line. The final line is
-    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...}`.
+    `work_total_bytes` on the last dedupe line. A file whose hashes were taken
+    over from one with the same extent layout counts in `bytes` like one that
+    was read, so a scan that ran to its end finishes with a hashing line whose
+    `bytes` equals `bytes_total`. The final line is
+    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...,"exit_status":...}`.
+    Every run ends with it, also one that failed or was interrupted:
+    `exit_status` is what `oans` exits with (see *EXIT STATUS*), and the other
+    fields say what was done until then. Only a command line that `oans`
+    refuses prints none.
     Fields that are not yet known (an ETA, a rate) are omitted; a consumer
     reading a line at a time can ignore any line that is not valid JSON.
     Diagnostics share standard error with the stream (an unreadable file, a

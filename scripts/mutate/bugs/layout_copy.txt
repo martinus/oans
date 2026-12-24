@@ -1,0 +1,19 @@
+# file: src/layout_copy.c
+#
+# The snapshot-aware scan's copy of a donor's hashes (#206).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/layout_copy.txt
+#
+# What the copy stores is pinned by tests/integration/test_layout_copy.py; the
+# unit test is in tests/unit/test_scan_hash.c.
+
+# a copied file's bytes are credited to its row only
+# The listing had counted them in the total, so the scan progress of a tree of
+# snapshots stopped at the share of it that was read. Caught by
+# test_a_copied_layout_credits_the_files_bytes.
+<<<
+	f->tprogress->total_scanned_bytes += f->filesize;
+	f->tprogress->file_scanned_bytes = f->filesize;
+===
+	f->tprogress->file_scanned_bytes = f->filesize;
+>>>
