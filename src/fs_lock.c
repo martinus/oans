@@ -230,9 +230,11 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 		}
 
 		if (st.stx_dev_major == 0) {
-			dprintf("%s lives on an unsupported filesystem, skipping. "
-				"Please fill a bug if you think this is a mistake.\n",
-					dpath);
+			/* A pseudo or network filesystem. Only a root gets here:
+			 * the walkers ask with btrfs_only, or not at all. */
+			eprintf("Skipping %s: oans cannot identify its "
+				"filesystem (it has no UUID and no block "
+				"device)\n", dpath);
 			filescan_count_skip(lock->stats,
 					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
@@ -298,12 +300,14 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 }
 
 /*
- * A root refused before it could be locked onto a supported filesystem.
- * Returns false, which the seeding hands back.
+ * A root refused before it could be locked onto a supported filesystem, which
+ * is also one the run does not cover. Returns false, which the seeding hands
+ * back.
  */
 static bool seed_reject(struct fs_lock *lock)
 {
 	lock->seed_failed = true;
+	lock->roots_unusable++;
 	return false;
 }
 
@@ -427,7 +431,6 @@ static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
 				"on fs %s.\n", disp, found, locked);
 			filescan_count_skip(lock->stats,
 					    SCAN_SKIP_UNSUPPORTED_FS);
-			lock->roots_unusable++;
 			return seed_reject(lock);
 		}
 

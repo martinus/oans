@@ -122,8 +122,8 @@ struct fs_lock {
 	unsigned int roots_seeded;
 	/*
 	 * Scan roots named explicitly by the user (argv, or a "-" stdin list)
-	 * that could not be resolved or stat()ed (#146), or live on another
-	 * filesystem (#282).
+	 * that could not be resolved or stat()ed (#146), live on another
+	 * filesystem (#282), or could not be locked (seed_failed, above).
 	 *
 	 * Distinct from the general skip counters: a root is *user input*, so
 	 * failing to use one is always worth an error, where a file met
@@ -176,7 +176,8 @@ void fs_lock_pin(struct fs_lock *lock, const uuid_t uuid);
  */
 bool fs_lock_root(struct fs_lock *lock, const char *path,
 		  const struct statx *st);
-/* A root that could not be locked before fs_lock_root() could ask. */
+/* A root that could not be locked before fs_lock_root() could ask; counted as
+ * unusable, like every root fs_lock_root() refuses. */
 void fs_lock_root_unlocked(struct fs_lock *lock);
 /* A root that could not be resolved or stat()ed (#146). */
 void fs_lock_root_unusable(struct fs_lock *lock);
@@ -211,7 +212,8 @@ bool fs_lock_report_unusable(const struct fs_lock *lock);
 
 /*
  * How many roots named on the command line (or in a "-" stdin list) the run
- * does not cover: not resolved, not stat()ed, or on another filesystem. The
+ * does not cover: not resolved, not stat()ed, on another filesystem, or on one
+ * that could not be identified. The
  * caller reports it in the exit status instead of exiting 0. Config-driven
  * skips are deliberately excluded.
  */

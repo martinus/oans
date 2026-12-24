@@ -112,28 +112,24 @@
 			declare_display_path(disp, path);
 >>>
 
-# a root refused against the hashfile's UUID is not counted as uncovered
+# a root that cannot be locked is not counted as uncovered
+# Beside a root that could be, it was dropped and the run exited 0. Caught by
+# test_fs_lock_a_root_that_cannot_be_probed_locks_nothing.
 <<<
-			filescan_count_skip(lock->stats,
-					    SCAN_SKIP_UNSUPPORTED_FS);
-			lock->roots_unusable++;
-			return seed_reject(lock);
+	lock->seed_failed = true;
+	lock->roots_unusable++;
 ===
-			filescan_count_skip(lock->stats,
-					    SCAN_SKIP_UNSUPPORTED_FS);
-			return seed_reject(lock);
+	lock->seed_failed = true;
 >>>
 
 # a root that cannot be probed is no seed failure
 # With no root seeded, the run then reports "Nothing to deduplicate" and
 # exits 0 instead of failing.
 <<<
-static bool seed_reject(struct fs_lock *lock)
-{
 	lock->seed_failed = true;
+	lock->roots_unusable++;
 ===
-static bool seed_reject(struct fs_lock *lock)
-{
+	lock->roots_unusable++;
 >>>
 
 # a seeded root does not clear the seed failure

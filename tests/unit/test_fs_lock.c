@@ -351,12 +351,13 @@ MU_TEST(test_fs_lock_the_hashfile_uuid_pins_the_filesystem) {
 /*
  * A root whose filesystem cannot be probed is locked onto nothing. With no
  * root seeded that is a seed failure, so the run fails loudly instead of
- * reporting nothing to do; it is not counted as an unusable root.
+ * reporting nothing to do. It is also a root the run does not cover: beside
+ * one that could be locked, it used to be dropped with exit 0.
  */
 MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	struct statx st = fl_dir(8, 1);
 	bool unpinned, pinned_probe, then_ok, failed, failed_pinned, failed_after;
-	unsigned int unusable, unusable_pinned;
+	unsigned int unusable, unusable_pinned, unusable_after;
 	bool pinned_after, unlocked_failed, counted;
 	uuid_t a;
 	char *err;
@@ -380,21 +381,23 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	then_ok = lock_root(&fl_lock, fl_probe, "/a", &st);
 	fs_lock_root_seeded(&fl_lock);
 	failed_after = fs_lock_seed_failed(&fl_lock);
+	unusable_after = fs_lock_roots_unusable(&fl_lock);
 
 	fl_restart();
 	fs_lock_root_unlocked(&fl_lock);
 	unlocked_failed = fs_lock_seed_failed(&fl_lock);
 	fs_lock_root_unusable(&fl_lock);
-	counted = fs_lock_roots_unusable(&fl_lock) == 1;
+	counted = fs_lock_roots_unusable(&fl_lock) == 2;
 	err = fl_end();
 
 	mu_check(!unpinned);
 	mu_check(failed);
-	mu_check(unusable == 0);
+	mu_check(unusable == 1);
 	mu_check(!pinned_after);
 	mu_check(!pinned_probe);
 	mu_check(failed_pinned);
-	mu_check(unusable_pinned == 0);
+	mu_check(unusable_pinned == 1);
+	mu_check(unusable_after == 1);
 	mu_check(then_ok);
 	mu_check(!failed_after);
 	mu_check(unlocked_failed);
