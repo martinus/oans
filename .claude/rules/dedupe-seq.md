@@ -27,6 +27,7 @@ dedupe_seq (incremental dedupe):
   - `tgt` keeps a target-only window's group only if another member loads, else `push_results()` skips a group of one; that line is `--debug`, with one `-v` count.
   - A target that fails (will not open, or not again for the second batch; changed, replaced or gone since the scan) breaks this: each window goes on with a member of its own. So its whole group is tried again (below), and the next run loads all of them in one window.
   - Pinned by `test_a_new_whole_file_target_takes_the_older_copies_with_it`, `test_every_window_takes_the_same_extent_target` (row order defeats every weaker key).
+  - Not fixed: in partial mode a block group can give a file a hole without its row getting `FILE_HAS_HOLE` (4 of 2,361 random trees), so a later copy's election ranks it as dense.
 
 Files to try again:
 
