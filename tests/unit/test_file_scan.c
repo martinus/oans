@@ -534,7 +534,7 @@ MU_TEST(test_a_walk_that_never_ran_is_freed_with_the_scan) {
 	mu_check(fs.walk.dirq != NULL);
 	filescan_free(&fs);
 	mu_check(fs.walk.dirq == NULL);
-	scan_seen_free_files(&fs.seen);
+	filescan_release(&fs);
 }
 
 /*
