@@ -539,3 +539,15 @@ MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
 	mu_assert_int_eq(1, (int)partial_groups);
 	mu_assert_int_eq(DEDUPE_COMMIT_GROUPS, (int)plain_groups);
 }
+
+/*
+ * The done event's file count: what was queued, or for a scan cut short the
+ * files that got their hashes. It said all of them were scanned.
+ */
+MU_TEST(test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed) {
+	const struct scan_totals scan = { .files = 50, .hashed_files = 7 };
+	const struct layout_copy_stats copied = { .files = 3, .bytes = 11 };
+
+	mu_check(files_done(40, &scan, &copied, false) == 40);
+	mu_check(files_done(40, &scan, &copied, true) == 10);
+}

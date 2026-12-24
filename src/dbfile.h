@@ -117,7 +117,8 @@ struct dbhandle *dbfile_open_handle(char *filename);
  */
 struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given);
 /* Read-only open for report modes: no writes, safe to run while another oans
- * is deduping the same hashfile. NULL if missing or not an oans hashfile. */
+ * is deduping the same hashfile, and every read until the close sees the same
+ * snapshot. NULL if missing or not an oans hashfile. */
 struct dbhandle *dbfile_open_handle_ro(char *filename);
 /*
  * Whether a bare `oans --hashfile=X` finds a scan configuration in `filename`

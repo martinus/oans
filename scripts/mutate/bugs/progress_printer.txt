@@ -94,3 +94,25 @@
 	if (!ps->printer.running)
 		return false;
 >>>
+
+# the scan's stream ends mid-hashing
+# The printer emits about once a second, so a fast run's last hashing record,
+# if it had one at all, never reached bytes_total. Caught by
+# test_progress_json_scan_ends_with_its_settled_totals.
+<<<
+		progress_sum_scanned(ps);
+		progress_json_emit(ps, JP_HASH);
+		pscan_free_threads(ps);
+===
+		pscan_free_threads(ps);
+>>>
+
+# the scan's last record repeats the printer's sums
+# Not shipped: written with the closing record. The sums are only refreshed by
+# whoever emits. Caught by test_progress_json_scan_ends_with_its_settled_totals.
+<<<
+		progress_sum_scanned(ps);
+		progress_json_emit(ps, JP_HASH);
+===
+		progress_json_emit(ps, JP_HASH);
+>>>

@@ -1345,3 +1345,67 @@ MU_TEST(test_progress_tty_header_fields_keep_their_columns) {
 	col_magenta = saved[6];
 	g_free(store);
 }
+
+/*
+ * The scan ends its --progress=json stream with the settled totals: the
+ * printer's own records come about once a second, so on a fast run the last
+ * one was mid-scan and a consumer never saw bytes reach bytes_total. Here the
+ * listing ends during the printer's pause, after its one scanning record.
+ */
+MU_TEST(test_progress_json_scan_ends_with_its_settled_totals) {
+	uint64_t files = pstate.scan.total_files_count;
+	uint64_t bytes = pstate.scan.total_bytes_count;
+	bool listed = pstate.scan.listing_completed;
+	struct pscan_thread *slot;
+	struct capture c;
+	char *out, *err, *last;
+
+	pstate.scan.total_files_count = 1;
+	pstate.scan.total_bytes_count = 4096;
+	pstate.scan.listing_completed = false;
+	pstate.json = true;
+	capture_start(&c);
+	pscan_run();
+	g_usleep(20 * 1000);		/* the scanning record is out */
+	slot = pscan_claim_slot(1, thread_scanning);
+	pscan_set_file(slot, "/x", 4096);
+	pscan_finish_file(&slot);
+	pscan_join(false);
+	capture_stop(&c, &out, &err);
+	pstate.json = false;
+	pstate.scan.total_files_count = files;
+	pstate.scan.total_bytes_count = bytes;
+	pstate.scan.listing_completed = listed;
+
+	last = strstr(err, "{\"phase\":\"hashing\"");
+	mu_assert_string_eq("", out);
+	mu_check(last != NULL);
+	mu_check(strstr(last, "\"files\":1,\"files_total\":1,"
+			      "\"bytes\":4096,\"bytes_total\":4096"));
+	mu_check(pstate.scan.threads == NULL);
+	g_free(out);
+	g_free(err);
+}
+
+/* The done record's fields, and nothing at all without --progress=json. */
+MU_TEST(test_progress_json_done_record_carries_the_exit_status) {
+	struct progress_state ps;
+	struct capture c;
+	char *out, *err;
+
+	memset(&ps, 0, sizeof(ps));
+	capture_start(&c);
+	progress_json_done(&ps, 1, 2, 3, 4);
+	ps.json = true;
+	progress_json_done(&ps, 7, 5, 4096, 130);
+	capture_stop(&c, &out, &err);
+
+	mu_assert_string_eq("", out);
+	mu_check(g_str_has_prefix(err, "{\"event\":\"done\",\"elapsed_sec\":"));
+	mu_check(g_str_has_suffix(err,
+		",\"files_scanned\":7,\"groups_deduped\":5,"
+		"\"reclaimed_bytes\":4096,\"exit_status\":130}\n"));
+	mu_check(strchr(err, '\n') == err + strlen(err) - 1);
+	g_free(out);
+	g_free(err);
+}
