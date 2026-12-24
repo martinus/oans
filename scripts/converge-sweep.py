@@ -10,6 +10,9 @@ zero bytes, two or three copies written on their own, and now and then a copy of
 part of it. Each copy is flushed at places of its own: a compressed extent starts
 where a flush did, and written in one go all start at multiples of 128 KiB, which
 a request's 32 MiB is too, so none is ever cut (0 of 24 trees found the bug).
+With --inline half of the copies have an inline first block (#477); a tree of
+three or more files then gets a run in between, because two copies of an inline
+target end with a block each, and a run that elects one of them frees the other.
 `chattr +c` makes btrfs compress; it needs a btrfs directory (--dir, default a
 new one below $DUPEREMOVE_TEST_DIR or ~/.itest-scratch), which is removed
 afterwards.
@@ -53,10 +56,12 @@ def content(rng, size):
     return bytes(out[:size])
 
 
-def build(rng, tree):
+def build(rng, tree, inline):
     os.mkdir(tree)
     subprocess.run(["chattr", "+c", tree], check=True)
     data = content(rng, rng.randint(33 * MIB, 100 * MIB))
+    if inline:
+        data = b"inline text\n" * 341 + b"end\n" + data[4 * KIB:]
     files = {f"copy{i}": data for i in range(rng.randint(2, 3))}
     if rng.random() < 0.3:
         files["part"] = data[rng.randint(0, 200) * 4 * KIB:]
@@ -65,6 +70,8 @@ def build(rng, tree):
             at = 0
             while at < len(body):
                 n = rng.randint(1, 4096) * 4 * KIB
+                if inline and at == 0 and rng.random() < 0.5:
+                    n = 4 * KIB
                 f.write(body[at:at + n])
                 f.flush()
                 os.fsync(f.fileno())
@@ -81,15 +88,18 @@ def digests(tree):
     return out
 
 
-def storage(tree, only=""):
+def storage(tree, only="", inline=False):
     """Every distinct place the tree's files are on: the address of a compressed
-    extent, each block of any other."""
+    extent, each block of any other. With `inline`, not a first block stored
+    apart from the rest."""
     from harness import fiemap_extents
     places = set()
     for name in os.listdir(tree):
         if not name.startswith(only):
             continue
-        for _log, phys, length, flags in fiemap_extents(os.path.join(tree, name)):
+        for log, phys, length, flags in fiemap_extents(os.path.join(tree, name)):
+            if inline and log == 0 and length == 4 * KIB:
+                continue
             if flags & ENCODED:
                 places.add((True, phys))
             else:
@@ -97,9 +107,10 @@ def storage(tree, only=""):
     return places
 
 
-def shares_all(tree):
-    """Whether the whole-file copies are on one copy's storage."""
-    return storage(tree, "copy") == storage(tree, "copy0")
+def shares_all(tree, inline):
+    """Whether the whole-file copies are on one copy's storage. A first block
+    of their own is right where another copy has it inline."""
+    return storage(tree, "copy", inline) == storage(tree, "copy0", inline)
 
 
 def run(oans, tree, hashfile, extra):
@@ -123,9 +134,11 @@ def one_tree(args, work, seed):
     top = os.path.join(work, str(seed))
     os.mkdir(top)
     tree = os.path.join(top, "t")
-    count = build(random.Random(seed), tree)
+    count = build(random.Random(seed), tree, args.inline)
     before, fresh = digests(tree), len(storage(tree))
     first = run(args.oans, tree, os.path.join(top, "h1"), args.extra)
+    if args.inline and count > 2:
+        run(args.oans, tree, os.path.join(top, "h1b"), args.extra)
     settled = storage(tree)
     again = run(args.oans, tree, os.path.join(top, "h2"), args.extra)
 
@@ -136,7 +149,7 @@ def one_tree(args, work, seed):
         wrong.append("storage moved")
     if digests(tree) != before:
         wrong.append("CONTENTS CHANGED")
-    if not shares_all(tree):
+    if not shares_all(tree, args.inline):
         wrong.append("copies on storage of their own")
     if wrong or args.verbose:
         print(f"{seed}: {count} files, {fresh} -> {len(settled)} places, "
@@ -154,6 +167,8 @@ def main():
     ap.add_argument("-j", "--jobs", type=int, default=4)
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="a line for each tree, not only for a bad one")
+    ap.add_argument("--inline", action="store_true",
+                    help="give half of the copies an inline first block")
     ap.add_argument("--dir", help="where to put the trees")
     ap.add_argument("extra", nargs="*", help="oans options, after --")
     args = ap.parse_args()

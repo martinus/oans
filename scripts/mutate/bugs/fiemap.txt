@@ -292,3 +292,23 @@
 ===
 	uint64_t rec[3] = { loff, poff ? 0 : 1, len };
 >>>
+
+# ---------------------------------------------------------------- inline data (not shipped)
+
+# inline data that ends inside a block leaves the rest of the block
+# Caught by test_fiemap_inline_head.
+<<<
+	r.end += bs - 1;
+	r.end -= r.end % bs;
+	return MIN(r.end, len);
+===
+	return MIN(r.end, len);
+>>>
+
+# inline data further on counts as the start of the range
+# Caught by test_fiemap_inline_head.
+<<<
+	    !record_in_range(e, off, len, &r) || r.start)
+===
+	    !record_in_range(e, off, len, &r))
+>>>

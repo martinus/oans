@@ -87,11 +87,10 @@
 # what releasing that extent frees. Caught by
 # test_dedupe_io_culls_against_the_target_not_pairwise.
 <<<
-				added += range_set_add(&env->freed, p->addr,
-					p->addr + MIN(p->len,
-						      d->shared - p->off));
+				added += range_set_add(&env->freed, p.addr,
+						       p.addr + p.len);
 ===
-				added += MIN(p->len, d->shared - p->off);
+				added += p.len;
 >>>
 
 # ---------------------------------------------------------------- #317
@@ -659,7 +658,9 @@
 <<<
 		plan->store_len = in_blocks(plan, plan->len);
 ===
-		plan->store_len = plan->cmp_len;
+		plan->store_len = dedupe_shareable_len(plan->env->io,
+						       plan->target->e_file->fd,
+						       plan->len);
 >>>
 
 # a batch knows nothing of the target's data
@@ -792,4 +793,87 @@
 		if (plan->keep && file->may_keep && target_is_elected(plan))
 ===
 		if (plan->keep && target_is_elected(plan))
+>>>
+
+# ---------------------------------------------------------------- #477
+
+# the target's inline data is asked for like the rest
+# The kernel cannot share it and gives the destination a new block, so every run
+# without the hashfile found the pair different and deduped it again. Caught by
+# test_dedupe_io_leaves_out_the_targets_inline_data.
+<<<
+		plan->tgt_inline = fiemap_inline_head(plan->tgt_map,
+						      plan->target->e_loff,
+						      plan->len, plan->bs);
+===
+>>>
+
+# the block exchanged for a new one counts as freed
+# 4 KiB were reported as reclaimed each time. Caught by
+# test_dedupe_io_takes_the_first_block_off_a_longer_extent.
+<<<
+			if (piece_within(&p, plan->tgt_inline, d->shared))
+===
+			if (piece_within(&p, 0, d->shared))
+>>>
+
+# ---------------------------------------------------------------- inline data, not shipped
+
+# a first block stays, whatever it is on
+# It can be all that is left of a longer extent, or a part of one, and keeps all
+# of that on disk: 0 of 320 MiB came free, 6 of 605. Caught by
+# test_dedupe_io_leaves_out_the_targets_inline_data and
+# test_dedupe_io_takes_the_first_block_off_a_longer_extent.
+<<<
+		.from = fiemap_inline_head(map, member->e_loff, plan->len,
+					   plan->bs) ? plan->tgt_inline : 0,
+===
+		.from = plan->tgt_inline,
+>>>
+
+# a copy that has its first block inline too is asked for it
+# It gets a block of its own, 4 KiB more on disk. Caught by
+# test_dedupe_io_leaves_out_the_targets_inline_data.
+<<<
+		.from = fiemap_inline_head(map, member->e_loff, plan->len,
+					   plan->bs) ? plan->tgt_inline : 0,
+===
+		.from = 0,
+>>>
+
+# a target that is inline as a whole differs from everything
+# Caught by test_dedupe_io_dedupes_a_tail_behind_inline_data.
+<<<
+	return !len || fiemap_maps_share(plan->tgt_map,
+===
+	return fiemap_maps_share(plan->tgt_map,
+>>>
+
+# only the target's inline data is no difference
+# With the other one of a settled pair as the target, which a fresh hashfile's
+# ids can bring, the pair was deduped again, for 0 bytes. Caught by
+# test_dedupe_io_leaves_inline_data_of_a_copy_that_shares_the_rest.
+<<<
+	uint64_t skip = MAX(plan->tgt_inline,
+			    fiemap_inline_head(map, member->e_loff, plan->len,
+					       plan->bs));
+===
+	uint64_t skip = plan->tgt_inline;
+>>>
+
+# a refused member is asked for the block the target has inline
+# It gets a new one before its request is even queued. Caught by
+# test_dedupe_io_asks_a_refused_member_behind_inline_data.
+<<<
+					      plan->target->e_loff +
+					      plan->tgt_inline,
+					      plan->len - plan->tgt_inline,
+					      member->e_file->fd,
+					      member->e_loff +
+					      plan->tgt_inline);
+===
+					      plan->target->e_loff,
+					      plan->len,
+					      member->e_file->fd,
+					      member->e_loff);
 >>>

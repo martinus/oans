@@ -32,7 +32,7 @@ KiB = 1024
 DELAY_MS = 2000
 # The probe's verdict: the old code held the lock for at least DELAY_MS at a
 # stretch (no timer 4.0 s, a timer with the lost wakeup 2.0 s); the timer
-# commits after 100 ms (0.05 s measured, under valgrind too). 1 s tells them
+# commits after 100 ms (up to 0.2 s measured, under valgrind too). 1 s tells them
 # apart on a loaded box. Each second of DELAY_MS is 3 s of the suite's
 # parallel phase, which this test sets.
 LONGEST_OK = 1.0
@@ -64,6 +64,10 @@ class DedupeWriteLockTest(DuperemoveTest):
         self.sync()
         env = {"DUPEREMOVE_DEDUPE_DELAY_MS": str(DELAY_MS)}
         skip_without_hooks(env)
+        # Scanned before: creating the hashfile is one transaction (#463), over
+        # 1 s of it under valgrind on a loaded runner.
+        self.dm("-r", self.path("tree"))
+        self.assertDmOk()
 
         proc = subprocess.Popen(
             [DUPEREMOVE, "-q", "-rd", "--dedupe-threads=1",
