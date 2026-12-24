@@ -14,6 +14,7 @@ Physical-layout assertions, so serial - see DuperemoveTest.serial.
 """
 
 import fcntl
+import json
 import os
 import struct
 import subprocess
@@ -83,6 +84,22 @@ class LayoutCopyTest(DuperemoveTest):
         self.assertEqual(control, copy,
                          "the copied hashes differ from hashing the file")
         self.assertGreater(copied, 0, "nothing matched an identical layout")
+
+    def test_copied_files_count_towards_the_scan_progress(self):
+        """The listing counts a file's bytes before anyone knows that they
+        need not be read. The copy did not credit them, so the scan of a tree
+        of snapshots ended at a fraction of bytes_total."""
+        self._fill(n=3)
+        self.snapshot(self.live, "snap")
+        self.sync()
+        self.dm("-r", "--io-threads=1", self.work, "--progress=json",
+                quiet=False)
+        self.assertDmOk()
+        self.assertGreater(self.layout_copies(), 0)
+        last = [json.loads(ln) for ln in self.out.splitlines()
+                if ln.startswith('{"phase":"hashing"')][-1]
+        self.assertGreaterEqual(last["bytes_total"], 6 * SIZE)
+        self.assertEqual(last["bytes_total"], last["bytes"])
 
     def test_block_hashes_are_copied_too(self):
         # --dedupe-options=partial is the only mode that stores block hashes,
