@@ -57,8 +57,8 @@
 # none: two ranges are declared shared that are not, and a dedupe that was real
 # is skipped. Caught by test_fiemap_maps_share_by_compressed_extent.
 <<<
-	if (a->fe_flags & FIEMAP_EXTENT_ENCODED)
-		return a->fe_physical == b->fe_physical;
+	if (e->fe_flags & FIEMAP_EXTENT_ENCODED)
+		return e->fe_physical;
 ===
 >>>
 
@@ -67,9 +67,10 @@
 # and inline records have none at all. Comparing them means comparing zeroes,
 # and two files with an unwritten extent each would read as sharing it.
 <<<
-	if ((a->fe_flags | b->fe_flags) & FIEMAP_NO_PHYS)
-		return false;
+	return !((a->fe_flags | b->fe_flags) & FIEMAP_NO_PHYS) &&
+	       address_at(a, a_off) == address_at(b, b_off);
 ===
+	return address_at(a, a_off) == address_at(b, b_off);
 >>>
 
 # ---------------------------------------------------------------- #471
@@ -78,21 +79,44 @@
 # A file copied from the middle of an extent has a record that begins there, the
 # source's begins at the extent. Caught by test_fiemap_maps_share_by_address.
 <<<
-	return a->fe_physical + (a_off - a->fe_logical) ==
-	       b->fe_physical + (b_off - b->fe_logical);
+	       address_at(a, a_off) == address_at(b, b_off);
 ===
-	return a->fe_physical == b->fe_physical &&
-	       a_off - a->fe_logical == b_off - b->fe_logical;
+	       a->fe_physical == b->fe_physical &&
+	       ((a->fe_flags & FIEMAP_EXTENT_ENCODED) ||
+		a_off - a->fe_logical == b_off - b->fe_logical);
 >>>
 
 # two parts of one compressed extent are different storage
 # What the check did until #471. Caught by
 # test_fiemap_maps_share_by_compressed_extent.
 <<<
-		return a->fe_physical == b->fe_physical;
+	       address_at(a, a_off) == address_at(b, b_off);
 ===
-		return a->fe_physical == b->fe_physical &&
-		       a_off - a->fe_logical == b_off - b->fe_logical;
+	       address_at(a, a_off) == address_at(b, b_off) &&
+	       (!(a->fe_flags & FIEMAP_EXTENT_ENCODED) ||
+		a_off - a->fe_logical == b_off - b->fe_logical);
+>>>
+
+# ---------------------------------------------------------------- the stored poff
+
+# a range is stored at the address of its first record alone
+# An extent whose dedupe failed after 32 MiB got the target's address, and the
+# next run culled it instead of trying the rest again. Caught by
+# test_dedupe_io_finishes_an_extent_that_failed_half_way.
+<<<
+	if ((e->fe_flags & FIEMAP_NO_PHYS) || e->fe_logical > start ||
+	    e->fe_logical + e->fe_length < start + length)
+		return 0;
+===
+>>>
+
+# a range is stored at the address its record begins at
+# Of a range further into the record that is another range's address. Caught by
+# test_fiemap_range_poff_answers_for_the_whole_range.
+<<<
+	*poff = address_at(e, start);
+===
+	*poff = e->fe_physical;
 >>>
 
 # ---------------------------------------------------------------- not shipped

@@ -90,7 +90,7 @@ paths:
 
 ## The workers' system calls: `struct dedupe_io_ops` (step 4.3)
 
-- Every system call on a member goes through `env->io` (`dedupe_io.h`): open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`, `fiemap_first_extent_poff()`, `fiemap_count_shared()`), the prefetch `pread`, `FIDEDUPERANGE`.
+- Every system call on a member goes through `env->io` (`dedupe_io.h`): open/close (`filerec_open()`, `OPEN_ONCE(name, io)`), fstat, fstatfs (`dedupe_blocksize()`), both FIEMAP calls (`do_fiemap_range()`, `fiemap_range_poff()`, `fiemap_count_shared()`), the prefetch `pread`, `FIDEDUPERANGE`.
   - Passed down as an argument; no process-wide current table. oans passes `dedupe_io_sys` to `dedupe_phase_begin()`.
   - A new call on this path goes in the table: a bare one reaches the kernel with the fake's descriptor (EBADF) and the unit tests lose that path.
   - The block-size cache is `dedupe_io_sys`'s only; a fake's (`fk.bs`, default 4 KiB) is asked every time.

@@ -53,12 +53,11 @@ static int fiemap_scan_extent(const struct dedupe_io_ops *io,
 		return ret;
 
 	/*
-	 * We only need this one extent's physical offset. On a large/fragmented
+	 * We only need this one range's physical offset. On a large/fragmented
 	 * file, do_fiemap() would enumerate every extent just to fetch it.
 	 */
-	ret = fiemap_first_extent_poff(io, extent->e_file->fd,
-				       extent->e_loff, extent_len(extent),
-				       &extent->e_poff);
+	ret = fiemap_range_poff(io, extent->e_file->fd, extent->e_loff,
+				extent_len(extent), &extent->e_poff);
 	filerec_close(extent->e_file, io);
 	return ret;
 }

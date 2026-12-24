@@ -708,6 +708,110 @@ MU_TEST(test_prop_maps_share_exactly_when_every_block_does) {
 	mu_check(same > 2000 && differ > 2000);
 }
 
+/* A file of these records, for the functions that map one themselves. */
+static struct { const struct fm_rec *recs; unsigned int n; } rf;
+
+static int rf_ioctl(int fd [[maybe_unused]], unsigned long request, void *arg)
+{
+	struct fiemap *fm = arg;
+	unsigned int n = 0;
+
+	if (request != FS_IOC_FIEMAP || !fm->fm_extent_count)
+		abort();
+	for (unsigned int i = 0; i < rf.n && n < fm->fm_extent_count; i++) {
+		const struct fm_rec *r = &rf.recs[i];
+
+		if (r->log + r->len <= fm->fm_start ||
+		    r->log >= fm->fm_start + fm->fm_length)
+			continue;
+		fm->fm_extents[n++] = (struct fiemap_extent){
+			.fe_logical = r->log, .fe_physical = r->phys,
+			.fe_length = r->len, .fe_flags = r->flags };
+	}
+	fm->fm_mapped_extents = n;
+	return 0;
+}
+
+static const struct dedupe_io_ops rf_ops = { .ioctl = rf_ioctl };
+
+/* fiemap_range_poff() of a range of these records; UINT64_MAX for an error. */
+static uint64_t poff_of(const struct fm_rec *recs, unsigned int n, uint64_t off,
+			uint64_t len)
+{
+	uint64_t poff = 12345;
+
+	rf.recs = recs;
+	rf.n = n;
+	return fiemap_range_poff(&rf_ops, 0, off, len, &poff) ? UINT64_MAX : poff;
+}
+
+/*
+ * The address stored for a deduped range is that of the range, not of the
+ * record it lies in, and there is none (0) unless one record covers it.
+ */
+MU_TEST(test_fiemap_range_poff_answers_for_the_whole_range) {
+	const uint64_t at = 1 << 20;
+	struct fm_rec recs[] = {
+		{4096, at, 16384, 0},
+		{20480, 5 * at, 8192, 0},
+		{32768, 7 * at, 131072, FIEMAP_EXTENT_ENCODED},
+		{163840, 0, 8192, FIEMAP_EXTENT_DELALLOC},
+	};
+
+	mu_check(poff_of(recs, 4, 4096, 16384) == at);
+	mu_check(poff_of(recs, 4, 8192, 12288) == at + 4096);
+	mu_check(poff_of(recs, 4, 8192, 4096) == at + 4096);
+	mu_check(poff_of(recs, 4, 36864, 4096) == 7 * at);
+	/* Into the next record, a hole behind it, a hole before it. */
+	mu_check(poff_of(recs, 4, 4096, 20480) == 0);
+	mu_check(poff_of(recs, 4, 20480, 12288) == 0);
+	mu_check(poff_of(recs, 4, 0, 8192) == 0);
+	/* No address to add an offset to. */
+	mu_check(poff_of(recs, 4, 167936, 4096) == 0);
+	mu_check(poff_of(recs, 4, 28672, 4096) == UINT64_MAX);
+}
+
+/*
+ * Two ranges of one length with the same address are what fiemap_maps_share()
+ * calls shared: the cull drops a member by its address alone, and one the exact
+ * check would send to the kernel must not be among them (#186).
+ */
+MU_TEST(test_prop_ranges_of_one_address_share) {
+	unsigned int equal = 0;
+
+	declare_prop(p, 20000);
+
+	while (prop_next(&p)) {
+		struct mb tgt[MB_BLOCKS], dst[MB_BLOCKS];
+		struct fm_rec rt[MB_BLOCKS], rd[MB_BLOCKS];
+		uint64_t len = prop_range(&p, 1, 4), a, b;
+		uint64_t to = prop_below(&p, MB_BLOCKS - len + 1);
+		uint64_t fro = prop_below(&p, MB_BLOCKS - len + 1);
+		unsigned int nt, nd;
+
+		mb_fill(&p, tgt, 0, MB_BLOCKS);
+		mb_fill(&p, dst, 0, MB_BLOCKS);
+		if (prop_bool(&p))	/* the same first block */
+			dst[fro] = tgt[to];
+		if (prop_bool(&p))
+			memcpy(dst + fro, tgt + to, len * sizeof(*dst));
+		nt = mb_map(&p, tgt, rt);
+		nd = mb_map(&p, dst, rd);
+
+		a = poff_of(rt, nt, to * PROP_BLOCK, len * PROP_BLOCK);
+		b = poff_of(rd, nd, fro * PROP_BLOCK, len * PROP_BLOCK);
+		if (a != b || a == 0 || a == UINT64_MAX)
+			continue;
+		/* The model's compressed extents lie inside a plain one. */
+		if (tgt[to].ext != dst[fro].ext)
+			continue;
+		equal++;
+		prop_check(&p, share(rt, nt, to * PROP_BLOCK, rd, nd,
+				     fro * PROP_BLOCK, len * PROP_BLOCK));
+	}
+	mu_check(equal > 1000);
+}
+
 /*
  * The convergence property, from the other end than test_dedupe_idempotent.py
  * reaches it: a range always already shares storage with *itself*, so a second
@@ -1044,7 +1148,8 @@ MU_TEST(test_fiemap_maps_a_real_file) {
 	{
 		uint64_t poff = 0;
 
-		mu_check(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, 0, f.size, &poff) == 0);
+		mu_check(fiemap_range_poff(&dedupe_io_sys, f.fd, 0,
+					   fm->fm_extents[0].fe_length, &poff) == 0);
 		mu_assert(poff == fm->fm_extents[0].fe_physical,
 			  "the shortcut disagreed with the full map");
 	}
@@ -1461,7 +1566,7 @@ MU_TEST(test_fiemap_range_answers_for_the_range_asked_for) {
 	hole = do_fiemap_range(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK);
 	mu_assert(hole != NULL, "a hole was reported as an error");
 	mu_assert(hole->fm_mapped_extents == 0, "a hole was reported as an extent");
-	mu_assert(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
+	mu_assert(fiemap_range_poff(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
 		  "the shortcut found an extent in a hole");
 
 	/* Past the end of the file. */

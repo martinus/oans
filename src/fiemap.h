@@ -43,13 +43,14 @@ struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 			       uint64_t start, uint64_t length);
 
 /*
- * Physical offset of the first extent overlapping [start, start+length), via a
- * single fiemap ioctl. Returns 0 and sets *poff on success, -1 on error or when
- * the range maps no extents.
+ * The disk address of [start, start+length), via a single fiemap ioctl; for a
+ * range inside a compressed extent, the extent's. In *poff, 0 when no single
+ * record covers the range. Ranges of one length with the same address, not 0,
+ * share all their storage as fiemap_maps_share() has it. Returns 0 on success,
+ * -1 on error or when the range maps no extents.
  */
-int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
-			     uint64_t start, uint64_t length, uint64_t *poff);
-
+int fiemap_range_poff(const struct dedupe_io_ops *io, int fd,
+		      uint64_t start, uint64_t length, uint64_t *poff);
 /*
  * Count how much of the area between start_off and end_off is shared.
  */

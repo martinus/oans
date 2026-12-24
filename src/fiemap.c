@@ -276,35 +276,64 @@ struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 	return fm;
 }
 
+/* Extents whose fe_physical is not a real, stable on-disk location. */
+#define FIEMAP_NO_PHYS (FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | \
+			FIEMAP_EXTENT_DATA_INLINE)
+
 /*
- * Physical offset of the first extent overlapping [start, start+length).
+ * Where offset `off` of a file, inside record `e`, is stored.
  *
- * The dedupe rescan only needs that one extent, so unlike do_fiemap_range()
- * this issues a single ioctl (no separate count pass) into a one-extent buffer.
- * Returns 0 and stores the offset in *poff on success, -1 on ioctl error or
- * when the range maps no extents (a hole).
+ * An uncompressed record's address goes with the offset into it, so equal
+ * answers are the same bytes on disk.
+ *
+ * A compressed one's (ENCODED) names the stored extent as a whole and must
+ * never get an offset added. Which part of the extent a record refers to is
+ * not known, and need not be: a reference to any part keeps all of the extent
+ * on disk, so moving one file from its part to the other's frees nothing.
  */
-int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
-			     uint64_t start, uint64_t length, uint64_t *poff)
+static uint64_t address_at(const struct fiemap_extent *e, uint64_t off)
+{
+	if (e->fe_flags & FIEMAP_EXTENT_ENCODED)
+		return e->fe_physical;
+	return e->fe_physical + (off - e->fe_logical);
+}
+
+/*
+ * The disk address of [start, start+length), for the hashfile's rows: two
+ * ranges of one length with the same address are the same storage.
+ *
+ * The dedupe rescan only needs the first record, so unlike do_fiemap_range()
+ * this issues a single ioctl (no separate count pass) into a one-extent buffer.
+ * Returns 0 and stores the address in *poff, or 0 there when one address does
+ * not describe the range: it lies in several records, or in one without a real
+ * address. -1 on ioctl error or when the range maps no extents (a hole).
+ */
+int fiemap_range_poff(const struct dedupe_io_ops *io, int fd,
+		      uint64_t start, uint64_t length, uint64_t *poff)
 {
 	struct {
 		struct fiemap		fiemap;
 		struct fiemap_extent	extent;
 	} buf = {0,};
+	const struct fiemap_extent *e = &buf.fiemap.fm_extents[0];
 
 	buf.fiemap.fm_start = start;
 	buf.fiemap.fm_length = length;
 	buf.fiemap.fm_extent_count = 1;
 
 	if (io->ioctl(fd, FS_IOC_FIEMAP, &buf.fiemap) < 0) {
-		eprintf("fiemap_first_extent_poff: %s\n", strerror(errno));
+		eprintf("fiemap_range_poff: %s\n", strerror(errno));
 		return -1;
 	}
 
 	if (buf.fiemap.fm_mapped_extents == 0)
 		return -1;
 
-	*poff = buf.fiemap.fm_extents[0].fe_physical;
+	*poff = 0;
+	if ((e->fe_flags & FIEMAP_NO_PHYS) || e->fe_logical > start ||
+	    e->fe_logical + e->fe_length < start + length)
+		return 0;
+	*poff = address_at(e, start);
 	return 0;
 }
 
@@ -346,10 +375,6 @@ int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 	return 0;
 }
 
-/* Extents whose fe_physical is not a real, stable on-disk location. */
-#define FIEMAP_NO_PHYS (FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | \
-			FIEMAP_EXTENT_DATA_INLINE)
-
 /*
  * Unallocated bytes at `off`: fiemap omits holes, so a gap before the record -
  * or having run out of records - is one. `rest` is what remains of the range;
@@ -375,29 +400,16 @@ static const struct fiemap_extent *record_from(const struct fiemap *fm,
 	return NULL;
 }
 
-/*
- * Whether offset `a_off` of a file, inside record `a`, and `b_off` inside `b`
- * are on the same storage.
- *
- * An uncompressed record's address goes with the offset into it, so equal
- * sums are the same bytes on disk.
- *
- * A compressed one's (ENCODED) names the stored extent as a whole and must
- * never get an offset added. Which part of the extent a record refers to is
- * not known, and need not be: a reference to any part keeps all of the extent
- * on disk, so moving one file from its part to the other's frees nothing.
- */
+/* Whether offset `a_off` of a file, inside record `a`, and `b_off` inside `b`
+ * are on the same storage. */
 static bool same_storage(const struct fiemap_extent *a, uint64_t a_off,
 			 const struct fiemap_extent *b, uint64_t b_off)
 {
-	if ((a->fe_flags | b->fe_flags) & FIEMAP_NO_PHYS)
-		return false;
+	/* An address means another thing for each kind. */
 	if ((a->fe_flags ^ b->fe_flags) & FIEMAP_EXTENT_ENCODED)
 		return false;
-	if (a->fe_flags & FIEMAP_EXTENT_ENCODED)
-		return a->fe_physical == b->fe_physical;
-	return a->fe_physical + (a_off - a->fe_logical) ==
-	       b->fe_physical + (b_off - b->fe_logical);
+	return !((a->fe_flags | b->fe_flags) & FIEMAP_NO_PHYS) &&
+	       address_at(a, a_off) == address_at(b, b_off);
 }
 
 /*

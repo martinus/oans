@@ -2266,37 +2266,30 @@ static void pl_plan_end(struct group_plan *plan)
 
 /*
  * #186: the cull drops a member only when the stored poffs put it on the
- * *target's* storage. The target and one member on extent A (dropped), a
+ * *target's* storage. The target and one member on extent A (dropped) and a
  * reflinked pair on extent B (both kept: culled pairwise, one of them went,
- * #191's shape too), and a member on A whose physical extent is shorter than
- * the range (kept: it grew, so there is more to share). A target that grew, or
- * one with poff 0 (never measured: whole-file groups), keeps everything.
+ * #191's shape too). A target with poff 0 (whole-file groups, a range in
+ * several places) keeps everything, members of poff 0 too.
  */
 MU_TEST(test_plan_cull_by_poff_drops_only_what_shares_the_target) {
 	const uint64_t len = 16 * FK_BS, a = 1ULL << 30, b = 2ULL << 30;
-	const char *const names[] = { "/pl/t", "/pl/on-a", "/pl/b1", "/pl/b2",
-				      "/pl/grew" };
-	const uint64_t poff[] = { a, a, b, b, a };
+	const char *const names[] = { "/pl/t", "/pl/on-a", "/pl/b1", "/pl/b2" };
+	const uint64_t poff[] = { a, a, b, b };
 	_cleanup_(pl_free) struct pl_group g = {0};
 	struct extent *t;
 
-	pl_group_of(&g, names, poff, 5, len);
+	pl_group_of(&g, names, poff, 4, len);
 	t = pl_member(&g, 0);
-	pl_member(&g, 4)->e_plen = len - FK_BS;
 
-	mu_check(!plan_cull_by_poff(g.dext, t, t));
-	mu_check(plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 2)));
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 3)));
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 4)));
-
-	t->e_plen = len - FK_BS;
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
-	t->e_plen = len;
+	mu_check(!plan_cull_by_poff(t, t));
+	mu_check(plan_cull_by_poff(t, pl_member(&g, 1)));
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 2)));
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 3)));
 
 	t->e_poff = 0;
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 1)));
 	pl_member(&g, 1)->e_poff = 0;
-	mu_check(!plan_cull_by_poff(g.dext, t, pl_member(&g, 1)));
+	mu_check(!plan_cull_by_poff(t, pl_member(&g, 1)));
 }
 
 /*
@@ -3813,6 +3806,50 @@ MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
 	mu_check(rs.groups[0].after == thread_committing);
 	mu_assert_int_eq(fk.fiemaps, rs.groups[0].fiemaps);
 	mu_assert_int_eq(0, rs.ngone);
+	mu_check(fk_all_closed());
+}
+
+/*
+ * An extent dedupe that failed after its first 32 MiB leaves the member on the
+ * target's storage up to there. The offset stored for it was that of its first
+ * record, the target's: the next run, which has to try the member again, culled
+ * it as already shared, and the rest was never deduped. Its row now names no
+ * place, and the next run finishes the job.
+ */
+MU_TEST(test_dedupe_io_finishes_an_extent_that_failed_half_way) {
+	const uint64_t round = 32 * FK_MIB, len = 2 * round;
+	const unsigned char digest[DIGEST_LEN] = { 1 };
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+	uint64_t poff[2];
+	int idx[2];
+
+	fk_copies(idx, 2, len);
+	fk.files[idx[1]].fail_call = 2;
+	fk.files[idx[1]].fail_errno = EIO;
+	r = fk_dedupe_group(false, idx, 2, len);
+	mu_check(r.dest_errors == 1);
+	mu_check(fk_same_storage(idx[1], idx[0], round));
+	mu_check(rs_retries_are(idx + 1, 1));
+	mu_check(rs_row_is(0, 0, idx[0], fk.files[idx[0]].phys[0]));
+	mu_check(rs_row_is(0, 1, idx[1], 0));
+	for (int i = 0; i < 2; i++)
+		poff[i] = rs.groups[0].rows[i].poff;
+
+	fk.files[idx[1]].fail_call = 0;
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	for (int i = 0; i < 2; i++)
+		if (insert_one_result(dedupe_batch_extents(b),
+				      (unsigned char *)digest, fk_rec(idx[i]),
+				      0, len, poff[i]))
+			abort();
+	fk_push_seal(b);
+	r = fk_end(&run);
+	mu_check(r.dest_deduped == 1);
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(rs_row_is(0, 1, idx[1], fk.files[idx[0]].phys[0]));
 	mu_check(fk_all_closed());
 }
 

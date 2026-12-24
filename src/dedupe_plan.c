@@ -80,55 +80,28 @@ static void add_shared_extents_post(const struct dedupe_io_ops *io,
 	}
 }
 
-static int disk_extent_grew(const struct dupe_extents *dext,
-			    const struct extent *extent)
-{
-	/*
-	 * Check length of the virtual extent versus that of the 1st
-	 * physical extent in our range.
-	 *
-	 * If the physical extent is smaller than our virtual
-	 * (duplicate) extent, we want to go ahead and dedupe in order
-	 * to catch two cases:
-	 *
-	 * - The files were appended to (separately) with duplicate
-	 *   data - this will result in a pair of new extents on each
-	 *   file that can be deduped.
-	 *
-	 * - Kernels before 4.2 rejected unaligned lengths, so we can
-	 *   have a residual tail extent to dedupe.
-	 */
-	return extent_plen(extent) < dext->de_len;
-}
-
 /*
  * Whether the cull drops `member` before any I/O: by the physical offsets the
- * scan stored, it already sits on `target`'s storage, so deduping it would be
+ * hashfile has, it already sits on `target`'s storage, so deduping it would be
  * a no-op. A cheap pre-filter that saves the exact fiemap_maps_share() call
  * plan_member() would otherwise make for it.
  *
- * The two tiers only coexist safely under one rule: **this must never cull
- * anything fiemap_maps_share() would not also skip.** Both are therefore
- * relative to the target. Culling pairwise instead - one survivor per distinct
- * poff - is what broke that and made dedupe non-convergent; see
+ * It must never cull what fiemap_maps_share() would not also skip. A poff is
+ * the address of the whole range (the scan's rows are one record each, and
+ * fiemap_range_poff() answers for no other range), so two equal ones are what
+ * that check calls shared. It holds against the target only: culling pairwise,
+ * one survivor per distinct poff, made dedupe non-convergent; see
  * .claude/rules/dedupe-convergence.md for why (#186).
  *
- * A target poff of 0 means fiemap failed or was never run, so we cannot tell
- * what is shared: whole-file groups load that way (GET_DUPLICATE_FILES has no
- * fiemap to draw on) and lean entirely on the exact check. disk_extent_grew()
- * means a physical extent is shorter than the duplicate range. Either way,
- * the member stays.
+ * 0 means it is not known where the range is, or that it is in several places:
+ * whole-file groups load that way (GET_DUPLICATE_FILES has no fiemap to draw
+ * on) and lean entirely on the exact check.
  */
-static bool plan_cull_by_poff(const struct dupe_extents *dext,
-			      const struct extent *target,
+static bool plan_cull_by_poff(const struct extent *target,
 			      const struct extent *member)
 {
-	uint64_t tgt_poff = extent_poff(target);
-
-	if (tgt_poff == 0 || disk_extent_grew(dext, target))
-		return false;
-	return member != target && extent_poff(member) == tgt_poff &&
-	       !disk_extent_grew(dext, member);
+	return member != target && extent_poff(target) != 0 &&
+	       extent_poff(member) == extent_poff(target);
 }
 
 /*
@@ -147,7 +120,7 @@ static void cull_by_poff(struct dupe_extents **ret_dext,
 	list_for_each_entry_safe(extent, tmp, &dext->de_extents, e_list) {
 		unsigned int left;
 
-		if (!plan_cull_by_poff(dext, target, extent))
+		if (!plan_cull_by_poff(target, extent))
 			continue;
 
 		if (debug) {
