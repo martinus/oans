@@ -285,6 +285,10 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 /*
  * Read one directory: queue subdirs, add regular files to the walker's chain
  * `c` for the consumer.
+ *
+ * It was a directory when it was listed, and may be a symlink by now:
+ * longpath_opendir() refuses that, or files outside the tree would be scanned
+ * under names inside it. A root never is one: scan_roots_add() resolves it.
  */
 static void process_dir(struct scan_walk *w, struct walk_chain *c,
 			const char *path)

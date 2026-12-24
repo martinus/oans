@@ -59,8 +59,10 @@
  */
 int longpath_open(const char *abspath, int flags);
 
-/* Like opendir(abspath), tolerating strlen(abspath) > PATH_MAX. NULL/errno on
- * failure. For in-range paths this is exactly opendir(abspath). */
+/* Like opendir(abspath), tolerating strlen(abspath) > PATH_MAX, but a symlink
+ * is refused (ENOTDIR): the walker opens a directory some time after it was
+ * listed as one, and must not follow a link put there since. NULL/errno on
+ * failure. */
 DIR *longpath_opendir(const char *abspath);
 
 /*

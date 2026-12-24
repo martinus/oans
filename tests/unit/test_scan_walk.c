@@ -292,6 +292,33 @@ MU_TEST(test_walk_without_recurse_lists_only_the_root)
 }
 
 /*
+ * A directory that became a symlink after it was queued is not followed: the
+ * files it leads to are outside the tree. It is counted as skipped.
+ */
+MU_TEST(test_walk_does_not_follow_a_directory_that_became_a_link)
+{
+	char *root = wt_mkroot(), *outside = wt_mkroot();
+	g_autofree char *link = g_strdup_printf("%s/was_a_dir", root);
+	uint64_t before[SCAN_SKIP__COUNT], after[SCAN_SKIP__COUNT];
+	struct wt_seen seen;
+
+	wt_touch(outside, "f");
+	if (symlink(outside, link))
+		abort();
+	filescan_get_skips(&wt_stats, before);
+	hang_guard(__func__);
+	seen = wt_walk(link, 2, true);	/* queued as a directory would be */
+	hang_unguard();
+	filescan_get_skips(&wt_stats, after);
+	wt_rmroot(root);
+	wt_rmroot(outside);
+
+	mu_assert(seen.files == 0, "a file outside the tree was listed");
+	mu_check(after[SCAN_SKIP_UNREADABLE] ==
+		 before[SCAN_SKIP_UNREADABLE] + 1);
+}
+
+/*
  * Nothing to hand over still ends the walk: an empty root, a tree of only
  * directories, a walk seeded with nothing, and a directory whose path could
  * not be allocated (#288: the NULL was queued after the pending count went

@@ -153,8 +153,7 @@ static bool fits_one_syscall(const char *abspath)
 
 /*
  * Open the final component of an over-PATH_MAX absolute path relative to its
- * parent directory. Shared by longpath_open() and longpath_opendir(); only
- * called once the fast path has been ruled out.
+ * parent directory. longpath_open()'s slow path, only called once the fast path has been ruled out.
  */
 static int openat_leaf(const char *abspath, int flags)
 {
@@ -179,13 +178,10 @@ int longpath_open(const char *abspath, int flags)
 
 DIR *longpath_opendir(const char *abspath)
 {
+	int fd = longpath_open(abspath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+				       O_NONBLOCK | O_CLOEXEC);
 	DIR *dirp;
-	int fd;
 
-	if (fits_one_syscall(abspath))
-		return opendir(abspath);
-
-	fd = openat_leaf(abspath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0)
 		return NULL;
 	dirp = fdopendir(fd);

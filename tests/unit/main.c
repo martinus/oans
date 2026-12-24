@@ -357,6 +357,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fs_lock_only_btrfs_and_xfs_are_known_by_name);
 	MU_RUN(test_walk_lists_every_file_once);
 	MU_RUN(test_walk_without_recurse_lists_only_the_root);
+	MU_RUN(test_walk_does_not_follow_a_directory_that_became_a_link);
 	MU_RUN(test_walk_of_nothing_ends);
 	MU_RUN(test_walk_hands_files_over_in_order);
 	MU_RUN(test_walk_queues_files_in_chains);
