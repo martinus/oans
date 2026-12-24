@@ -107,6 +107,29 @@ class CopiesGoneTest(DedupedPairTest):
             self.assertNotEqual(before, self.rows()[self.b])
             self.assertEqual(a, self.rows()[self.a])
 
+    def test_a_copy_that_is_replaced_before_every_run(self):
+        """With the same content, through a temporary file and rename(), as
+        rsync and package managers do. The listing's snapshot is refreshed while
+        the new file waits to be hashed (after 10 s of a longer scan)."""
+        content = os.urandom(32 * MiB)
+        keep, new = self.path("t/keep"), self.path("t/new")
+        self.write("t/keep", content)
+        self.write("t/new", content)
+        self.sync()
+        self.run_dedupe()
+        for victim, other in [(new, keep), (keep, new)] * 2:
+            self.write("t/tmp", content)
+            self.sync()
+            os.rename(self.path("t/tmp"), victim)
+            before = self.rows()
+            self.dm("-dr", self.path("t"),
+                    env={"DUPEREMOVE_LISTING_REFRESH": "1"})
+            self.assertDmOk()
+            after = self.rows()
+            self.assertNotEqual(before[victim], after[victim])
+            self.assertEqual(before[other], after[other])
+            self.assertShared(keep, new)
+
     def test_a_copy_outside_the_scan(self):
         """The hashfile knows it, though the walk does not come by."""
         os.makedirs(self.path("u"))

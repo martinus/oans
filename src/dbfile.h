@@ -582,11 +582,13 @@ int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
 unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
 
 /*
- * Whether another row holds a whole-file copy of the file (FILEDUP_MEMBER). No
- * while the search indexes do not exist, which would make it read every row,
- * and on an error: that costs hashing the file again.
+ * Whether another row holds a whole-file copy of the file (FILEDUP_MEMBER), or
+ * may turn out to: one of its size without a digest, which this scan is about to
+ * hash. No for a file without a digest, while the search indexes do not exist,
+ * which would make it read every row, and on an error: that costs hashing the
+ * file again.
  */
-bool dbfile_in_whole_file_group(struct dbhandle *db, int64_t fileid);
+bool dbfile_may_have_copy(struct dbhandle *db, int64_t fileid);
 
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags);

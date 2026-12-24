@@ -853,7 +853,10 @@ static void deduped_files_left_alone(unsigned int known)
 	mu_check(fs.rows.rows[1].f.ino == ino + ALONE);
 	mu_check(fs.rows.rows[1].f.dedupe_seq == 8);
 	mu_check(fs.rows.rows[1].f.mtime == st[ALONE].mtime);
-	mu_check(strstr(err, gone) != NULL);
+	/* GONE keeps what it has, without a word on every run. */
+	mu_assert_string_eq("", err);
+	for (int i = 0; i < SCAN_SKIP__COUNT; i++)
+		mu_check(!fs.stats.skips[i]);
 	mu_check(fs.seen.nlone == 0);
 }
 
@@ -894,6 +897,56 @@ MU_TEST(test_an_older_row_is_looked_at_in_the_run_that_marks_it) {
 	rehash_lone_files(&fs, db);
 	mu_assert_int_eq(1, fs.rows.n);
 	scan_read_flush(&fs);
+}
+
+/*
+ * Of a deduped pair one file was replaced by the same content (rename()): a new
+ * inode. The refresh of the listing's snapshot shows its new row, which has no
+ * digest yet. Taken for "no copy left", the other one was hashed again, in every
+ * run that found its copy replaced.
+ */
+MU_TEST(test_a_file_whose_copy_waits_to_be_hashed_is_left_alone) {
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	g_autofree char *path = NULL;
+	unsigned char digest[DIGEST_LEN];
+	struct walk_stat st[2];
+	struct file row[2] = {0};
+	int waiting, hashed;
+
+	scratch_make(dir, "waits");
+	path = g_strdup_printf("%s/hashfile", dir);
+	db = dbfile_open_handle(path);
+	if (!db || dbfile_create_search_indexes(db))
+		abort();
+	digest_of(digest, 210);
+	for (int i = 0; i < 2; i++) {
+		st[i] = kinds_row(db, dir, 910995 + i, 0, &row[i]);
+		if (dbfile_update_scanned_file(db, row[i].id, digest,
+					       FILE_SCAN_CHECKED |
+					       FILE_HASH_KINDS_KNOWN, 1))
+			abort();
+	}
+	rb_init(&fs);
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(path);
+	fs.params.hash.extent_hashes = true;
+	st[1].ino = 910999;
+	for (int i = 0; i < 2; i++) {
+		__scan_file(&fs, row[i].filename, db, &st[i]);
+		file_cleanup(&row[i]);
+	}
+	waiting = (int)fs.rows.n;
+	row_batch_flush(&fs);
+	scan_read_flush(&fs);
+	rehash_lone_files(&fs, db);
+	hashed = (int)fs.rows.n;
+	scan_read_flush(&fs);
+	mu_assert_int_eq(1, waiting);
+	mu_assert_int_eq(0, hashed);
+	mu_check(!dbfile_query_u64(db->db, "select count(*) from files "
+				   "where ino = 910996"));
 }
 
 /* An only_whole_files run has no use for extent hashes, and looks for no copy. */

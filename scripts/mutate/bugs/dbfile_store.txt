@@ -195,7 +195,7 @@
 >>>
 
 # a file with copies counts as left alone, and one left alone as having them
-# Caught by test_dbfile_in_whole_file_group_asks_for_a_copy.
+# Caught by test_dbfile_may_have_copy_asks_for_a_copy.
 <<<
 	return sqlite3_column_int(stmt, 0);
 }

@@ -1386,16 +1386,17 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(set_file_flags, SET_FILE_FLAGS);
 
 	/*
-	 * FILEDUP_MEMBER for one row at a time. Without the index no dedupe
-	 * phase ran, and the probe for another member would read the whole
-	 * table.
+	 * FILEDUP_MEMBER for one row at a time, or a row of the same size that
+	 * waits to be hashed. Without the index no dedupe phase ran, and the
+	 * probes would read the whole table.
 	 */
-#define IN_WHOLE_FILE_GROUP						\
+#define MAY_HAVE_COPY						\
 "select case when exists (select 1 from sqlite_master "			\
 "		where name = 'idx_files_digest_size') "			\
-"	then " FILEDUP_MEMBER("f") " else 0 end "			\
-"from files f where f.id = ?1;"
-	dbfile_prepare_stmt(in_whole_file_group, IN_WHOLE_FILE_GROUP);
+"	then " FILEDUP_MEMBER("f") "or exists (select 1 from files u "	\
+"		where u.digest is null and u.size = f.size) else 0 end "	\
+"from files f where f.id = ?1 and f.digest is not null;"
+	dbfile_prepare_stmt(may_have_copy, MAY_HAVE_COPY);
 
 	/* (extents, blocks) for dbfile_stored_hash_kinds(). */
 #define STORED_HASH_KINDS						\

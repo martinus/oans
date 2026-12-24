@@ -711,13 +711,30 @@ name = 'config') or "
 # the search for a copy reads the whole table without the index
 # Not a shipped bug: after an only_whole_files scan without -d, which builds no
 # index, the next ordinary run read every row once per file. Caught by
-# test_dbfile_in_whole_file_group_asks_for_a_copy.
+# test_dbfile_may_have_copy_asks_for_a_copy.
 <<<
 "		where name = 'idx_files_digest_size') "			\
-"	then " FILEDUP_MEMBER("f") " else 0 end "			\
 ===
 "		where 1) "						\
-"	then " FILEDUP_MEMBER("f") " else 0 end "			\
+>>>
+
+# a copy that waits to be hashed is none
+# Not shipped. It was replaced through rename() and its new row has no digest
+# yet: the other file of the pair was hashed again by every run that found it
+# replaced. Caught by test_a_file_whose_copy_waits_to_be_hashed_is_left_alone.
+<<<
+"		where u.digest is null and u.size = f.size) else 0 end "	\
+===
+"		where 0) else 0 end "					\
+>>>
+
+# any file that waits to be hashed is a possible copy
+# A tree with one new file per run never has a file left alone hashed. Caught by
+# test_dbfile_may_have_copy_asks_for_a_copy.
+<<<
+"		where u.digest is null and u.size = f.size) else 0 end "	\
+===
+"		where u.digest is null) else 0 end "			\
 >>>
 
 # an inlined file counts as lacking the block hashes no run stores

@@ -1578,27 +1578,36 @@ MU_TEST(test_dbfile_stored_hash_kinds_go_by_the_rows) {
 
 	/* m1 and m2 are a group whose extent rows a dedupe deleted. */
 	mu_check(!dbfile_create_search_indexes(db));
-	mu_check(dbfile_in_whole_file_group(db, m1));
+	mu_check(dbfile_may_have_copy(db, m1));
 	mu_check(dbfile_stored_hash_kinds(db, m1) == 0);
 	mu_check(dbfile_stored_hash_kinds(db, m2) == 0);
 }
 
-/* Whether the hashfile knows a whole-file copy of the file: an inlined one is
- * none, and without the search index the answer is no. */
-MU_TEST(test_dbfile_in_whole_file_group_asks_for_a_copy) {
+/* Whether the hashfile knows a whole-file copy of the file, or a file of its size
+ * that waits to be hashed: an inlined one is none, and without the search index
+ * the answer is no. */
+MU_TEST(test_dbfile_may_have_copy_asks_for_a_copy) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t a = put_dupe(db, "/g/a", 1, 81, 4096, 1, 0, 1);
 	int64_t b = put_dupe(db, "/g/b", 2, 81, 4096, 1, 0, 1);
 	int64_t lone = put_dupe(db, "/g/lone", 3, 82, 4096, 1, 0, 1);
 	int64_t in = put_dupe(db, "/g/in", 4, 82, 4096, 1, FILE_INLINED, 1);
+	int64_t pending;
 
-	mu_check(!dbfile_in_whole_file_group(db, a));
+	mu_check(!dbfile_may_have_copy(db, a));
 	mu_check(!dbfile_create_search_indexes(db));
-	mu_check(dbfile_in_whole_file_group(db, a));
-	mu_check(dbfile_in_whole_file_group(db, b));
-	mu_check(!dbfile_in_whole_file_group(db, lone));
-	mu_check(!dbfile_in_whole_file_group(db, in));
-	mu_check(!dbfile_in_whole_file_group(db, 999));
+	mu_check(dbfile_may_have_copy(db, a));
+	mu_check(dbfile_may_have_copy(db, b));
+	mu_check(!dbfile_may_have_copy(db, lone));
+	mu_check(!dbfile_may_have_copy(db, in));
+	mu_check(!dbfile_may_have_copy(db, 999));
+
+	pending = put_unscanned_file(db, "/g/pending", 5, 1);
+	exec(db, "update files set size = 8192 where filename = '/g/pending'");
+	mu_check(!dbfile_may_have_copy(db, lone));
+	exec(db, "update files set size = 4096 where filename = '/g/pending'");
+	mu_check(dbfile_may_have_copy(db, lone));
+	mu_check(!dbfile_may_have_copy(db, pending));
 }
 
 /* A row without extent rows does not claim them (#469), nor lose anything

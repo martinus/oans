@@ -540,9 +540,9 @@ unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid)
 	       (sqlite3_column_int(stmt, 1) ? FILE_BLOCK_HASHES : 0);
 }
 
-bool dbfile_in_whole_file_group(struct dbhandle *db, int64_t fileid)
+bool dbfile_may_have_copy(struct dbhandle *db, int64_t fileid)
 {
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.in_whole_file_group;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.may_have_copy;
 	int ret = sqlite3_bind_int64(stmt, 1, fileid);
 
 	if (ret) {

@@ -130,6 +130,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_deduped_file_left_alone_is_hashed_again);
 	MU_RUN(test_an_older_binarys_deduped_file_is_treated_as_this_ones);
 	MU_RUN(test_an_older_row_is_looked_at_in_the_run_that_marks_it);
+	MU_RUN(test_a_file_whose_copy_waits_to_be_hashed_is_left_alone);
 	MU_RUN(test_an_only_whole_files_run_leaves_a_deduped_file_alone);
 	MU_RUN(test_a_file_that_cannot_be_opened_keeps_its_hashes);
 	MU_RUN(test_an_older_row_is_asked_for_its_hashes_once);
@@ -350,7 +351,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
 	MU_RUN(test_dbfile_stored_hash_kinds_go_by_the_rows);
-	MU_RUN(test_dbfile_in_whole_file_group_asks_for_a_copy);
+	MU_RUN(test_dbfile_may_have_copy_asks_for_a_copy);
 	MU_RUN(test_dbfile_removing_extent_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_dropping_block_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_a_lookup_runs_in_the_handles_lookaside);

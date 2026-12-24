@@ -958,16 +958,29 @@ static int __scan_file(struct filescan *fs, const char *path,
  * A copy deleted or rewritten since the last run still has its old row here, or
  * was just seen with it: the rows are settled only after the scan, by the prune
  * and the csum workers. So the next run finds the file left alone, not this one.
+ *
+ * A copy that was replaced (rename() over it: rsync, a package manager) is a new
+ * inode, which the walk finds no row of. Once a refresh of the listing's snapshot
+ * shows its new row it has no digest until a worker is done with it. Hashing the
+ * file then would repeat on every run that finds the copy replaced, as the next
+ * dedupe drops the extent hashes again; so a row of the same size without a
+ * digest counts as a copy (dbfile_may_have_copy()), and the next run decides.
  */
 static void rehash_lone_files(struct filescan *fs, struct dbhandle *db)
 {
 	uint64_t ino, subvol;
 	size_t pos = 0;
 
+	if (test_hook(HOOK_LISTING_REFRESH)) {
+		/* As a refresh that comes due between the walk and here. */
+		row_batch_flush(fs);
+		scan_read_flush(fs);
+	}
 	while (!interrupted() && !filescan_batch_lost(fs) &&
 	       scan_seen_next_lone(&fs->seen, &pos, &ino, &subvol)) {
 		_cleanup_(file_cleanup) struct file row = {0,};
 		_cleanup_(closefd) int fd = -1;
+		bool not_regular;
 
 		scan_read_tick(fs, db);
 		/* The row may have gone to a file renamed to its name. An older
@@ -975,10 +988,11 @@ static void rehash_lone_files(struct filescan *fs, struct dbhandle *db)
 		 * writer's batch. */
 		if (dbfile_describe_file(db, ino, subvol, &row) || !row.id ||
 		    !row_was_deduped(&row, row_kinds(db, &row)) ||
-		    dbfile_in_whole_file_group(db, row.id))
+		    dbfile_may_have_copy(db, row.id))
 			continue;
-		/* Keeps what it has when it cannot be read. */
-		fd = open_or_skip(fs, row.filename);
+		/* Keeps what it has when it cannot be read. That is no skip,
+		 * and not worth a line on every run: its row is up to date. */
+		fd = open_listed_file(row.filename, &not_regular);
 		if (fd == -1)
 			continue;
 		row.ino = ino;

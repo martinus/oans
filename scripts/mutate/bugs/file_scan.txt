@@ -438,9 +438,18 @@
 # extent rows again. Caught by the same test.
 <<<
 		    !row_was_deduped(&row, row_kinds(db, &row)) ||
-		    dbfile_in_whole_file_group(db, row.id))
+		    dbfile_may_have_copy(db, row.id))
 ===
 		    !row_was_deduped(&row, row_kinds(db, &row)))
+>>>
+
+# a file left alone that cannot be opened is reported by every run
+# Its row is up to date and stays as it is. Caught by the same test.
+<<<
+		fd = open_listed_file(row.filename, &not_regular);
+===
+		(void)not_regular;
+		fd = open_or_skip(fs, row.filename);
 >>>
 
 # a copy that is hashed again in this run is not counted
