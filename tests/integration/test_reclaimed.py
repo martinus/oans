@@ -164,15 +164,18 @@ class ReclaimedTest(DuperemoveTest):
         # The target loses a few bytes, so its range ends at EOF and the
         # others' do not: the kernel shares nothing and reports it all.
         tail = os.urandom(3005)
+        os.makedirs(self.path("shrunk"))
         for name in "abcd":
-            self._write_synced(self.path("shrunk", name),
-                               os.urandom(16 * KiB), tail)
+            # The hole: written after a sync, the tail often lands right
+            # behind the head, and the two map as one extent.
+            self.make_sparse(f"shrunk/{name}", os.urandom(16 * KiB),
+                             64 * KiB, tail)
         self.scan(self.path("shrunk"))
         self.assertDmOk()
         # The target is the one with the lowest id.
         target, *rest = (row[0] for row in self.hf_query(
             "select filename from files order by id"))
-        os.truncate(target, 16 * KiB + len(tail) - 400)
+        os.truncate(target, os.path.getsize(target) - 400)
         empty = self.path("empty")
         os.makedirs(empty)
         self.sync()
