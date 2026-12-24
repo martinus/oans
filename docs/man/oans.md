@@ -197,7 +197,9 @@ file is recorded once.
     - A **trailing `/`** restricts the pattern to directories, so
       `--exclude 'cache/'` skips directories named `cache` but keeps files of
       that name.
-    - `*` matches any run of characters **except `/`**, `?` matches one
+    - `*` matches any run of characters **except `/`** (at least one where it
+      stands for a whole directory or file name: `*/tmp` does not match
+      `/tmp`), `?` matches one
       non-`/` character, `[a-z]`, `[!a-z]` and POSIX classes such as
       `[[:digit:]]` match one non-`/` character, and `**` crosses directory
       boundaries. A name that is not valid UTF-8 (an old Latin-1 name, say) is
@@ -212,12 +214,16 @@ file is recorded once.
 
     Excluding a directory prunes the walk there, so naming a directory also
     skips everything inside it — there is no need to add a wildcard for its
-    contents. Negation (`!`) is not supported.
+    contents. A path given as an argument is scanned even when it lies inside
+    an excluded directory, since naming it is explicit; the patterns still
+    apply to that path itself and to everything below it. Negation (`!`) is
+    not supported.
 
     <!-- -->
 
     A pattern that matches nothing during the scan is reported as a warning; a
-    malformed one (an unterminated `[`) is an error and `oans` refuses to run.
+    malformed one (an unterminated `[`, or a single pattern of tens of
+    thousands of characters) is an error and `oans` refuses to run.
 
     <!-- -->
 

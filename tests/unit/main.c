@@ -188,6 +188,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_glob_reports_matching_pattern_and_counts);
 	MU_RUN(test_glob_a_backslash_in_a_class_escapes);
 	MU_RUN(test_glob_a_repeated_pattern_is_one_pattern);
+	MU_RUN(test_glob_every_matching_pattern_counts);
+	MU_RUN(test_glob_any_number_of_patterns_works);
+	MU_RUN(test_glob_a_pattern_too_long_is_refused_by_name);
+	MU_RUN(test_glob_a_star_component_is_never_empty);
 	MU_RUN(test_glob_rejects_malformed);
 	MU_RUN(test_glob_empty_set_matches_nothing);
 	MU_RUN(test_prop_a_layout_matches_only_itself);
@@ -320,6 +324,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_priority_io_class_names);
 	MU_RUN(test_exclude_nothing_is_excluded_without_patterns);
 	MU_RUN(test_exclude_matches_the_added_patterns);
+	MU_RUN(test_exclude_messages_escape_the_pattern);
 	MU_RUN(test_scan_stats_an_errno_lands_in_its_bucket);
 	MU_RUN(test_scan_stats_every_bucket_is_named_and_classed);
 	MU_RUN(test_scan_stats_the_eta_calibration_sums_per_file);

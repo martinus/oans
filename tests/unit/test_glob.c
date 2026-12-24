@@ -10,10 +10,11 @@ static bool gs_hit(const char *pattern, const char *path, bool is_dir)
 	struct glob_set *gs = glob_set_new();
 	bool r;
 
-	if (glob_set_add(gs, pattern, &err) || glob_set_compile(gs, &err)) {
+	if (glob_set_add(gs, pattern, &err)) {
 		fprintf(stderr, "glob pattern \"%s\" rejected: %s\n", pattern, err);
 		abort();
 	}
+	glob_set_compile(gs);
 	r = glob_set_match(gs, path, is_dir, NULL);
 	glob_set_free(gs);
 	return r;
@@ -189,11 +190,10 @@ MU_TEST(test_glob_directory_only) {
 MU_TEST(test_glob_literal_paths_are_not_globs) {
 	/* An exact path oans excludes on the user's behalf must match itself
 	 * even when it contains regex/glob metacharacters. */
-	char *err = NULL;
 	struct glob_set *gs = glob_set_new();
 
 	glob_set_add_literal(gs, "/tmp/h[1].db");
-	mu_check(glob_set_compile(gs, &err) == 0);
+	glob_set_compile(gs);
 	mu_check(glob_set_match(gs, "/tmp/h[1].db", false, NULL));
 	mu_check(!glob_set_match(gs, "/tmp/h1.db", false, NULL));
 	glob_set_free(gs);
@@ -207,7 +207,7 @@ MU_TEST(test_glob_reports_matching_pattern_and_counts) {
 
 	mu_check(glob_set_add(gs, "*.log", &err) == 0);
 	mu_check(glob_set_add(gs, "@eaDir", &err) == 0);
-	mu_check(glob_set_compile(gs, &err) == 0);
+	glob_set_compile(gs);
 
 	mu_check(glob_set_match(gs, "/a/b/x.log", false, &which));
 	mu_check(which && strcmp(which, "*.log") == 0);
@@ -260,7 +260,7 @@ MU_TEST(test_glob_a_repeated_pattern_is_one_pattern) {
 
 	mu_check(glob_set_add(gs, "*.log", &err) == 0);
 	mu_check(glob_set_add(gs, "*.log", &err) == 0);
-	mu_check(glob_set_compile(gs, &err) == 0);
+	glob_set_compile(gs);
 	mu_check(glob_set_match(gs, "/a/x.log", false, NULL));
 	mu_check(glob_set_stat(gs, 0, &pat, &matched) && matched);
 	mu_check(!glob_set_stat(gs, 1, &pat, &matched));
@@ -274,7 +274,7 @@ MU_TEST(test_glob_a_repeated_pattern_is_one_pattern) {
 		glob_set_add_literal(gs, "/d/h.db");
 		if (!user_first)
 			mu_check(glob_set_add(gs, "/d/h.db", &err) == 0);
-		mu_check(glob_set_compile(gs, &err) == 0);
+		glob_set_compile(gs);
 		mu_check(glob_set_match(gs, "/d/h.db", false, NULL));
 		mu_check(glob_set_stat(gs, 0, &pat, &matched));
 		mu_assert_string_eq("/d/h.db", pat);
@@ -282,6 +282,132 @@ MU_TEST(test_glob_a_repeated_pattern_is_one_pattern) {
 		mu_check(!glob_set_stat(gs, 1, &pat, &matched));
 		glob_set_free(gs);
 	}
+}
+
+/*
+ * Every pattern that matches a path counts as having matched, not only the
+ * one the path is reported under: the second of two overlapping patterns drew
+ * a false "matched nothing" warning. A literal among them does not hide the
+ * rest either, a directory pattern stays uncounted on a file, and the first
+ * in add order is the one named.
+ */
+MU_TEST(test_glob_every_matching_pattern_counts) {
+	static const char *const pats[] = {
+		"*.iso", "x.iso", "cache/", "/d/x.iso", "y*",
+	};
+	static const bool want[] = { true, true, false, true, false };
+	struct glob_set *gs = glob_set_new();
+	const char *which = NULL, *which_after = NULL;
+	bool file, dir, cache_after, matched[ARRAY_SIZE(pats)];
+	char *err = NULL;
+
+	for (size_t i = 0; i < ARRAY_SIZE(pats); i++)
+		mu_check(glob_set_add(gs, pats[i], &err) == 0);
+	glob_set_compile(gs);
+	file = glob_set_match(gs, "/d/x.iso", false, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(pats); i++) {
+		const char *pat;
+
+		mu_check(glob_set_stat(gs, i, &pat, &matched[i]));
+	}
+	/* The path is reported under its first pattern the second time too,
+	 * when the others are marked already. */
+	mu_check(glob_set_match(gs, "/e/x.iso", false, &which));
+	mu_check(glob_set_match(gs, "/f/x.iso", false, &which_after));
+	dir = glob_set_match(gs, "/d/cache", true, NULL);
+	mu_check(glob_set_stat(gs, 2, &(const char *){ NULL }, &cache_after));
+
+	mu_check(file);
+	for (size_t i = 0; i < ARRAY_SIZE(pats); i++)
+		mu_check(matched[i] == want[i]);
+	mu_assert_string_eq("*.iso", which);
+	mu_assert_string_eq("*.iso", which_after);
+	mu_check(dir);
+	mu_check(cache_after);
+	glob_set_free(gs);
+}
+
+/*
+ * PCRE2 refuses a regex over 64 KiB compiled. Patterns that reach that only
+ * together are split over several regexes, in both forms, and each still
+ * matches; the ordinary set stays one regex, so one match per path. 3,000
+ * short patterns aborted the run.
+ */
+MU_TEST(test_glob_any_number_of_patterns_works) {
+	struct glob_set *few = glob_set_new(), *many = glob_set_new();
+	char *err = NULL;
+	unsigned int missed = 0, missed_raw = 0;
+
+	mu_check(glob_set_add(few, "*.a", &err) == 0);
+	mu_check(glob_set_add(few, "/b/*", &err) == 0);
+	mu_check(glob_set_add(few, "c", &err) == 0);
+	glob_set_compile(few);
+	mu_check(few->re->len == 1);
+	mu_check(few->re_raw->len == 1);
+	/* Compiled again, a set does not keep the old regexes. */
+	glob_set_compile(few);
+	mu_check(few->re->len == 1);
+	glob_set_free(few);
+
+	for (unsigned int i = 0; i < 3000; i++) {
+		char pat[32];
+
+		snprintf(pat, sizeof(pat), "nomatch%u?", i);
+		mu_check(glob_set_add(many, pat, &err) == 0);
+	}
+	glob_set_compile(many);
+	mu_check(many->re->len > 1);
+	mu_check(many->re->len < 16);
+	mu_check(many->re_raw->len > 1);
+	for (unsigned int i = 0; i < 3000; i++) {
+		char path[32];
+
+		snprintf(path, sizeof(path), "/d/nomatch%ux", i);
+		missed += !glob_set_match(many, path, false, NULL);
+		snprintf(path, sizeof(path), "/d/nomatch%u\xe9", i);
+		missed_raw += !glob_set_match(many, path, false, NULL);
+	}
+	mu_check(missed == 0);
+	mu_check(missed_raw == 0);
+	mu_check(!glob_set_match(many, "/d/nomatch3000x", false, NULL));
+	glob_set_free(many);
+}
+
+/* One pattern too long for PCRE2 on its own is refused when it is added, by
+ * name, and not when the set is compiled. */
+MU_TEST(test_glob_a_pattern_too_long_is_refused_by_name) {
+	struct glob_set *gs = glob_set_new();
+	char *pat = g_strnfill(70000, 'd');
+	char *err = NULL, *named;
+
+	pat[69999] = '*';
+	named = g_strdup_printf("bad exclude pattern \"%s\": ", pat);
+	mu_check(glob_set_add(gs, pat, &err) != 0);
+	mu_check(err && g_str_has_prefix(err, named));
+	g_free(named);
+	g_free(err);
+	g_free(pat);
+	glob_set_free(gs);
+}
+
+/*
+ * A star that is a whole path component stands for a name, as in git: the
+ * any-depth prefix may be empty, so `*` + `/tmp` used to match /tmp itself. `**`
+ * still stands for no directory at all, and a star beside other characters
+ * for nothing.
+ */
+MU_TEST(test_glob_a_star_component_is_never_empty) {
+	mu_check(!gs_hit("*/tmp", "/tmp", true));
+	mu_check(gs_hit("*/tmp", "/x/tmp", true));
+	mu_check(gs_hit("*/tmp", "/x/y/tmp", true));
+	mu_check(!gs_hit("*/", "/", true));
+	mu_check(!gs_hit("/a/*/b", "/a/b", true));
+	mu_check(gs_hit("/a/*/b", "/a/x/b", true));
+	mu_check(!gs_hit("/*", "/", true));
+	mu_check(gs_hit("**/tmp", "/tmp", true));
+	mu_check(gs_hit("a*/tmp", "/a/tmp", true));
+	mu_check(gs_hit("*a/tmp", "/a/tmp", true));
+	mu_check(gs_hit("b*", "/b", false));
 }
 
 MU_TEST(test_glob_rejects_malformed) {
@@ -295,10 +421,9 @@ MU_TEST(test_glob_rejects_malformed) {
 }
 
 MU_TEST(test_glob_empty_set_matches_nothing) {
-	char *err = NULL;
 	struct glob_set *gs = glob_set_new();
 
-	mu_check(glob_set_compile(gs, &err) == 0);
+	glob_set_compile(gs);
 	mu_check(!glob_set_match(gs, "/anything", false, NULL));
 	glob_set_free(gs);
 }
@@ -361,18 +486,12 @@ static void gen_glob_path(struct prop *p, char *buf, size_t sz)
 	buf[o] = '\0';
 }
 
-/* A literal cannot be malformed, so a failure here is a bug in the test, not
- * an input worth skipping - which is why this aborts where gs_of() returns. */
 static struct glob_set *gs_literal(const char *path)
 {
 	struct glob_set *gs = glob_set_new();
-	char *err = NULL;
 
 	glob_set_add_literal(gs, path);
-	if (glob_set_compile(gs, &err)) {
-		fprintf(stderr, "literal \"%s\" rejected: %s\n", path, err);
-		abort();
-	}
+	glob_set_compile(gs);
 	return gs;
 }
 
@@ -395,11 +514,7 @@ static struct glob_set *gs_of(const char *const *pats, unsigned int n)
 			return NULL;
 		}
 	}
-	if (glob_set_compile(gs, &err)) {
-		g_free(err);
-		glob_set_free(gs);
-		return NULL;
-	}
+	glob_set_compile(gs);
 	return gs;
 }
 

@@ -28,8 +28,9 @@ int is_excluded(const char *name, bool is_dir)
 
 	if (verbose) {
 		declare_display_path(disp, name);
+		declare_display_path(pat, which);
 
-		vprintf("Excluding: %s (matches %s)\n", disp, which);
+		vprintf("Excluding: %s (matches %s)\n", disp, pat);
 	}
 	return 1;
 }
@@ -55,12 +56,18 @@ int add_exclude_pattern(const char *pattern)
 	char *err = NULL;
 
 	if (glob_set_add(excludes_get(), pattern, &err)) {
-		eprintf("Error: %s\n", err);
+		declare_display_path(disp, err);
+
+		eprintf("Error: %s\n", disp);
 		g_free(err);
 		return 1;
 	}
 
-	vprintf("Adding exclude pattern: %s\n", pattern);
+	if (verbose) {
+		declare_display_path(disp, pattern);
+
+		vprintf("Adding exclude pattern: %s\n", disp);
+	}
 	return 0;
 }
 
@@ -92,26 +99,19 @@ void filescan_report_excludes(void)
 	for (unsigned int i = 0; glob_set_stat(excludes, i, &pattern, &matched); i++) {
 		if (matched)
 			continue;
+
+		declare_display_path(disp, pattern);
+
 		eprintf("WARNING: --exclude pattern \"%s\" matched nothing.\n",
-			pattern);
+			disp);
 	}
 }
 
-/*
- * Compile the set once every pattern is in. Aborts on a pattern glob.c
- * refuses to compile.
- */
+/* Compile the set once every pattern is in. */
 void exclude_compile(void)
 {
-	if (excludes) {
-		char *err = NULL;
-
-		if (glob_set_compile(excludes, &err)) {
-			eprintf("Error: %s\n", err);
-			g_free(err);
-			abort_on(1);
-		}
-	}
+	if (excludes)
+		glob_set_compile(excludes);
 }
 
 void exclude_free(void)
