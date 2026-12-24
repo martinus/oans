@@ -202,7 +202,7 @@ MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
 static int dd_connect_deny_min(sqlite3 *db, char **err, const void *api)
 {
 	(void)err, (void)api;
-	return sqlite3_set_authorizer(db, deny_min, NULL);
+	return sqlite3_set_authorizer(db, deny_function, "min");
 }
 
 /*
@@ -235,7 +235,7 @@ MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
 		quiet = 0;
 		capture_start(&c);
 		/* The dedupe phase reads through a handle of its own. */
-		sqlite3_set_authorizer(db->db, deny_min, NULL);
+		sqlite3_set_authorizer(db->db, deny_function, "min");
 		sqlite3_auto_extension((void (*)(void))dd_connect_deny_min);
 		ret[dedupe] = process_duplicates(&dd, &fs, &cfg, db, &report);
 		sqlite3_cancel_auto_extension(
@@ -262,6 +262,51 @@ MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
 	}
 	mu_check(failed[1]);
 	mu_assert_int_eq(4, (int)failed_at[1]);
+}
+
+/*
+ * A hashfile that cannot say which generation is the highest: the run fails
+ * before the progress block begins, the watermark stays, and the next run
+ * dedupes the files. It read as "no file at all", and the run exited 0 with
+ * nothing deduped (#470).
+ */
+MU_TEST(test_dedupe_driver_an_unknown_highest_generation_fails_the_run) {
+	char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024, .hashfile = path,
+			       .run_dedupe = true, .dedupe_threads = 1 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	unsigned int stored, known;
+	bool said;
+	struct capture c;
+	int ret;
+
+	scratch_file(dir, "f", 8192, 'a', f);
+	put_row(db, f, 1, 0, 8192, 9);
+	dd.config.dedupe_seq = 4;
+	if (dbfile_sync_config(db, &dd.config))
+		abort();
+	capture_start(&c);
+	sqlite3_set_authorizer(db->db, deny_function, "max");
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	sqlite3_set_authorizer(db->db, NULL, NULL);
+	capture_stop(&c, &out, &err);
+	said = strstr(err, "which files are new since the last dedupe") != NULL;
+	stored = dd_stored_seq(db);
+	known = dd.config.dedupe_seq;
+	free_all_filerecs();
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(said);
+	mu_assert_int_eq(4, (int)stored);
+	mu_assert_int_eq(4, (int)known);
 }
 
 /*

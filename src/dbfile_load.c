@@ -217,18 +217,18 @@ int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
 	return 0;
 }
 
-unsigned int get_max_dedupe_seq(struct dbhandle *db)
+int dbfile_max_dedupe_seq(struct dbhandle *db, unsigned int *max)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_max_dedupe_seq;
-
 	int ret = sqlite3_step(stmt);
-	if (ret != SQLITE_ROW) {
-		eprintf("error %d, get max dedupe seq: %s\n",
-			ret, sqlite3_errstr(ret));
-		return 0;
-	}
 
-	return sqlite3_column_int64(stmt, 0);
+	*max = 0;
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "looking up the highest dedupe generation");
+		return ret;
+	}
+	*max = sqlite3_column_int64(stmt, 0);
+	return 0;
 }
 
 int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,

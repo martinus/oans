@@ -327,6 +327,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_a_version_past_32_bits_is_another_version);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
+	MU_RUN(test_dbfile_max_dedupe_seq_tells_an_error_from_no_file);
 	MU_RUN(test_dbfile_next_dedupe_seq_skips_empty_generations);
 	MU_RUN(test_dbfile_a_failed_row_says_why);
 	MU_RUN(test_dbfile_removing_a_file_takes_its_hashes);
@@ -651,6 +652,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
 	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);
 	MU_RUN(test_dedupe_driver_a_lost_window_fails_the_run);
+	MU_RUN(test_dedupe_driver_an_unknown_highest_generation_fails_the_run);
 	MU_RUN(test_dedupe_driver_a_scan_without_a_writer_fails);
 	MU_RUN(test_dedupe_driver_files_to_retry_move_above_the_watermark);
 	MU_RUN(test_dedupe_driver_files_to_retry_fill_several_generations);

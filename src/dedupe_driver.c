@@ -772,7 +772,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		       const struct options *cfg, struct dbhandle *db,
 		       struct dedupe_report *report)
 {
-	unsigned int max = get_max_dedupe_seq(db);
+	unsigned int max;
 	/* dd->config.dedupe_seq is bumped inside the loop */
 	unsigned int first_seq = dd->config.dedupe_seq;
 	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
@@ -788,7 +788,6 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 
 	if (stride < 1)
 		stride = 1;
-	passes = max > first_seq ? (max - first_seq + stride - 1) / stride : 0;
 
 	/*
 	 * Start the live dedupe block first, then do the deferred post-scan prep
@@ -819,6 +818,17 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 	 */
 	if (interrupted())
 		return 0;
+
+	/*
+	 * Before the progress block begins, so there is none to end, and before
+	 * anything moves the watermark: the next run does all of it.
+	 */
+	if (dbfile_max_dedupe_seq(db, &max)) {
+		eprintf("Error: cannot tell which files are new since the last "
+			"dedupe; the next run looks for their duplicates\n");
+		return -1;
+	}
+	passes = max > first_seq ? (max - first_seq + stride - 1) / stride : 0;
 
 	if (cfg->run_dedupe)
 		pdedupe_begin(passes, cfg->dedupe_threads);

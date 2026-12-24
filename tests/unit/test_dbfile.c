@@ -893,6 +893,40 @@ MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
 			       "2147483647.0)\n") != NULL);
 }
 
+/* The highest generation, 0 without a file, and an error when the query fails,
+ * not 0. */
+MU_TEST(test_dbfile_max_dedupe_seq_tells_an_error_from_no_file) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	unsigned int none = 7, max = 7, denied = 7;
+	struct capture c;
+	char *out, *err;
+	bool failed;
+	int ret;
+
+	exec(db, "begin; delete from files");
+	failed = dbfile_max_dedupe_seq(db, &none);
+	put_row(db, "/max/a", 77011, 1, 4096, 2000000000);
+	put_row(db, "/max/b", 77012, 1, 4096, 5);
+	failed |= dbfile_max_dedupe_seq(db, &max);
+	capture_start(&c);
+	sqlite3_set_authorizer(db->db, deny_function, "max");
+	ret = dbfile_max_dedupe_seq(db, &denied);
+	sqlite3_set_authorizer(db->db, NULL, NULL);
+	capture_stop(&c, &out, &err);
+	exec(db, "rollback");
+
+	bool said = strstr(err, "highest dedupe generation") != NULL;
+
+	g_free(out);
+	g_free(err);
+	mu_check(!failed);
+	mu_assert_int_eq(0, (int)none);
+	mu_assert_int_eq(2000000000, (int)max);
+	mu_check(ret != 0);
+	mu_assert_int_eq(0, (int)denied);
+	mu_check(said);
+}
+
 /* The next generation with a file in it, strictly above the one asked for. A
  * query that fails is not "none". */
 MU_TEST(test_dbfile_next_dedupe_seq_skips_empty_generations) {
@@ -913,7 +947,7 @@ MU_TEST(test_dbfile_next_dedupe_seq_skips_empty_generations) {
 	failed |= dbfile_next_dedupe_seq(db, 1999999999, &got[3]);
 	failed |= dbfile_next_dedupe_seq(db, 2000000000, &got[4]);
 	capture_start(&c);
-	sqlite3_set_authorizer(db->db, deny_min, NULL);
+	sqlite3_set_authorizer(db->db, deny_function, "min");
 	ret = dbfile_next_dedupe_seq(db, 0, &none);
 	sqlite3_set_authorizer(db->db, NULL, NULL);
 	capture_stop(&c, &out, &err);

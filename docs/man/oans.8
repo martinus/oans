@@ -868,9 +868,9 @@ refuses that rather than let the prune empty the hashfile), or a write
 to the hashfile that failed during the scan and took the files hashed in
 the last few seconds with it.
 The next run hashes those files again.
-Also a write to the hashfile that failed while deduplicating: the run
-finishes, what it deduplicated stays so, and the next run checks those
-files again.
+Also a read of the hashfile or a write to it that failed while looking
+for duplicates or deduplicating: the run deduplicates what it could
+load, that stays so, and the next run checks the other files again.
 Also when standard output could not be written (a full disk, a closed
 descriptor), so that a lost report is not taken for a good one; a scan
 or dedupe has done its work nevertheless.

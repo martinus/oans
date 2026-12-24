@@ -566,7 +566,11 @@ unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags);
 
-unsigned int get_max_dedupe_seq(struct dbhandle *db);
+/*
+ * The highest generation of any file into *max, 0 when there is no file. An
+ * SQLite error (printed) is no answer: 0 would read as "nothing to dedupe".
+ */
+int dbfile_max_dedupe_seq(struct dbhandle *db, unsigned int *max);
 
 /*
  * The lowest generation above `seq` that has a file, into *next, 0 when none
