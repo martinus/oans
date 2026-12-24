@@ -494,6 +494,42 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 #undef SET_CONFIG
 }
 
+/* A row that is not written answers with SQLite's reason: -1 was printed as
+ * "unknown error". */
+MU_TEST(test_dbfile_a_failed_row_says_why) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	char *roots[] = { "/tree" }, *excludes[] = { "*.o" };
+	struct scan_config with_root = { .roots = roots, .nroots = 1 };
+	struct scan_config with_exclude = { .excludes = excludes,
+					    .nexcludes = 1 };
+	struct run_record run = { .ts = 1 };
+	struct capture c;
+	char *out, *err;
+	int ret[3];
+
+	exec(db, "create temp trigger r before insert on main.scan_roots begin "
+		 "select raise(abort, 'full'); end;"
+		 "create temp trigger x before insert on main.scan_excludes "
+		 "begin select raise(abort, 'full'); end;"
+		 "create temp trigger h before insert on main.run_history "
+		 "begin select raise(abort, 'full'); end;");
+	capture_start(&c);
+	ret[0] = dbfile_store_scan_config(db, &with_root);
+	ret[1] = dbfile_store_scan_config(db, &with_exclude);
+	ret[2] = dbfile_record_run(db, &run);
+	capture_stop(&c, &out, &err);
+	exec(db, "drop trigger r; drop trigger x; drop trigger h");
+
+	bool unknown = strstr(err, "unknown error") != NULL;
+
+	g_free(out);
+	g_free(err);
+	mu_assert_int_eq(SQLITE_CONSTRAINT, ret[0]);
+	mu_assert_int_eq(SQLITE_CONSTRAINT, ret[1]);
+	mu_assert_int_eq(SQLITE_CONSTRAINT, ret[2]);
+	mu_check(!unknown);
+}
+
 /*
  * A hashfile that cannot be written ends the open with one error that names
  * it, everything in it still there. The open took any failure for a file to

@@ -144,9 +144,10 @@ static int replace_string_rows(sqlite3 *db, const char *insert_sql,
 	for (i = 0; i < n; i++) {
 		sqlite3_reset(stmt);
 		ret = sqlite3_bind_text(stmt, 1, vals[i], -1, SQLITE_STATIC);
-		if (!ret && sqlite3_step(stmt) != SQLITE_DONE)
-			ret = -1;
 		if (ret)
+			return ret;
+		ret = sqlite3_step(stmt);
+		if (ret != SQLITE_DONE)
 			return ret;
 	}
 	return 0;
@@ -376,8 +377,9 @@ int dbfile_record_run(struct dbhandle *dbh, const struct run_record *r)
 	sqlite3_bind_int64(stmt, 11, r->skip_unsupported_fs);
 	sqlite3_bind_int64(stmt, 12, r->readonly_subvols);
 
-	if (sqlite3_step(stmt) != SQLITE_DONE)
-		ret = -1;
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_DONE)
+		ret = 0;
 out:
 	if (ret)
 		perror_sqlite(ret, "recording run history");

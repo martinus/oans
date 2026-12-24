@@ -262,6 +262,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
 	MU_RUN(test_dbfile_next_dedupe_seq_skips_empty_generations);
+	MU_RUN(test_dbfile_a_failed_row_says_why);
 	MU_RUN(test_dbfile_removing_a_file_takes_its_hashes);
 	MU_RUN(test_dbfile_advancing_the_generation_keeps_hashes_and_checkpoint);
 	MU_RUN(test_dbfile_pruning_unscanned_files_spares_checkpointed_ones);
