@@ -48,11 +48,24 @@ class InlineTargetTest(DuperemoveTest):
                 os.fsync(f.fileno())
         return p
 
+    def in_extents(self, build, *lengths):
+        """The file build() writes, in extents of these lengths, or skip the
+        test. Free space can cut one, and then the file has more extents than
+        the others of its group and is not elected."""
+        for _ in range(8):
+            p = build()
+            if [e[2] for e in fiemap_extents(p)] == list(lengths):
+                return p
+            os.unlink(p)
+        self.skipTest("free space too fragmented")
+
     def inline_first(self, relpath, *parts):
         p = self.compressed(relpath, FIRST, *parts)
         if not has_inline_first_block(p):
             self.skipTest("the first block is not stored inline here")
-        return p
+        return self.in_extents(
+            lambda: self.compressed(relpath, FIRST, *parts),
+            len(FIRST), *map(len, parts))
 
     def run_fresh(self, *options):
         """Dedupe the tree with a hashfile that knows nothing."""
@@ -90,9 +103,8 @@ class InlineTargetTest(DuperemoveTest):
         one, two = os.urandom(MiB), os.urandom(MiB)
         a = self.inline_first("t/a", one + two)
         # Two extents, so no better a target than a, which has the lower id.
-        b = self.compressed("t/b", FIRST + one, two)
-        if len(fiemap_extents(a)) != 2 or len(fiemap_extents(b)) != 2:
-            self.skipTest("free space too fragmented")
+        b = self.in_extents(lambda: self.compressed("t/b", FIRST + one, two),
+                            len(FIRST + one), len(two))
         was = block_map(b)[0]
         self.dm(a)
         self.assertDmOk("a alone, no dedupe")
@@ -113,19 +125,21 @@ class InlineTargetTest(DuperemoveTest):
         shows a block like any other."""
         p = self.path(relpath)
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "wb") as f:
-            f.write(FIRST + os.urandom(8 * MiB))
-            f.flush()
-            os.fsync(f.fileno())
-            f.truncate(len(FIRST))
-            os.fsync(f.fileno())
-            f.seek(len(FIRST))
-            f.write(tail)
-            f.flush()
-            os.fsync(f.fileno())
-        if [e[2] for e in fiemap_extents(p)] != [len(FIRST), len(tail)]:
-            self.skipTest("free space too fragmented for a file of two extents")
-        return p
+
+        def build():
+            with open(p, "wb") as f:
+                f.write(FIRST + os.urandom(8 * MiB))
+                f.flush()
+                os.fsync(f.fileno())
+                f.truncate(len(FIRST))
+                os.fsync(f.fileno())
+                f.seek(len(FIRST))
+                f.write(tail)
+                f.flush()
+                os.fsync(f.fileno())
+            return p
+
+        return self.in_extents(build, len(FIRST), len(tail))
 
     def run_electing(self, target):
         """run_fresh(), with the lowest id for `target`: of files with as many
@@ -171,10 +185,9 @@ class InlineTargetTest(DuperemoveTest):
     def test_only_the_copy_is_inline(self):
         """The copy moves to the target's block and stays there."""
         tail = os.urandom(MiB)
-        a = self.compressed("t/a", FIRST + tail)
+        a = self.in_extents(lambda: self.compressed("t/a", FIRST + tail),
+                            len(FIRST + tail))
         b = self.inline_first("t/b", tail)
-        if len(fiemap_extents(a)) != 1:
-            self.skipTest("free space too fragmented for a file of one extent")
         self.assertEqual(("1", MiB, 0), self.run_fresh())
         self.assertEqual(block_map(a), block_map(b))
         self.assertEqual(("0", 0, 1), self.run_fresh())
