@@ -84,6 +84,51 @@ MU_TEST(test_running_checksum_repoints_the_secret_on_restore) {
  * the checkpoint writer, and a short buffer there would otherwise be a write
  * past whatever it had allocated.
  */
+MU_TEST(test_running_checksum_refuses_a_damaged_state) {
+	size_t len = running_checksum_state_size();
+	_cleanup_(freep) unsigned char *good = malloc(len);
+	_cleanup_(freep) unsigned char *bad = malloc(len);
+	unsigned char data[3000];
+	struct running_checksum *c = start_running_checksum();
+	XXH3_state_t s;
+	bool taken[10];
+	unsigned int n = 0;
+
+	memset(data, 'x', sizeof(data));
+	add_to_running_checksum(c, data, sizeof(data));
+	if (running_checksum_save(c, good, len))
+		abort();
+	finish_running_checksum(c, NULL);
+
+	/* Each on its own: the first two are the ones that read past an end. */
+#define TRY(change) do {						\
+	struct running_checksum *r;					\
+									\
+	memcpy(&s, good + sizeof(struct csum_state_hdr), sizeof(s));	\
+	change;								\
+	memcpy(bad, good, len);						\
+	memcpy(bad + sizeof(struct csum_state_hdr), &s, sizeof(s));	\
+	r = running_checksum_restore(bad, len);				\
+	taken[n++] = r != NULL;						\
+	if (r)								\
+		finish_running_checksum(r, NULL);			\
+} while (0)
+	TRY(s.bufferedSize = XXH3_INTERNALBUFFER_SIZE + 1);
+	TRY(s.nbStripesSoFar = s.nbStripesPerBlock);
+	TRY(s.nbStripesPerBlock++);
+	TRY(s.secretLimit++);
+	TRY(s.useSeed = !s.useSeed);
+	TRY(s.seed++);
+	/* The bounds themselves are states XXH3 gets into. */
+	TRY((void)0);
+	TRY(s.bufferedSize = XXH3_INTERNALBUFFER_SIZE);
+	TRY(s.nbStripesSoFar = s.nbStripesPerBlock - 1);
+#undef TRY
+	mu_assert_int_eq(9, (int)n);
+	for (unsigned int i = 0; i < n; i++)
+		mu_check(taken[i] == (i >= 6));
+}
+
 MU_TEST(test_running_checksum_save_refuses_a_short_buffer) {
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) unsigned char *buf = malloc(len);
