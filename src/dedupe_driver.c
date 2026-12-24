@@ -706,8 +706,13 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		eprintf("Error: a write to the hashfile failed while "
 			"deduplicating. What was deduplicated stays so; the "
 			"next run checks these files again.\n");
+	/* Written after the last window: the next run does not come by again. */
+	else if (hs.holes_failed)
+		eprintf("Error: could not write to the hashfile which files "
+			"have holes now. What was deduplicated stays so, but a "
+			"later run may choose a less compact copy to keep.\n");
 	/* A database error is a failed run (#288). */
-	return dd->load_failed_any || hs.failed ? -1 : 0;
+	return dd->load_failed_any || hs.failed || hs.holes_failed ? -1 : 0;
 }
 
 /*

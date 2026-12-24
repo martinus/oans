@@ -432,7 +432,7 @@ static void sink_write_holes(struct dedupe_sink_hashfile *s)
 	if (dbfile_set_has_hole(s->db, (const struct dbfile_has_hole *)
 				       (const void *)s->holes->data,
 				s->holes->len))
-		s->failed = true;
+		s->holes_failed = true;
 	dbfile_unlock();
 }
 

@@ -105,6 +105,7 @@ struct dedupe_sink_hashfile {
 	uint64_t	commit_ns;	/* and how long they took */
 	uint64_t	aged;		/* of which the timer's */
 	bool		failed;		/* a write or a COMMIT did */
+	bool		holes_failed;	/* that of `holes`, after the last window */
 	/* Roots away in this run (prune.h): a member of one that does not open
 	 * keeps its row and is tried again. NULL: none. Set before the phase. */
 	const struct prune_keep *keep;
@@ -133,7 +134,8 @@ struct dedupe_sink_hashfile {
  * the run's hashfile handle, each under dbfile_lock(): a gone member's files
  * row deleted; an extent group's rows in the open transaction, committed with
  * the groups around it (above); a whole-file group's at the flush. A failed
- * statement, BEGIN or COMMIT is not reported to the worker but sets `failed`, which stops the watermark and fails the run.
+ * statement, BEGIN or COMMIT is not reported to the worker but sets `failed`,
+ * which stops the watermark and fails the run.
  * A transaction SQLite rolls back (disk full, I/O error) or whose COMMIT fails
  * loses the rows of every group in it, at most DEDUPE_COMMIT_GROUPS; the next
  * group begins a new one. A transaction of members is undone when any write of

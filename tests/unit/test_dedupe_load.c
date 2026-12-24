@@ -1467,10 +1467,13 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_holes_at_the_end) {
 		 (FILE_SCAN_CHECKED | FILE_HAS_HOLE));
 	mu_check(sink_flags_of(db, id[1]) == FILE_SCAN_CHECKED);
 	mu_check(sink_flags_of(db, id[2]) == (FILE_RO_SUBVOL | FILE_HAS_HOLE));
-	mu_check(!sink_hs.failed);
+	mu_check(!sink_hs.failed && !sink_hs.holes_failed);
 }
 
-/* A failure there is one of the run's, and leaves no transaction open. */
+/*
+ * A failure there is one of the run's, and leaves no transaction open. Not one
+ * of the groups': their generations are done, and no run checks them again.
+ */
 MU_TEST(test_dedupe_sink_hashfile_records_holes_it_could_not_write) {
 	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
 	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
@@ -1495,7 +1498,7 @@ MU_TEST(test_dedupe_sink_hashfile_records_holes_it_could_not_write) {
 	if (open)
 		exec(db, "rollback");
 	exec(db, "drop trigger sink_t");
-	mu_check(sink_hs.failed);
+	mu_check(sink_hs.holes_failed && !sink_hs.failed);
 	mu_check(!open && freed);
 	mu_check(!(sink_flags_of(db, id[0]) & FILE_HAS_HOLE));
 }

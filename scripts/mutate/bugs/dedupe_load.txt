@@ -521,10 +521,19 @@ static void sink_flush(void *arg)
 # Caught by test_dedupe_sink_hashfile_records_holes_it_could_not_write.
 <<<
 				s->holes->len))
-		s->failed = true;
+		s->holes_failed = true;
 ===
 				s->holes->len))
-		s->failed |= false;
+		s->holes_failed |= false;
+>>>
+
+# a failure to write them counts as one of the groups'
+# The run then said that the next one checks these files again, but their
+# generations are done. Caught by the same test.
+<<<
+		s->holes_failed = true;
+===
+		s->failed = true;
 >>>
 
 # a loaded file never has a hole
