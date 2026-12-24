@@ -282,6 +282,18 @@
 
 # ---------------------------------------------------------------- not shipped
 
+# Not shipped: the test hook that hashes as binaries before
+# FILE_ZERO_RUN_CHECKED did, without which no test meets their checkpoints.
+
+# the old digests' descriptor runs on over a preallocated extent
+# Caught by test_hash_core_old_digests_describe_each_hole.
+<<<
+	return e ? MIN(run->len, e->fe_logical / bsize * bsize - hc->off) :
+		   run->len;
+===
+	return run->len;
+>>>
+
 # Not shipped: written with the core's own checksum states (#413), which it
 # reuses from extent to extent instead of allocating one per extent.
 

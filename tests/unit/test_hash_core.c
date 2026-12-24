@@ -426,11 +426,44 @@ MU_TEST(test_hash_core_old_hole_digests_hash_the_read_hole_into_the_extent) {
 }
 
 /*
+ * DUPEREMOVE_OLD_HOLE_DIGESTS=2: each hole is a descriptor of its own, up to
+ * the next extent, and a preallocated extent between two of them is zeroes.
+ *
+ *   [0, 1B) data | hole | [2B, 3B) preallocated | hole to 4B+4K | data to 5B
+ */
+MU_TEST(test_hash_core_old_digests_describe_each_hole) {
+	const size_t size = 5 * HC_B;
+	const struct fm_rec recs[] = {
+		{ 0, HC_M, HC_B, 0 },
+		{ 2 * HC_B, 4 * HC_M, HC_B, FIEMAP_EXTENT_UNWRITTEN },
+		{ 4 * HC_B + 4 * HC_K, 8 * HC_M, HC_B - 4 * HC_K,
+		  FIEMAP_EXTENT_LAST } };
+	const struct hc_seg stream[] = {
+		{ 0, HC_B, false },
+		{ HC_B, HC_B, true },
+		{ 2 * HC_B, HC_B, false },
+		{ 3 * HC_B, HC_B, true },
+		{ 4 * HC_B, HC_B, false } };
+	char *data = hc_file(size, recs, 3);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	unsigned char want[DIGEST_LEN];
+	struct hc_out o = {0};
+
+	p.old_digests = 2;
+	hc_run(&p, &f, recs, 3, &o);
+	want_file_digest(data, stream, ARRAY_SIZE(stream), want);
+	free(data);
+	mu_check(o.res == HASH_DONE && o.off == size);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+}
+
+/*
  * (c) -b 96K does not divide the 1 MiB read buffer. The scan still steps over
  * a preallocated run on the block grid, or every block hashed after it sits at
- * an offset a plain read would not use and matches no other file's. 96K blocks: 0 and 1 hold data, 2..21 are
- * preallocated (no row), 22 starts with zeroes and ends in data, 22..31 hold
- * data.
+ * an offset a plain read would not use and matches no other file's. 96K blocks:
+ * 0 and 1 hold data, 2..21 are preallocated (no row), 22 starts with zeroes and
+ * ends in data, 22..31 hold data.
  */
 MU_TEST(test_hash_core_keeps_a_96k_grid_across_a_preallocated_run) {
 	const unsigned int bs = 96 * HC_K;
