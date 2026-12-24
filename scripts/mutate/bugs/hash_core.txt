@@ -217,11 +217,29 @@
 			if (!is_area_ignored(hc->fiemap,
 					     hc->off + bytes_processed, left,
 					     &hc->extent_cursor) &&
-			    process_block(hc, buffer->buf + bytes_processed,
-					  left, hc->off + bytes_processed))
+			    !(hc->p.skip_zeroes &&
 ===
-			if (process_block(hc, buffer->buf + bytes_processed,
-					  left, hc->off + bytes_processed))
+			if (!(hc->p.skip_zeroes &&
+>>>
+
+# --skip-zeroes keeps a final partial block of zeroes
+# Shipped: the check was only on whole blocks, so the zero tails of files were
+# still matched with each other. Caught by
+# test_hash_core_skip_zeroes_skips_a_partial_block.
+<<<
+			    !(hc->p.skip_zeroes &&
+			      is_block_zeroed(buffer->buf + bytes_processed,
+					      left)) &&
+===
+>>>
+
+# a tail of zeroes shorter than an int is no block of zeroes
+# Its first bytes were read as an int, past the end of the data. Caught by
+# test_hash_core_skip_zeroes_skips_a_partial_block.
+<<<
+	return buf && ((char *)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
+===
+	return buf && ((int *)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
 >>>
 
 # ---------------------------------------------------------------- not shipped

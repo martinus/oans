@@ -83,6 +83,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_hashes_empty_tiny_and_all_hole_files);
 	MU_RUN(test_hash_core_hands_full_block_batches_to_the_sink);
 	MU_RUN(test_hash_core_params_choose_the_rows);
+	MU_RUN(test_hash_core_skip_zeroes_skips_a_partial_block);
 	MU_RUN(test_hash_core_reports_stops_errors_and_a_short_file);
 	MU_RUN(test_hash_core_inlined);
 	MU_RUN(test_hash_core_reads_a_short_trailing_hole_with_the_last_block);

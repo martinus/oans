@@ -181,7 +181,7 @@ bool hash_core_hole_read_before(const struct fiemap *fiemap, unsigned int i,
 /* Check if the block starting at buf is full of zeroes */
 static inline int is_block_zeroed(void *buf, unsigned int bsize)
 {
-	return buf && ((int*)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
+	return buf && ((char *)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
 }
 
 /*
@@ -677,14 +677,17 @@ enum hash_result hash_core_run(struct hash_core *hc)
 		if (hc->sink.progress)
 			hc->sink.progress(hc->sink.arg, bytes_processed);
 
-		/* Process the last partial block; preallocated, it gets no row,
-		 * like a whole one in process_blocks() */
+		/* Process the last partial block; preallocated or skipped as
+		 * zeroes, it gets no row, like a whole one in process_blocks() */
 		if (eof_reached && bytes_processed < buffer->dl_len) {
 			size_t left = buffer->dl_len - bytes_processed;
 
 			if (!is_area_ignored(hc->fiemap,
 					     hc->off + bytes_processed, left,
 					     &hc->extent_cursor) &&
+			    !(hc->p.skip_zeroes &&
+			      is_block_zeroed(buffer->buf + bytes_processed,
+					      left)) &&
 			    process_block(hc, buffer->buf + bytes_processed,
 					  left, hc->off + bytes_processed))
 				return HASH_LAST_BLOCK_FAILED;
