@@ -11,7 +11,7 @@
  * counter moved outside the lock shows as a changed shape - no sanitizer and
  * no lucky interleaving needed, which is what lets the bug blocks in
  * scripts/mutate/bugs/results-tree.txt be caught by `make mutation-replay`.
- * The second runs inserters and removers on one tree at once, for the TSAN
+ * The second runs an inserter and removers on one tree at once, for the TSAN
  * leg, and checks the counts and the tree's order at the end.
  */
 
@@ -214,15 +214,14 @@ MU_TEST(test_a_results_tree_changes_only_under_its_own_lock) {
 	mu_check(RB_EMPTY_ROOT(&res.root));
 }
 
-#define RT_THREADS	3	/* inserters, and as many removers */
+#define RT_THREADS	3	/* removers, beside one inserter */
 #define RT_GROUPS	300	/* groups each remover owns */
-#define RT_NEW		400	/* groups the inserters build together */
+#define RT_NEW		400	/* groups the inserter builds */
 
 struct rt_thread {
 	struct results_tree	*res;
 	struct filerec		**files;
 	struct dupe_extents	**own;	/* a remover's groups */
-	unsigned int		id;
 	_Atomic bool		*go;
 };
 
@@ -233,10 +232,9 @@ static void rt_wait(_Atomic bool *go)
 }
 
 /*
- * Every inserter adds its own file to every new group, so the groups are
- * created by whichever thread gets there first (find_alloc_dext()'s second
- * look) and filled by all of them under de_mutex: the partial-mode search's
- * shape.
+ * The producer: one thread, since a group's members have no lock
+ * (results-tree.h). It adds every file to every new group, in turns around all
+ * groups, by both entry points.
  */
 static gpointer rt_inserter(gpointer arg)
 {
@@ -244,21 +242,22 @@ static gpointer rt_inserter(gpointer arg)
 	unsigned char d[DIGEST_LEN];
 
 	rt_wait(t->go);
-	for (unsigned int g = 0; g < RT_NEW; g++) {
+	for (unsigned int i = 0; i < RT_NEW * RT_THREADS; i++) {
+		unsigned int g = i % RT_NEW;
+		struct filerec *f = t->files[i / RT_NEW];
+
 		rt_digest(d, 100000 + g);
 		if (g % 2) {
-			struct filerec *recs[2] = { t->files[t->id],
-						    t->files[t->id] };
+			struct filerec *recs[2] = { f, f };
 			uint64_t soff[2] = { 0, PROP_LEN * 2 };
 			uint64_t eoff[2] = { PROP_LEN - 1, PROP_LEN * 3 - 1 };
 
 			if (insert_result(t->res, d, recs, soff, eoff))
 				abort();
 		} else {
-			if (insert_one_result(t->res, d, t->files[t->id], 0,
-					      PROP_LEN, 0) ||
-			    insert_one_result(t->res, d, t->files[t->id],
-					      PROP_LEN * 2, PROP_LEN, 0))
+			if (insert_one_result(t->res, d, f, 0, PROP_LEN, 0) ||
+			    insert_one_result(t->res, d, f, PROP_LEN * 2,
+					      PROP_LEN, 0))
 				abort();
 		}
 	}
@@ -299,8 +298,8 @@ MU_TEST(test_results_tree_inserts_and_removes_run_concurrently) {
 	_cleanup_(free_results_tree) struct results_tree res = {0};
 	struct filerec *files[RT_THREADS];
 	static struct dupe_extents *own[RT_THREADS][RT_GROUPS];
-	struct rt_thread t[2 * RT_THREADS];
-	GThread *th[2 * RT_THREADS];
+	struct rt_thread t[RT_THREADS + 1];
+	GThread *th[RT_THREADS + 1];
 	_Atomic bool go = false;
 	unsigned char d[DIGEST_LEN], prev[DIGEST_LEN];
 	unsigned int groups = 0;
@@ -325,23 +324,22 @@ MU_TEST(test_results_tree_inserts_and_removes_run_concurrently) {
 	}
 	mu_check(res.num_dupes == RT_THREADS * RT_GROUPS);
 
-	for (unsigned int i = 0; i < 2 * RT_THREADS; i++) {
+	for (unsigned int i = 0; i < RT_THREADS + 1; i++) {
 		t[i] = (struct rt_thread){
 			.res	= &res,
 			.files	= files,
-			.own	= own[i % RT_THREADS],
-			.id	= i % RT_THREADS,
+			.own	= i < RT_THREADS ? own[i] : NULL,
 			.go	= &go,
 		};
-		th[i] = g_thread_new("rt", i < RT_THREADS ? rt_inserter
-							  : rt_remover, &t[i]);
+		th[i] = g_thread_new("rt", i < RT_THREADS ? rt_remover
+							  : rt_inserter, &t[i]);
 	}
 	atomic_store(&go, true);
-	for (unsigned int i = 0; i < 2 * RT_THREADS; i++)
+	for (unsigned int i = 0; i < RT_THREADS + 1; i++)
 		g_thread_join(th[i]);
 
-	/* Only the inserters' groups are left, each with two members per
-	 * inserter. */
+	/* Only the inserter's groups are left, each with two members per
+	 * file. */
 	mu_assert_int_eq(RT_NEW, res.num_dupes);
 	mu_check(res.num_extents == (unsigned long long)RT_NEW * RT_THREADS * 2);
 
