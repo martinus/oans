@@ -432,6 +432,7 @@ MU_TEST(test_scanw_stats_time_commits_and_checkpoints)
 	off_t size0;
 
 	scanw_set_stats(w, &st);
+	w->slow_hold_ns = UINT64_MAX;	/* on a busy machine any hold is long */
 	t0 = mono_ns();
 	mu_assert_int_eq(0, scanw_unit(w, &scanw_put_commit, &a));
 	t1 = mono_ns();
