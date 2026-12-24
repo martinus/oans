@@ -26,6 +26,15 @@ WINDOWS = {"DUPEREMOVE_FILES_PER_PASS": "2"}
 
 
 class RetryTest(DuperemoveTest):
+    def copies(self, n):
+        data = os.urandom(MiB)
+        return [self.write(f"tree/f{i}", data) for i in range(n)]
+
+    def target(self):
+        """The copy every window elects."""
+        return self.hf_scalar(
+            "select filename from files order by nr_extents, id limit 1")
+
     def dedupe_tree(self, *extra, env=None):
         self.dm("-rd", *extra, self.path("tree"), quiet=False, env=env)
 
@@ -48,7 +57,7 @@ class RetryTest(DuperemoveTest):
         self.dedupe_tree()
         self.assertDmOk()
         self.assertReclaimedNothing()
-        self.assertNotIn("Already shared", self.out,
+        self.assertEqual(0, self.already_shared(),
                          "a run with nothing new loaded a group")
         self.assertEqual(seqs, self.seqs())
 
@@ -61,18 +70,9 @@ class RetryFailedTest(RetryTest):
         if os.geteuid() == 0:
             self.skipTest("root opens a mode-000 file anyway")
 
-    def copies(self, n):
-        data = os.urandom(MiB)
-        return [self.write(f"tree/f{i}", data) for i in range(n)]
-
     def scan_tree(self, *extra, env=None):
         self.dm("-r", *extra, self.path("tree"), env=env)
         self.assertDmOk()
-
-    def target(self):
-        """The copy every window elects."""
-        return self.hf_scalar(
-            "select filename from files order by nr_extents, id limit 1")
 
     def fail_on(self, path, *extra, env=None):
         """One dedupe with `path` unreadable, which it reports."""
@@ -162,10 +162,6 @@ class RetryFailedTest(RetryTest):
         self.assertReclaimed()
         self.assertNothingLeft()
 
-    def assertReclaimed(self):
-        summary = self.reclaimed_summary()
-        self.assertTrue(summary and summary[0] != "0 B", self.out)
-
     def test_a_run_cut_short_forgets_no_failure(self):
         """Ctrl+C after the window with the failure: that file goes above the
         watermark, and the windows not reached stay above it anyway."""
@@ -190,8 +186,8 @@ class RetryFailedTest(RetryTest):
 
     @requires_real_binary       # the kill must reach oans, not a wrapper
     def test_a_killed_run_forgets_no_failure(self):
-        """No end of the phase, so no generation for the failed file: the
-        watermark must have stayed below it."""
+        """No end of the phase, so no generation for the failed file
+        (dedupe_advance_seq())."""
         pairs = 6
         for i in range(pairs):
             self.mkdup(f"tree/a{i}", f"tree/b{i}", 128 * KiB)
@@ -256,36 +252,33 @@ class ChangedTargetTest(RetryTest):
     file and takes it out of the group: the dedupe has to.
     """
 
-    def dedupe_as_recorded(self, env=None):
-        os.makedirs(self.path("empty"), exist_ok=True)
-        self.dm("-rd", "-B", "1", self.path("empty"), quiet=False, env=env)
+    def dedupe_stale(self, env=None):
+        self.dedupe_as_recorded("-B", "1", quiet=False, env=env)
         self.assertDmOk()
 
     def check(self, change):
-        data = os.urandom(MiB)
-        files = [self.write(f"tree/f{i}", data) for i in range(8)]
+        files = self.copies(8)
         self.dm("-r", "-B", "1", self.path("tree"), env=WINDOWS)
         self.assertDmOk()
         self.assertGreater(len(set(self.seqs().values())), 2)
-        target = self.hf_scalar(
-            "select filename from files order by nr_extents, id limit 1")
+        target = self.target()
         change(target)
         rest = [f for f in files if f != target]
 
         # Loads run ahead of the group's work, so both windows meet it.
-        self.dedupe_as_recorded(
+        self.dedupe_stale(
             env=dict(WINDOWS, DUPEREMOVE_DEDUPE_DELAY_MS="100"))
         self.assertIn("changed since scan", self.out)
         self.assertNotIn(target, self.seqs())
-        self.dedupe_as_recorded(env=WINDOWS)
+        self.dedupe_stale(env=WINDOWS)
         self.assertAllShared(rest)
 
         # Out of the group, it is no reason to load that ever again.
         seqs = self.seqs()
         self.assertLessEqual(max(seqs.values()), self.watermark())
-        self.dedupe_as_recorded()
+        self.dedupe_stale()
         self.assertReclaimedNothing()
-        self.assertNotIn("Already shared", self.out)
+        self.assertEqual(0, self.already_shared())
         self.assertEqual(seqs, self.seqs())
 
     def test_another_size(self):
@@ -304,15 +297,6 @@ class ChangedTargetTest(RetryTest):
 @requires_btrfs
 class RefusedMembersTest(RetryTest):
     """The kernel shares nothing between a NOCOW file and a normal one."""
-
-    def nocow(self, relpath, data):
-        path = self.write(relpath, b"")
-        if subprocess.run(["chattr", "+C", path],
-                          stderr=subprocess.DEVNULL).returncode:
-            self.skipTest("chattr +C is not supported here")
-        with open(path, "wb") as f:
-            f.write(data)
-        return path
 
     def refused(self):
         """Files the next run asks about before it reads them."""
