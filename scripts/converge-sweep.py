@@ -2,7 +2,7 @@
 """Dedupe random trees twice, the second time with a fresh hashfile, and list
 the trees where the second run still had something to do (#471).
 
-    scripts/converge-sweep.py                       # 24 trees, about a minute
+    scripts/converge-sweep.py                       # 24 trees, about 20 s
     scripts/converge-sweep.py --oans BIN --seed 7   # another binary, other trees
 
 Each tree is a file of 33 to 100 MiB in stretches of compressible, random and
@@ -10,8 +10,9 @@ zero bytes, two or three copies written on their own, and now and then a copy of
 part of it. Each copy is flushed at places of its own: a compressed extent starts
 where a flush did, and written in one go all start at multiples of 128 KiB, which
 a request's 32 MiB is too, so none is ever cut (0 of 24 trees found the bug).
-`chattr +c` makes btrfs compress; it needs a btrfs directory (--dir, default a new one below
-$DUPEREMOVE_TEST_DIR or ~/.itest-scratch), which is removed afterwards.
+`chattr +c` makes btrfs compress; it needs a btrfs directory (--dir, default a
+new one below $DUPEREMOVE_TEST_DIR or ~/.itest-scratch), which is removed
+afterwards.
 
 A tree is reported when the second run dedupes a file, moves storage, or
 changes a byte, or when the first left copies on storage of their own.
