@@ -59,3 +59,65 @@
 ===
 	return prune_missing(db, seen, NULL, longpath_stat, report);
 >>>
+
+# the rows of a stored root that is not mounted are pruned
+# A replay then dropped every file of the root as deleted, and the root was
+# hashed again once it was back. Caught by
+# test_prune_keeps_the_rows_of_a_root_that_is_away.
+<<<
+	if (kept && !root_file_is_gone(w, kept, fn)) {
+		kept->rows++;
+		return 0;
+	}
+===
+	if (kept && !root_file_is_gone(w, kept, fn))
+		kept->rows++;
+>>>
+
+# a root that is a file itself is not kept
+# Not a shipped bug: written with prune_keep_find(). Caught by
+# test_prune_keeps_the_rows_of_a_root_that_is_away.
+<<<
+		if (path_at_or_below(path, r->path))
+===
+		if (path_is_below(path, r->path, strlen(r->path)))
+>>>
+
+# a missing root is not counted as one
+# #146: the run then exits 0 instead of 2, so a timer whose stored config lost
+# one share to an unmount narrows every run and nothing notices. Caught by
+# test_scan_config_missing_roots_are_dropped_and_counted.
+<<<
+	k->missing += missing;
+===
+>>>
+
+# a root away that kept no row counts as unmounted
+# Not a shipped bug. An empty directory the hashfile never had a file of would
+# make every replay exit 2. Caught by
+# test_prune_keeps_the_rows_of_a_root_that_is_away.
+<<<
+		if (k->roots[i].rows)
+			return true;
+===
+		return true;
+>>>
+
+# a deleted root that was a single file is kept
+# Its directory is still there, so nothing was unmounted; the row stayed for
+# good. Caught by test_prune_removes_a_deleted_root_that_was_a_file.
+<<<
+	if (kept && !root_file_is_gone(w, kept, fn)) {
+===
+	(void)root_file_is_gone;
+	if (kept) {
+>>>
+
+# a file root is taken for deleted though its directory is gone as well
+# Not a shipped bug: that is an unmounted filesystem. Caught by
+# test_prune_removes_a_deleted_root_that_was_a_file.
+<<<
+	return !dir;
+===
+	return true;
+>>>

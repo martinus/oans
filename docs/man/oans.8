@@ -122,9 +122,15 @@ runs \f[B]incremental\f[R] and \f[B]resumable\f[R].
 .RS
 .PP
 If \f[I]FILE\f[R] does not exist it is created.
-A hashfile from \f[CR]duperemove\f[R] or an older \f[CR]oans\f[R] is
-rebuilt; any other existing database is refused and left untouched (exit
-status 1), since a mistyped path can name another program\(cqs data.
+A scan rebuilds a hashfile from \f[CR]duperemove\f[R] or an older
+\f[CR]oans\f[R], and one with a damaged block size or dedupe sequence:
+every file is hashed again.
+The stored scan configuration (see below) is kept, and so is the block
+size unless \f[B]\-b\f[R] is given.
+A rebuild that fails, on a full disk for example, leaves the old
+hashfile as it was (exit status 1).
+Any other existing database is refused and left untouched (exit status
+1), since a mistyped path can name another program\(cqs data.
 If it exists, \f[CR]oans\f[R] compares the stored size/mtime of each
 recorded path and re\-hashes only what changed.
 Paths that no longer exist on disk are pruned automatically (by
@@ -138,7 +144,8 @@ Discovery is efficient and visits each file once, even ones already
 stored.
 .PP
 Because the hashfile also records the run\(cqs options, paths, and
-\f[B]\-\-exclude\f[R] patterns, you need not repeat them:
+\f[B]\-\-exclude\f[R] patterns (unless none of its paths could be
+scanned), you need not repeat them:
 \f[B]\f[CB]oans \-\-hashfile=FILE\f[B]\f[R] with no \f[I]file\f[R]
 arguments \f[B]replays the last run\f[R].
 The stored settings \- \f[B]\-r\f[R], \f[B]\-d\f[R], the size limits,
@@ -155,6 +162,17 @@ replay and prints the command to update it.
 If none of the stored paths still exist \f[CR]oans\f[R] refuses rather
 than prune every entry \(em guarding against, e.g., an unmounted drive
 \(em while individually missing paths are skipped with a warning.
+A hashfile without a stored configuration, such as one from
+\f[CR]duperemove\f[R], is refused and left as it is.
+.PP
+A replay also keeps the entries below a stored path that is missing or
+is an empty directory: it is probably a filesystem that is not mounted
+right now.
+It says so and exits \f[B]2\f[R].
+If the files are really gone, a run that names the paths still there
+removes their entries.
+A stored path that was a single file is removed like any deleted file
+while its directory is still there.
 .PP
 When deduping from a hashfile, files that have not changed since they
 were last deduped are skipped.
@@ -242,11 +260,13 @@ A \f[B]trailing \f[CB]/\f[B]\f[R] restricts the pattern to directories,
 so \f[CR]\-\-exclude \(aqcache/\(aq\f[R] skips directories named
 \f[CR]cache\f[R] but keeps files of that name.
 .IP \(bu 2
-\f[CR]*\f[R] matches any run of characters \f[B]except
-\f[CB]/\f[B]\f[R], \f[CR]?\f[R] matches one non\-\f[CR]/\f[R] character,
-\f[CR][a\-z]\f[R], \f[CR][!a\-z]\f[R] and POSIX classes such as
-\f[CR][[:digit:]]\f[R] match one non\-\f[CR]/\f[R] character, and
-\f[CR]**\f[R] crosses directory boundaries.
+\f[CR]*\f[R] matches any run of characters \f[B]except \f[CB]/\f[B]\f[R]
+(at least one where it stands for a whole directory or file name:
+\f[CR]*/tmp\f[R] does not match \f[CR]/tmp\f[R]), \f[CR]?\f[R] matches
+one non\-\f[CR]/\f[R] character, \f[CR][a\-z]\f[R], \f[CR][!a\-z]\f[R]
+and POSIX classes such as \f[CR][[:digit:]]\f[R] match one
+non\-\f[CR]/\f[R] character, and \f[CR]**\f[R] crosses directory
+boundaries.
 A name that is not valid UTF\-8 (an old Latin\-1 name, say) is matched
 byte by byte, so there \f[CR]?\f[R] matches one byte.
 A \f[CR]\(rs\f[R] makes the next character literal, inside a class too:
@@ -260,10 +280,15 @@ a backslash as \f[CR][\(rs\(rs]\f[R].
 Excluding a directory prunes the walk there, so naming a directory also
 skips everything inside it \(em there is no need to add a wildcard for
 its contents.
+A path given as an argument is scanned even when it lies inside an
+excluded directory, since naming it is explicit; the patterns still
+apply to that path itself and to everything below it.
 Negation (\f[CR]!\f[R]) is not supported.
 .PP
-A pattern that matches nothing during the scan is reported as a warning;
-a malformed one (an unterminated \f[CR][\f[R]) is an error and
+A pattern that matches nothing during the scan is reported as a warning
+(when a very large number of paths is excluded, only if it was checked
+against all of them); a malformed one (an unterminated \f[CR][\f[R], or
+a single pattern of tens of thousands of characters) is an error and
 \f[CR]oans\f[R] refuses to run.
 .PP
 \f[B]Changed in 1.6.0.\f[R] Patterns used to be matched with
@@ -456,8 +481,9 @@ rebuild them.
 .RE
 .TP
 \f[B]\-R\f[R] \f[I]file\f[R]\&...
-Remove the named paths from the hashfile and exit; a single \f[B]\-\f[R]
-reads the list from standard input.
+Remove the named paths from the hashfile and exit; a \f[B]\-\f[R] as the
+only operand reads the list from standard input, one path per line, and
+beside other operands it is a file of that name.
 Requires \f[B]\-\-hashfile\f[R], which must exist, and at least one
 path.
 A relative path is resolved against the current directory first.
@@ -465,6 +491,9 @@ A path the hashfile does not hold is reported, and the exit status is
 then 1.
 (Deleted files are also pruned automatically on the next scan;
 \f[B]\-R\f[R] is for removing paths that still exist.)
+Neither \f[B]\-R\f[R] nor \f[B]\-\-prune\-block\-hashes\f[R] rebuilds a
+hashfile: one that a scan would rebuild because of its version is
+refused.
 .SS Output and information
 .TP
 \f[B]\-\-skip\-readonly\-subvols\f[R], \f[B]\-\-no\-skip\-readonly\-subvols\f[R]
@@ -806,12 +835,16 @@ walkthrough.
 Success.
 .TP
 \f[B]1\f[R]
-A fatal error: invalid options, a hashfile that could not be opened, a
-replay in which \f[I]none\f[R] of the stored paths still exist
-(\f[CR]oans\f[R] refuses that rather than let the prune empty the
-hashfile), or a write to the hashfile that failed during the scan and
-took the files hashed in the last few seconds with it.
+A fatal error: invalid options, a hashfile that could not be opened or
+written, a list on standard input that could not be read, a replay in
+which \f[I]none\f[R] of the stored paths still exist (\f[CR]oans\f[R]
+refuses that rather than let the prune empty the hashfile), or a write
+to the hashfile that failed during the scan and took the files hashed in
+the last few seconds with it.
 The next run hashes those files again.
+Also a write to the hashfile that failed while deduplicating: the run
+finishes, what it deduplicated stays so, and the next run checks those
+files again.
 Also when standard output could not be written (a full disk, a closed
 descriptor), so that a lost report is not taken for a good one; a scan
 or dedupe has done its work nevertheless.
@@ -821,9 +854,12 @@ error.
 \f[B]2\f[R]
 The run completed, but covered \f[B]less than it was asked to\f[R]: a
 path named on the command line could not be resolved or stat\(cqed, lies
-on another filesystem than the first one (one run scans one filesystem),
-or a replayed configuration had lost one of its stored roots.
-Everything else was still scanned and deduplicated.
+on another filesystem than the first one (one run scans one filesystem)
+or on one \f[CR]oans\f[R] cannot identify, or a replayed configuration
+had lost one of its stored roots: missing, or an empty directory
+although the hashfile has files below it.
+Everything else was still scanned and deduplicated; if \f[I]no\f[R] path
+could be scanned, the run stops there and leaves the hashfile as it was.
 Typical causes are a typo, an unmounted path, a renamed share, or a
 shell glob that was quoted by accident.
 .RS
@@ -991,8 +1027,8 @@ Files nested arbitrarily deep are supported: \f[CR]oans\f[R] hashes and
 dedupes files whose absolute path exceeds the kernel\(cqs
 \f[CR]PATH_MAX\f[R] (4096 bytes), reaching them by walking down from a
 reachable ancestor.
-The one limit is the \f[B]root you name on the command line\f[R] (or
-feed to \f[B]\-\-file\-list\f[R]): its own absolute path must fit in
+The one limit is the \f[B]root you name on the command line\f[R] (or in
+a list on standard input): its own absolute path must fit in
 \f[CR]PATH_MAX\f[R], since \f[CR]oans\f[R] canonicalises it up front.
 A root over the limit is skipped with an explicit message \(em scan a
 shorter ancestor instead, or bind\-mount the directory somewhere

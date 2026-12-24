@@ -185,10 +185,11 @@ struct filescan {
  * Set up a scan with `p` (copied): the writer, the exclude set, the hashing
  * workers. `dedupe_seq` is the hashfile's dedupe watermark: generations at or
  * below it are deduped, and the scan stamps new files with the generation
- * after it.
+ * after it. Answers nonzero, with nothing set up, when the hashfile cannot be
+ * opened for writing.
  */
-void filescan_init(struct filescan *fs, const struct filescan_params *p,
-		   unsigned int dedupe_seq);
+int filescan_init(struct filescan *fs, const struct filescan_params *p,
+		  unsigned int dedupe_seq);
 void filescan_free(struct filescan *fs);
 
 /* Free what filescan_free() left for the prune. Safe to call twice. */
@@ -198,7 +199,7 @@ void filescan_release(struct filescan *fs);
  * Seed the walk with a root the user named. Returns nonzero on fatal errors
  * only.
  */
-int scan_file(struct filescan *fs, char *name, struct dbhandle *db);
+int scan_file(struct filescan *fs, char *name);
 
 /*
  * Parallel directory walk. Bracket the scan_file() seeding calls with

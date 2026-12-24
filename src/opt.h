@@ -56,6 +56,7 @@ struct options {
 	bool only_whole_files : 1;
 	bool do_block_hash : 1;
 	bool dedupe_same_file : 1;
+	bool blocksize_given : 1;	/* -b, which sets `blocksize` */
 	unsigned int batch_size;
 	char *hashfile;
 	uint64_t min_filesize;	/* skip regular files smaller than this */

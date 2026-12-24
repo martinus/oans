@@ -1,0 +1,42 @@
+# file: src/exclude.c
+#
+# What the --exclude set prints (the matching itself is glob.txt's).
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/exclude.txt
+#
+# A pattern can hold any byte, and a stored one is replayed out of a hashfile.
+# The tests are in tests/unit/test_exclude.c.
+
+# the pattern a path matched reaches the terminal raw
+# Caught by test_exclude_messages_escape_the_pattern.
+<<<
+		vprintf("Excluding: %s (matches %s)\n", disp, pat);
+===
+		vprintf("Excluding: %s (matches %s)\n", disp, which); (void)pat;
+>>>
+
+# a refused pattern reaches the terminal raw
+# Caught by test_exclude_messages_escape_the_pattern.
+<<<
+		eprintf("Error: %s\n", disp);
+===
+		eprintf("Error: %s\n", err); (void)disp;
+>>>
+
+# an added pattern reaches the terminal raw
+# Caught by test_exclude_messages_escape_the_pattern.
+<<<
+		vprintf("Adding exclude pattern: %s\n", disp);
+===
+		vprintf("Adding exclude pattern: %s\n", pattern); (void)disp;
+>>>
+
+# a pattern that matched nothing reaches the terminal raw
+# Caught by test_exclude_messages_escape_the_pattern.
+<<<
+		eprintf("WARNING: --exclude pattern \"%s\" matched nothing.\n",
+			disp);
+===
+		eprintf("WARNING: --exclude pattern \"%s\" matched nothing.\n",
+			pattern); (void)disp;
+>>>

@@ -46,7 +46,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | `valgrind.md` | memcheck runs, suppressions |
 | `performance.md` | `bench.py`, `bench-dedupe.py`, `bench-queries.py`, perf |
 | `dead-ends.md` | measured and rejected optimizations |
-| `man-page.md` | `make doc`, pandoc |
+| `man-page.md` | `make doc`, pandoc, where options are listed |
 
 - Put a lesson in the file for its subject, next to the bullet holding that kind of bug; grep `.claude/rules/` for the symbol first. A new subject gets a new file with a `paths:` list and a row in this table.
 - Write each rule once: a rule in two files drifts.

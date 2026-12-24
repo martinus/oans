@@ -127,6 +127,14 @@ void sanitize_ctrl(const char *in, char *out, size_t out_sz);
 char *path_for_display(const char *path);
 
 /*
+ * `s` as one word for a shell, freshly allocated, for a command oans prints to
+ * be pasted: bare when no shell would touch it, else in single quotes. A string
+ * with a control byte is spelled $'...' (bash, zsh, ksh), so the terminal gets
+ * no raw one and, unlike path_for_display(), the shell gets the exact bytes.
+ */
+char *shell_quote(const char *s);
+
+/*
  * Declare `var` as a display-safe view of the path `p`, valid to the end of the
  * enclosing block:
  *

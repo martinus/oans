@@ -111,3 +111,25 @@
 "  from files f cross join extents e on e.fileid = f.id "		\
 "  where 1 " WINDOW							\
 >>>
+
+# the next generation is the one asked about
+# Not shipped: written with dbfile_next_dedupe_seq(). The dedupe phase then
+# loads the window it has just loaded, forever. Caught by
+# test_dbfile_next_dedupe_seq_skips_empty_generations.
+<<<
+		 "select min(dedupe_seq) from files where dedupe_seq > %u;",
+===
+		 "select min(dedupe_seq) from files where dedupe_seq >= %u;",
+>>>
+
+# a failed look for the next generation finds none
+# Never shipped. Caught by the same test.
+<<<
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return ret;
+===
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return 0;
+>>>

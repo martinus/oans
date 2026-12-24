@@ -323,6 +323,8 @@ lint: check-headers
 	@python3 scripts/test_bench.py
 	@python3 scripts/test_live_block_capture.py
 	@python3 scripts/lint-build-flags.py
+	@python3 scripts/lint-options.py
+	@python3 scripts/test_lint_options.py
 	@python3 scripts/lint-test-registry.py
 	@python3 scripts/lint-mutate-core.py
 	@python3 scripts/mutate/test_report.py

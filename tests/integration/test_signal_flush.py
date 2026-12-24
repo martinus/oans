@@ -239,8 +239,7 @@ class SignalFlushTest(DuperemoveTest):
         self.assertLessEqual(shared, 1,
                              "the queued groups were deduped after the "
                              "signal instead of being left for the next run")
-        watermark = self.hf_scalar(
-            "select keyval from config where keyname='dedupe_sequence'")
+        watermark = self.hf_config("dedupe_sequence")
         top = self.hf_scalar("select max(dedupe_seq) from files")
         self.assertLess(int(watermark or 0), top,
                         "a batch with skipped groups moved dedupe_seq")

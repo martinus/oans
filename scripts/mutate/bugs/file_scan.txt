@@ -260,3 +260,15 @@
 ===
 					FILE_SCAN_CHECKED });
 >>>
+
+# a walk that was begun but never run is leaked (not shipped)
+# Seeding from an unreadable stdin list fails before filescan_walk_run(), which
+# is what freed the queues. Caught by
+# test_a_walk_that_never_ran_is_freed_with_the_scan.
+<<<
+	if (fs->walk.dirq)
+		scan_walk_finish(&fs->walk);
+	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
+===
+	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
+>>>

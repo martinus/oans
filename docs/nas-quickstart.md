@@ -120,7 +120,7 @@ and otherwise looks perfectly healthy, so this is the case worth alarming on:
 
 ```sh
 systemctl is-failed oans@media.service     # 'failed' after an exit-2 run
-journalctl -u oans@media.service | grep -i 'no longer exists'
+journalctl -u oans@media.service | grep -iE 'no longer exists|not mounted'
 ```
 
 `oans@.service` deliberately does not whitelist 2 in `SuccessExitStatus=`, so

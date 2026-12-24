@@ -91,6 +91,45 @@
 		memcpy(val, local ? (const void *)local : "", len);
 >>>
 
+# a damaged number is read as its low 32 bits
+# Shipped up to 1.16.1: a block size of 2^32 + 4096 read as 4096 and a
+# watermark of 2^32 + 1 as 1, so the damage went unnoticed. Caught by
+# test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+	if (*val < min || *val > max)
+		*val = max;
+===
+>>>
+
+# a root or exclude that is not stored gives no reason
+# Shipped up to 1.16.1, as was the next one: -1, printed as "unknown error".
+# Caught by test_dbfile_a_failed_row_says_why.
+<<<
+		if (ret != SQLITE_DONE)
+			return ret;
+	}
+	return 0;
+===
+		if (ret != SQLITE_DONE)
+			return -1;
+	}
+	return 0;
+>>>
+
+# a run that is not recorded gives no reason
+<<<
+	if (ret == SQLITE_DONE)
+		ret = 0;
+out:
+	if (ret)
+		perror_sqlite(ret, "recording run history");
+===
+	ret = ret == SQLITE_DONE ? 0 : -1;
+out:
+	if (ret)
+		perror_sqlite(ret, "recording run history");
+>>>
+
 # a run summary that could not be read is an empty one
 # --json and --history said "no runs" with exit 0. Caught by
 # test_report_a_query_that_fails_is_an_error_and_not_a_zero.

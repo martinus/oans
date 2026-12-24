@@ -62,7 +62,6 @@ struct scan_roots {
 	char	**roots;
 	int	n;
 	bool	replaying;	/* from the hashfile's stored scan config */
-	int	dropped;	/* replayed roots that no longer exist (#146) */
 };
 
 /* What a run did, for the --progress=json done event. */
@@ -85,7 +84,8 @@ static int run_hashfile_mode(const struct run_request *req)
 	case RUN_LIST:
 		return list_db_files(req->opts.hashfile);
 	case RUN_REMOVE:
-		return rm_db_files(req->opts.hashfile, req->nfiles, req->files);
+		return rm_db_files(req->opts.hashfile, req->stdin_list,
+				   req->nfiles, req->files);
 	case RUN_STATS:
 		return print_hashfile_stats(req->opts.hashfile);
 	case RUN_HISTORY:
@@ -153,6 +153,18 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 		report_scan_skips(scan_skips, &copied);
 	}
 
+	/*
+	 * The run looked at nothing, so it says nothing about the hashfile: one
+	 * mistyped path must not replace the stored config with an empty root
+	 * list, nor cost the rows of another filesystem that is not mounted.
+	 */
+	if (fs_lock_none_usable(filescan_fs_lock(&fs))) {
+		eprintf("Error: none of the paths could be scanned%s.\n",
+			cfg->hashfile ? "; the hashfile is unchanged" : "");
+		res->incomplete = true;
+		return EXIT_INCOMPLETE;
+	}
+
 	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
 	if (!sr->replaying && !req->stdin_list && cfg->hashfile)
 		persist_scan_config(req, db, sr->roots, sr->n);
@@ -191,7 +203,8 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 				.skip_unsupported_fs = scan_skips[SCAN_SKIP_UNSUPPORTED_FS],
 				.readonly_subvols = scan_skips[SCAN_SKIP_READONLY_SUBVOL],
 			};
-			dbfile_record_run(db, &rec);
+			if (dbfile_record_run(db, &rec))
+				ret = 1;
 		}
 	}
 
@@ -214,10 +227,12 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	 * A replayed root that has vanished counts too, and is the case that
 	 * matters most: a timer whose stored config lost one of three shares to
 	 * an unmount goes on narrowing every run, exiting 0 each time. Losing
-	 * *every* root already fails hard above, before any pruning.
+	 * *every* root already fails hard above, before any pruning. A root that
+	 * is an empty directory the hashfile has files of is the same case: an
+	 * unmount usually leaves the mount point behind.
 	 */
 	if (!ret && (fs_lock_roots_unusable(filescan_fs_lock(&fs)) ||
-		     sr->dropped)) {
+		     dd->away.missing || prune_keep_any(&dd->away))) {
 		ret = EXIT_INCOMPLETE;
 		res->incomplete = true;
 	}
@@ -239,14 +254,18 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	/*
 	 * A bare replay reads a stored configuration, so there must be a
 	 * hashfile to read it from: opening one creates it, and a typo in the
-	 * path then left an empty hashfile behind (#284).
+	 * path then left an empty hashfile behind (#284). And that hashfile
+	 * must hold one: the open below rebuilds a duperemove hashfile, which
+	 * has none, so the refused replay left it empty.
 	 */
 	if (req->nfiles == 0 && !req->stdin_list &&
-	    !hashfile_exists(req->opts.hashfile,
-			     "no files given to scan or replay"))
+	    (!hashfile_exists(req->opts.hashfile,
+			      "no files given to scan or replay") ||
+	     !can_replay(req->opts.hashfile)))
 		return 1;
 
-	*db = dbfile_open_handle(req->opts.hashfile);
+	*db = dbfile_open_scan_handle(req->opts.hashfile,
+				      req->opts.blocksize_given);
 	if (!*db)
 		return 1;	/* EXIT STATUS in the man page (#284) */
 
@@ -262,7 +281,7 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	 * config (options + roots + excludes) the last run stored.
 	 */
 	if (sr->n == 0 && !req->stdin_list) {
-		if (replay_scan_config(*db, &req->opts, replay, &sr->dropped))
+		if (replay_scan_config(*db, &req->opts, replay, &dd->away))
 			return 1;
 		sr->n = replay->nroots;
 		sr->roots = replay->roots;
@@ -391,6 +410,7 @@ int main(int argc, char **argv)
 	progress_abandon();
 
 	scan_config_free(&replay);
+	prune_keep_free(&dd.away);
 	free_all_filerecs();
 
 #ifdef DEBUG_BUILD

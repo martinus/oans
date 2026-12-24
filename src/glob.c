@@ -5,7 +5,8 @@
  *
  * Patterns are translated to PCRE2 fragments and joined into a single combined
  * regex, so matching costs one regex run per path regardless of how many
- * patterns there are. Exact paths (the hashfile and its sidecars, which oans
+ * patterns there are, until they outgrow what PCRE2 takes in one regex and are
+ * split over as few as fit. Exact paths (the hashfile and its sidecars, which oans
  * excludes on the user's behalf) skip the regex entirely via a hash lookup.
  *
  * The per-pattern regexes are kept as well, but only to work out *which*
@@ -26,6 +27,7 @@
  * General Public License for more details.
  */
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
@@ -54,9 +56,27 @@ struct glob_pat {
 struct glob_set {
 	GPtrArray	*pats;		/* struct glob_pat *, in add order */
 	GHashTable	*literals;	/* pattern -> struct glob_pat * */
-	GRegex		*re;		/* every glob fragment, one alternation */
-	GRegex		*re_raw;	/* the same, compiled over bytes */
+	/*
+	 * GRegex *: every glob fragment, joined into one alternation, or into
+	 * several when PCRE2 refuses the one as too large.
+	 */
+	GPtrArray	*re;
+	GPtrArray	*re_raw;	/* the same, compiled over bytes */
+	/* attribute()'s search for overlapping patterns; see OVERLAP_TRIES_MAX. */
+	_Atomic unsigned int tries;
+	/* Patterns from this index on were not tried on every excluded path. */
+	_Atomic unsigned int unchecked;
 };
+
+/*
+ * How many regex runs a whole run may spend on finding the *other* patterns that
+ * match a path already excluded, which only the "matched nothing" warning
+ * needs. A pattern that never matches is tried again on every such path, so
+ * without an end a long list cost three times as much per excluded path; this
+ * many take about 0.2 s of CPU. Past it the search stops at the first hit, and
+ * a pattern it then passed over is not said to have matched nothing.
+ */
+#define OVERLAP_TRIES_MAX	(1u << 20)
 
 static void glob_pat_free(gpointer p)
 {
@@ -68,12 +88,20 @@ static void glob_pat_free(gpointer p)
 	g_free(gp);
 }
 
+static void regex_free(gpointer re)
+{
+	g_regex_unref(re);
+}
+
 struct glob_set *glob_set_new(void)
 {
 	struct glob_set *gs = g_malloc0(sizeof(*gs));
 
 	gs->pats = g_ptr_array_new_with_free_func(glob_pat_free);
+	gs->re = g_ptr_array_new_with_free_func(regex_free);
+	gs->re_raw = g_ptr_array_new_with_free_func(regex_free);
 	gs->literals = g_hash_table_new(g_str_hash, g_str_equal);
+	gs->unchecked = UINT_MAX;
 	return gs;
 }
 
@@ -81,8 +109,8 @@ void glob_set_free(struct glob_set *gs)
 {
 	if (!gs)
 		return;
-	g_clear_pointer(&gs->re, g_regex_unref);
-	g_clear_pointer(&gs->re_raw, g_regex_unref);
+	g_ptr_array_free(gs->re, TRUE);
+	g_ptr_array_free(gs->re_raw, TRUE);
 	g_hash_table_destroy(gs->literals);
 	g_ptr_array_free(gs->pats, TRUE);
 	g_free(gs);
@@ -193,7 +221,14 @@ static char *glob_to_regex(const char *pat, bool *dir_only, char **err)
 			while (i + stars < len && pat[i + stars] == '*')
 				stars++;
 			if (stars == 1) {
-				g_string_append(re, "[^/]*");
+				/* A star that is a whole component needs a name
+				 * there, as in git: the any-depth prefix may be
+				 * empty, and with an empty star after it a
+				 * star, '/' and `tmp` excluded /tmp itself. */
+				bool whole = (i == 0 || pat[i - 1] == '/') &&
+					     (i + 1 == len || pat[i + 1] == '/');
+
+				g_string_append(re, whole ? "[^/]+" : "[^/]*");
 			} else if (i + stars < len && pat[i + stars] == '/') {
 				/* '**' then a separator: zero or more dirs */
 				g_string_append(re, "(?:.*/)?");
@@ -353,38 +388,61 @@ int glob_set_add(struct glob_set *gs, const char *pattern, char **err)
 	return 0;
 }
 
-/* Join every pattern's regex of one form into one alternation. */
-static int compile_one(struct glob_set *gs, bool raw, GRegex **out, char **err)
+/* One alternation of all of `res`, or NULL when PCRE2 refuses it. */
+static GRegex *join(GRegex *const *res, unsigned int n, bool raw)
 {
 	GString *all = g_string_new(NULL);
-	GError *gerr = NULL;
-	unsigned int n = 0;
-	int ret = 0;
+	GRegex *joined;
+
+	for (unsigned int i = 0; i < n; i++)
+		g_string_append_printf(all, "%s(?:%s)", i ? "|" : "",
+				       g_regex_get_pattern(res[i]));
+	joined = g_regex_new(all->str, GLOB_REGEX_FLAGS |
+			     (raw ? G_REGEX_RAW : 0), 0, NULL);
+	g_string_free(all, TRUE);
+	return joined;
+}
+
+/*
+ * Join `res` into as few regexes as PCRE2 takes. It refuses one over 64 KiB
+ * compiled, which about 1,300 short patterns or a few very long ones reach
+ * together although each is fine alone: then each half is joined on its own,
+ * down to single patterns, which are compiled already.
+ */
+static void join_split(GRegex *const *res, unsigned int n, bool raw,
+		       GPtrArray *out)
+{
+	GRegex *joined;
+
+	if (n == 1) {
+		g_ptr_array_add(out, g_regex_ref(res[0]));
+		return;
+	}
+	joined = join(res, n, raw);
+	if (joined) {
+		g_ptr_array_add(out, joined);
+		return;
+	}
+	join_split(res, n / 2, raw, out);
+	join_split(res + n / 2, n - n / 2, raw, out);
+}
+
+/* Join every pattern's regex of one form into `out`. */
+static void compile_one(struct glob_set *gs, bool raw, GPtrArray *out)
+{
+	GPtrArray *res = g_ptr_array_new();
 
 	for (unsigned int i = 0; i < gs->pats->len; i++) {
 		struct glob_pat *gp = g_ptr_array_index(gs->pats, i);
 		GRegex *re = raw ? gp->re_raw : gp->re;
 
-		if (!re)
-			continue;
-		if (n++)
-			g_string_append_c(all, '|');
-		g_string_append_printf(all, "(?:%s)", g_regex_get_pattern(re));
+		if (re)
+			g_ptr_array_add(res, re);
 	}
-
-	if (n) {
-		*out = g_regex_new(all->str,
-				   GLOB_REGEX_FLAGS | (raw ? G_REGEX_RAW : 0),
-				   0, &gerr);
-		if (!*out) {
-			*err = g_strdup_printf("combining exclude patterns: %s",
-					       gerr->message);
-			g_error_free(gerr);
-			ret = 1;
-		}
-	}
-	g_string_free(all, TRUE);
-	return ret;
+	g_ptr_array_set_size(out, 0);
+	if (res->len)
+		join_split((GRegex *const *)res->pdata, res->len, raw, out);
+	g_ptr_array_free(res, TRUE);
 }
 
 /*
@@ -403,74 +461,121 @@ static void jit_now(GRegex *re)
 		g_regex_match(re, "", 0, NULL);
 }
 
-int glob_set_compile(struct glob_set *gs, char **err)
+static void jit_all(GPtrArray *res)
 {
-	g_clear_pointer(&gs->re, g_regex_unref);
-	g_clear_pointer(&gs->re_raw, g_regex_unref);
+	for (unsigned int i = 0; i < res->len; i++)
+		jit_now(g_ptr_array_index(res, i));
+}
 
-	if (compile_one(gs, false, &gs->re, err) ||
-	    compile_one(gs, true, &gs->re_raw, err))
-		return 1;
+void glob_set_compile(struct glob_set *gs)
+{
+	compile_one(gs, false, gs->re);
+	compile_one(gs, true, gs->re_raw);
 
-	jit_now(gs->re);
-	jit_now(gs->re_raw);
+	jit_all(gs->re);
+	jit_all(gs->re_raw);
 	for (unsigned int i = 0; i < gs->pats->len; i++) {
 		struct glob_pat *gp = g_ptr_array_index(gs->pats, i);
 
 		jit_now(gp->re);
 		jit_now(gp->re_raw);
 	}
-	return 0;
+}
+
+static void mark_matched(struct glob_pat *gp)
+{
+	if (!atomic_load_explicit(&gp->matched, memory_order_relaxed))
+		atomic_store_explicit(&gp->matched, true, memory_order_relaxed);
+}
+
+/* The patterns from index i on were passed over for some excluded path. */
+static void mark_unchecked(struct glob_set *gs, unsigned int i)
+{
+	unsigned int cur = atomic_load_explicit(&gs->unchecked,
+						memory_order_relaxed);
+
+	while (i < cur && !atomic_compare_exchange_weak_explicit(
+				&gs->unchecked, &cur, i, memory_order_relaxed,
+				memory_order_relaxed))
+		;
 }
 
 /*
- * Which pattern matched? Only reached once the combined regex has already said
- * yes, so this linear scan runs at most once per excluded path - and it is
- * also where the directory-only rule is applied, since the combined regex does
- * not distinguish.
+ * Which pattern matched? The first in add order. Only reached for a path some
+ * regex or literal already matched, so this linear scan runs at most once per
+ * excluded path - and it is also where the directory-only rule is applied,
+ * since the combined regex does not distinguish.
+ *
+ * Every other pattern that matches the path is marked as well, or the second
+ * of two that overlap was reported as having matched nothing. One marked
+ * before is not asked again once the path has its answer (`found`, a literal,
+ * or the first hit), and none is once OVERLAP_TRIES_MAX is spent.
  */
 static struct glob_pat *attribute(struct glob_set *gs, const char *path,
-				  bool is_dir, bool raw)
+				  bool is_dir, bool raw, struct glob_pat *found)
 {
+	bool spent = atomic_load_explicit(&gs->tries, memory_order_relaxed) >=
+		     OVERLAP_TRIES_MAX;
+	unsigned int extra = 0;
+
 	for (unsigned int i = 0; i < gs->pats->len; i++) {
 		struct glob_pat *gp = g_ptr_array_index(gs->pats, i);
 		GRegex *re = raw ? gp->re_raw : gp->re;
 
 		if (!re || (gp->dir_only && !is_dir))
 			continue;
-		if (g_regex_match(re, path, 0, NULL))
-			return gp;
+		if (found) {
+			if (spent) {
+				mark_unchecked(gs, i);
+				break;
+			}
+			if (atomic_load_explicit(&gp->matched,
+						 memory_order_relaxed))
+				continue;
+			extra++;
+		}
+		if (!g_regex_match(re, path, 0, NULL))
+			continue;
+		mark_matched(gp);
+		if (!found)
+			found = gp;
 	}
-	return NULL;
+	if (extra)
+		atomic_fetch_add_explicit(&gs->tries, extra,
+					  memory_order_relaxed);
+	return found;
+}
+
+static bool any_matches(const GPtrArray *res, const char *path)
+{
+	for (unsigned int i = 0; i < res->len; i++)
+		if (g_regex_match(g_ptr_array_index(res, i), path, 0, NULL))
+			return true;
+	return false;
 }
 
 bool glob_set_match(struct glob_set *gs, const char *path, bool is_dir,
 		    const char **which)
 {
 	struct glob_pat *gp = g_hash_table_lookup(gs->literals, path);
+	bool raw = raw_path(path);
 
-	if (!gp) {
-		bool raw = raw_path(path);
-		GRegex *re = raw ? gs->re_raw : gs->re;
-
-		if (!re || !g_regex_match(re, path, 0, NULL))
-			return false;
-		/* A directory-only pattern can match the combined regex on a
-		 * plain file; attribute() is what rejects it. */
-		gp = attribute(gs, path, is_dir, raw);
-		if (!gp)
-			return false;
-	}
-
-	if (!atomic_load_explicit(&gp->matched, memory_order_relaxed))
-		atomic_store_explicit(&gp->matched, true, memory_order_relaxed);
+	if (gp)
+		mark_matched(gp);
+	else if (!any_matches(raw ? gs->re_raw : gs->re, path))
+		return false;
+	/* A directory-only pattern can match the combined regex on a plain
+	 * file; attribute() is what rejects it. */
+	gp = attribute(gs, path, is_dir, raw, gp);
+	if (!gp)
+		return false;
 	if (which)
 		*which = gp->pattern;
 	return true;
 }
 
 bool glob_set_stat(const struct glob_set *gs, unsigned int i,
-		   const char **pattern, bool *matched)
+		   const char **pattern, bool *unmatched)
 {
 	unsigned int seen = 0;
 
@@ -482,8 +587,10 @@ bool glob_set_stat(const struct glob_set *gs, unsigned int i,
 		if (seen++ != i)
 			continue;
 		*pattern = gp->pattern;
-		*matched = atomic_load_explicit(&gp->matched,
-						memory_order_relaxed);
+		*unmatched = !atomic_load_explicit(&gp->matched,
+						   memory_order_relaxed) &&
+			     j < atomic_load_explicit(&gs->unchecked,
+						      memory_order_relaxed);
 		return true;
 	}
 	return false;

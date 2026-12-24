@@ -112,6 +112,17 @@ struct fm_rec { uint64_t log, phys, len; uint32_t flags; };
 	sqlite3_free(err);
 }
 
+/* An authorizer that fails dbfile_next_dedupe_seq()'s query, the one min()
+ * prepared after the open, and nothing else. */
+[[maybe_unused]] static int deny_min(void *arg, int action, const char *a,
+				     const char *fn, const char *c,
+				     const char *d)
+{
+	(void)arg, (void)a, (void)c, (void)d;
+	return action == SQLITE_FUNCTION && !strcmp(fn, "min") ? SQLITE_DENY
+							       : SQLITE_OK;
+}
+
 /*
  * Make this connection refuse writes.
  *

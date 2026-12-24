@@ -507,7 +507,8 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 	} else {
 		if (p->fate != MEMBER_GONE)
 			atomic_fetch_add(&env->tally.dest_changed, 1);
-		env->sink->remove_file(env->sink->arg, file->filename);
+		if (!env->sink->remove_file(env->sink->arg, file->filename))
+			plan_retry(plan, file, false);
 	}
 
 	/*

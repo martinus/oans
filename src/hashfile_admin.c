@@ -47,6 +47,12 @@ bool hashfile_exists(const char *hashfile, const char *what)
 	return false;
 }
 
+void stdin_unreadable(int err)
+{
+	eprintf("Error: cannot read the list on standard input: %s\n",
+		strerror(err));
+}
+
 /*
  * Run cb on every line read from stdin, with the trailing newline stripped.
  * A nonzero cb return stops the loop and is passed through.
@@ -56,6 +62,10 @@ bool hashfile_exists(const char *hashfile, const char *what)
  * meant a path the scan could store was one -R could never remove -- and
  * `oans -L | oans -R -` silently dropped exactly the deep files #117 added.
  * scan_file() applies its own limit, since it needs a realpath() buffer.
+ *
+ * A list that could not be read to its end (a directory on stdin, an I/O
+ * error) is an error, not a short list. The line it broke off in is dropped:
+ * a path cut short names another file.
  */
 int for_each_stdin_line(int (*cb)(char *line, void *arg), void *arg)
 {
@@ -64,11 +74,19 @@ int for_each_stdin_line(int (*cb)(char *line, void *arg), void *arg)
 	ssize_t len;
 	int ret = 0;
 
-	while (!ret && (len = getline(&line, &buflen, stdin)) != -1) {
+	while (!ret) {
+		errno = 0;
+		len = getline(&line, &buflen, stdin);
+		if (len == -1 || ferror(stdin))
+			break;
 		if (len > 0 && line[len - 1] == '\n')
 			line[--len] = '\0';
 
 		ret = cb(line, arg);
+	}
+	if (!ret && (ferror(stdin) || !feof(stdin))) {
+		stdin_unreadable(errno);
+		ret = -1;
 	}
 	return ret;
 }
@@ -112,7 +130,7 @@ static int rm_one_path(char *path, void *arg)
 	return 0;
 }
 
-int rm_db_files(char *hashfile, int numfiles, char **files)
+int rm_db_files(char *hashfile, bool stdin_list, int numfiles, char **files)
 {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct rm_run rm = {0};
@@ -126,11 +144,12 @@ int rm_db_files(char *hashfile, int numfiles, char **files)
 	}
 
 	rm.db = db;
-	for (int i = 0; i < numfiles; i++) {
-		if (strcmp(files[i], "-") == 0)
-			for_each_stdin_line(rm_one_path, &rm);
-		else
-			rm_one_path(files[i], &rm);
+	if (stdin_list) {
+		if (for_each_stdin_line(rm_one_path, &rm))
+			return -1;
+		return rm.status;
 	}
+	for (int i = 0; i < numfiles; i++)
+		rm_one_path(files[i], &rm);
 	return rm.status;
 }

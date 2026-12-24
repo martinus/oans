@@ -92,9 +92,10 @@
 ===
 >>>
 
-# any config table makes a database an old hashfile, to be unlinked
-# An unbranded hashfile is rebuilt, which starts with unlink(). A config table
-# is a common name; the version_major row is what only a hashfile has.
+# any config table makes a database an old hashfile, to be emptied
+# An unbranded hashfile is rebuilt, which starts with dropping every table. A
+# config table is a common name; the version_major row is what only a hashfile
+# has.
 <<<
 	if (!ret && v)
 		*kind = HASHFILE_OLD;
@@ -326,9 +327,345 @@
 # a rerun mallocs its two cursors and two registers (describe 5.8 -> 5.0 s on
 # 5.4M files). Caught by test_dbfile_a_lookup_runs_in_the_handles_lookaside.
 <<<
-	return open_handle(filename, false, HANDLE_LOOKASIDE_SLOTS);
+		.mode = OPEN_WRITE, .lookaside = HANDLE_LOOKASIDE_SLOTS,
 ===
-	return open_handle(filename, false, 0);
+		.mode = OPEN_WRITE,
+>>>
+
+# ---------------------------------------------------------------- the open
+
+# what a killed first run left is another program's
+# Shipped up to 1.16.1, which made such files and refused them ever after.
+# Caught by test_dbfile_identify_knows_what_a_killed_first_run_left.
+<<<
+	if (!ret && !v)
+		ret = is_stranded(db, &v);
+===
+>>>
+
+# a half-made hashfile is known by its table names alone
+# Not shipped, as are the next three: a rebuild drops every table, so what it
+# takes for oans's leftovers must be nobody else's data. Caught by the same test.
+<<<
+name = 'config' and sql = "
+		"'CREATE TABLE config(keyname TEXT PRIMARY KEY NOT NULL, "
+		"keyval BLOB, UNIQUE(keyname))') or "
+===
+name = 'config') or "
+>>>
+
+# a half-made hashfile may have rows
+<<<
+	*stranded = !ret && !v;
+===
+	*stranded = !ret;
+>>>
+
+# a half-made hashfile may have tables of somebody's
+<<<
+		"(type = 'table' and name in ('files', 'extents', 'blocks', "
+		"'scan_roots', 'scan_excludes', 'scan_checkpoints', "
+		"'run_history')) or "
+===
+		"type = 'table' or "
+>>>
+
+# a half-made hashfile may have views and triggers of somebody's
+<<< additive
+		"not ((type = 'table' and name = 'config' and sql = "
+===
+		"type in ('table', 'index') and "
+		"not ((type = 'table' and name = 'config' and sql = "
+>>>
+
+# the hashfile is created statement by statement
+# Shipped up to 1.16.1: a kill or a full disk between two of them left tables
+# without the brand. Caught by
+# test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file.
+<<<
+	ret = dbfile_exec(db, "begin immediate");
+	if (ret)
+		return ret;
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+	if (!ret)
+		ret = prepare_in_trans(db, filename, spec, kind);
+	if (!ret)
+		ret = dbfile_commit_trans(db);
+===
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+	if (!ret)
+		ret = prepare_in_trans(db, filename, spec, kind);
+>>>
+
+# what the file is, is asked before the write lock only
+# Never shipped, as are the next ones: of two runs that both found an old file,
+# the second dropped the tables the first had just filled. Caught by
+# test_dbfile_a_file_another_run_rebuilt_meanwhile_stays.
+<<<
+	ret = dbfile_exec(db, "begin immediate");
+	if (ret)
+		return ret;
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+===
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (ret)
+		return ret;
+	ret = dbfile_exec(db, "begin immediate");
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+>>>
+
+# a file that became another program's while waiting for the lock is taken
+<<<
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+===
+>>>
+
+# -R rebuilds a file of another version, and one with no brand
+# Shipped up to 1.16.1: every row went, not the one path. Caught by
+# test_dbfile_only_a_scans_open_rebuilds, as are the next three.
+<<<
+	if (*rebuild && mode != OPEN_SCAN) {
+===
+	if (0) {
+>>>
+
+# -R takes duperemove's file for one to start over
+<<<
+		if (mode == OPEN_SCAN)
+			return true;
+===
+		if (mode != OPEN_REPORT)
+			return true;
+>>>
+
+# -R looks for damage, and rebuilds
+# Never shipped. The dedupe phase's second handle did too, and emptied the file
+# in the middle of the run.
+<<<
+	if (*rebuild || mode != OPEN_SCAN)
+===
+	if (*rebuild)
+>>>
+
+# a handle opened for writing is a scan's
+<<<
+		.mode = OPEN_WRITE, .lookaside = HANDLE_LOOKASIDE_SLOTS,
+===
+		.mode = OPEN_SCAN, .lookaside = HANDLE_LOOKASIDE_SLOTS,
+>>>
+
+# a rebuild goes back to the default block size
+# Shipped up to 1.16.1: a scheduled job made with -b 4K hashed at 128K from then
+# on. Caught by test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode, as are
+# the next three.
+<<<
+		if (!spec->blocksize_given && blocksize_sound(old_bs))
+			cfg.blocksize = old_bs;
+===
+		(void)old_bs;
+>>>
+
+# a rebuild ignores -b
+<<<
+		if (!spec->blocksize_given && blocksize_sound(old_bs))
+===
+		if (blocksize_sound(old_bs))
+>>>
+
+# a rebuild keeps a damaged block size
+<<<
+		if (!spec->blocksize_given && blocksize_sound(old_bs))
+===
+		if (!spec->blocksize_given)
+>>>
+
+# an old file's mode changes before its rebuild does
+# Never shipped: one that failed left it 0600.
+<<<
+		if (kind == HASHFILE_NEW)
+			make_new_hashfile_private(db);
+===
+		if (kind == HASHFILE_NEW || kind == HASHFILE_OLD)
+			make_new_hashfile_private(db);
+>>>
+
+# a rebuild stopped by the stored configuration does not say so
+# Never shipped: it read "unknown error". Caught by
+# test_dbfile_a_rebuild_names_an_unreadable_scan_config.
+<<<
+		if (have < 0) {
+			/* escape-ok: oans's own --hashfile argument. */
+===
+		if (have < 0)
+			return SQLITE_ERROR;
+		if (0) {
+			/* escape-ok: oans's own --hashfile argument. */
+>>>
+
+# an open that said why it failed adds that it cannot write
+<<<
+		if (!readonly && ret > 0)
+===
+		if (!readonly)
+>>>
+
+# an open that failed keeps its transaction
+# Not shipped. The connection is closed next, which rolls back; but nothing
+# says so there. Caught by the same test.
+<<<
+	if (ret && !sqlite3_get_autocommit(db))
+		dbfile_abort_trans(db);
+===
+>>>
+
+# the rebuild commits the empty file before it fills it
+# The shape shipped up to 1.16.1, which unlinked the old file first: a full
+# disk then left neither. Caught by
+# test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
+<<< additive
+	ret = rebuild ? drop_schema(db) : 0;
+===
+	ret = rebuild ? drop_schema(db) : 0;
+	if (!ret)
+		ret = dbfile_exec(db, "commit; begin immediate");
+>>>
+
+# the rebuild loses the scan configuration
+# Shipped up to 1.16.1: a scheduled bare replay then failed on every run after
+# an upgrade that rebuilt its hashfile. Caught by
+# test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
+<<<
+	if (!ret && have > 0)
+		ret = write_scan_config(db, &sc);
+===
+>>>
+
+# a scan configuration that cannot be read is dropped in silence
+# Never shipped: the rebuild went on without it. Caught by the same test, which
+# compares every success with an undisturbed one.
+<<<
+		if (have < 0) {
+===
+		if (0) {
+>>>
+
+# a rebuilt file keeps no brand
+# Not shipped: a duperemove file is rebuilt as unbranded as it was, and the next
+# run rebuilds it again. Caught by the same test.
+<<<
+		fresh = true;
+===
+>>>
+
+# a rebuild writes the whole old file through the WAL as zeros
+# Shipped up to 1.16.1 on an SQLite built with secure_delete on, for every page
+# a prune or a vacuum freed. Caught by
+# test_dbfile_freed_pages_are_not_overwritten.
+<<<
+	ret = sqlite3_exec(db, "PRAGMA secure_delete = OFF", NULL, NULL, NULL);
+===
+	ret = 0;
+>>>
+
+# a failed ALTER always means the column is there
+# Shipped up to 1.16.1, which ignored its result: on a full disk the hashfile
+# had the brand and not the column. Caught by
+# test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file.
+<<<
+	return ret == SQLITE_ERROR ? 0 : ret;
+===
+	return ret ? 0 : ret;
+>>>
+
+# any block size is believed
+# Shipped up to 1.16.1, as was the next one: 0 divided by zero. Caught by
+# test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+	if (!blocksize_sound(cfg->blocksize)) {
+===
+	if (0) {
+>>>
+
+# any generation is believed
+<<<
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX) {
+===
+	if (0) {
+>>>
+
+# any file's generation is believed
+<<<
+	if (!ret && bad)
+		*damage = "a file's dedupe sequence is out of range";
+===
+>>>
+
+# a generation just below what an int holds is legal
+# Never shipped: the next scan then numbers its files past it, and they are
+# stored as negative. Caught by the same test.
+<<<
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX) {
+===
+	if (cfg->dedupe_seq > INT32_MAX) {
+>>>
+
+# a look for damage that fails finds none
+# Never shipped. Caught by test_dbfile_a_damage_check_that_fails_fails_the_open.
+<<<
+		*damage = "a file's dedupe sequence is out of range";
+	return ret;
+===
+		*damage = "a file's dedupe sequence is out of range";
+	return 0;
+>>>
+
+# a block size only an older oans took is damage
+# Never shipped: -b wants a multiple of 4K today, 1.0 took 5000. Such a file
+# would be rehashed for nothing. Caught by the same test.
+<<<
+	return bs >= MIN_BLOCKSIZE && bs <= MAX_BLOCKSIZE;
+===
+	return bs >= MIN_BLOCKSIZE && bs <= MAX_BLOCKSIZE &&
+	       bs % MIN_BLOCKSIZE == 0;
+>>>
+
+# an open that cannot write does not say which file
+# Shipped up to 1.16.1, after it had recreated the file 616 times. Caught by
+# test_dbfile_an_open_that_cannot_write_says_so_once.
+<<<
+	if (ret) {
+		if (!readonly && ret > 0)
+			/* escape-ok: oans's own --hashfile argument. */
+===
+	if (ret) {
+		if (0)
+			/* escape-ok: oans's own --hashfile argument. */
+>>>
+
+# an empty hashfile has something to replay
+# Not shipped: written with dbfile_has_scan_config(). Caught by
+# test_dbfile_has_scan_config_asks_without_writing.
+<<<
+			if (kind == HASHFILE_NEW) {
+				have = 0;
+===
+			if (kind == HASHFILE_NEW) {
+				have = 1;
+>>>
+
+# the run hashes with the block size asked for, not the hashfile's
+# Not shipped: the adoption moved here from dbfile_check(). Half the stored
+# block hashes would then be of another size. Caught by
+# test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+		blocksize = cfg.blocksize;
+===
 >>>
 
 # a file of a window Ctrl+C left undone is moved down to the watermark

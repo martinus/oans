@@ -13,6 +13,7 @@ paths:
 dedupe_seq (incremental dedupe):
 
 - The scan assigns `seq = dedupe_seq + 1` (`scan_next_seq()`, `file_scan.c`; the watermark comes in through `filescan_init()` from `struct dedupe_driver`'s `config.dedupe_seq` (`dedupe_driver.h`, owned by `main()`), the one copy), bumped every `--batchsize`/`-B` files (1024). `process_duplicates()` walks windows from `dedupe_seq` up to `max`; each group is deduped once, so a no-change rerun nets 0.
+- Windows without a file are skipped (`next_window()`, `dedupe_driver.c`), on the same grid, so a far-off generation costs one index probe and not a pass per window. A run starts at or below `DEDUPE_SEQ_MAX`, half of what `dbfile_store_file_info()`'s int holds (`hashfile-schema.md`, damage). A failed lookup is an error, not "no more files" (`load_failed()` and exit 1, also in report mode): pinned by `test_dedupe_driver_a_lost_window_fails_the_run`.
 - `GET_DUPLICATE_*` load a pass's new members plus one earlier member as target, loaded first (the anchor; #265 in `hashfile-sqlite.md`, #197/#237). Never load all `dedupe_seq <= ?2` members: that re-fiemaps deduped members and the target drifts per pass. Test with `DUPEREMOVE_FILES_PER_PASS` (`test_streaming_dedupe.py`).
 - Every window, in every run, must elect the same target, or the group silently converges to two clusters:
   - The whole-file order is `FILES_TARGET_ORDER` (`dbfile_int.h`), shared by loader and estimate: read-only, has a hole (else deduping fills a sparse file with references to a dense copy's zeroes), fewest extents, id.
