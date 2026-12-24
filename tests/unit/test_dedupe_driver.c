@@ -157,34 +157,42 @@ MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
 	char dir[PATH_MAX], *path;
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
-	unsigned int max = 2000000000, got[8];
-	bool bad = false;
+	unsigned int max = 2000000000;
+	/* From `from` on: the next window with a file, or none. */
+	static const struct { unsigned int from; int ret; unsigned int lo, hi; }
+		want[] = {
+		{ 0, 1, 0, 10 },
+		{ 10, 1, 20, 30 },
+		{ 30, 1, 1999999990, 2000000000 },
+		{ 2000000000, 0, 2000000000, 2000000000 },
+		{ 2000000010, 0, 2000000010, 2000000010 },
+		{ 3, 1, 3, 13 },		/* the grid is `from`'s */
+		{ 13, 1, 23, 33 },
+		{ 33, 1, 1999999993, 2000000000 },	/* cut off at max */
+	};
+	unsigned int lo[ARRAY_SIZE(want) + 1], hi[ARRAY_SIZE(want) + 1] = {0};
+	int ret[ARRAY_SIZE(want) + 1];
 
 	put_row(db, "/w/a", 1, 1, 4096, 10);
 	put_row(db, "/w/b", 2, 1, 4096, 24);
 	put_row(db, "/w/c", 3, 1, 4096, max);
-	bad |= next_window(db, 0, max, 10, &got[0]);	/* (0, 10] */
-	bad |= next_window(db, 10, max, 10, &got[1]);	/* (20, 30] */
-	bad |= next_window(db, 30, max, 10, &got[2]);	/* (max - 10, max] */
-	bad |= next_window(db, max, max, 10, &got[3]);
-	bad |= next_window(db, max + 10, max, 10, &got[4]);
-	bad |= next_window(db, 3, max, 10, &got[5]);	/* (3, 13]: the grid is `from`'s */
-	bad |= next_window(db, 13, max, 10, &got[6]);	/* (23, 33] */
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
+		hi[i] = want[i].from;
+		ret[i] = next_window(db, max, 10, &lo[i], &hi[i]);
+	}
 	exec(db, "delete from files");
-	bad |= next_window(db, 0, max, 10, &got[7]);
+	ret[ARRAY_SIZE(want)] = next_window(db, max, 10, &lo[ARRAY_SIZE(want)],
+					    &hi[ARRAY_SIZE(want)]);
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(path);
 
-	mu_check(!bad);
-	mu_assert_int_eq(0, (int)got[0]);
-	mu_assert_int_eq(20, (int)got[1]);
-	mu_assert_int_eq((int)max - 10, (int)got[2]);
-	mu_assert_int_eq((int)max, (int)got[3]);
-	mu_assert_int_eq((int)max, (int)got[4]);
-	mu_assert_int_eq(3, (int)got[5]);
-	mu_assert_int_eq(23, (int)got[6]);
-	mu_assert_int_eq((int)max, (int)got[7]);
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
+		mu_assert_int_eq(want[i].ret, ret[i]);
+		mu_assert_int_eq((int)want[i].lo, (int)lo[i]);
+		mu_assert_int_eq((int)want[i].hi, (int)hi[i]);
+	}
+	mu_assert_int_eq(0, ret[ARRAY_SIZE(want)]);	/* no file at all */
 }
 
 static int dd_connect_deny_min(sqlite3 *db, char **err, const void *api)

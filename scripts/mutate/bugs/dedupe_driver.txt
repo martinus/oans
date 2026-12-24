@@ -157,30 +157,33 @@
 # test_dedupe_driver_the_watermark_stops_at_a_failed_write.
 <<<
 	if (!dd->sink->failed) {
-		unsigned int before
+		struct dbfile_config moved
 ===
 	if (true) {
-		unsigned int before
+		struct dbfile_config moved
 >>>
 
 # the watermark's own failed write is not a failure
 # Shipped up to 1.16.1: the run exited 0. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_write.
 <<<
-			dd->config.dedupe_seq = before;
+		if (dbfile_sync_config(dd->write_db, &moved))
 			dd->sink->failed = true;
+		else
 ===
-			dd->config.dedupe_seq = before;
+		if (!dbfile_sync_config(dd->write_db, &moved))
 >>>
 
 # a watermark that could not be stored counts as moved
 # Not shipped by itself. The scan's next generation comes from it. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_write.
 <<<
-			dd->config.dedupe_seq = before;
 			dd->sink->failed = true;
+		else
+			dd->config = moved;
 ===
-			dd->sink->failed = before != seq_hi;
+			dd->sink->failed = true;
+		dd->config = moved;
 >>>
 
 # every window is loaded, also those without a file
@@ -188,18 +191,26 @@
 # walked there window by window, two million of them to 2^31. Caught by
 # test_dedupe_driver_the_next_window_is_one_with_a_file.
 <<<
-	*at = next ? from + (next - 1 - from) / stride * stride : max;
+	*lo += (next - 1 - *lo) / stride * stride;
 ===
-	*at = next ? from : max;
 >>>
 
 # the next window starts at the file, off the grid
 # Not shipped: the window then ends elsewhere than the pass count and the
 # watermark of a run that loads them all. Caught by the same test.
 <<<
-	*at = next ? from + (next - 1 - from) / stride * stride : max;
+	*lo += (next - 1 - *lo) / stride * stride;
 ===
-	*at = next ? next - 1 : max;
+	*lo = next - 1;
+>>>
+
+# the last window reaches past the last generation
+# Not shipped: the watermark then moves there, and the next run's files get
+# generations it never looks at. Caught by the same test.
+<<<
+	*hi = *lo + stride < max ? *lo + stride : max;
+===
+	*hi = *lo + stride;
 >>>
 
 # a window that cannot be looked up reads as "no more files"
@@ -211,31 +222,22 @@
 	}
 ===
 			"duplicates; the next run checks them\n");
-		*at = max;
 		return 0;
 	}
 >>>
 
 # the dedupe phase does not fail for it
 <<<
-		if (ret) {
-			load_failed(dd, i);
-			break;
-		}
+	if (more < 0)
+		load_failed(dd, lo);
 ===
-		if (ret)
-			break;
 >>>
 
 # the report does not fail for it
 <<<
-			if (ret || i >= max)
-				break;
+		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
 ===
-			if (ret || i >= max) {
-				ret = 0;
-				break;
-			}
+		while ((ret = next_window(db, max, stride, &lo, &hi) > 0)) {
 >>>
 
 # a scan goes on without its writer

@@ -349,14 +349,14 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 		return;
 	dbfile_lock();
 	if (!dd->sink->failed) {
-		unsigned int before = dd->config.dedupe_seq;
+		struct dbfile_config moved = dd->config;
 
-		dd->config.dedupe_seq = seq_hi;
-		dd->config.blocksize = blocksize;
-		if (dbfile_sync_config(dd->write_db, &dd->config)) {
-			dd->config.dedupe_seq = before;
+		moved.dedupe_seq = seq_hi;
+		moved.blocksize = blocksize;
+		if (dbfile_sync_config(dd->write_db, &moved))
 			dd->sink->failed = true;
-		}
+		else
+			dd->config = moved;
 	}
 	dbfile_unlock();
 }
@@ -530,25 +530,31 @@ static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s
 }
 
 /*
- * Where the window at or after `from` that has a file begins, or `max` when
- * none has, into *at; nonzero when the hashfile could not say, and then *at is
- * `from`: the windows from there on are not done. The windows keep their grid; those without a file have nothing to
- * load, and a hashfile whose highest generation is far off (many small runs, a
- * damaged row) has millions.
+ * The next window (*lo, *hi] of generations that has a file, from where the
+ * last one ended (*hi; the caller starts it at the first generation) up to
+ * `max`. Returns 1, 0 when no file is left, or -1 when the hashfile could not
+ * say: nothing after *lo is done then.
+ *
+ * The windows keep their grid; those without a file have nothing to load, and a
+ * hashfile whose highest generation is far off (many small runs, a damaged row)
+ * has millions.
  */
-static int next_window(struct dbhandle *db, unsigned int from,
-		       unsigned int max, unsigned int stride, unsigned int *at)
+static int next_window(struct dbhandle *db, unsigned int max,
+		       unsigned int stride, unsigned int *lo, unsigned int *hi)
 {
 	unsigned int next = 0;
 
-	*at = from;
-	if (from < max && dbfile_next_dedupe_seq(db, from, &next)) {
+	*lo = *hi;
+	if (*lo < max && dbfile_next_dedupe_seq(db, *lo, &next)) {
 		eprintf("Error: cannot tell which files are left to check for "
 			"duplicates; the next run checks them\n");
 		return -1;
 	}
-	*at = next ? from + (next - 1 - from) / stride * stride : max;
-	return 0;
+	if (!next)
+		return 0;
+	*lo += (next - 1 - *lo) / stride * stride;
+	*hi = *lo + stride < max ? *lo + stride : max;
+	return 1;
 }
 
 /*
@@ -569,7 +575,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
-	unsigned int i = first_seq;
+	unsigned int lo, hi = first_seq;
+	int more;
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -590,21 +597,14 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
-	for (;; i += stride) {
-		unsigned int hi;
+	for (;;) {
 		struct dedupe_batch *batch;
-		int ret;
 
 		load_lock(inmem);
-		ret = next_window(pdb, i, max, stride, &i);
+		more = next_window(pdb, max, stride, &lo, &hi);
 		load_unlock(inmem);
-		if (ret) {
-			load_failed(dd, i);
+		if (more <= 0)
 			break;
-		}
-		if (i >= max)
-			break;
-		hi = i + stride < max ? i + stride : max;
 
 		/*
 		 * Interrupted: load no further batches. Groups already running
@@ -640,13 +640,15 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		if (cfg->do_block_hash)
 			dedupe_drain(&phase);
 
-		pdedupe_set_batch((i - first_seq) / stride + 1);
+		pdedupe_set_batch((lo - first_seq) / stride + 1);
 		batch = dedupe_begin_batch(&phase, hi);
-		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, i, hi,
+		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, lo, hi,
 				  first_seq);
 		dedupe_seal_batch(&phase, batch);
 		interrupt_test_batch_tick();
 	}
+	if (more < 0)
+		load_failed(dd, lo);
 
 	*report = dedupe_phase_end(&phase);
 	dedupe_sink_hashfile_end(&hs);
@@ -806,21 +808,18 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		ret = stream_duplicates(dd, cfg, db, first_seq, max, stride,
 					report);
 	} else {
-		for (unsigned int i = first_seq; ; i += stride) {
-			unsigned int hi;
+		unsigned int lo, hi = first_seq;
 
-			ret = next_window(db, i, max, stride, &i);
-			if (ret || i >= max)
+		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
+			if (interrupted()) {
+				ret = 0;
 				break;
-			hi = i + stride < max ? i + stride : max;
-
-			if (interrupted())
-				break;
+			}
 
 			/* Report path is sequential; drop the previous window's
 			 * filerecs, which report_duplicates() recreates. */
 			free_all_filerecs();
-			report_duplicates(cfg, db, i, hi, first_seq);
+			report_duplicates(cfg, db, lo, hi, first_seq);
 		}
 	}
 
