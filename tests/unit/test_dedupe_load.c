@@ -1267,7 +1267,7 @@ static bool sink_row_is_true(struct dbhandle *db, int64_t fileid)
  */
 MU_TEST(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts) {
 	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
-	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct dedupe_sink_ops sink = sink_start(db, 3600ULL * 1000000000);
 	struct sink_locked_probe probe;
 	unsigned int commits[4];
 	unsigned int none = 0;
