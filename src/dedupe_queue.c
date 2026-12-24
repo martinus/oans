@@ -419,11 +419,10 @@ void dedupe_queue_open(struct dedupe_queue *q,
 
 /*
  * Wait until every sealed batch has completed and been reaped (producer
- * thread). Needed by the block-hash search (--dedupe-options=partial):
- * find_additional_dedupe() walks the GLOBAL filerec list, so earlier batches'
- * filerecs must be reaped first or the search would rescan the previous
- * window's files. Everywhere else the pipeline overlap is the whole point -
- * don't add drain points.
+ * thread). Needed by the block-hash search (--dedupe-options=partial): it moves
+ * blocks onto others that must stay where they are, so no group of an earlier
+ * batch may still move them, nor one of a later batch start to. Everywhere else
+ * the pipeline overlap is the whole point - don't add drain points.
  */
 void dedupe_queue_drain(struct dedupe_queue *q)
 {

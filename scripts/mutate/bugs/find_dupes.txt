@@ -4,58 +4,183 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/find_dupes.txt
 #
-# This is what --dedupe-options=partial runs: two files' block trees walked in
-# lockstep, looking for runs of blocks that share a digest *and* sit
-# contiguously in both files. Everything here fails silently in the usual way -
-# a run found too long is a request the kernel byte-verifies and refuses, a run
-# found too short is a duplicate nobody ever finds, and either way the run
-# exits 0 having deduplicated slightly less than it could.
+# This is what --dedupe-options=partial runs: every block of an extent nothing
+# else shares either stays or moves, in a run, onto one that stays. Everything
+# here fails silently in the usual way - a run found too long is a request the
+# kernel byte-verifies and refuses, one found too short is a duplicate nobody
+# ever finds, and a block moved away under its copies is one more copy on disk -
+# and either way the run exits 0 having deduplicated less than it could.
 #
-# Pure memory: compare_extents() and record_match() are static in a file
-# tests.c #includes, so they are called directly rather than through the thread
-# pool and the database that drive them in production.
+# Pure memory: mark_blocks(), settle_blocks() and record_match() are static in a
+# file the unit suite #includes, so they are called directly rather than through
+# the thread pool and the database that drive them in production.
 
-# ---------------------------------------------------------------- the fix
+# ---------------------------------------------------------------- one copy
 
-# the match starts before the fast-forward instead of after it
-# This is the bug these tests found. The loop's whole job is to skip blocks
-# whose digests disagree; recording the position from *before* it makes the
-# match begin inside that gap. The range then covers bytes that differ, so
-# FIDEDUPERANGE refuses the whole request - and the genuinely matching tail it
-# was folded into is never deduplicated on its own. Partial mode quietly finds
-# less than it should, and nothing anywhere says so.
+# a block moves onto one that has moved
+# The nearest to what a first version of the search did, where every file
+# matched on its own: with the groups deduped in the other order, the copy goes
+# where its source no longer is, and stays behind there. Caught by
+# test_prop_a_block_moves_once_and_onto_one_that_stays.
 <<<
-	while (block->b_parent != orig->b_parent && block->b_loff < extent_end) {
-		/*
-		 * Check that we don't walk off either tree
-		 */
-		if (end_of_block_list(orig) || end_of_block_list(block))
-			return 0;
-
-		orig = get_next_block(orig);
-		block = get_next_block(block);
-	}
-	/*
-	 * *After* the fast-forward, not before: the match starts where the
-	 * digests start agreeing. Recording the pre-skip position instead
-	 * hands the kernel a range whose bytes differ, which it byte-verifies
-	 * and refuses whole - taking the genuinely matching tail down with it.
-	 */
-	start[0] = orig;
-	start[1] = block;
+	if (b->b_state != BLOCK_STAYS)
+		return false;
 ===
-	start[0] = orig;
-	start[1] = block;
-	while (block->b_parent != orig->b_parent && block->b_loff < extent_end) {
-		/*
-		 * Check that we don't walk off either tree
-		 */
-		if (end_of_block_list(orig) || end_of_block_list(block))
-			return 0;
+	if (b->b_state == BLOCK_TODO)
+		return false;
+>>>
 
-		orig = get_next_block(orig);
-		block = get_next_block(block);
-	}
+# two runs of equal content and different sources are one group
+# One source is then deduped onto the other. Caught by
+# test_equal_runs_with_two_sources_are_two_groups.
+<<<
+	add_to_running_checksum(csum, (unsigned char *)&recs[0]->fileid,
+				sizeof(recs[0]->fileid));
+===
+>>>
+
+# the block that moves goes into its group first
+# The first member is the one the others are deduped onto. Caught by
+# test_prop_a_block_moves_once_and_onto_one_that_stays.
+<<<
+	struct file_block *start[2] = { src, x }, *end[2] = { src, x };
+===
+	struct file_block *start[2] = { x, src }, *end[2] = { x, src };
+>>>
+
+# the files are settled in the order they were loaded in
+# The report loads those of whole-file and extent groups first: the last of 70
+# files with the same block was settled before all others, found no source and
+# was not listed. Caught by
+# test_the_files_are_settled_in_the_order_of_their_blocks.
+<<<
+	list_for_each_entry(file, &tree->files, block_files) {
+		struct file_block *b
+===
+	list_for_each_entry_reverse(file, &filerec_head, rec_list) {
+		struct file_block *b
+>>>
+
+# ---------------------------------------------------------------- within a file
+
+# a run that overlaps its source is recorded whole
+# The kernel refuses the request, and the blocks count as moved. Caught by
+# test_a_run_never_overlaps_its_source.
+<<<
+	if (src->b_file != x->b_file || src->b_loff > x->b_loff)
+		return use;
+===
+	if (true)
+		return use;
+>>>
+
+# a large area is moved one period at a time
+# Zeroes have a period of one block: a request and a reference per block. Caught
+# by test_a_large_area_moves_onto_its_start.
+<<<
+	use.step = (dist + len + most - 1) / most * dist;
+===
+	use.step = dist;
+>>>
+
+# half of a large area stays
+# Not shipped: one request instead of up to SEARCH_MAX_USES, for half of what
+# can be freed. Caught by test_a_large_area_moves_onto_its_start.
+<<<
+	most = dist * (SEARCH_MAX_USES + 1);
+===
+	most = dist * 2;
+>>>
+
+# the blocks that stay of an area are no sources
+# Caught by test_the_start_of_a_large_area_is_a_source.
+<<<
+	for (; best.keep; best.keep--) {
+		x->b_state = BLOCK_STAYS;
+===
+	for (; best.keep; best.keep--) {
+>>>
+
+# a file's own copies are taken without same-file matching
+# Caught by test_a_run_never_overlaps_its_source.
+<<<
+		if (!search.params.same_file && copy->b_file == x->b_file)
+			continue;
+===
+>>>
+
+# ---------------------------------------------------------------- the limits
+
+# every copy of a block is looked at
+# Quadratic for a block of padding. Caught by
+# test_the_copies_looked_at_are_limited.
+<<<
+		if (++looked_at > SEARCH_MAX_COPIES)
+			break;
+===
+>>>
+
+# one block is the storage of a whole area of zeroes
+# Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
+<<<
+	return b->b_used_by != area || b->b_uses < SEARCH_MAX_USES;
+===
+	return true;
+>>>
+
+# a source is used up for all areas at once
+# Of files where every second block is zeroes, 1 of 32 MiB was freed. Caught by
+# test_single_blocks_all_move_onto_the_first.
+<<<
+			if (!same_block_before(b))
+				area++;
+===
+			if (!area)
+				area++;
+>>>
+
+# the uses of a source add up over the areas
+# Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
+<<<
+			src->b_uses = 0;
+===
+>>>
+
+# what is left of a large area stays
+# Its own blocks are not among the first copies in the list. Caught by
+# test_a_large_area_moves_onto_its_start.
+<<<
+	if (!best.move && search.params.same_file) {
+===
+	if (false) {
+>>>
+
+# an area moves onto itself without same-file matching
+# Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
+<<<
+	if (!best.move && search.params.same_file) {
+===
+	if (!best.move) {
+>>>
+
+# ---------------------------------------------------------------- what may move
+
+# a block the extent ends in moves
+# Its tail is another extent's. Caught by
+# test_the_search_moves_only_blocks_inside_its_extents.
+<<<
+		for (; b && b->b_loff + block_len(b) <= end; b = next_block(b))
+===
+		for (; b && b->b_loff < end; b = next_block(b))
+>>>
+
+# a block across two extents of the search stays
+# Caught by test_the_search_moves_only_blocks_inside_its_extents.
+<<<
+		while (++i < n && extents[i].loff == end)
+			end += extents[i].len;
+===
+		i++;
 >>>
 
 # ---------------------------------------------------------------- ranges
@@ -89,16 +214,14 @@
 	return blocksize;
 >>>
 
-# a run is allowed to continue over a gap in either file
-# The two files' blocks have to stay contiguous as well as matching: a run that
-# jumps a hole describes a range containing bytes that were never compared.
+# a run goes on over a gap
+# The range then covers bytes that were never compared, and the kernel refuses
+# the whole of it. Caught by
+# test_prop_a_block_moves_once_and_onto_one_that_stays.
 <<<
-		if (orig->b_loff != (orig_blkno + blocksize) ||
-		    block->b_loff != (walk_blkno + blocksize)) {
-			matchmore = false;
-			break;
-		}
+	return next && next->b_loff == b->b_loff + blocksize ? next : NULL;
 ===
+	return next;
 >>>
 
 # ---------------------------------------------------------------- the pool
@@ -118,30 +241,37 @@
 ===
 >>>
 
-# an empty file is skipped without being counted as processed
-# The progress total is the whole filerec list, so a skip that forgets to
-# count leaves the search reading as permanently unfinished. Note that
-# deleting the *whole* branch rather than just this line is equivalent and is
-# deliberately not listed: the file then goes to the pool, whose worker counts
-# it instead, and nothing downstream can tell the two apart.
+# a search worker without a database handle only prints a message
 <<<
-		if (file->size == 0) {
-			psearch_update_processed_count(1);
-			continue;
+			atomic_store(&search.failed, true);
+			return;
 ===
-		if (file->size == 0) {
-			continue;
+			return;
 >>>
 
-# a file with no duplicate block is skipped without being counted
-# The same contract for the second skip: a filerec the search passes over
-# because nothing in its block_tree can match still counts as processed, or
-# the search progress never reaches its total.
+# a failed extent query reads as a file with nothing to search
 <<<
-		if (RB_EMPTY_ROOT(&file->block_tree)) {
-			psearch_update_processed_count(1);
-			continue;
+	if (ret) {
+		atomic_store(&search.failed, true);
+		return;
+	}
 ===
-		if (RB_EMPTY_ROOT(&file->block_tree)) {
-			continue;
+	if (ret)
+		return;
+>>>
+
+# one failed search fails every later window too
+<<<
+	atomic_store(&search.failed, false);
+	search.seq_lo = seq_lo;
+===
+	search.seq_lo = seq_lo;
+>>>
+
+# the search does not know the window's lower bound
+# Files of older generations are then moved, away from what was deduped onto
+# them. Caught by test_the_extent_search_driven_by_its_pool.
+<<<
+	search.seq_lo = seq_lo;
+===
 >>>

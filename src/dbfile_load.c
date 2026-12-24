@@ -115,6 +115,7 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 }
 
 int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
+				     unsigned int seq_lo,
 				     struct file_extent **ret_extents,
 				     unsigned int *num_extents)
 {
@@ -124,6 +125,8 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, int64_t fileid,
 	struct file_extent *extents = NULL;
 
 	ret = sqlite3_bind_int64(stmt, 1, fileid);
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 2, seq_lo);
 	if (ret) {
 		perror_sqlite(ret, "binding values");
 		goto out;

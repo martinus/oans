@@ -71,22 +71,22 @@ static void insert_block_into_filerec(struct filerec *file,
 	rb_insert_color(&block->b_file_next, &file->block_tree);
 }
 
-struct file_block *find_filerec_block(struct filerec *file,
-				      uint64_t loff)
+struct file_block *first_filerec_block_from(struct filerec *file,
+					    uint64_t loff)
 {
 	struct rb_node *n = file->block_tree.rb_node;
-	struct file_block *block;
+	struct file_block *block, *found = NULL;
 
 	while (n) {
 		block = rb_entry(n, struct file_block, b_file_next);
-		if (block->b_loff > loff)
+		if (block->b_loff >= loff) {
+			found = block;
 			n = n->rb_left;
-		else if (block->b_loff < loff)
+		} else {
 			n = n->rb_right;
-		else
-			return block;
+		}
 	}
-	return NULL;
+	return found;
 }
 
 static void insert_block_list(struct hash_tree *tree,
@@ -164,9 +164,16 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
 	e->b_file = file;
 	e->b_loff = loff;
 	e->b_parent = d;
+	e->b_state = BLOCK_STAYS;
+	e->b_uses = 0;
+	e->b_used_by = 0;
 
 	rb_init_node(&e->b_file_next);
 
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
+		list_add_tail(&file->block_files, &tree->files);
+		tree->num_files++;
+	}
 	insert_block_into_filerec(file, e);
 
 	d->dl_num_elem++;
@@ -186,6 +193,10 @@ int remove_hashed_block(struct hash_tree *tree,
 	abort_on(blocklist->dl_num_elem == 0);
 
 	rb_erase(&block->b_file_next, &file->block_tree);
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
+		list_del(&file->block_files);
+		tree->num_files--;
+	}
 	list_del(&block->b_list);
 
 	abort_on(blocklist->dl_num_elem == 0);
@@ -206,7 +217,8 @@ int remove_hashed_block(struct hash_tree *tree,
 void init_hash_tree(struct hash_tree *tree)
 {
 	tree->root = RB_ROOT;
-	tree->num_blocks = tree->num_hashes = 0;
+	tree->num_blocks = tree->num_hashes = tree->num_files = 0;
+	INIT_LIST_HEAD(&tree->files);
 }
 
 void free_hash_tree(struct hash_tree *tree)

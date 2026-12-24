@@ -890,6 +890,139 @@ MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
 }
 
 /*
+ * A search worker that cannot open the hashfile leaves its file unsearched, so
+ * the window counts as one whose load failed: the run exits 1 and the
+ * watermark stays before it. Without -d the groups found are still printed, and
+ * that the list is incomplete.
+ * Registered ahead of
+ * test_the_extent_search_driven_by_its_pool, whose threads keep a handle.
+ */
+MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
+	char dir[PATH_MAX], *path, *out, *err, *rep_out, *rep_err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .do_block_hash = true };
+	const struct search_params sp = {
+		.nthreads = 1,
+		.hashfile = "/nonexistent/h.db",
+	};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops sink;
+	struct dedupe_phase phase = {0};
+	bool searched;
+	struct block_csum block = { .loff = 0 };
+	struct extent_csum ext = { .loff = 0, .len = 8192 };
+	int saved_q = quiet, reported;
+	struct capture c;
+	unsigned int stored;
+	int64_t ids[2];
+
+	digest_of(block.digest, 9);
+	for (unsigned int i = 1; i <= 2; i++) {
+		g_autofree char *name = g_strdup_printf("%s/f%u", dir, i);
+		int64_t id = put_row(db, name, i, 0, 8192, 1);
+		unsigned char d[DIGEST_LEN];
+
+		ids[i - 1] = id;
+		digest_of(d, i);
+		if (dbfile_update_scanned_file(db, id, d, 0, 1) ||
+		    dbfile_store_block_hashes(db, id, 1, &block))
+			abort();
+	}
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 0;
+	sink = dedupe_sink_for_run(&hs, db, &cfg);
+	dd.sink = &hs;
+	extents_search_init(&sp);
+	capture_start(&c);
+	dedupe_phase_begin(&phase, dedupe_advance_seq, &dd, &dedupe_io_sys,
+			   &sink, 1);
+	searched = stream_search_blocks(&dd, db, false, &phase, 0, 1);
+	dedupe_phase_end(&phase);
+	capture_stop(&c, &out, &err);
+
+	/* The report, now with an extent the two files share. */
+	digest_of(ext.digest, 10);
+	for (unsigned int i = 0; i < 2; i++) {
+		ext.poff = 1048576 * i;
+		if (dbfile_store_extent_hashes(db, ids[i], 1, &ext))
+			abort();
+	}
+	free_all_filerecs();
+	quiet = 0;
+	capture_start(&c);
+	reported = report_duplicates(&cfg, db, 0, 1, 0);
+	capture_stop(&c, &rep_out, &rep_err);
+	quiet = saved_q;
+	extents_search_free();
+	dedupe_sink_hashfile_end(&hs);
+	free_all_filerecs();
+	stored = dd_stored_seq(db);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_check(searched && dd.load_failed_any);
+	mu_assert_int_eq(0, (int)dd.load_failed_at);
+	mu_assert_int_eq(0, (int)stored);
+	mu_check(strstr(err, "Error searching the blocks of generations (0, 1]"));
+	mu_assert_int_eq(-1, reported);
+	mu_check(strstr(rep_err, "Couldn't open db file"));
+	mu_check(strstr(rep_err, "(0, 1]; the list is incomplete"));
+	mu_check(strstr(rep_out, "Showing 2 identical extents"));
+	g_free(out);
+	g_free(err);
+	g_free(rep_out);
+	g_free(rep_err);
+}
+
+/*
+ * Without -d each load that fails makes the report say that it is incomplete,
+ * and fail. The loads after it still run.
+ */
+MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
+	static const struct {
+		const char	*table;
+		bool		only_whole_files;
+	} cases[] = {
+		{ "files", true },
+		{ "extents", false },
+		{ "blocks", false },
+		{ NULL, false },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+		struct options cfg = {
+			.do_block_hash = cases[i].table &&
+					 !strcmp(cases[i].table, "blocks"),
+			.only_whole_files = cases[i].only_whole_files,
+		};
+		char *out, *err;
+		struct capture c;
+		int ret;
+
+		if (cases[i].table) {
+			g_autofree char *sql = g_strdup_printf(
+				"alter table %s rename to kept;"
+				"create table %s (x integer)",
+				cases[i].table, cases[i].table);
+
+			exec(db, sql);
+		}
+		capture_start(&c);
+		ret = report_duplicates(&cfg, db, 0, 1, 0);
+		capture_stop(&c, &out, &err);
+		mu_assert_int_eq(cases[i].table ? -1 : 0, ret);
+		mu_check(!strstr(err, "the list is incomplete") ==
+			 !cases[i].table);
+		g_free(out);
+		g_free(err);
+	}
+}
+
+/*
  * The done event's file count: what was queued, or for a scan cut short the
  * files that got their hashes. It said all of them were scanned.
  */

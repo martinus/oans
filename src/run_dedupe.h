@@ -101,7 +101,7 @@ struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph);
 
 void dedupe_await_slot(struct dedupe_phase *ph);
 /* Wait for every sealed batch to complete + reap. Only for the block-hash
- * search, which walks the global filerec list; see dedupe_queue.c. */
+ * search, whose sources must not move meanwhile; see dedupe_queue.c. */
 void dedupe_drain(struct dedupe_phase *ph);
 struct dedupe_batch *dedupe_begin_batch(struct dedupe_phase *ph,
 				       unsigned int seq_hi);

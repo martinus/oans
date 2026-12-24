@@ -39,13 +39,43 @@
 			p = &(*p)->rb_right;
 >>>
 
+# the block at an offset between two is the one before it
+# Not shipped: the partial search takes an extent's blocks from here on, and one
+# before the extent is another extent's. Caught by
+# test_prop_a_files_blocks_walk_in_offset_order.
+<<<
+		if (block->b_loff >= loff) {
+			found = block;
+			n = n->rb_left;
+		} else {
+			n = n->rb_right;
+		}
+===
+		if (block->b_loff <= loff) {
+			found = block;
+			n = n->rb_right;
+		} else {
+			n = n->rb_left;
+		}
+>>>
+
+# not shipped: the files are listed newest first
+# The block search settles them in this order and counts on the first entry of
+# a copy list being settled. Caught by
+# test_the_hash_tree_lists_its_files_in_block_order.
+<<<
+		list_add_tail(&file->block_files, &tree->files);
+===
+		list_add(&file->block_files, &tree->files);
+>>>
+
 # ---------------------------------------------------------------- filerecs
 
 # ---------------------------------------------------------------- L4
 
 # a removed block stays linked into its file's block_tree
 # The hash tree frees the block, but the file's offset tree still holds its
-# node: find_filerec_block() walks into freed memory, and so would the free of
+# node: first_filerec_block_from() walks into freed memory, and so would the free of
 # the filerec, which is what the L4 check in filerec_free() is for (free the
 # hash tree before its filerecs). It is not what catches this here: the
 # property test reuses its filerecs, so its next case inserts at an offset
@@ -57,7 +87,7 @@
 # Caught by test_prop_the_hash_tree_counts_what_it_holds.
 <<<
 	rb_erase(&block->b_file_next, &file->block_tree);
-	list_del(&block->b_list);
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
 ===
-	list_del(&block->b_list);
+	if (RB_EMPTY_ROOT(&file->block_tree)) {
 >>>

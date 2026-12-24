@@ -5,6 +5,15 @@
  * into are #included.
  */
 #define PROP_DIGESTS	5
+
+/* The block at exactly @loff, or NULL. */
+static struct file_block *block_at(struct filerec *file, uint64_t loff)
+{
+	struct file_block *b = first_filerec_block_from(file, loff);
+
+	return b && b->b_loff == loff ? b : NULL;
+}
+
 MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
 	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 120);
@@ -65,13 +74,13 @@ MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
 		for (unsigned int f = 0; f < PROP_FILES; f++) {
 			for (uint64_t off = 0; off < next_loff[f]; off += PROP_LEN) {
 				struct file_block *b =
-					find_filerec_block(files[f], off);
+					block_at(files[f], off);
 
 				prop_check(&p, b != NULL);
 				prop_check(&p, b->b_loff == off);
 				prop_check(&p, b->b_file == files[f]);
 			}
-			prop_check(&p, find_filerec_block(files[f],
+			prop_check(&p, block_at(files[f],
 							  next_loff[f]) == NULL);
 		}
 
@@ -144,7 +153,7 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 			struct dupe_blocks_list *dl =
 				find_block_list(&tree, digests[d]);
 			struct file_block *b =
-				find_filerec_block(files[f], loffs[i]);
+				block_at(files[f], loffs[i]);
 			bool last_of_digest = per_digest[d] == 1;
 			bool last_of_pair = per_pair[d][f] == 1;
 			int ret;
@@ -174,13 +183,57 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 				distinct--;
 			prop_check(&p, tree.num_hashes == distinct);
 			prop_check(&p, tree.num_blocks == nb - k - 1);
-			prop_check(&p, find_filerec_block(files[f],
+			prop_check(&p, block_at(files[f],
 							  loffs[i]) == NULL);
 		}
 
 		prop_check(&p, tree.num_blocks == 0 && tree.num_hashes == 0);
 		prop_check(&p, RB_EMPTY_ROOT(&tree.root));
 	}
+}
+
+/*
+ * A tree lists the files that have a block in it, in the order in which their
+ * first ones came. The order of the filerecs, which others create too, is
+ * another one.
+ */
+MU_TEST(test_the_hash_tree_lists_its_files_in_block_order) {
+	struct hash_tree tree;
+	struct filerec *f[3], *first, *last;
+	unsigned char digest[DIGEST_LEN];
+
+	free_all_filerecs();
+	for (unsigned int i = 0; i < ARRAY_SIZE(f); i++) {
+		g_autofree char *name = g_strdup_printf("/f%u", i);
+
+		f[i] = filerec_new(name, i + 1, 8192);
+		if (!f[i])
+			abort();
+	}
+	init_hash_tree(&tree);
+	digest_of(digest, 1);
+	/* f[1] has no block; the second one of f[2] is no second entry. */
+	if (insert_hashed_block(&tree, digest, f[2], 0) ||
+	    insert_hashed_block(&tree, digest, f[0], 0) ||
+	    insert_hashed_block(&tree, digest, f[2], 4096))
+		abort();
+	mu_assert_int_eq(2, (int)tree.num_files);
+	first = list_entry(tree.files.next, struct filerec, block_files);
+	last = list_entry(tree.files.prev, struct filerec, block_files);
+	mu_check(first == f[2] && last == f[0]);
+
+	/* It leaves the list with its last block. */
+	remove_hashed_block(&tree, first_filerec_block_from(f[2], 0));
+	mu_assert_int_eq(2, (int)tree.num_files);
+	remove_hashed_block(&tree, first_filerec_block_from(f[2], 0));
+	mu_assert_int_eq(1, (int)tree.num_files);
+	first = list_entry(tree.files.next, struct filerec, block_files);
+	mu_check(first == f[0]);
+
+	free_hash_tree(&tree);
+	mu_assert_int_eq(0, (int)tree.num_files);
+	mu_check(list_empty(&tree.files));
+	free_all_filerecs();
 }
 
 /*
@@ -248,6 +301,25 @@ MU_TEST(test_prop_a_files_blocks_walk_in_offset_order) {
 				seen++;
 			}
 			prop_check(&p, seen == per_file[f]);
+
+			/* From any offset, on a block or between two, the
+			 * first one there; NULL past the last. */
+			for (uint64_t off = 0; off <= PROP_LEN * nb;
+			     off += PROP_LEN / 2) {
+				struct file_block *want = NULL;
+
+				for (n = rb_last(&files[f]->block_tree); n;
+				     n = rb_prev(n)) {
+					struct file_block *b = rb_entry(n,
+						struct file_block, b_file_next);
+
+					if (b->b_loff < off)
+						break;
+					want = b;
+				}
+				prop_check(&p, first_filerec_block_from(
+						files[f], off) == want);
+			}
 		}
 
 	}

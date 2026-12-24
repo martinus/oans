@@ -34,8 +34,8 @@
  *   that changes them takes it itself, inserts and removes alike; no caller
  *   wraps a call in a lock of its own.
  * - de_mutex guards one group's members (de_extents, de_extents_root,
- *   de_num_dupes) while the group is being filled, when several threads may
- *   insert into it (the partial-mode extent search).
+ *   de_num_dupes) while the group is being filled. Only the producer inserts
+ *   today (the loaders, the partial-mode search), so it is uncontended.
  * - Once the producer pushes a group to a dedupe worker, that worker is the
  *   only thread that touches its members, and it does so without de_mutex:
  *   every insert into the tree happened before its first group was pushed
@@ -61,9 +61,9 @@ struct results_tree {
 };
 
 /*
- * Which party a group belongs to (L1): whoever fills the tree - the loaders on
- * the producer, the partial-mode search workers - until push_results() hands it
- * to a dedupe worker, then that worker, until the reap frees what is left.
+ * Which party a group belongs to (L1): the producer, which fills the tree (the
+ * loaders, the partial-mode search), until push_results() hands it to a dedupe
+ * worker, then that worker, until the reap frees what is left.
  * Written and checked only in a build with ownership checks (ownership.h);
  * release builds leave it 0.
  */

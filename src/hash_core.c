@@ -216,7 +216,7 @@ unsigned int hash_core_row_flags(const struct hash_params *p,
 /* Check if the block starting at buf is full of zeroes */
 static inline int is_block_zeroed(void *buf, unsigned int bsize)
 {
-	return buf && ((int*)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
+	return buf && ((char *)buf)[0] == 0 && !memcmp(buf, buf + 1, bsize - 1);
 }
 
 /*
@@ -554,10 +554,15 @@ static bool hash_zero_run(struct hash_core *hc, bool *more)
 	return true;
 }
 
+/* A block that is preallocated or, with skip_zeroes, all zeroes gets no row. */
 static int process_block(struct hash_core *hc, char *buf, unsigned int bsize,
-			 size_t file_off)
+			 size_t file_off, unsigned int *cursor)
 {
 	unsigned char digest[DIGEST_LEN];
+
+	if (is_area_ignored(hc->fiemap, file_off, bsize, cursor) ||
+	    (hc->p.skip_zeroes && is_block_zeroed(buf, bsize)))
+		return 0;
 	checksum_block(buf, bsize, digest);
 	return add_block_hash(hc, file_off, digest);
 }
@@ -589,13 +594,8 @@ static int process_blocks(struct hash_core *hc, size_t *done)
 	if (pos > buffer->dl_len)
 		pos = buffer->dl_len;
 	for (; buffer->dl_len - pos >= bsize; pos += bsize) {
-		if (is_area_ignored(hc->fiemap, hc->off + pos, bsize, &cursor))
-			continue;
-		if (hc->p.skip_zeroes &&
-		    is_block_zeroed(buffer->buf + pos, bsize))
-			continue;
 		ret = process_block(hc, buffer->buf + pos, bsize,
-				    hc->off + pos);
+				    hc->off + pos, &cursor);
 		if (ret)
 			return ret;
 	}
@@ -837,12 +837,14 @@ enum hash_result hash_core_run(struct hash_core *hc)
 
 		/* Process the last partial block */
 		if (eof_reached && bytes_processed < buffer->dl_len) {
+			size_t left = buffer->dl_len - bytes_processed;
+
 			if (process_block(hc, buffer->buf + bytes_processed,
-					  buffer->dl_len - bytes_processed,
-					  hc->off + bytes_processed))
+					  left, hc->off + bytes_processed,
+					  &hc->extent_cursor))
 				return HASH_LAST_BLOCK_FAILED;
 
-			bytes_processed += buffer->dl_len - bytes_processed;
+			bytes_processed += left;
 		}
 
 		add_to_running_checksum(&hc->file_csum, (unsigned char*)(buffer->buf), bytes_processed);
