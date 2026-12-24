@@ -248,9 +248,11 @@ class SparseTargetTest(DuperemoveTest):
                 os.fsync(f.fileno())
 
     def hole_of(self, p):
-        """(start, end) of the first hole."""
+        """(start, end) of the first hole, or None in a file without one."""
         with open(p, "rb") as f:
             start = os.lseek(f.fileno(), 0, os.SEEK_HOLE)
+            if start == os.fstat(f.fileno()).st_size:
+                return None
             return start, os.lseek(f.fileno(), start, os.SEEK_DATA)
 
     def assertAllSparse(self, *paths):
