@@ -10,8 +10,9 @@
 #include "test_dedupe.c"
 
 /*
- * scan_seen.c is linked, scan_stats.c is in tu_scan.c: these tests use their
- * public API only.
+ * exclude.c and scan_seen.c are linked, scan_stats.c is in tu_scan.c: these
+ * tests use their public API only.
  */
+#include "test_exclude.c"
 #include "test_scan_stats.c"
 #include "test_scan_seen.c"

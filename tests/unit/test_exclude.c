@@ -2,7 +2,7 @@
  * The scan's --exclude set (src/exclude.c): what the walk asks of it. The
  * pattern syntax itself is test_glob.c's.
  *
- * Compiled as part of tu_exclude.c, which #includes the source.
+ * Linked, not #included: reaches only exclude.h.
  */
 
 MU_TEST(test_exclude_nothing_is_excluded_without_patterns) {
