@@ -303,7 +303,7 @@
 # fresh run in ten never searched it.
 <<<
 "where e.digest = extents.digest and e.rowid <> extents.rowid "	\
-"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
+"and not " EXTENTS_LEFT_OUT("ef") ") order by extents.loff;"
 ===
 "where e.digest = extents.digest and e.rowid <> extents.rowid) order by extents.loff;"
 >>>
@@ -312,7 +312,7 @@
 # Same race from the other side: a member whose extent no one else has is
 # searched only if its whole-file dedupe has not committed yet.
 <<<
-"and not " FILEDUP_MEMBER("files")					\
+"and not " EXTENTS_LEFT_OUT("files")					\
 "and not exists "							\
 ===
 "and not exists "							\
@@ -798,4 +798,47 @@ name = 'config') or "
 "	where f.id = ?1 and c.id not in (?1, ?2) "			\
 ===
 "	where f.id = ?1 and c.id <> ?1 and ?2 "				\
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them. The first four are caught
+# by test_a_file_with_kept_extents_is_in_no_extent_group.
+
+# a window's groups are found by the rows of a file that kept them
+<<<
+"	and not " EXTENTS_LEFT_OUT("wf")					\
+===
+"	and not " FILEDUP_MEMBER("wf")					\
+>>>
+
+# such a file joins a group of its window
+<<<
+"	and not " EXTENTS_LEFT_OUT("f")					\
+===
+"	and not " FILEDUP_MEMBER("f")					\
+>>>
+
+# its extents are a start of the block search
+<<<
+"and not " EXTENTS_LEFT_OUT("files")					\
+===
+"and not " FILEDUP_MEMBER("files")					\
+>>>
+
+# its extent counts as a copy, and nobody searches for the other one's
+<<<
+"and not " EXTENTS_LEFT_OUT("ef") ") order by extents.loff;"
+===
+"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
+>>>
+
+# a file whose rows an older binary deleted counts as a set of rows
+# No other member then keeps its rows. Caught by
+# test_dedupe_sink_hashfile_counts_no_set_without_rows.
+<<<
+"	and c.flags & 2048 and not (c.flags & 1) "			\
+"	and exists (select 1 from extents where fileid = c.id));"
+===
+"	and c.flags & 2048 and not (c.flags & 1));"
 >>>

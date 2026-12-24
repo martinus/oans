@@ -127,12 +127,26 @@
 # It holds the hashfile's write lock against every other process, for seconds in
 # a large window. Caught by the same test.
 <<<
-	for (unsigned int i = 0; i < members->len; i += s->max_files)
-		if (!sink_commit_members(s, &m[i],
-					 MIN(members->len - i, s->max_files)))
+		n = MIN(members->len - i, s->max_files);
 ===
-	for (unsigned int i = 0; i < members->len; i += members->len)
-		if (!sink_commit_members(s, &m[i], members->len))
+		n = members->len - i;
+>>>
+
+# a part goes on however long it takes
+# Not shipped. 960 files of 1,500 extents each are one part, and held the write
+# lock for 1.6 s. Caught by test_dedupe_sink_hashfile_ends_a_part_by_its_age.
+<<<
+			if (mono_ns() - begun >= s->max_age_ns)
+				break;
+===
+>>>
+
+# the members behind the end of a part are left out
+# Not shipped. Their rows and flags stay as they were, for good: the watermark
+# goes on. Caught by the same test.
+<<<
+		*n = i;
+===
 >>>
 
 # a part begins inside the extent groups' transaction
@@ -175,9 +189,11 @@
 # On a full disk each fails again, with a line each. Caught by the same test.
 <<<
 			break;
+	}
 	g_array_free(members, TRUE);
 ===
 			continue;
+	}
 	g_array_free(members, TRUE);
 >>>
 

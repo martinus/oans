@@ -285,12 +285,12 @@
 		any = true;
 >>>
 
-# a moved extent is not noticed
+# an extent of another length is not noticed
 # Not shipped. Caught by the same test.
 <<<
-	uint64_t rec[3] = { loff, poff, len };
+	uint64_t rec[2] = { loff, len };
 ===
-	uint64_t rec[3] = { loff, poff ? 0 : 1, len };
+	uint64_t rec[2] = { loff, len ? 0 : 1 };
 >>>
 
 # ---------------------------------------------------------------- inline data (not shipped)

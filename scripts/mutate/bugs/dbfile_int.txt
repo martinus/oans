@@ -20,9 +20,9 @@
 # a later pass has not reached yet: a new extent whose only twin comes later
 # loads as a group of one, which the worker can only throw away.
 <<<
-"and wo.dedupe_seq <= ?1 and not " FILEDUP_MEMBER("wo")
+"and wo.dedupe_seq <= ?1 and not " EXTENTS_LEFT_OUT("wo")
 ===
-"and wo.dedupe_seq > 0 and not " FILEDUP_MEMBER("wo")
+"and wo.dedupe_seq > 0 and not " EXTENTS_LEFT_OUT("wo")
 >>>
 
 # ---------------------------------------------------------------- #265
@@ -33,7 +33,7 @@
 # deleted, and use it as its target. The work estimate shares this probe
 # (EXTENTS_OLDER_COPY), so it then also counts one copy too many (#270).
 <<<
-"and wo.dedupe_seq <= ?1 and not " FILEDUP_MEMBER("wo")
+"and wo.dedupe_seq <= ?1 and not " EXTENTS_LEFT_OUT("wo")
 ===
 "and wo.dedupe_seq <= ?1 "
 >>>
@@ -80,4 +80,15 @@
 "(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
 ===
 "(" F "flags & 1024) desc, (" F "flags & 2) desc, " F "nr_extents, " F "id"
+>>>
+
+# a file with kept extent rows is read before the scan has looked at it
+# Not shipped: written with the fix. The prune forgets its last copy after the
+# scan, so it is in an old generation then: new files are deduped onto it, the
+# next run moves it, and they stay behind. Caught by
+# test_a_file_with_kept_extents_is_in_no_extent_group.
+<<<
+"(" F ".flags & 2048 or " FILEDUP_MEMBER(F) ") "
+===
+"(" FILEDUP_MEMBER(F) ") "
 >>>

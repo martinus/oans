@@ -794,25 +794,27 @@ MU_TEST(test_a_file_with_kept_extents_is_in_no_extent_group) {
 
 	digest_of(dg, 280);
 	k = t279_put(db, "/t279/k", 0, 670);
-	o = t279_put(db, "/t279/o", 1, 671);
 	t279_extent(db, k, dg);
-	t279_extent(db, o, dg);
 	exec(db, keep);
-	mu_assert_string_eq("", extent_target(db, 669, 671, dg));
-	mu_assert_string_eq("", extent_target(db, 670, 671, dg));
-	dbfile_count_dupe_work(db, 670, false, &groups, &bytes);
-	mu_assert_int_eq(0, groups);
 	free_all_filerecs();
-	mu_check(!dbfile_load_nondupe_file_extents(db, o, 0, &got, &n));
-	mu_assert_int_eq(1, n);
-	freep(&got);
-	got = NULL;
 	mu_check(!dbfile_load_nondupe_file_extents(db, k, 0, &got, &n));
 	mu_assert_int_eq(0, n);
+	o = t279_put(db, "/t279/o", 1, 671);
+	t279_extent(db, o, dg);
+	mu_assert_string_eq("", extent_target(db, 669, 671, dg));
+	mu_assert_string_eq("", extent_target(db, 670, 671, dg));
+	for (unsigned int lo = 669; lo <= 670; lo++) {
+		dbfile_count_dupe_work(db, lo, false, &groups, &bytes);
+		mu_assert_int_eq(0, groups);
+	}
+	mu_check(!dbfile_load_nondupe_file_extents(db, o, 0, &got, &n));
+	mu_assert_int_eq(1, n);
 
 	w = t279_put(db, "/t279/n", 2, 672);
 	t279_extent(db, w, dg);
 	mu_assert_string_eq("o", extent_target(db, 671, 672, dg));
+	/* One window over all three: it does not join their group either. */
+	mu_assert_string_eq("o", extent_target(db, 669, 672, dg));
 	exec(db, settle);
 	mu_assert_string_eq("o", extent_target(db, 671, 672, dg));
 	dbfile_count_dupe_work(db, 671, false, &groups, &bytes);

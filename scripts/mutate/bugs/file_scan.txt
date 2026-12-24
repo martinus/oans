@@ -522,10 +522,18 @@
 # ... goes into a new generation in every run
 # Caught by the same test.
 <<<
-	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq) ||
+	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0) ||
 	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
 ===
-	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq);
+	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0);
+>>>
+
+# ... with the addresses its rows had at the last dedupe
+# Another program can have moved the file since: it is then culled as shared with
+# whatever is there now, for good. Caught by the same test.
+<<<
+	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0) ||
+===
 >>>
 
 # one whose rows an older binary deleted is taken at its word

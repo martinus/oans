@@ -13,8 +13,9 @@ user sees, on the kernel's own inline data.
 import os
 import subprocess
 
-from harness import (DuperemoveTest, block_map, fiemap_extents,
-                     requires_reflink, summary_rows)
+from harness import (DuperemoveTest, FILE_FLAGS, block_map,
+                     fiemap_extents, requires_reflink,
+                     summary_rows)
 
 KiB = 1 << 10
 MiB = 1 << 20
@@ -181,6 +182,36 @@ class InlineTargetTest(DuperemoveTest):
         self.assertEqual(block_map(b), block_map(c))
         for target in (c, a, b):
             self.assertEqual(("0", 0, 2), self.run_electing(target))
+
+    def test_the_one_left_is_found_by_its_kept_rows(self):
+        """b counts as on a's storage, though its first block is its own. Both
+        keep their extent rows (#469), which name no inline data and are true for
+        either: the one left alone is not hashed again, and what it shares with c
+        is found."""
+        for gone, left in (("a", "b"), ("b", "a")):
+            with self.subTest(gone=gone):
+                tail, d = os.urandom(MiB), f"t/{gone}/"
+                self.drop_hashfile()
+                paths = {"a": self.inline_first(d + "a", tail),
+                         "b": self.left_of_a_longer_extent(d + "b", tail)}
+                self.run_electing(paths["a"])
+                self.assertEqual("0", self.run_electing(paths["a"])[0])
+                rows = dict(self.hf_query(
+                    "select filename, id from files where flags & ?",
+                    (FILE_FLAGS["FILE_EXTENTS_KEPT"],)))
+                self.assertLessEqual(set(paths.values()), set(rows))
+
+                os.unlink(paths[gone])
+                c = self.in_extents(
+                    lambda: self.compressed(d + "c", os.urandom(64 * KiB), tail),
+                    64 * KiB, MiB)
+                for _ in range(3):
+                    self.run_again()
+                kept = paths[left]
+                self.assertEqual(rows[kept], self.hf_scalar(
+                    "select id from files where filename = ?", (kept,)))
+                self.assertEqual(fiemap_extents(kept)[1][1],
+                                 fiemap_extents(c)[1][1])
 
     def test_only_the_copy_is_inline(self):
         """The copy moves to the target's block and stays there."""

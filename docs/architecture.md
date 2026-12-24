@@ -448,8 +448,9 @@ Extent groups leave out every file that has a whole-file copy, so the dedupe
 deletes the extent rows of the members it moved: their addresses are out of
 date. The target keeps its rows, and so does one member that was on the target's
 storage already, usually the live file beside its snapshots
-(`FILE_EXTENTS_KEPT`). When the last copy of a file is gone, the scan puts a file
-that kept its rows into a new generation, and hashes any other one again
+(`FILE_EXTENTS_KEPT`). No extent group sees these rows either. When the last copy
+of a file is gone, the scan puts a file that kept its rows into a new generation,
+where the extent groups see it from then on, and hashes any other one again
 (`rehash_lone_files()`, [`file_scan.c`](../src/file_scan.c)).
 
 A file the dedupe failed on (it would not open, or the kernel refused it) must
