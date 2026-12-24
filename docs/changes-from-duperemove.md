@@ -114,8 +114,9 @@ commands and comparison binary are documented in the
 - **fiemap streamlining:** ranged queries in the dedupe phase, one shared core,
   a single ioctl for the rescan extent, and a resume cursor that kills an
   O(n²) rescan.
-- **Skip all-hole blocks** in sparse files; grow the scan's hash arrays
-  geometrically, not one element at a time.
+- **Skip blocks without data**, holes and preallocated extents, in sparse files:
+  their zeroes are hashed without a read, so a sparse file matches its dense
+  copy; grow the scan's hash arrays geometrically, not one element at a time.
 - **Fewer redundant lookups:** cache per-device fs verification and btrfs
   subvolume lookups; build find-dupes indexes after the scan; drop indexes that
   duplicate a UNIQUE prefix.

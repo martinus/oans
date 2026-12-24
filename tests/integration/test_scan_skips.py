@@ -17,7 +17,7 @@ import os
 import stat
 import unittest
 
-from harness import DuperemoveTest
+from harness import DuperemoveTest, FILE_FLAGS
 
 
 class ScanSkipsTest(DuperemoveTest):
@@ -103,6 +103,24 @@ class ScanSkipsTest(DuperemoveTest):
         self.assertEqual([(None,)], self.hf_query(
             "select digest from files"),
             "a file with no map must not be stored as hashed")
+
+    def test_a_recheck_of_a_file_whose_extents_keep_changing_says_so(self):
+        """The recheck of a row an older binary wrote maps the file too. It
+        printed the errno's text, "Resource temporarily unavailable"."""
+        self.mkrand("tree/a.bin", 200000)
+        self.scan(self.path("tree"))
+        digest = self.hf_scalar("select hex(digest) from files")
+        zero_run = FILE_FLAGS["FILE_ZERO_RUN_CHECKED"]
+        self.hf_exec(f"update files set flags = flags & ~{zero_run}")
+        self.dm("-r", "-v", self.path("tree"),
+                env={"DUPEREMOVE_FIEMAP_UNSTABLE": "1"})
+
+        self.assertIn("a.bin: extents changed while mapping it. Keeping what",
+                      self.out)
+        self.assertNotIn("Unable to map", self.out)
+        self.assertEqual([(digest, 0)], self.hf_query(
+            f"select hex(digest), flags & {zero_run} from files"),
+            "the row stays, and the next run asks again")
 
     def test_history_marks_a_degraded_run(self):
         """--history must distinguish 'reclaimed nothing' from 'lost a subtree'.

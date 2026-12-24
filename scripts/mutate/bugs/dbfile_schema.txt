@@ -119,30 +119,6 @@
 
 # ---------------------------------------------------------------- loaders
 
-# a read-only member stops being preferred as the target
-# The kernel will not write into a read-only subvolume, so such a member has to
-# be the source rather than a destination. Rank it like any other and the
-# dedupe simply fails on every group that has one - having read every byte
-# first.
-<<<
-"			order by (flags & 2) desc, nr_extents, id) rn "	\
-===
-"			order by nr_extents, id) rn "			\
->>>
-
-# the target is elected by lowest id rather than least fragmented
-# Every copy inherits the target's fragmentation, so deduping a group against
-# its most shredded member leaves all of them shredded - measured roughly
-# linear in the target's extent count. Nothing reports it; the run succeeds and
-# the tree is quietly worse laid out than before.
-# End to end, test_least_fragmented_target.py's
-# test_dedupe_prefers_contiguous_target fails on it too.
-<<<
-"			order by (flags & 2) desc, nr_extents, id) rn "	\
-===
-"			order by (flags & 2) desc, id) rn "		\
->>>
-
 # an inlined file is loaded as a duplicate member
 # oans stores no extents for an inlined file and the kernel declines to
 # deduplicate it, so every group formed around one is work that can only fail.
@@ -159,7 +135,7 @@
 "	select digest, size, id, dedupe_seq from ( "			\
 "		select digest, size, id, dedupe_seq, row_number() over ( "	\
 "			partition by digest, size "			\
-"			order by (flags & 2) desc, nr_extents, id) rn "	\
+"			order by " FILES_TARGET_ORDER("") ") rn "	\
 "		from files where not (flags & 1) "			\
 "		and (digest, size) in (select digest, size from grp)) t "	\
 "	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\
@@ -177,7 +153,7 @@
 "	select digest, size, id, dedupe_seq from ( "			\
 "		select digest, size, id, dedupe_seq, row_number() over ( "	\
 "			partition by digest, size "			\
-"			order by (flags & 2) desc, nr_extents, id) rn "	\
+"			order by " FILES_TARGET_ORDER("") ") rn "	\
 "		from files where not (flags & 1) "			\
 "		and (digest, size) in (select digest, size from grp)) t "	\
 "	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\

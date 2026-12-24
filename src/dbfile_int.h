@@ -15,6 +15,7 @@
 #include <sqlite3.h>
 
 #include "debug.h"
+#include "file_flags.h"
 
 struct dbfile_config;
 struct scan_config;
@@ -97,6 +98,22 @@ struct dbhandle {
 "and exists (select 1 from files fdup "					\
 "	where fdup.digest = " F ".digest and fdup.size = " F ".size "	\
 "	and fdup.id <> " F ".id and not (fdup.flags & 1))) "
+
+/*
+ * How a whole-file group elects its dedupe target: the first row in this order.
+ * A member in a read-only subvolume, because the kernel will not write into one
+ * (#172); then one with a hole, because its copies store the hole's zeroes and
+ * give them back only when they are deduped against it; then the least
+ * fragmented, whose extents every copy inherits; then the lowest id. Every
+ * column is fixed at scan time. Defined once because the loader and the work
+ * estimate must elect the same file, or the progress total is wrong.
+ *
+ * F prefixes the columns: "" or an alias with its dot, as a string literal.
+ */
+_Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
+	       "FILES_TARGET_ORDER spells the flags as numbers");
+#define FILES_TARGET_ORDER(F)						\
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
 
 /*
  * The extent rows that can be the older member of the group of extent W: same

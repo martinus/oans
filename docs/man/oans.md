@@ -601,7 +601,8 @@ hashed in the same run — every extent at the same physical address, over the
 same file size — so their hashes were taken over rather than recomputed. The
 digests are exactly what reading them would have produced; a layout that differs
 in any way, including the same storage described with different extent
-boundaries, is simply hashed normally.
+boundaries, is simply hashed normally. So is a file that shares its layout with
+one that was written to while it was being hashed.
 
 **Files scanned** counts every regular file the scan examined, with their
 total size, a file with several hard links once; **Files hashed** the ones it
@@ -883,6 +884,15 @@ Two logically identical files are not always deduped: `oans` works on extent
 boundaries, so files with the same content but a different on-disk extent layout
 may not match unless block-level matching is enabled with
 **\--dedupe-options=partial**.
+
+Zeroes are zeroes, however a file stores them: a sparse file, a preallocated one
+and a copy with the zeroes written out have the same hash and are deduplicated
+as whole files. Dedupe then keeps the sparse one as it is and frees the zeroes
+the other copies store. The exception is a file with more than 16 GiB of holes
+and preallocated ranges in all: it matches only files that have them in the same
+places, not one with the zeroes written out. `oans` 1.16 and older hashed a hole
+as something other than zeroes, so the first run of a newer version on an
+existing hashfile hashes the files with holes again, once.
 
 Files nested arbitrarily deep are supported: `oans` hashes and dedupes files
 whose absolute path exceeds the kernel's `PATH_MAX` (4096 bytes), reaching them

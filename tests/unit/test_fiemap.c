@@ -45,6 +45,40 @@ MU_TEST(test_get_extent) {
 	free(fm);
 }
 
+/* Whether a map leaves some of a file out: what the scan calls a hole. */
+MU_TEST(test_fiemap_has_hole) {
+	const uint32_t U = FIEMAP_EXTENT_UNWRITTEN;
+	const struct {
+		struct fm_rec recs[2];
+		unsigned int n;
+		uint64_t size;
+		bool want;
+	} cases[] = {
+		{ { {0} }, 0, 0, false },
+		{ { {0} }, 0, 1, true },
+		{ { { 0, 65536, 8192, 0 } }, 1, 8192, false },
+		{ { { 0, 65536, 8192, 0 } }, 1, 5000, false },	/* past EOF */
+		{ { { 0, 65536, 8192, 0 } }, 1, 8193, true },
+		{ { { 4096, 65536, 4096, 0 } }, 1, 8192, true },
+		{ { { 0, 65536, 4096, 0 }, { 4096, 131072, 4096, U } }, 2,
+		  8192, false },
+		{ { { 0, 65536, 4096, 0 }, { 8192, 131072, 4096, 0 } }, 2,
+		  12288, true },
+		/* preallocated past EOF, with a gap there */
+		{ { { 0, 65536, 4096, 0 }, { 8192, 131072, 4096, U } }, 2,
+		  4096, false },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct fiemap *fm = mkmap(cases[i].recs, cases[i].n);
+		bool got = fiemap_has_hole(fm, cases[i].size);
+
+		free(fm);
+		mu_assert_int_eq((int)(i * 2 + cases[i].want),
+				 (int)(i * 2 + got));
+	}
+}
+
 /* Build both maps, compare, free. Keeps each case below to its records. */
 MU_TEST(test_fiemap_layout_key) {
 	const uint32_t SH = FIEMAP_EXTENT_SHARED;
@@ -1016,6 +1050,137 @@ MU_TEST(test_fiemap_map_outgrows_a_short_count) {
 	mu_check(fm->fm_extents[0].fe_flags & FIEMAP_EXTENT_SHARED);
 	mu_check(!(fm->fm_extents[1].fe_flags & FIEMAP_EXTENT_SHARED));
 	mu_check(fm->fm_extents[1].fe_flags & FIEMAP_EXTENT_LAST);
+}
+
+/*
+ * A file of three extents whose FS_IOC_FIEMAP the test can fail, and which
+ * answers the first count short, as a file that gains an extent just then does:
+ * the map's two slots come back full, and the kernel is asked about the rest.
+ */
+static struct {
+	unsigned int calls;
+	unsigned int fail_at;		/* 1-based call to fail; 0 none */
+	unsigned int first_count;	/* what the first count answers */
+	uint32_t flags[8];		/* fm_flags, per call */
+	uint64_t start[8];		/* fm_start, per call */
+} ff;
+
+static int ff_ioctl(int fd, unsigned long request, void *arg)
+{
+	struct fiemap *fm = arg;
+	unsigned int n = 0;
+
+	if (fd != 77 || request != FS_IOC_FIEMAP || ff.calls >= 8)
+		abort();
+	ff.start[ff.calls] = fm->fm_start;
+	ff.flags[ff.calls++] = fm->fm_flags;
+	if (ff.calls == ff.fail_at) {
+		errno = EIO;
+		return -1;
+	}
+	for (unsigned int i = 0; i < 3; i++) {
+		struct fiemap_extent e = {
+			.fe_logical = i * 8192, .fe_length = 4096,
+			.fe_physical = (i + 1) * 65536,
+			.fe_flags = i == 2 ? FIEMAP_EXTENT_LAST : 0 };
+
+		if (e.fe_logical + e.fe_length <= fm->fm_start ||
+		    e.fe_logical - fm->fm_start >= fm->fm_length)
+			continue;
+		if (fm->fm_extent_count) {
+			if (n == fm->fm_extent_count)
+				break;
+			fm->fm_extents[n] = e;
+		}
+		n++;
+	}
+	fm->fm_mapped_extents = n;
+	if (ff.calls == 1 && ff.first_count)
+		fm->fm_mapped_extents = ff.first_count;
+	return 0;
+}
+
+static const struct dedupe_io_ops ff_ops = { .ioctl = ff_ioctl };
+
+/*
+ * An error from any of the ioctls behind a whole file's map is an error, with
+ * its errno, and nothing printed: the caller names the file. The count of a
+ * full map's tail failing was read as "no more extents", so the file was
+ * stored with the extents that fit and counted as scanned; the first count
+ * failing lost the flush (FIEMAP_FLAG_SYNC) without a word.
+ */
+MU_TEST(test_fiemap_a_failed_ioctl_fails_the_map) {
+	/* count, map (2 slots), count of the tail, map (3 slots) */
+	const unsigned int calls = 4;
+	struct fiemap *fm;
+	struct capture c;
+	char *out, *err;
+	unsigned int got[5];
+	bool mapped[5];
+	int errs[5];
+
+	capture_start(&c);
+	for (unsigned int i = 0; i <= calls; i++) {
+		ff = (typeof(ff)){ .fail_at = i, .first_count = 2 };
+		errno = 0;
+		fm = map_whole_file(&ff_ops, 77);
+		errs[i] = errno;
+		mapped[i] = fm != NULL;
+		got[i] = fm ? fm->fm_mapped_extents : 0;
+		free(fm);
+	}
+	capture_stop(&c, &out, &err);
+	mu_check(out[0] == '\0' && err[0] == '\0');
+	g_free(out);
+	g_free(err);
+
+	mu_assert_int_eq(3, got[0]);
+	/* One flush, and only the count of the tail starts past the head. */
+	for (unsigned int i = 0; i < calls; i++) {
+		mu_check(ff.flags[i] == (i == 0 ? FIEMAP_FLAG_SYNC : 0));
+		mu_check((ff.start[i] == 0) == (i != 2));
+	}
+	for (unsigned int i = 1; i <= calls; i++) {
+		mu_check(!mapped[i]);
+		mu_assert_int_eq(EIO, errs[i]);
+	}
+}
+
+/*
+ * A range without extents is an answer; an error is not, and says so. Both give
+ * the dedupe phase no map. A count alone has no other answer than 0.
+ */
+MU_TEST(test_fiemap_range_reports_an_error_but_not_a_hole) {
+	struct fiemap *hole, *failed;
+	unsigned int count, flags;
+	char *out[3], *err[3];
+	struct capture c;
+
+	ff = (typeof(ff)){0};
+	capture_start(&c);
+	hole = do_fiemap_range(&ff_ops, 77, 4096, 4096);
+	capture_stop(&c, &out[0], &err[0]);
+	flags = ff.flags[0];
+
+	ff = (typeof(ff)){ .fail_at = 1 };
+	capture_start(&c);
+	failed = do_fiemap_range(&ff_ops, 77, 0, 4096);
+	capture_stop(&c, &out[1], &err[1]);
+
+	capture_start(&c);
+	count = fiemap_count_extents(-1, 0, 4096);
+	capture_stop(&c, &out[2], &err[2]);
+
+	mu_check(!hole && !failed);
+	mu_assert_int_eq(0, flags);
+	mu_assert_int_eq(0, count);
+	mu_check(err[0][0] == '\0');
+	mu_check(strstr(err[1], strerror(EIO)) != NULL);
+	mu_check(strstr(err[2], strerror(EBADF)) != NULL);
+	for (unsigned int i = 0; i < 3; i++) {
+		g_free(out[i]);
+		g_free(err[i]);
+	}
 }
 
 /*

@@ -71,8 +71,8 @@
 >>>
 
 # a state of another generation is restored
-# "OANSCSM1" is from a binary that hashed the hole in front of an extent into
-# its digest; resumed, the wrong digest is kept for good. Caught by
+# "OANSCSM1" and "OANSCSM2" are from binaries that hashed a hole into their
+# digests; resumed, the wrong digest is kept for good. Caught by
 # test_running_checksum_refuses_another_generation.
 <<<
 	if (hdr.magic != CSUM_STATE_MAGIC ||
@@ -82,6 +82,15 @@
 >>>
 
 # ---------------------------------------------------------------- not shipped
+
+# this binary's magic is one flipped bit from the older ones
+# "3" is one bit from "1" and "2": a damaged header reads as a state of this
+# binary, whose digests hold no hole.
+<<<
+#define CSUM_STATE_MAGIC	0x4f414e5343534d34ULL	/* "OANSCSM4" */
+===
+#define CSUM_STATE_MAGIC	0x4f414e5343534d33ULL	/* "OANSCSM4" */
+>>>
 
 # Not shipped: written with the reused checksum states (#413), where one state
 # hashes extent after extent and file after file.

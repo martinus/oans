@@ -293,7 +293,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "(select t.dedupe_seq > ?1 from files t "				\
 "	where t.digest = g.digest and t.size = g.size "			\
 "	and not (t.flags & 1) "						\
-"	order by (t.flags & 2) desc, t.nr_extents, t.id limit 1)"
+"	order by " FILES_TARGET_ORDER("t.") " limit 1)"
 
 #define EXTENTS_OLD_MEMBER						\
 "exists (select 1 " EXTENTS_OLDER_COPY("e") ")"

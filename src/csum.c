@@ -136,11 +136,13 @@ void finish_running_checksum(struct running_checksum *c, unsigned char *digest)
  * being wrong is a rehash, never a wrong digest. oans links xxhash from the
  * system, so a distro upgrade genuinely can invalidate a saved state.
  */
-#define CSUM_STATE_MAGIC	0x4f414e5343534d32ULL	/* "OANSCSM2" */
+#define CSUM_STATE_MAGIC	0x4f414e5343534d34ULL	/* "OANSCSM4" */
 
 /*
- * "OANSCSM1", from binaries whose extent digests took in the hole before their
- * extent, is refused like any other: the hole's zeroes may be in the state.
+ * Only this magic restores. "OANSCSM1" is from binaries whose extent digests
+ * took in the hole before their extent, "OANSCSM2" from those whose file digests
+ * took a hole as its offset and length: that may be in the state. "OANSCSM3" was
+ * never written; it is one flipped bit from both.
  */
 struct csum_state_hdr {
 	uint64_t	magic;
