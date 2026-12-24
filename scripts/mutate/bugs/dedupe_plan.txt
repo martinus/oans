@@ -504,7 +504,7 @@
 
 # storage is counted once per batch, not once per run
 # Partial mode's groups overlap, and each counted the bytes they had in common:
-# 12 MiB reported for a tree of 5. Caught by
+# 12 MiB reported where 2.8 were freed. Caught by
 # test_dedupe_io_counts_storage_once_across_groups.
 <<< additive
 	g_mutex_lock(&env->freed_lock);

@@ -3,18 +3,25 @@ paths:
   - "src/{run_dedupe,dedupe_plan,dedupe_queue}.c"
   - "src/dedupe.c"
   - "src/fiemap.c"
+  - "src/range_set.{c,h}"
   - "src/file_scan.c"
   - "src/scan_seen.c"
   - "src/scan_hash.c"
   - "src/oans.c"
   - "src/dedupe_driver.c"
   - "tests/integration/test_convergence.py"
+  - "tests/integration/test_reclaimed.py"
 ---
 
 - Ctrl+C is safe: `FIDEDUPERANGE` is atomic, the hashfile WAL-consistent. Only power loss risks it (`synchronous=OFF`).
 - A no-op rescan nets 0 changes, row counts identical; smoke-test that after any scan-path change.
 - "Reclaimed" is logical; compressed btrfs frees about the compression ratio less. Verify with `compsize` Disk Usage (not `df`); constant `Referenced` means nothing was lost. The piped/`-q` "net change in shared extents" line is a fiemap diagnostic (~2x for pairs); `--json` `reclaimable_logical_bytes` is an upper bound.
-- Never credit `bytes_deduped` as freed (#187): it is the whole compared length. Credit `fiemap_unshared_bytes()` over the target's sorted physical addresses, measured before submission, capped by what the kernel got through, accepted destinations only. It is off by up to one extent, so never let it gate a decision. Pinned by `test_reclaimed_excludes_what_was_already_shared`, unit `test_fiemap_unshared_bytes`.
+- Never credit `bytes_deduped` as freed (#187): it is the whole compared length. "Reclaimed" is the size of one set of disk ranges for the whole run (`env->freed`, `account_freed()` in `dedupe_plan.c`): per batch, add each destination's storage before the dedupe (`fiemap_storage()`) as far as it was shared (`req_shared`), then take out what the target and the unfinished destinations are on (`storage_held()`). Never let it gate a decision. Pinned by `test_reclaimed_excludes_what_was_already_shared`, unit `test_dedupe_io_counts_*`, `test_prop_what_a_dedupe_frees_is_what_only_the_destination_is_on`.
+  - A set per group is not enough: partial mode's groups overlap, and each counted the common bytes (12 MiB reported where 2.8 were freed; `test_reclaimed.py`). Add and take out under one hold of `freed_lock`, progress counter included, or the figure passes below zero.
+  - Known and documented (man page, OUTPUT): storage a file outside the batch still uses counts as freed. Nothing in the maps says who that is. In partial mode the run itself makes such sharers (a group moves a member off the target of an earlier one): random small trees without reflinks were over by up to 16 KiB of 655 KiB.
+  - A compressed extent has one address for all its records and goes back whole: its bytes get addresses of their own (bit 63 plus a 128 KiB slot), and a holder of a part holds the slot.
+  - Cost: 23 MB per million freed ranges in random order, 0.2 us each; ranges that touch merge, so contiguous files cost far less. The batch's list of pieces ends a batch at `BATCH_MAX_PIECES` (24 MB).
+  - The kernel leaves the partial last block out unless both ranges end at EOF, and reports it all the same: `bytes_shared()` asks both sizes. A target that shrank inside its last block was credited with bytes nobody shares.
 - Check reported figures against `physical_footprint()`: `tests/integration/test_convergence.py` asserts a second run frees nothing and the figure equals the drop in distinct physical storage (#186/#187 shipped without this). Keep its layouts in one tree, because #186 needs the scale.
   - Only an extent-pass layout (same tail, different heads) reproduces #186: whole-file groups skip the cull (`dedupe-convergence.md`).
-  - #191: the accounted-for set starts from the target and grows by `fiemap_unshared_bytes()` per destination (destinations can share with each other). Merge per destination, never insert per address. An address repeated within one destination counts twice (bounded, noted in code).
+  - #191: destinations can share with each other; the set counts their storage once.

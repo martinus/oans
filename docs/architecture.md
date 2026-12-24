@@ -269,7 +269,11 @@ Batches are reaped strictly in order, and only then
 does the stored `dedupe_seq` watermark move past their generations, so after a
 Ctrl+C the hashfile still says exactly which generations are done. The workers'
 hashfile rows share a transaction across groups; the reap commits it before the
-watermark moves. Files an error kept from being deduped are put back above the
+watermark moves. The workers share one more thing, the set of disk ranges the run
+freed so far ([`range_set.c`](../src/range_set.c), in `struct dedupe_env`): after
+each batch of destinations, and with the ioctls behind it, a worker takes the
+set's lock, adds what they left and takes out what its target is on. "Reclaimed"
+is the size of that set. Files an error kept from being deduped are put back above the
 watermark at the end of the phase ([Generations](#generations)).
 
 ```mermaid
