@@ -16,6 +16,7 @@
 #ifndef __FILEREC__
 #define __FILEREC__
 
+#include <errno.h>
 #include <stdint.h>
 #include <time.h>
 #include <glib.h>
@@ -49,6 +50,8 @@ struct filerec {
 
 	char	*filename;		/* path to file */
 	int64_t fileid;
+	/* The inode the scan recorded, set by the loaders; 0 is not checked. */
+	uint64_t		ino;
 
 	struct rb_node		fileid_node;
 
@@ -87,8 +90,10 @@ static inline void filerec_check_unreferenced(void) { }
 /*
  * Open and close the file through `io` (dedupe_io.h): the dedupe phase's table,
  * dedupe_io_sys outside a test. A file is closed through the table it was
- * opened with.
+ * opened with. The open answers 0 or an errno, FILEREC_REPLACED for a name that
+ * no longer holds the regular file the scan recorded.
  */
+#define	FILEREC_REPLACED	ESTALE
 int filerec_open(struct filerec *file, bool quiet,
 		 const struct dedupe_io_ops *io);
 void filerec_close(struct filerec *file, const struct dedupe_io_ops *io);

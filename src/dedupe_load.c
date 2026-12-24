@@ -26,6 +26,7 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 	*file = filerec_new(row->filename, row->fileid, row->size);
 	if (!*file)
 		return ENOMEM;
+	(*file)->ino = row->ino;
 	return 0;
 }
 
@@ -122,6 +123,7 @@ static int load_file_row(const struct dbfile_file_row *row, void *priv)
 		file = filerec_new(row->filename, row->fileid, row->size);
 		if (!file)
 			return ENOMEM;
+		file->ino = row->ino;
 	}
 
 	/*

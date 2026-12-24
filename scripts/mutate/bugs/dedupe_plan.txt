@@ -209,3 +209,13 @@
 			atomic_fetch_add(&tally->dest_deduped, 1);
 ===
 >>>
+
+# a member whose name holds another file counts as an error
+# (not shipped: the fate came with the check of the opened file, filerec.txt.)
+# A file replaced since the scan is ordinary, and the next scan picks it up; an
+# error is reported, also under -q. Caught by
+# test_dedupe_io_skips_a_member_that_is_another_file.
+<<<
+			 err == FILEREC_REPLACED ? MEMBER_REPLACED :
+===
+>>>

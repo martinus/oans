@@ -241,3 +241,21 @@
 ===
 	sink_commit_locked(s);
 >>>
+
+# ------------------------------------------------- the inode the scan recorded
+
+# a whole-file member is loaded without its inode
+# (not shipped: a hole in the check of the opened file, filerec.txt.) 0 is "not
+# checked". Caught by test_whole_file_dupes_load_at_poff_zero.
+<<<
+		file->ino = row->ino;
+===
+>>>
+
+# an extent member is loaded without its inode
+# (not shipped, like the one above.) Caught by
+# test_loading_one_filerec_treats_a_missing_id_as_success.
+<<<
+	(*file)->ino = row->ino;
+===
+>>>

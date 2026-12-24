@@ -959,7 +959,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 	dbfile_prepare_stmt(remove_extent_hashes, REMOVE_EXTENT_HASHES);
 
 #define LOAD_FILEREC							\
-"select filename, size from files where id = ?1;"
+"select filename, size, ino from files where id = ?1;"
 	dbfile_prepare_stmt(load_filerec, LOAD_FILEREC);
 
 /*
@@ -1153,7 +1153,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 "		and (m.dedupe_seq <= ?3 "				\
 "		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
 "select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
-"       (f.id = t.fileid) as is_target "					\
+"       (f.id = t.fileid) as is_target, f.ino "				\
 "from files f join tgt t on t.digest = f.digest and t.size = f.size "	\
 "where not (f.flags & 1) and ( "					\
 "	(f.dedupe_seq > ?1 and f.dedupe_seq <= ?2) or f.id = t.fileid "	\

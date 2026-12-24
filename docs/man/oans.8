@@ -668,9 +668,9 @@ remainder, so a run over an already\-deduplicated tree reports
 \f[CR]0 B\f[R] rather than the volume it re\-examined.
 \f[B]Already shared\f[R] counts files skipped entirely because their
 storage was already shared.
-If some destinations could not be deduped (their data changed since the
-scan, or the kernel refused), a \f[B]Not deduped\f[R] row reports the
-counts; re\-run with \f[B]\-v\f[R] for detail.
+If some destinations could not be deduped (the file changed or was
+replaced since the scan, or the kernel refused), a \f[B]Not deduped\f[R]
+row reports the counts; re\-run with \f[B]\-v\f[R] for detail.
 .PP
 When standard output is not a terminal, or under \f[B]\-q\f[R],
 \f[CR]oans\f[R] also prints a stable machine\-readable line:

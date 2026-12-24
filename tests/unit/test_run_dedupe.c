@@ -367,7 +367,7 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
  *     the Nth call on, the whole call at the Nth, a NODATASUM mismatch
  *     (-EINVAL whatever is asked), a destination that gets at most so many
  *     bytes per call.
- *   - fstat (st_size), fstatfs (4 KiB), pread (a count, no bytes: only the
+ *   - fstat (st_size, st_ino), fstatfs (4 KiB), pread (a count, no bytes: only the
  *     prefetch reads, and it discards them; each file adds up the bytes it
  *     was asked for, so a test sees what was prefetched).
  *   - A file whose FIEMAP fails (EOPNOTSUPP), as on a filesystem without it.
@@ -391,6 +391,7 @@ struct fk_file {
 	uint64_t	nblocks;
 	uint64_t	*tok;		/* content of each block */
 	uint64_t	*phys;		/* storage of each block */
+	uint64_t	ino;		/* what fstat() answers */
 	bool		gone;		/* open() answers ENOENT */
 	bool		open;
 	unsigned int	attempts;	/* open() calls, failed ones included */
@@ -444,6 +445,13 @@ static void fk_reset(void)
 	fk.bs = FK_BS;
 }
 
+/* The inode the scan recorded for file `i`; a test that replaces the file
+ * changes fk.files[i].ino. */
+static uint64_t fk_scanned_ino(int i)
+{
+	return 500 + (uint64_t)i;
+}
+
 /* A new file of `size` bytes; files with the same `content` are identical. */
 static int fk_add(uint64_t size, uint64_t content)
 {
@@ -454,6 +462,7 @@ static int fk_add(uint64_t size, uint64_t content)
 		abort();	/* the fixture, not a finding */
 	snprintf(f->path, sizeof(f->path), "/fk/%d", i);
 	f->size = size;
+	f->ino = fk_scanned_ino(i);
 	f->nblocks = (size + FK_BS - 1) / FK_BS;
 	f->tok = calloc(f->nblocks, sizeof(*f->tok));
 	f->phys = calloc(f->nblocks, sizeof(*f->phys));
@@ -552,6 +561,7 @@ static int fk_fstat(int fd, struct stat *st)
 		memset(st, 0, sizeof(*st));
 		st->st_mode = S_IFREG | 0644;
 		st->st_size = (off_t)f->size;
+		st->st_ino = f->ino;
 		st->st_blksize = (blksize_t)fk.bs;
 	}
 	g_mutex_unlock(&fk.lock);
@@ -823,6 +833,7 @@ static void fk_group(struct dedupe_batch *b, bool whole_file,
 		if (!rec || insert_one_result(res, digest, rec, 0, len,
 					      whole_file ? 0 : f->phys[0]))
 			abort();
+		rec->ino = fk_scanned_ino(idx[i]);
 	}
 }
 
@@ -1175,6 +1186,35 @@ MU_TEST(test_dedupe_io_counts_each_way_a_destination_is_left_alone) {
 }
 
 /*
+ * A name that no longer holds the scanned file (another inode; a FIFO or a
+ * symlink, test_filerec.c) is a member that changed, not a failure: it is
+ * neither read nor written, and -v says why. As the target too.
+ */
+MU_TEST(test_dedupe_io_skips_a_member_that_is_another_file) {
+	const uint64_t len = 4 * FK_BS;
+	int saved_verbose = verbose;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	fk.files[idx[0]].ino++;
+	fk.files[idx[2]].ino++;
+	verbose = 1;
+	r = fk_dedupe_group(true, idx, 4, len);
+	verbose = saved_verbose;
+
+	mu_assert_int_eq(1, fk.ncalls);
+	mu_check(fk_call_is(0, idx[1], 0, len, idx + 3, 1));
+	mu_check(r.dest_changed == 2);
+	mu_check(r.dest_errors == 0);
+	mu_check(r.dest_deduped == 1);
+	mu_assert_int_eq(0, rs.ngone);		/* its row stays */
+	mu_check(strstr(rd_log, "/fk/2: no longer the file that was scanned.")
+		 != NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
  * An extent group whose target sits on one extent and two other members on a
  * second one they share (a reflinked pair). Indices: target, pair, pair.
  */
@@ -1400,6 +1440,8 @@ static void pl_fk_group(struct pl_group *g, bool whole_file, const int *idx,
 		poff[i] = whole_file ? 0 : fk.files[idx[i]].phys[0];
 	}
 	pl_group_of(g, names, poff, n, len);
+	for (unsigned int i = 0; i < n; i++)
+		g->rec[i]->ino = fk_scanned_ino(idx[i]);
 }
 
 /* Member i (0-based, list order) of the group, or NULL past its end. */
@@ -2424,6 +2466,7 @@ static void fk_group_at(struct dedupe_batch *b, const int *idx,
 		if (!rec || insert_one_result(res, digest, rec, loff[i], len,
 					      f->phys[loff[i] / FK_BS]))
 			abort();
+		rec->ino = fk_scanned_ino(idx[i]);
 	}
 }
 

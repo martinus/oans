@@ -205,6 +205,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_insert_result_files_a_pair_under_one_length);
 	MU_RUN(test_filerec_holds_one_descriptor_however_often_it_is_opened);
 	MU_RUN(test_filerec_open_once_opens_each_file_exactly_once);
+	MU_RUN(test_filerec_open_takes_only_the_file_that_was_scanned);
+	MU_RUN(test_filerec_open_asks_for_noatime_and_falls_back);
 	MU_RUN(test_prop_a_filerec_token_is_found_by_its_filerec);
 	MU_RUN(test_whole_file_dupes_load_at_poff_zero);
 	MU_RUN(test_the_whole_file_target_prefers_readonly_then_fewest_extents);
@@ -412,6 +414,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_round_next_continues_each_destination_where_it_stands);
 	MU_RUN(test_dedupe_round_next_ends_each_destination_on_its_own);
 	MU_RUN(test_dedupe_io_finishes_a_destination_shared_piecemeal);
+	MU_RUN(test_dedupe_io_skips_a_member_that_is_another_file);
 	MU_RUN(test_dedupe_io_culls_members_on_the_targets_extent_unopened);
 	MU_RUN(test_dedupe_io_does_not_prefetch_a_retry_again);
 	MU_RUN(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped);

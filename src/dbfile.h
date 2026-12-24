@@ -334,6 +334,7 @@ struct dbfile_extent_row {
 struct dbfile_file_row {
 	int64_t			fileid;
 	uint64_t		size;
+	uint64_t		ino;
 	const unsigned char	*digest;
 	const char		*filename;
 };

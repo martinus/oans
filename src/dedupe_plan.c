@@ -277,6 +277,7 @@ enum member_fate {
 	MEMBER_GONE,		/* ENOENT: deleted since the scan */
 	MEMBER_UNOPENABLE,	/* any other open error: EACCES, EIO, ... */
 	MEMBER_CHANGED,		/* its size changed since the scan */
+	MEMBER_REPLACED,	/* its name holds another file, or none we read */
 	MEMBER_SHARED,		/* already on the target's storage */
 };
 
@@ -347,7 +348,9 @@ static struct member_plan plan_member(struct group_plan *plan,
 
 	err = filerec_open_once(file, plan->open_files);
 	if (err) {
-		p.fate = err == ENOENT ? MEMBER_GONE : MEMBER_UNOPENABLE;
+		p.fate = err == ENOENT ? MEMBER_GONE :
+			 err == FILEREC_REPLACED ? MEMBER_REPLACED :
+			 MEMBER_UNOPENABLE;
 		return p;
 	}
 
@@ -482,6 +485,16 @@ static void account_skip(struct dedupe_env *env, const struct member_plan *p,
 				"next scan will re-hash it.\n", disp,
 				(unsigned long long)p->size,
 				(unsigned long long)(member->e_loff + len));
+		}
+		break;
+	case MEMBER_REPLACED:
+		atomic_fetch_add(&env->tally.dest_changed, 1);
+		if (verbose) {
+			declare_display_path(disp, file->filename);
+
+			vprintf("%s: no longer the file that was scanned. "
+				"Skipped - the next scan will look at it "
+				"again.\n", disp);
 		}
 		break;
 	case MEMBER_SHARED:
