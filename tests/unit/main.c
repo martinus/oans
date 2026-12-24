@@ -317,6 +317,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_stats_a_slow_hold_says_what_held_the_lock);
 	/* The scan's helpers: the 128-bit key set behind the seen-inode set
 	 * and the donor table, the --exclude set, the skip counters. */
+	MU_RUN(test_range_set_counts_each_position_once);
+	MU_RUN(test_prop_range_set_is_a_set_of_positions);
+	MU_RUN(test_range_set_fills_its_leaves);
 	MU_RUN(test_u128set_finds_what_was_added_and_nothing_else);
 	MU_RUN(test_u128set_an_uninitialised_set_holds_nothing);
 	MU_RUN(test_u128set_keeps_the_first_value);

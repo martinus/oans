@@ -1,0 +1,41 @@
+# file: src/range_set.c
+#
+# The set of ranges behind the reclaimed storage and a request's data, broken
+# on purpose, and what notices. None of these shipped.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/range_set.txt
+#
+# A wrong count is a wrong "Reclaimed"; a wrong range has the dedupe leave out
+# data, or read a hole. The tests (test_range_set.c) drive the set directly.
+
+# a range that only touches another is stored beside it
+# Storage freed file by file mostly lies next to each other, so the set would
+# grow by a range per file.
+<<<
+		struct range_pos p = find_after(s, start ? start - 1 : 0);
+===
+		struct range_pos p = find_after(s, start);
+>>>
+
+# a removal inside a range drops the part after it
+<<<
+		if (o.end > end)
+			insert_at(s, find_after(s, end),
+				  (struct range){ end, o.end });
+===
+>>>
+
+# a set that grows at its end keeps every leaf half full
+# Twice the memory for the most common order.
+<<<
+		if (p.i < RANGE_LEAF_MAX) {
+===
+		if (p.i <= RANGE_LEAF_MAX) {
+>>>
+
+# what a range had in the set is counted as new
+<<<
+			return end - start - had;
+===
+			return end - start;
+>>>

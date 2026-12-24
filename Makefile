@@ -68,7 +68,7 @@ TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
 		dbfile_schema.c dbfile_store.c dbfile_load.c dbfile_history.c \
 		dbfile_maint.c dbfile_report.c dbfile_scan.c dedupe_load.c \
 		hash-tree.c results-tree.c fiemap.c \
-		glob.c csum.c interrupt.c longpath.c storage.c prune.c u128set.c \
+		glob.c csum.c interrupt.c longpath.c storage.c prune.c u128set.c range_set.c \
 		priority.c \
 		progress_tty.c progress_json.c progress_printer.c \
 		fs_lock.c scan_walk.c hash_core.c scan_hash.c run_dedupe.c \
