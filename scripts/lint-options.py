@@ -23,15 +23,15 @@ def fail(what: str) -> None:
     raise SystemExit(f"lint-options: {what}; the parser is broken")
 
 
-def option_table(cli_c: str) -> set[str]:
-    """The options cli_parse() takes, dashes included."""
+def option_table(cli_c: str) -> tuple[dict[str, bool], str]:
+    """cli_parse()'s options: the long names, each with whether it takes a
+    value, and getopt_long()'s short string. test_bench.py reads it too."""
     table = re.search(r"long_ops\[\] = \{(.*?)\{ NULL", cli_c, re.S)
     short = re.search(r'getopt_long\(argc, argv, "([^"]+)"', cli_c)
     if not table or not short:
         fail("no option table in src/cli.c")
-    names = re.findall(r'\{\s*"([a-z-]+)"', table.group(1))
-    return ({"--" + n for n in names}
-            | {"-" + c for c in short.group(1).replace(":", "")})
+    longs = re.findall(r'\{\s*"([a-z-]+)",\s*(\d)', table.group(1))
+    return {name: arg == "1" for name, arg in longs}, short.group(1)
 
 
 def find(text: str) -> set[str]:
@@ -41,11 +41,11 @@ def find(text: str) -> set[str]:
 
 def man_options(md: str) -> tuple[set[str], set[str]]:
     """(the terms of OPTIONS, every option named in bold)."""
+    md = md.replace("\\--", "--")
     m = re.search(r"^# OPTIONS$(.*?)^# ", md, re.S | re.M)
     if not m:
         fail("no OPTIONS in the man page")
-    md = md.replace("\\--", "--")
-    terms = "\n".join(ln for ln in m.group(1).replace("\\--", "--").splitlines()
+    terms = "\n".join(ln for ln in m.group(1).splitlines()
                       if ln.startswith("**-"))
     bold = " ".join(re.findall(r"\*\*(-[^*]*)\*\*", md))
     return find(terms), find(bold)
@@ -67,7 +67,8 @@ def completion_options(zsh: str) -> set[str]:
 
 
 def check(cli_c: str, md: str, report_c: str, zsh: str) -> list[str]:
-    table = option_table(cli_c)
+    longs, short = option_table(cli_c)
+    table = {"--" + n for n in longs} | {"-" + c for c in short.replace(":", "")}
     if len(table) < 20:
         fail(f"only {len(table)} options parsed from src/cli.c")
     terms, bold = man_options(md)
