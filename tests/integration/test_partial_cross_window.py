@@ -1,8 +1,8 @@
 """#227: draining the dedupe pipeline must not land in the middle of a load.
 
 --dedupe-options=partial has to reap every in-flight batch before the
-block-hash search runs, because that search walks the GLOBAL filerec list. The
-drain used to sit between the current batch's extent load and its push -- but a
+block-hash search runs: no group may still move the blocks it chooses. The drain
+used to sit between the current batch's extent load and its push -- but a
 batch takes its filerec refs only at push time, so reaping there freed a
 filerec the just-loaded groups still pointed at, and push_results() walked into
 it. The victim is a group that spans two generation windows: its anchor member

@@ -2605,24 +2605,6 @@ MU_TEST(test_nondupe_extents_ignore_whole_file_members) {
 }
 
 /*
- * ---------------------------------------------------------------------------
- * The extent search (find_dupes.c)
- *
- * What `--dedupe-options=partial` runs: for a file extent nothing else shares,
- * walk two files' block trees in lockstep looking for runs of blocks that
- * carry the same digest *and* sit contiguously in both files. It was 237 of
- * 247 mutants surviving - 4% killed - and the whole of it is reachable from
- * here, because compare_extents() and record_match() are static in a file
- * tests.c #includes, so they can be called directly rather than through the
- * thread pool and the database that normally drive them.
- *
- * A run found too long is a dedupe request the kernel byte-verify rejects;
- * one found too short is a duplicate nobody ever finds. Neither says anything
- * at the time.
- * ---------------------------------------------------------------------------
- */
-
-/*
  * What every `perror_sqlite` + `goto out` pair is for.
  *
  * src/dbfile_*.c have 82 of them and until now no unit test reached one: they
