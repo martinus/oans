@@ -103,3 +103,13 @@
 "  from files f cross join extents e on e.fileid = f.id "		\
 "  where 1 " WINDOW							\
 >>>
+
+# the total of groups past 2^63 bytes fails the query
+# SQLite's sum() of integers raises an error on overflow, and a few sparse files
+# of an EiB get there: no total, and a bar that means nothing. Caught by
+# test_the_work_estimate_cuts_a_groups_work.
+<<<
+"cast(total(min(w, " G_STRINGIFY(PDEDUPE_GROUP_WORK_MAX) ")) as integer)"
+===
+"coalesce(sum(w), 0)"
+>>>

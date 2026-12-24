@@ -22,7 +22,7 @@
 # test_dedupe_push_reads_no_group_after_pushing_it among them.
 <<< additive
 	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
-				 fiemap_bytes, freed_bytes, passno);
+				 fiemap_bytes, passno);
 ===
 	{
 		struct extent *pin;
@@ -31,7 +31,7 @@
 			filerec_get(pin->e_file);
 	}
 	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
-				 fiemap_bytes, freed_bytes, passno);
+				 fiemap_bytes, passno);
 >>>
 
 # ---------------------------------------------------------------- the sink (step 4.5)

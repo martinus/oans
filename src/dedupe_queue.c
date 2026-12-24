@@ -212,12 +212,9 @@ static void dedupe_worker_body(void *priv)
 	 * Settle up the byte bar: credit whatever work never reached the kernel
 	 * (poff-cull removals, changed-since-scan, ENOENT/EINVAL failures,
 	 * the DEDUPE_EXTENTS_CLEANED early return) in one lump, so every group
-	 * credits exactly W0. Over-ticking (ioctl retries, clamped lengths) is
-	 * possible and harmless - the 99% cap, monotone clamp and exact upfront
-	 * total absorb it.
+	 * credits exactly W0: group_tick() lets the rounds go no further.
 	 */
-	if (gp.ticked < w0)
-		pdedupe_add_work_done(w0 - gp.ticked);
+	pdedupe_add_work_done(w0 - gp.ticked);
 
 	/*
 	 * The fiemap delta counts the surviving copy as newly shared too (~2x

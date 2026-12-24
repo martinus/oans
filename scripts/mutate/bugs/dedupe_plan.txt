@@ -4,7 +4,7 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_plan.txt
 #
-# Every block but two is a shipped bug; the other two say so. The tests run the
+# Every block is a shipped bug unless it says so. The tests run the
 # real workers against the in-memory filesystem in tests/unit/test_run_dedupe.c
 # (struct dedupe_io_ops), which is what makes these reachable from the unit
 # suite at all: before step 4.3 the worker path was integration-only. The
@@ -30,14 +30,14 @@
 # belonging to the call rather than to the batch. Caught by
 # test_dedupe_io_closes_the_target_when_the_last_member_is_skipped (SIGABRT).
 <<<
-			run_batch(&plan, ctxt, dext, freed_bytes);
+			run_batch(&plan, ctxt, dext);
 
 			/* Every member the batch opened, skipped ones and the
 			 * target included. */
 			filerec_close_open_list(&open_files);
 ===
 			if (ctxt->num_queued) {
-				run_batch(&plan, ctxt, dext, freed_bytes);
+				run_batch(&plan, ctxt, dext);
 				filerec_close_open_list(&open_files);
 			}
 >>>
@@ -83,21 +83,16 @@
 
 # ---------------------------------------------------------------- #191
 
-# each destination is measured against the target's storage alone
+# each destination counts all it left, as if no other one had been on it
 # Two destinations already sharing one extent are both credited in full, twice
-# what releasing that extent frees. The accounted-for set has to grow with each
-# destination; re-seeding it from the target is the old tgt_phys array. Caught
-# by test_dedupe_io_culls_against_the_target_not_pairwise and
-# test_plan_member_measures_against_what_the_group_accounted_for.
+# what releasing that extent frees. Caught by
+# test_dedupe_io_culls_against_the_target_not_pairwise.
 <<<
-		if (!plan->seen_built) {
-			plan->seen_built = true;
-			fiemap_phys_set_init(&plan->seen, plan->tgt_map);
-		}
+				added += range_set_add(&env->freed, p->addr,
+					p->addr + MIN(p->len,
+						      d->shared - p->off));
 ===
-		fiemap_phys_set_free(&plan->seen);
-		fiemap_phys_set_init(&plan->seen, plan->tgt_map);
-		plan->seen_built = true;
+				added += MIN(p->len, d->shared - p->off);
 >>>
 
 # ---------------------------------------------------------------- #317
@@ -159,10 +154,10 @@
 			strerror(err));
 	}
 	/* Earlier rounds may have shared part of it (#280). */
-	process_dedupe_results(plan, ctxt, freed_bytes);
+	process_dedupe_results(plan, ctxt);
 ===
 	if (dedupe_extents(ctxt) == 0) {
-		process_dedupe_results(plan, ctxt, freed_bytes);
+		process_dedupe_results(plan, ctxt);
 	} else {
 		int err = errno;
 
@@ -422,28 +417,28 @@
 ===
 >>>
 
-# the second round measures against the first target's storage
-# Its members' unshared bytes, and whether they share the target already, are
-# then those of a file the kernel would not pair them with. Caught by
+# the second round compares with the first target's storage
+# Whether its members share the target already is then asked of a file the kernel
+# would not pair them with. Caught by
 # test_dedupe_io_dedupes_refused_members_among_themselves.
 <<<
-	plan->tgt_mapped = plan->seen_built = false;
+	plan->tgt_mapped = false;
 ===
-	plan->tgt_mapped = plan->seen_built = plan->only != NULL;
+	plan->tgt_mapped = plan->only != NULL;
 >>>
 
 # a result names its member by file alone
 # A file can be in an extent group twice. Caught by
 # test_dedupe_io_tells_two_extents_of_one_refused_file_apart.
 <<<
-		account_failure(plan, member, target_status, target_done);
+		account_failure(plan, dest->member, status, shared);
 ===
-		struct extent *m = member, *e;
+		struct extent *m = dest->member, *e;
 
 		list_for_each_entry(e, &m->e_parent->de_extents, e_list)
 			if (e->e_file == m->e_file)
 				break;
-		account_failure(plan, e, target_status, target_done);
+		account_failure(plan, e, status, shared);
 >>>
 
 # a member refused before is read in full first
@@ -464,9 +459,9 @@
 # both deduped and failed. Caught by
 # test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later.
 <<<
-		if (target_status == 0 && target_done) {
+		if (status == 0 && shared) {
 ===
-		if (target_done) {
+		if (shared) {
 >>>
 
 # no destination is counted
@@ -503,4 +498,76 @@
 			retry_add(plan, member->e_file, false);
 ===
 			plan_retry(plan, member->e_file, false);
+>>>
+
+# ---------------------------------------------------------------- storage counted as freed
+
+# storage is counted once per batch, not once per run
+# Partial mode's groups overlap, and each counted the bytes they had in common:
+# 12 MiB reported for a tree of 5. Caught by
+# test_dedupe_io_counts_storage_once_across_groups.
+<<< additive
+	g_mutex_lock(&env->freed_lock);
+===
+	g_mutex_lock(&env->freed_lock);
+	range_set_free(&env->freed);
+>>>
+
+# storage the target is on counts as freed
+# A destination partly on the target's extent was credited all of it (#187, from
+# the target's side). Caught by
+# test_dedupe_io_counts_no_storage_the_target_is_on.
+<<<
+	for (unsigned int k = tgt; k < plan->storage->len; k++)
+		removed += still_held(env, plan, k, 0);
+===
+	(void)tgt;
+>>>
+
+# storage a failed destination is still on counts as freed
+# Its reflink in the same batch left it, which freed nothing. Caught by
+# test_dedupe_io_counts_no_storage_a_failed_destination_is_on.
+<<<
+			removed += still_held(env, plan, k, d->shared);
+===
+			(void)still_held;
+>>>
+
+# a target that shrank to nothing in common ends the group for good
+# No error and nothing shared: the members were not deduped, the watermark moved
+# past them, and no later run looked at them again. Caught by
+# test_dedupe_io_counts_no_tail_a_shrunk_target_lost.
+<<<
+			atomic_fetch_add(&plan->env->tally.dest_changed, 1);
+			plan->retry_all = true;
+		}
+===
+			atomic_fetch_add(&plan->env->tally.dest_changed, 1);
+		}
+>>>
+
+# the holes of one batch are taken for the next one's data
+# (not shipped.) Caught by test_dedupe_io_finds_the_holes_of_each_batch.
+<<<
+	g_array_set_size(plan->storage, 0);
+	range_set_free(&plan->data);
+===
+	g_array_set_size(plan->storage, 0);
+>>>
+
+# a batch keeps the extents of 119 files, however many they have
+# (not shipped.) Gigabytes for copies of a fragmented disk image. Caught by
+# test_dedupe_io_ends_a_batch_of_fragmented_files_early.
+<<<
+		if (rc == 0 || plan->storage->len >= BATCH_MAX_PIECES)
+===
+		if (rc == 0)
+>>>
+
+# a group whose work was cut credits every byte of its rounds
+# (not shipped: the group aborted the run.) The bar passes the total, and stays
+# there while the other groups run. Caught by test_a_groups_work_has_a_limit.
+<<<
+	bytes = MIN(bytes, gp->work - gp->ticked);
+===
 >>>
