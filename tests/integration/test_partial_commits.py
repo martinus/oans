@@ -9,7 +9,9 @@ in every other mode, and the search still has to find its handles.
 
 Each window holds whole-file pairs, whose rows a transaction collects, and files
 that only the block search can match. The delay per group keeps groups in
-flight when the producer gets to the search.
+flight when the producer gets to the search, and the one per search thread has
+the threads open their handles after the first group began its transaction.
+Without the drain the run then hangs, and the per-test timeout reports it.
 """
 
 import os
@@ -23,7 +25,7 @@ BLOCKS = 16
 ARGS = ("--dedupe-options=partial", "-b", "4K", "-B", "8",
         "--io-threads=4")
 ENV = {"DUPEREMOVE_FILES_PER_PASS": "16", "DUPEREMOVE_DEDUPE_DELAY_MS": "10",
-       "DUPEREMOVE_SCAN_STATS": "1"}
+       "DUPEREMOVE_SEARCH_DELAY_MS": "15", "DUPEREMOVE_SCAN_STATS": "1"}
 _STATS_RE = re.compile(r"scan-stats: dedupe .*groups=(\d+) commits=(\d+)")
 
 
