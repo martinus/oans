@@ -47,13 +47,11 @@ struct scan_resume {
 	struct running_checksum *ext_csum;
 	uint64_t ext_loff;
 	uint64_t ext_len;
-	bool v1;		/* saved by a binary that hashed holes into extents */
-	bool no_extents;	/* nothing stored says its run hashed extents */
 };
 
 /*
- * The kinds of hashes a run with these parameters computes, as the FILE_*_HASHES
- * bits of files.flags (file_flags.h).
+ * The kinds of hashes a run with these parameters computes, as bits of
+ * files.flags (file_flags.h): FILE_HASH_KINDS_KNOWN with FILE_*_HASHES.
  */
 unsigned int scan_hash_kinds(const struct hash_params *p);
 

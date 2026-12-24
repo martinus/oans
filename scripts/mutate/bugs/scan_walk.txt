@@ -153,7 +153,7 @@
 >>>
 
 # without --recurse a subdirectory is still checked
-# It is not listed, but check_child() is asked about it: an excluded one is
+# It is not listed, but scan_roots_admit() is asked about it: an excluded one is
 # counted as skipped, and a mount below the root is reported as another
 # filesystem the user never asked to scan.
 <<<

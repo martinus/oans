@@ -271,7 +271,6 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	uint64_t loop0;
 	int ret = 0;
 
-	scan_roots_find_overlap(&fs->roots);
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	scan_roots_seed_checkpointed(&fs->roots, db);
 
@@ -327,16 +326,22 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 }
 
 /*
- * Whether the inode visited as `path` (st) is gone from the path its row names.
+ * Whether the row of the inode visited as `path` (st) must take that name.
  *
  * Another link still at the stored path means a hard link, and the row stands.
  * Any other inode there does not: the file was renamed and its old name taken
  * (two files swapped, a log rotated). A row kept under that name would send the
  * dedupe phase to the wrong file, and be deleted once the name's new owner is
  * stored. The device tells btrfs subvolumes apart, whose inode numbers repeat.
+ *
+ * A link this run leaves out (an --exclude added since, say) does not hold the
+ * row either: the dedupe phase opens a file by its row's name, so the row moves
+ * to the name the run was let in by. A name outside the roots is not this run's
+ * to judge and stays.
  */
-static bool is_file_renamed(const char *path_in_db, const char *path,
-			    const struct walk_stat *st)
+static bool row_name_is_stale(const struct scan_rootset *roots,
+			      const char *path_in_db, const char *path,
+			      const struct walk_stat *st)
 {
 	struct stat old;
 
@@ -345,19 +350,7 @@ static bool is_file_renamed(const char *path_in_db, const char *path,
 
 	/* longpath: the scan records paths over PATH_MAX (#117). */
 	return longpath_lstat(path_in_db, &old) != 0 ||
-	       old.st_ino != st->ino || old.st_dev != st->dev;
-}
-
-/*
- * Whether the row of the file visited as `path` names another link of it that
- * this run leaves out (an --exclude added since, say). The row then moves to
- * the name the run was let in by: the dedupe phase opens a file by its row's
- * name. A name outside the roots is not this run's to judge and stays.
- */
-static bool row_name_left_out(const struct scan_rootset *roots,
-			      const char *path_in_db, const char *path)
-{
-	return path_in_db && path_in_db[0] && strcmp(path_in_db, path) != 0 &&
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
 	       scan_roots_reject_path(roots, path_in_db);
 }
 
@@ -580,6 +573,27 @@ static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 	return fs_lock_settle(lock, path, support) || fs_probe_refused(walk);
 }
 
+/*
+ * Open a listed file, or say and count why not and return -1; the name may be
+ * anything by now (open_listed_file()).
+ */
+static int open_or_skip(struct filescan *fs, const char *path)
+{
+	bool not_regular;
+	int fd = open_listed_file(path, &not_regular);
+
+	if (fd == -1 && not_regular) {
+		filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
+	} else if (fd == -1) {
+		declare_display_path(disp, path);
+
+		eprintf("Error %d: %s while opening file \"%s\". "
+			"Skipping.\n", errno, strerror(errno), disp);
+		filescan_count_errno_skip(&fs->stats, errno);
+	}
+	return fd;
+}
+
 struct checked_unit {
 	int64_t fileid;
 	unsigned int flags;
@@ -655,35 +669,37 @@ static bool scan_row_ok(const char *path, uint64_t size, unsigned int flags,
 }
 
 /*
- * Whether the row has every kind of hash this run needs: an unchanged file is
- * not hashed again, so without this a run with other --dedupe-options than the
- * one that hashed it would find nothing in it. A row an older binary wrote does
- * not say; its stored hashes are asked, and what they tell goes into *mark.
+ * The row's flags, saying which kinds of hashes the file has. A row an older
+ * binary wrote does not say; its stored hashes are asked.
  */
-static bool row_has_kinds(const struct filescan *fs, struct dbhandle *db,
-			  const struct file *row, unsigned int *mark)
+static unsigned int row_kinds(struct dbhandle *db, const struct file *row)
 {
-	unsigned int need = scan_hash_kinds(&fs->params.hash);
-
-	if (!(need & ~row->flags))
-		return true;
 	if (row->flags & FILE_HASH_KINDS_KNOWN)
-		return false;
-	*mark |= dbfile_stored_hash_kinds(db, row->id) | FILE_HASH_KINDS_KNOWN;
-	return !(need & ~*mark);
+		return row->flags;
+	return row->flags | FILE_HASH_KINDS_KNOWN |
+	       dbfile_stored_hash_kinds(db, row->id);
 }
 
 /*
- * Whether the row of an unchanged file, hashed to its end, can stand. What an
- * older binary's row turned out to have is written down, so it is asked once.
+ * Whether the row of an unchanged file, hashed to its end, can stand. It needs
+ * every kind of hash this run computes: the file is not hashed again, so a run
+ * with other --dedupe-options than the one that hashed it would find nothing in
+ * it. A file that cannot be opened keeps the hashes it has, as in
+ * scan_row_ok(): hashing would only lose them.
+ *
+ * What an older binary's row turned out to have is written down, so it is asked
+ * once.
  */
 static bool row_is_current(struct filescan *fs, struct dbhandle *db,
 			   const char *path, const struct file *row)
 {
-	unsigned int mark = 0;
+	unsigned int has = row_kinds(db, row), mark = has & ~row->flags;
 
-	if (!row_has_kinds(fs, db, row, &mark))
-		return false;
+	if (scan_hash_kinds(&fs->params.hash) & ~has) {
+		_cleanup_(closefd) int fd = open_or_skip(fs, path);
+
+		return fd == -1;
+	}
 	if ((row->flags & FILE_SCAN_CHECKED) != FILE_SCAN_CHECKED &&
 	    !scan_row_ok(path, row->size, row->flags, &mark))
 		return false;
@@ -691,40 +707,6 @@ static bool row_is_current(struct filescan *fs, struct dbhandle *db,
 		scanw_unit(fs->writer, &mark_checked_ops,
 			   &(struct checked_unit){ row->id, mark });
 	return true;
-}
-
-/*
- * Whether this run may carry on from the row's checkpoint: the interrupted run
- * computed every kind of hash this one needs, or the part before the checkpoint
- * would be left without. Of an older binary's checkpoint only the block hashes
- * are asked for here: extent rows may be missing because no extent was complete
- * yet, which checkpoint_shows_no_extents() and adopt_resume() (scan_hash.c)
- * tell from a run that hashed none.
- */
-static bool checkpoint_has_kinds(const struct filescan *fs, struct dbhandle *db,
-				 const struct file *row)
-{
-	unsigned int missing = scan_hash_kinds(&fs->params.hash) & ~row->flags;
-
-	if (!missing)
-		return true;
-	if (row->flags & FILE_HASH_KINDS_KNOWN)
-		return false;
-	return !(missing & FILE_BLOCK_HASHES &
-		 ~dbfile_stored_hash_kinds(db, row->id));
-}
-
-/*
- * Whether an older binary's checkpoint has neither an extent digest in progress
- * nor a finished one. A run that hashed extents leaves one or the other as soon
- * as it is past the first data; an only_whole_files run leaves neither.
- */
-static bool checkpoint_shows_no_extents(struct dbhandle *db,
-					const struct file *row,
-					const struct scan_resume *resume)
-{
-	return !resume->ext_csum && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
-	       !(dbfile_stored_hash_kinds(db, row->id) & FILE_EXTENT_HASHES);
 }
 
 struct seq_unit {
@@ -774,23 +756,10 @@ static int __scan_file(struct filescan *fs, const char *path,
 
 	if (fs_lock_get(&fs->lock)->is_btrfs &&
 	    !subvol_cache_get(&fs->subvols, st->dev, &dbfile.subvol)) {
-		_cleanup_(closefd) int fd = -1;
-		bool not_regular;
+		_cleanup_(closefd) int fd = open_or_skip(fs, path);
 
-		fd = open_listed_file(path, &not_regular);
-		if (fd == -1 && not_regular) {
-			filescan_count_skip(&fs->stats, SCAN_SKIP_NOT_REGULAR);
+		if (fd == -1)
 			return 0;
-		}
-		if (fd == -1) {
-			declare_display_path(disp, path);
-
-			eprintf("Error %d: %s while opening file \"%s\". "
-				"Skipping.\n", errno, strerror(errno),
-				disp);
-			filescan_count_errno_skip(&fs->stats, errno);
-			return 0;
-		}
 
 		/*
 		 * Inodes between subvolumes on a btrfs file system
@@ -830,15 +799,15 @@ static int __scan_file(struct filescan *fs, const char *path,
 		return 0;
 
 	/*
-	 * The summary's "Files scanned": once per inode, so a tree of hard
-	 * links (rsnapshot) does not show many times its size, and a file
-	 * below two of the roots is one file. The seen-inode set above is not
-	 * enough: an up-to-date file writes no row, so a rerun would count each
-	 * of its links.
+	 * A later link of an inode whose row stood. The set above does not know
+	 * it, since no row was written; the first link has settled the row's
+	 * name too. So a rerun over a tree of hard links (rsnapshot) looks up
+	 * each inode once, and "Files scanned" counts it once.
 	 */
-	if ((st->nlink < 2 && !fs->roots.overlap) ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+	if (st->nlink > 1 &&
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
+	scan_stats_add_examined(&fs->stats, st->size);
 
 	/*
 	 * Check the database to see if that file need rescan or not.
@@ -851,8 +820,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 		return 0;
 	}
 
-	file_renamed = is_file_renamed(dbfile.filename, path, st) ||
-		       row_name_left_out(&fs->roots, dbfile.filename, path);
+	file_renamed = row_name_is_stale(&fs->roots, dbfile.filename, path, st);
 	unchanged = dbfile.mtime == st->mtime
 		    && dbfile.size == st->size;
 
@@ -886,9 +854,14 @@ static int __scan_file(struct filescan *fs, const char *path,
 	 * itself stays exactly as it was, since rewriting it would cascade the
 	 * checkpoint and the hashes already stored straight back out. (Which is
 	 * what happens to a checkpoint this run cannot use.)
+	 *
+	 * The interrupted run must have computed every kind of hash this one
+	 * needs, or the part before the checkpoint stays without. An older
+	 * binary's row does not say (FILE_HASH_KINDS_KNOWN) and its rows cannot
+	 * tell, since none may be complete yet: such a file starts over, once.
 	 */
 	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed &&
-	    checkpoint_has_kinds(fs, db, &dbfile))
+	    !(scan_hash_kinds(&fs->params.hash) & ~dbfile.flags))
 		resumed = scan_hash_resume(&fs->hash, db, dbfile.id,
 					   dbfile.size, dbfile.mtime,
 					   dbfile.filename, &resume);
@@ -897,7 +870,6 @@ static int __scan_file(struct filescan *fs, const char *path,
 		row_batch_add(fs, &dbfile);
 		return 0;
 	}
-	resume.no_extents = checkpoint_shows_no_extents(db, &dbfile, &resume);
 
 	/*
 	 * Resuming keeps the existing row - replacing it would cascade away the

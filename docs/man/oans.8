@@ -948,6 +948,9 @@ An interrupted run is deliberately \f[B]not\f[R] added to
 \f[B]\-\-history\f[R]: it covered whatever part of the tree it reached,
 and recording it would make a partial scan read as a complete one.
 .PP
+A checkpoint left by an older version is not used: the file is hashed
+from the start, once.
+.PP
 A checkpoint is only used if the file\(cqs size and modification time
 are still what they were, which is the same test \f[CR]oans\f[R] applies
 to every file in a hashfile to decide it need not be read again.

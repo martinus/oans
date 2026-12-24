@@ -22,7 +22,7 @@ import json
 import os
 import unittest
 
-from harness import DuperemoveTest, requires_btrfs
+from harness import DuperemoveTest, btrfs_ok, requires_btrfs
 
 SKIP = "--skip-readonly-subvols"
 
@@ -127,21 +127,33 @@ class ReadonlySubvolTest(DuperemoveTest):
         self.assertEqual(0, self.hf_count("files"))
         self.assertIn("1 read-only subvolume skipped", self.out)
 
+    def test_a_read_only_root_leaves_out_only_its_own_files(self):
+        """A system whose / is a read-only snapshot: /home below it is another
+        subvolume and writable. The rerun must not drop its rows either."""
+        self._live_dups()
+        self.subvol("live/home")
+        self.mkrand("live/home/c.bin", 100000)
+        self.mkrand("live/etc", 100000)
+        self.sync()
+        self.assertTrue(btrfs_ok("property", "set", "-ts", self.live, "ro",
+                                 "true"))
+        for run in ("first run", "rerun"):
+            self.dm("-r", SKIP, self.live, quiet=False)
+            self.assertDmOk(run)
+            self.assertEqual({"home"}, self._scanned(), run)
+            self.assertIn("1 read-only subvolume skipped", self.out)
+
     def test_an_unreadable_file_is_skipped_not_reported(self):
         if os.geteuid() == 0:
             self.skipTest("root can read every file")
         self._live_dups()
         os.chmod(os.path.join(self.live, "a.bin"), 0)
         snap = self._snapshot("snap1")
-        for args in (["-r", snap],
-                     [os.path.join(self.live, "b.bin"),
-                      os.path.join(snap, "a.bin")]):
-            self.drop_hashfile()
-            self.dm(SKIP, *args, quiet=False)
-            self.assertDmOk(args)
-            self.assertNotIn("Permission denied", self.out)
-            self.assertIn("1 read-only subvolume skipped", self.out)
-            self.assertNotIn("snap1", self._scanned())
+        self.dm("-r", SKIP, snap, quiet=False)
+        self.assertDmOk()
+        self.assertNotIn("Permission denied", self.out)
+        self.assertIn("1 read-only subvolume skipped", self.out)
+        self.assertNotIn("snap1", self._scanned())
 
     def test_writable_snapshot_is_scanned_even_when_skipping(self):
         """Read-only-ness is the criterion, not "is a snapshot"."""

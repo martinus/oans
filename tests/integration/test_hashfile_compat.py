@@ -25,27 +25,11 @@ import sqlite3
 import unittest
 
 import hashfile_fixtures as fx
-from harness import DuperemoveTest, REPO_DIR
+from harness import DuperemoveTest, FILE_FLAGS, REPO_DIR
 
 OANS_APP_ID = 0x6F616E73  # ascii "oans"
 
 
-def file_flags():
-    """The FILE_* bits of src/file_flags.h, FILE_SCAN_CHECKED being the OR of
-    the flags its #define names."""
-    with open(os.path.join(REPO_DIR, "src", "file_flags.h")) as f:
-        text = f.read().replace("\\\n", " ")
-    flags = {name: int(value, 0) for name, value in
-             re.findall(r"#define\s+(FILE_\w+)\s+(0x[0-9a-fA-F]+|\d+)\s*$",
-                        text, re.M)}
-    expr = re.search(r"#define\s+FILE_SCAN_CHECKED\s+\(([^)]*)\)", text).group(1)
-    flags["FILE_SCAN_CHECKED"] = 0
-    for name in expr.split("|"):
-        flags["FILE_SCAN_CHECKED"] |= flags[name.strip()]
-    return flags
-
-
-FLAGS = file_flags()
 GOLDEN = os.path.join(REPO_DIR, "tests", "unit", "golden", "hashfile-schema.txt")
 REPORTS = ("--stats", "--history", "--json", "-L")
 
@@ -280,9 +264,9 @@ class CompatChecks:
         the hashes it found stored (every fixture's files have extents)."""
         blocks = self.hf_scalar(
             f"select exists (select 1 from blocks where fileid = {fileid})")
-        return (FLAGS["FILE_SCAN_CHECKED"] | FLAGS["FILE_HASH_KINDS_KNOWN"] |
-                FLAGS["FILE_EXTENT_HASHES"] |
-                (FLAGS["FILE_BLOCK_HASHES"] if blocks else 0))
+        return (FILE_FLAGS["FILE_SCAN_CHECKED"] | FILE_FLAGS["FILE_HASH_KINDS_KNOWN"] |
+                FILE_FLAGS["FILE_EXTENT_HASHES"] |
+                (FILE_FLAGS["FILE_BLOCK_HASHES"] if blocks else 0))
 
     def check_second_run_is_a_no_op(self):
         first = (self.fingerprints(), self.rows("files"), self.rows("extents"),

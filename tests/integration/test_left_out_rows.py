@@ -9,7 +9,8 @@ another tree, or below a directory it did not descend into - stay.
 
 import os
 
-from harness import DuperemoveTest, requires_btrfs, requires_reflink
+from harness import (DuperemoveTest, requires_btrfs, requires_reflink,
+                     summary_rows)
 
 
 class LeftOutRowsTest(DuperemoveTest):
@@ -65,6 +66,16 @@ class LeftOutRowsTest(DuperemoveTest):
         self.scan(self.path("t"))
         self.assertDmOk()
         self.assertEqual(["t/target"], self.stored())
+
+    def test_below_a_directory_that_is_a_symlink_now(self):
+        """The walk does not follow it, so the file is outside the tree, though
+        its old path still leads there."""
+        self.seed("t/a", "t/d/b", "t/d/e/c")
+        os.rename(self.path("t/d"), self.path("moved"))
+        os.symlink(self.path("moved"), self.path("t/d"))
+        self.scan(self.path("t"))
+        self.assertDmOk()
+        self.assertEqual(["t/a"], self.stored())
 
     def test_a_deleted_file_whose_name_is_a_link_now(self):
         """The link's own file is up to date under its other name, so nothing
@@ -127,12 +138,6 @@ class LeftOutRowsTest(DuperemoveTest):
 
 
 class OverlappingRootsTest(DuperemoveTest):
-    def files_scanned(self):
-        for line in self.out.splitlines():
-            if "Files scanned" in line:
-                return int(line.split()[2])
-        self.fail("no 'Files scanned' line:\n" + self.out)
-
     def test_a_file_below_two_roots_is_scanned_once(self):
         self.mkrand("t/a", 9000)
         self.mkrand("t/sub/b", 9000)
@@ -142,5 +147,6 @@ class OverlappingRootsTest(DuperemoveTest):
             for run in ("first run", "rerun"):
                 self.dm("-rd", *map(self.path, roots), quiet=False)
                 self.assertDmOk()
-                self.assertEqual(2, self.files_scanned(), f"{roots}, {run}")
+                self.assertEqual("2", summary_rows(self.out)["Files scanned"][0],
+                                 f"{roots}, {run}")
             self.assertEqual(2, self.hf_count("files"))

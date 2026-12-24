@@ -54,21 +54,9 @@ class PathTakenTest(DuperemoveTest):
         self.sync()
         self.scan(tree)
         self.assertDmOk("rescan")
-        got = self.rows()
-        hf, self.hf = self.hf, self.path("fresh.db")
-        self.scan(tree)
-        self.assertDmOk("fresh scan")
-        want = self.rows()
-        self.hf = hf
-        on_disk = sum(len(names) for _, _, names in os.walk(tree))
-        self.assertEqual(on_disk, len(want))
-        self.assertEqual(want, got)
-
-    def rows(self):
-        return self.hf_query(
-            "select f.filename, f.ino, quote(f.digest), "
-            "(select count(*) from extents e where e.fileid = f.id) "
-            "from files f order by f.filename")
+        self.assertEqual(sum(len(names) for _, _, names in os.walk(tree)),
+                         self.hf_count("files"))
+        self.assertLikeAFreshScan("-r", tree)
 
     def move(self, *pairs):
         for old, new in pairs:

@@ -821,6 +821,9 @@ deliberately **not** added to **\--history**: it covered whatever part of the
 tree it reached, and recording it would make a partial scan read as a complete
 one.
 
+A checkpoint left by an older version is not used: the file is hashed from the
+start, once.
+
 A checkpoint is only used if the file's size and modification time are still
 what they were, which is the same test `oans` applies to every file in a
 hashfile to decide it need not be read again. A file whose contents change

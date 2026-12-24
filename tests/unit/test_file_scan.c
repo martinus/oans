@@ -68,63 +68,70 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 	fs_lock_free(&lock);
 }
 
-/* Create `path` in the scratch directory, or hard-link it to `of`. */
-static void rn_make(char *path, size_t len, const char *name, const char *of)
+/* A directory of the test's own, gone when it returns. */
+static void scratch_cleanup(char (*dir)[PATH_MAX])
 {
-	int fd;
-
-	if ((size_t)snprintf(path, len, "%s/oans-rn-%d-%s", test_scratch_dir(),
-			     (int)getpid(), name) >= len)
-		abort();
-	unlink(path);
-	if (of) {
-		if (link(of, path))
-			abort();
-		return;
-	}
-	fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
-	if (fd == -1)
-		abort();
-	close(fd);
+	scratch_remove(*dir);
 }
 
 /*
  * A file visited under another name than its row's is a hard link only while
  * the old name still is that inode, on that device: the name may be gone, or
- * be another file's by now (two files swapped, a log rotated).
+ * be another file's by now (two files swapped, a log rotated). Nor does a link
+ * this run leaves out keep the row, or the prune drops it and the file is
+ * missing from the dedupe phase; one outside the roots does.
  */
-MU_TEST(test_is_file_renamed) {
-	char a[PATH_MAX], a_link[PATH_MAX], b[PATH_MAX], gone[PATH_MAX + 8];
+MU_TEST(test_a_row_moves_when_its_name_is_stale) {
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	char a[PATH_MAX], b[PATH_MAX];
+	g_autofree char *a_link = NULL, *a_skip = NULL, *gone = NULL;
+	struct scan_rootset roots = { .recurse = true };
 	struct walk_stat ws;
 	struct stat st;
-	bool same, none, link, other, elsewhere, missing;
+	bool before, outside, left_out, itself, plain;
 
-	rn_make(a, sizeof(a), "a", NULL);
-	rn_make(a_link, sizeof(a_link), "a_link", a);
-	rn_make(b, sizeof(b), "b", NULL);
-	snprintf(gone, sizeof(gone), "%s.gone", a);
-	if (stat(a, &st))
+	scratch_make(dir, "rename");
+	scratch_file(dir, "a", 1, 'a', a);
+	scratch_file(dir, "b", 1, 'b', b);
+	a_link = g_build_filename(dir, "a_link", NULL);
+	a_skip = g_build_filename(dir, "a.skip", NULL);
+	gone = g_build_filename(dir, "gone", NULL);
+	if (link(a, a_link) || link(a, a_skip) || stat(a, &st))
 		abort();
 	ws = (struct walk_stat){ .ino = st.st_ino, .dev = st.st_dev };
 
-	same = is_file_renamed(a, a, &ws);
-	none = is_file_renamed(NULL, a, &ws);
-	link = is_file_renamed(a_link, a, &ws);
-	other = is_file_renamed(b, a, &ws);
-	missing = is_file_renamed(gone, a, &ws);
+	mu_check(!row_name_is_stale(&roots, a, a, &ws));
+	mu_check(!row_name_is_stale(&roots, NULL, a, &ws));
+	mu_check(!row_name_is_stale(&roots, a_link, a, &ws));
+	mu_check(row_name_is_stale(&roots, b, a, &ws));
+	mu_check(row_name_is_stale(&roots, gone, a, &ws));
 	/* Another subvolume's inode of the same number. */
 	ws.dev++;
-	elsewhere = is_file_renamed(a_link, a, &ws);
-	unlink(a);
-	unlink(a_link);
-	unlink(b);
+	mu_check(row_name_is_stale(&roots, a_link, a, &ws));
+	ws.dev--;
 
-	mu_check(!same);
-	mu_check(!none);
-	mu_check(!link);
-	mu_check(other);
-	mu_check(missing);
-	mu_check(elsewhere);
+	exclude_free();
+	if (add_exclude_pattern("*.skip"))
+		abort();
+	exclude_compile();
+	scan_roots_begin(&roots);
+	before = row_name_is_stale(&roots, a_skip, a, &ws);
+	g_hash_table_insert(roots.roots, g_strdup("/elsewhere"),
+			    GINT_TO_POINTER(1));
+	outside = row_name_is_stale(&roots, a_skip, a, &ws);
+	/* A directory root, as scan_roots_add() records it (ROOT_DIR). */
+	g_hash_table_insert(roots.roots, g_strdup(dir), GINT_TO_POINTER(1));
+	left_out = row_name_is_stale(&roots, a_skip, a, &ws);
+	itself = row_name_is_stale(&roots, a_skip, a_skip, &ws);
+	plain = row_name_is_stale(&roots, a_link, a, &ws);
+	scan_roots_free(&roots);
+	exclude_free();
+
+	mu_check(!before);
+	mu_check(!outside);
+	mu_check(left_out);
+	mu_check(!itself);
+	mu_check(!plain);
 }
 
 /*
@@ -596,7 +603,9 @@ MU_TEST(test_the_link_set_counts_an_inode_once_per_subvolume) {
 /*
  * A rerun: the first link's row is up to date, so the scan writes none and
  * the seen-inode set never learns the inode; the second link (a rename to
- * the hashfile) must still not count as scanned again.
+ * the hashfile) must still not count as scanned again. Nor is it looked up:
+ * on a tree of hard links that is most of the rerun, and a file changed since
+ * the first link would move to this one's name.
  */
 MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
@@ -612,89 +621,62 @@ MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
 	mu_assert_int_eq(0, fs.rows.n);		/* up to date: no row */
 	mu_check(!scan_seen_inode(&fs.seen, 910801, 0));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/up1_link", db, &st));
+	st.mtime++;
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/up1_link", db, &st));
 	row_batch_flush(&fs);
-	rb_queued(&fs, ids, 2);
+	mu_assert_int_eq(0, rb_queued(&fs, ids, 2));
 	filescan_get_totals(&fs.stats, &t);
 	mu_check(t.files == 1);
 	mu_check(t.bytes == 4096);
 }
 
 /*
- * A file below two of the roots is met twice, and is one file scanned, also on
- * a rerun, where it is up to date and nothing marks its inode seen. A file met
- * twice without overlapping roots was seeded from its checkpoint before the
- * walk: its row was written, so the second visit is known.
+ * A file seeded from its checkpoint is met again by the walk: its row was
+ * written, so the second visit is known, also for a file of one link.
  */
-MU_TEST(test_a_file_met_twice_is_scanned_once) {
+MU_TEST(test_a_seeded_file_is_scanned_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct walk_stat st = { .mode = S_IFREG | 0644, .ino = 910811,
+	struct walk_stat st = { .mode = S_IFREG | 0644, .ino = 910812,
 				.size = 4096, .nlink = 1, .mtime = 1000 };
 	_cleanup_(rb_free) struct filescan fs;
 	struct scan_totals t;
 	int64_t ids[2];
 
-	put_file(db, "/rb/two", 910811, 0);
 	rb_init(&fs);
-	fs.roots.overlap = true;
-	mu_assert_int_eq(0, __scan_file(&fs, "/rb/two", db, &st));
-	mu_assert_int_eq(0, fs.rows.n);		/* up to date: no row */
-	mu_assert_int_eq(0, __scan_file(&fs, "/rb/two", db, &st));
-	filescan_get_totals(&fs.stats, &t);
-	mu_check(t.files == 1);
-	mu_check(t.bytes == 4096);
-
-	fs.roots.overlap = false;
-	st.ino = 910812;
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/seeded", db, &st));
 	row_batch_flush(&fs);
 	mu_assert_int_eq(1, rb_queued(&fs, ids, 2));
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/seeded", db, &st));
 	filescan_get_totals(&fs.stats, &t);
-	mu_check(t.files == 2);
+	mu_check(t.files == 1);
 }
 
-/*
- * A hard-linked file whose row names a link this run leaves out: the row must
- * take the name the run was let in by, or the prune drops the row and the file
- * is missing from the dedupe phase. A link outside the roots keeps the row.
- */
-MU_TEST(test_a_row_under_a_left_out_link_moves_to_the_visited_one) {
-	_cleanup_(rb_free) struct filescan fs;
-
-	rb_init(&fs);
-	exclude_free();
-	if (add_exclude_pattern("*.skip"))
-		abort();
-	exclude_compile();
-	scan_roots_begin(&fs.roots);
-	fs.roots.recurse = true;
-	mu_check(!row_name_left_out(&fs.roots, "/r/a.skip", "/r/a"));
-	/* A directory root, as scan_roots_add() records it (ROOT_DIR). */
-	g_hash_table_insert(fs.roots.roots, g_strdup("/r"), GINT_TO_POINTER(1));
-	mu_check(row_name_left_out(&fs.roots, "/r/a.skip", "/r/a"));
-	mu_check(!row_name_left_out(&fs.roots, "/r/a.skip", "/r/a.skip"));
-	mu_check(!row_name_left_out(&fs.roots, "/r/b", "/r/a"));
-	mu_check(!row_name_left_out(&fs.roots, "/q/a.skip", "/r/a"));
-	mu_check(!row_name_left_out(&fs.roots, NULL, "/r/a"));
-	scan_roots_free(&fs.roots);
-	exclude_free();
-}
-
-/* A row of `flags`, hashed or left at a checkpoint, and its (unused) stat. */
-static struct walk_stat kinds_row(struct dbhandle *db, uint64_t ino,
-				  unsigned int flags, struct file *row)
+/* The row of a small file in `dir`, with `flags`, and what the walk saw. */
+static struct walk_stat kinds_row(struct dbhandle *db, const char *dir,
+				  uint64_t ino, unsigned int flags,
+				  struct file *row)
 {
-	char name[32];
+	char name[32], path[PATH_MAX];
 	int64_t id;
 
-	snprintf(name, sizeof(name), "/rb/kinds%" PRIu64, ino);
-	id = put_file(db, name, ino, 0);
+	snprintf(name, sizeof(name), "kinds%" PRIu64, ino);
+	scratch_file(dir, name, 1, 'k', path);
+	id = put_file(db, path, ino, 0);
 	if (dbfile_set_file_flags(db, id, flags) ||
 	    dbfile_describe_file(db, ino, 0, row))
 		abort();
 	return (struct walk_stat){ .mode = S_IFREG | 0644, .ino = ino,
 				   .size = row->size, .mtime = row->mtime,
 				   .nlink = 1 };
+}
+
+static unsigned int kinds_stored(struct dbhandle *db, uint64_t ino)
+{
+	_cleanup_(file_cleanup) struct file row = {0};
+
+	if (dbfile_describe_file(db, ino, 0, &row))
+		abort();
+	return row.flags;
 }
 
 /*
@@ -705,77 +687,92 @@ MU_TEST(test_a_row_lacking_a_needed_kind_is_not_up_to_date) {
 	const unsigned int ext = FILE_EXTENT_HASHES, blk = FILE_BLOCK_HASHES;
 	const unsigned int has[] = { 0, ext, blk, ext | blk };
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
 	uint64_t ino = 910900;
 
+	scratch_make(dir, "kinds");
 	for (unsigned int i = 0; i < ARRAY_SIZE(has); i++) {
 		for (unsigned int j = 0; j < ARRAY_SIZE(has); j++) {
 			_cleanup_(file_cleanup) struct file row = {0};
 			_cleanup_(rb_free) struct filescan fs;
-			struct walk_stat st = kinds_row(db, ++ino, has[i] |
+			struct walk_stat st = kinds_row(db, dir, ++ino, has[i] |
 					FILE_SCAN_CHECKED |
 					FILE_HASH_KINDS_KNOWN, &row);
-			bool lacks = has[j] & ~has[i];
 
 			rb_init(&fs);
 			fs.params.hash.extent_hashes = has[j] & ext;
 			fs.params.hash.block_hashes = has[j] & blk;
-			mu_check(checkpoint_has_kinds(&fs, db, &row) == !lacks);
 			mu_assert_int_eq(0, __scan_file(&fs, row.filename, db,
 							&st));
-			mu_assert_int_eq(lacks, fs.rows.n);
+			mu_assert_int_eq((has[j] & ~has[i]) != 0, fs.rows.n);
 		}
 	}
 }
 
 /*
+ * A file that lacks a kind but cannot be opened keeps its row and the hashes it
+ * has: a new row would drop them, and hashing could not put any back.
+ */
+MU_TEST(test_a_file_that_cannot_be_opened_keeps_its_hashes) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(file_cleanup) struct file row = {0};
+	const unsigned int flags = FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN |
+				   FILE_EXTENT_HASHES;
+	g_autofree char *out = NULL, *err = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	struct walk_stat st;
+	struct capture cap;
+
+	scratch_make(dir, "unreadable");
+	st = kinds_row(db, dir, 910960, flags, &row);
+	rb_init(&fs);
+	fs.params.hash.block_hashes = true;
+	/* Any failed open; root reads a file of mode 0. */
+	unlink(row.filename);
+	capture_start(&cap);
+	__scan_file(&fs, row.filename, db, &st);
+	capture_stop(&cap, &out, &err);
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_check(kinds_stored(db, 910960) == flags);
+	mu_check(strstr(err, row.filename) != NULL);
+}
+
+/*
  * A row from a binary that did not say which hashes it computed: the stored
- * ones tell, once. What they tell is written down, whichever kind it is, so a
- * later run that finds the rows deleted by the dedupe phase still knows.
+ * ones tell, once. What they tell is written down, whichever kind this run
+ * needs, so a later run that finds the rows deleted by the dedupe phase still
+ * knows.
  */
 MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct extent_csum ext = { .loff = 0, .poff = 4096, .len = 4096 };
+	const unsigned int asked = FILE_SCAN_CHECKED | FILE_EXTENT_HASHES |
+				   FILE_HASH_KINDS_KNOWN;
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
 	_cleanup_(file_cleanup) struct file row = {0}, bare = {0};
-	_cleanup_(rb_free) struct filescan fs;
-	struct file got = {0};
-	struct walk_stat st = kinds_row(db, 910951, FILE_SCAN_CHECKED, &row);
-	struct walk_stat none = kinds_row(db, 910952, FILE_SCAN_CHECKED, &bare);
+	struct walk_stat st, none;
 
+	scratch_make(dir, "older");
+	st = kinds_row(db, dir, 910951, FILE_SCAN_CHECKED, &row);
+	none = kinds_row(db, dir, 910952, FILE_SCAN_CHECKED, &bare);
 	mu_check(!dbfile_store_extent_hashes(db, row.id, 1, &ext));
+	{
+		_cleanup_(rb_free) struct filescan fs;
+
+		rb_init(&fs);
+		mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
+		mu_assert_int_eq(0, fs.rows.n);
+	}
+	mu_check(kinds_stored(db, 910951) == asked);
+	mu_check(!dbfile_exec(db->db, "delete from extents"));
+
+	_cleanup_(rb_free) struct filescan fs;
+
 	rb_init(&fs);
-
-	/* A run that needs none asks nothing and writes nothing. */
-	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
-	mu_assert_int_eq(0, fs.rows.n);
-	mu_check(!dbfile_describe_file(db, 910951, 0, &got));
-	mu_check(got.flags == FILE_SCAN_CHECKED);
-
 	fs.params.hash.extent_hashes = true;
 	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
 	mu_assert_int_eq(0, fs.rows.n);
-	file_cleanup(&got);
-	mu_check(!dbfile_describe_file(db, 910951, 0, &got));
-	mu_check(got.flags == (FILE_SCAN_CHECKED | FILE_EXTENT_HASHES |
-			       FILE_HASH_KINDS_KNOWN));
-	file_cleanup(&got);
-
 	mu_assert_int_eq(0, __scan_file(&fs, bare.filename, db, &none));
 	mu_assert_int_eq(1, fs.rows.n);
-
-	/*
-	 * A checkpoint may have no extent row yet: an extent digest in progress
-	 * shows that its run hashed them, and so does a row that says so.
-	 */
-	struct scan_resume at_end = {0};
-	struct scan_resume inside = { .ext_csum = (void *)&at_end };
-
-	mu_check(checkpoint_has_kinds(&fs, db, &bare));
-	mu_check(checkpoint_shows_no_extents(db, &bare, &at_end));
-	mu_check(!checkpoint_shows_no_extents(db, &bare, &inside));
-	mu_check(!checkpoint_shows_no_extents(db, &row, &at_end));
-	bare.flags |= FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES;
-	mu_check(!checkpoint_shows_no_extents(db, &bare, &at_end));
-	bare.flags = FILE_SCAN_CHECKED;
-	fs.params.hash.block_hashes = true;
-	mu_check(!checkpoint_has_kinds(&fs, db, &bare));
 }

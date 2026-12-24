@@ -27,20 +27,20 @@
 # a renamed file whose old name another file has reads as a hard link
 # Two files swapped, a rotated log: the row keeps the old name, which is another
 # file's, and one of the two ends without a row or with the other's digest.
-# Caught by test_is_file_renamed.
+# Caught by test_a_row_moves_when_its_name_is_stale.
 <<<
 	return longpath_lstat(path_in_db, &old) != 0 ||
-	       old.st_ino != st->ino || old.st_dev != st->dev;
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
 ===
-	return longpath_lstat(path_in_db, &old) != 0;
+	return longpath_lstat(path_in_db, &old) != 0 ||
 >>>
 
 # the old name is compared by inode number only (not shipped)
-# btrfs repeats inode numbers in every snapshot. Caught by test_is_file_renamed.
+# btrfs repeats inode numbers in every snapshot. Caught by test_a_row_moves_when_its_name_is_stale.
 <<<
-	       old.st_ino != st->ino || old.st_dev != st->dev;
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
 ===
-	       old.st_ino != st->ino;
+	       old.st_ino != st->ino ||
 >>>
 
 # a rename deletes the row holding its new path before it stores its own
@@ -57,20 +57,9 @@
 		dbfile_remove_file(wdb, dbfile->filename);
 >>>
 
-# ---------------------------------------------------------------- overlap
-
-# a file below two of the roots counts as scanned twice
-# "Files scanned 2" for one file. Caught by
-# test_a_file_met_twice_is_scanned_once.
-<<<
-	if ((st->nlink < 2 && !fs->roots.overlap) ||
-===
-	if (st->nlink < 2 ||
->>>
-
 # a file seeded from its checkpoint is counted again when the walk finds it
 # The count came before the seen-inode check. Caught by
-# test_a_file_met_twice_is_scanned_once.
+# test_a_seeded_file_is_scanned_once.
 <<<
 	if (scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
 		return 0;
@@ -84,12 +73,12 @@
 # a row keeps the name of a link the run leaves out (not shipped)
 # The prune drops it for that name, and the file, let in under another, is
 # missing from the dedupe phase until the next run. Caught by
-# test_a_row_under_a_left_out_link_moves_to_the_visited_one.
+# test_a_row_moves_when_its_name_is_stale.
 <<<
-	return path_in_db && path_in_db[0] && strcmp(path_in_db, path) != 0 &&
+	       old.st_ino != st->ino || old.st_dev != st->dev ||
 	       scan_roots_reject_path(roots, path_in_db);
 ===
-	return false;
+	       old.st_ino != st->ino || old.st_dev != st->dev;
 >>>
 
 # ---------------------------------------------------------------- not shipped
@@ -223,11 +212,10 @@
 # holds. Caught by test_the_consumer_counts_each_regular_file_it_examines and
 # test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if ((st->nlink < 2 && !fs->roots.overlap) ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+	if (st->nlink > 1 &&
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
 ===
-	scan_stats_add_examined(&fs->stats, st->size);
 >>>
 
 # a link is counted once only if the scan wrote its inode's row
@@ -235,20 +223,19 @@
 # link is up to date and writes no row, so every further link counts again.
 # Caught by test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if ((st->nlink < 2 && !fs->roots.overlap) ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
 ===
-	if (!scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
+	    scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
 >>>
 
 # no file is counted as examined
 # "Files scanned 0" after a scan of a whole tree. Caught by
 # test_the_consumer_counts_each_regular_file_it_examines.
 <<<
-	if ((st->nlink < 2 && !fs->roots.overlap) ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
+		return 0;
+	scan_stats_add_examined(&fs->stats, st->size);
 ===
+		return 0;
 >>>
 
 # The blocks below were written with the listing snapshot's look at the clock
@@ -292,41 +279,56 @@
 # block-level duplicate, and an ordinary run after an only_whole_files one no
 # extent. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
 <<<
-	if (!row_has_kinds(fs, db, row, &mark))
-		return false;
+	if (scan_hash_kinds(&fs->params.hash) & ~has) {
 ===
+	if (0 & (scan_hash_kinds(&fs->params.hash) & ~has)) {
 >>>
 
 # a run that needs fewer hashes than the row has hashes the file again
 # Not a shipped bug: an ordinary run after a partial one reads the whole tree
 # and drops its block hashes. Caught by the same test.
 <<<
-	if (!(need & ~row->flags))
-		return true;
+	if (scan_hash_kinds(&fs->params.hash) & ~has) {
 ===
-	if (need == (row->flags & (FILE_EXTENT_HASHES | FILE_BLOCK_HASHES)))
-		return true;
+	if (scan_hash_kinds(&fs->params.hash) != (has & ~FILE_SCAN_CHECKED)) {
+>>>
+
+# a file that cannot be opened loses the hashes it has
+# A partial run over a hashfile an ordinary one filled: the new row drops them,
+# and the hashing that should replace them fails. Caught by
+# test_a_file_that_cannot_be_opened_keeps_its_hashes.
+<<<
+		return fd == -1;
+	}
+	if ((row->flags
+===
+		return false;
+	}
+	if ((row->flags
 >>>
 
 # a row that says which hashes it has is asked for its rows all the same
 # Not a shipped bug: a file with no rows to show for a kind (zeroes under
 # --skip-zeroes) or with an only_whole_files group's missing extents is judged by
-# them. Caught by the same test, whose rows carry the flags alone.
+# them. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date, whose rows
+# carry the flags alone.
 <<<
 	if (row->flags & FILE_HASH_KINDS_KNOWN)
-		return false;
-	*mark |= dbfile_stored_hash_kinds(db, row->id) | FILE_HASH_KINDS_KNOWN;
+		return row->flags;
+	return row->flags | FILE_HASH_KINDS_KNOWN |
 ===
-	*mark |= FILE_EXTENT_HASHES | FILE_BLOCK_HASHES | FILE_HASH_KINDS_KNOWN;
+	return (row->flags & FILE_SCAN_CHECKED) | FILE_HASH_KINDS_KNOWN |
 >>>
 
 # every file of an older hashfile is hashed again
 # Not a shipped bug: the first run after an upgrade reads the whole tree. Caught
 # by test_an_older_row_is_asked_for_its_hashes_once.
 <<<
-	*mark |= dbfile_stored_hash_kinds(db, row->id) | FILE_HASH_KINDS_KNOWN;
+	return row->flags | FILE_HASH_KINDS_KNOWN |
+	       dbfile_stored_hash_kinds(db, row->id);
 ===
-	*mark |= FILE_HASH_KINDS_KNOWN;
+	(void)db;
+	return row->flags | FILE_HASH_KINDS_KNOWN;
 >>>
 
 # what an older row's hashes told is not written down
@@ -340,43 +342,17 @@
 		scanw_unit(fs->writer, &mark_checked_ops,
 >>>
 
-# a run carries on from a checkpoint without the hashes it needs
-# The part before the checkpoint keeps no block hashes, and the row then claims
-# them. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
+# a later link of an up-to-date inode is looked up again
+# On a tree of hard links (rsnapshot) a
+# rerun asks the hashfile and lstat()s the stored name once per link. Caught by
+# test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (row->flags & FILE_HASH_KINDS_KNOWN)
-		return false;
-	return !(missing & FILE_BLOCK_HASHES &
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
+	scan_stats_add_examined(&fs->stats, st->size);
 ===
-	return !(missing & FILE_BLOCK_HASHES & row->flags &
->>>
-
-# an older binary's checkpoint needs an extent row to be resumed
-# Not a shipped bug: a file in one extent has none before its end, so it starts
-# over. Caught by test_an_older_row_is_asked_for_its_hashes_once.
-<<<
-	return !(missing & FILE_BLOCK_HASHES &
-		 ~dbfile_stored_hash_kinds(db, row->id));
-===
-	return !(missing & ~dbfile_stored_hash_kinds(db, row->id));
->>>
-
-# an older whole-file checkpoint at an extent's end passes for a run with extents
-# Nothing is half hashed there, so the resume went through: the extents before it
-# never got a digest, and the row claimed them. Caught by
-# test_an_older_row_is_asked_for_its_hashes_once.
-<<<
-	return !resume->ext_csum && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
-	       !(dbfile_stored_hash_kinds(db, row->id) & FILE_EXTENT_HASHES);
-===
-	return false && resume && row && db;
->>>
-
-# a large file's older checkpoint inside its only extent starts over
-# Not a shipped bug: it has no extent row before its end, but the digest in
-# progress shows that the run hashed extents. Caught by the same test.
-<<<
-	return !resume->ext_csum && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
-===
-	return resume && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
+	    !scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		;
+	else
+		scan_stats_add_examined(&fs->stats, st->size);
 >>>

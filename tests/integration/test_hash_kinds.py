@@ -10,7 +10,7 @@ ordinary run after an only_whole_files one.
 import os
 import unittest
 
-from harness import DuperemoveTest, requires_reflink
+from harness import DuperemoveTest, FILE_FLAGS, requires_reflink
 
 KiB, MiB = 1 << 10, 1 << 20
 PARTIAL = "--dedupe-options=partial"
@@ -19,7 +19,8 @@ STOP = {"DUPEREMOVE_CHECKPOINT_BYTES": str(MiB),
         "DUPEREMOVE_CHECKPOINT_STOP": "1"}
 # The files.flags bits that say which hashes a row has (src/file_flags.h); an
 # older binary knew none of them.
-KIND_FLAGS = 0x1c0
+KIND_FLAGS = (FILE_FLAGS["FILE_HASH_KINDS_KNOWN"] |
+              FILE_FLAGS["FILE_EXTENT_HASHES"] | FILE_FLAGS["FILE_BLOCK_HASHES"])
 
 
 @requires_reflink
@@ -29,11 +30,8 @@ class HashKindsTest(DuperemoveTest):
         extent of b."""
         a = os.urandom(MiB)
         self.write("t/a", a)
-        with open(self.path("t/b"), "wb") as f:
-            f.write(os.urandom(128 * KiB))
-            f.flush()
-            os.fsync(f.fileno())
-            f.write(a[128 * KiB:])
+        self.make_sparse("t/b", os.urandom(128 * KiB), 128 * KiB,
+                         a[256 * KiB:])
         self.sync()
 
     def run_scan(self, *opts, **kw):
@@ -51,25 +49,13 @@ class HashKindsTest(DuperemoveTest):
         self.assertEqual(sorted(names),
                          sorted(n for n in now if now[n] != ids.get(n)))
 
-    def assertHoldsWhatAFreshRunDoes(self, *opts):
-        got = (self.extents_fingerprint(), self.blocks_fingerprint())
-        shared = self.hf
-        self.hf = self.path("fresh.db")
-        self.drop_hashfile()
-        try:
-            self.run_scan(*opts)
-            self.assertEqual(
-                (self.extents_fingerprint(), self.blocks_fingerprint()), got)
-        finally:
-            self.hf = shared
-
     def check_switch(self, first, then):
         """`first` lacks what `then` needs: rehashed once, then left alone."""
         self.run_scan(*first)
         before = self.rows()
         self.run_scan(*then)
         self.assertRehashed(before, "a", "b")
-        self.assertHoldsWhatAFreshRunDoes(*then)
+        self.assertLikeAFreshScan("-r", self.path("t"), *then)
         after = self.rows()
         self.run_scan(*then)
         self.assertEqual(after, self.rows())
@@ -98,7 +84,7 @@ class HashKindsTest(DuperemoveTest):
         self.assertRehashed(before)
         self.run_scan(PARTIAL)
         self.assertRehashed(before, "a", "b")
-        self.assertHoldsWhatAFreshRunDoes(PARTIAL)
+        self.assertLikeAFreshScan("-r", self.path("t"), PARTIAL)
 
     def test_a_run_that_needs_less_rehashes_nothing(self):
         self.tree()
@@ -176,48 +162,20 @@ class HashKindsTest(DuperemoveTest):
 
     def test_partial_does_not_resume_an_ordinary_run(self):
         self.check_resume((), (PARTIAL,), resumes=False)
-        self.assertHoldsWhatAFreshRunDoes(PARTIAL)
+        self.assertLikeAFreshScan("-r", self.path("t"), PARTIAL)
 
-    def test_partial_does_not_resume_an_older_binarys_ordinary_run(self):
-        self.check_resume((), (PARTIAL,), resumes=False, old=True)
-        self.assertHoldsWhatAFreshRunDoes(PARTIAL)
-
-    def test_partial_resumes_an_older_binarys_partial_run(self):
-        self.check_resume((PARTIAL,), (PARTIAL,), resumes=True, old=True)
-        self.assertHoldsWhatAFreshRunDoes(PARTIAL)
-
-    def check_old_resume_at_an_extents_end(self, first, resumes):
-        """The checkpoint is at 1 MiB, where a hole ends the first extent, so
-        no extent is half hashed there, whatever run wrote it."""
-        path = self.write("t/big", b"")
-        with open(path, "r+b") as f:
-            f.write(os.urandom(MiB))
-            f.seek(2 * MiB)
-            f.write(os.urandom(4 * MiB))
-        self.sync()
-        self.interrupted(*first)
-        self.assertEqual([(MiB, None)], self.hf_query(
-            "select loff, ext_state from scan_checkpoints"))
-        self.hf_exec("update files set flags = null")
-        self.run_scan("-v", quiet=False)
-        self.assertIn("Resuming ", self.out)
-        self.assertEqual(not resumes, "hashing from the start" in self.out)
-        self.assertHoldsWhatAFreshRunDoes()
-
-    def test_an_older_whole_file_checkpoint_at_an_extents_end(self):
-        """Resumed, the extents before it never got a row, and the row then
-        claimed them."""
-        self.check_old_resume_at_an_extents_end((WHOLE,), resumes=False)
-
-    def test_an_older_ordinary_checkpoint_at_an_extents_end(self):
-        self.check_old_resume_at_an_extents_end((), resumes=True)
+    def test_an_older_binarys_checkpoint_starts_over_once(self):
+        """Its row does not say what it hashed, nor can its rows tell: extents
+        are missing until the first is complete."""
+        self.check_resume((), (), resumes=False, old=True)
+        self.assertLikeAFreshScan("-r", self.path("t"))
 
     def test_an_ordinary_run_resumes_a_partial_one(self):
         """... and leaves the rest without block hashes, so the next partial
         run hashes the file again."""
         self.check_resume((PARTIAL,), (), resumes=True)
         self.run_scan(PARTIAL)
-        self.assertHoldsWhatAFreshRunDoes(PARTIAL)
+        self.assertLikeAFreshScan("-r", self.path("t"), PARTIAL)
 
     def test_a_checkpoint_says_what_its_own_run_computed(self):
         """A partial run's checkpoint, carried on by an ordinary run that
@@ -228,7 +186,7 @@ class HashKindsTest(DuperemoveTest):
         self.interrupted()
         self.assertEqual(2 * MiB, self.hf_scalar("select loff from scan_checkpoints"))
         self.run_scan(PARTIAL)
-        self.assertHoldsWhatAFreshRunDoes(PARTIAL)
+        self.assertLikeAFreshScan("-r", self.path("t"), PARTIAL)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 /*
  * What a scan's roots and options say about a stored row (scan_roots.c): the
- * prune's reject oracle, and whether two roots overlap.
+ * prune's reject oracle, and which entries the walk leaves to another root.
  *
  * Compiled as part of tu_prune.c, which #includes scan_roots.c for its statics:
  * the tests record roots without a filesystem to lock.
@@ -10,7 +10,7 @@ struct sr_fixture {
 	struct scan_rootset	r;
 	struct fs_lock		lock;
 	struct subvol_cache	subvols;
-	char			dir[32];	/* "" until sr_mkdir() */
+	char			dir[PATH_MAX];	/* "" until sr_mkdir() */
 };
 
 static void sr_init(struct sr_fixture *f)
@@ -26,19 +26,8 @@ static void sr_init(struct sr_fixture *f)
 
 static void sr_free(struct sr_fixture *f)
 {
-	if (f->dir[0]) {
-		static const char *const names[] = {
-			"f", "small", "big", "link", "fifo", "sub/f", "sub",
-		};
-		g_autofree char *cur = NULL;
-
-		for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
-			g_free(cur);
-			cur = g_build_filename(f->dir, names[i], NULL);
-			remove(cur);
-		}
-		rmdir(f->dir);
-	}
+	if (f->dir[0])
+		scratch_remove(f->dir);
 	scan_roots_free(&f->r);
 	subvol_cache_free(&f->subvols);
 	ro_subvol_cache_free(&f->subvols);
@@ -49,22 +38,8 @@ static void sr_free(struct sr_fixture *f)
 /* A directory of its own, as a root of the scan. */
 static void sr_mkdir(struct sr_fixture *f)
 {
-	strcpy(f->dir, "/tmp/oans-roots-XXXXXX");
-	if (!mkdtemp(f->dir))
-		abort();
+	scratch_make(f->dir, "roots");
 	root_record(&f->r, f->dir, ROOT_DIR);
-}
-
-/* A file of `size` bytes in the fixture's directory; free the path. */
-static char *sr_file(struct sr_fixture *f, const char *name, off_t size)
-{
-	char *path = g_build_filename(f->dir, name, NULL);
-	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
-
-	if (fd < 0 || ftruncate(fd, size))
-		abort();
-	close(fd);
-	return path;
 }
 
 static struct stat sr_stat(const char *path)
@@ -151,34 +126,57 @@ MU_TEST(test_scan_roots_the_root_directory_covers_everything)
 }
 
 /*
- * Two roots overlap when the walk from one comes past the other. A root left
- * out is not walked, and a file is no ancestor.
+ * A root below another one is left to its own walk, whatever became of it: two
+ * walks over one directory count each file in it twice.
  */
-MU_TEST(test_scan_roots_overlap)
+MU_TEST(test_scan_roots_the_walk_leaves_a_root_to_itself)
 {
-	static const struct {
-		const char	*a, *b;
-		enum root_kind	ka, kb;
-		bool		overlap;
-	} t[] = {
-		{ "/r", "/r/d/e", ROOT_DIR, ROOT_DIR, true },
-		{ "/r/d/e", "/r", ROOT_FILE, ROOT_DIR, true },
-		{ "/", "/r", ROOT_DIR, ROOT_DIR, true },
-		{ "/r", "/rr", ROOT_DIR, ROOT_DIR, false },
-		{ "/r/a", "/r/b", ROOT_FILE, ROOT_FILE, false },
-		{ "/r", "/r/d", ROOT_DIR, ROOT_REJECTED, false },
-		{ "/r", "/r/d", ROOT_REJECTED, ROOT_DIR, false },
-	};
+	const struct statx st = { .stx_mode = S_IFREG | 0600, .stx_size = 1 };
+	_cleanup_(sr_free) struct sr_fixture f;
 
-	for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
-		_cleanup_(sr_free) struct sr_fixture f;
+	sr_init(&f);
+	exclude_compile();
+	root_record(&f.r, "/r", ROOT_DIR);
+	mu_check(scan_roots_admit(&f.r, "/r/a", &st));
+	root_record(&f.r, "/r/a", ROOT_FILE);
+	root_record(&f.r, "/r/out", ROOT_REJECTED);
+	mu_check(!scan_roots_admit(&f.r, "/r/a", &st));
+	mu_check(!scan_roots_admit(&f.r, "/r/out", &st));
+	mu_check(scan_roots_admit(&f.r, "/r/b", &st));
+}
 
-		sr_init(&f);
-		root_record(&f.r, t[i].a, t[i].ka);
-		root_record(&f.r, t[i].b, t[i].kb);
-		scan_roots_find_overlap(&f.r);
-		mu_check(f.r.overlap == t[i].overlap);
-	}
+/*
+ * The walk does not follow a symlink, so a row below a directory that is one by
+ * now names a file outside the tree. The root was resolved, and a directory
+ * that is gone is for the prune's own rule.
+ */
+MU_TEST(test_scan_roots_a_row_below_a_symlink_goes)
+{
+	_cleanup_(sr_free) struct sr_fixture f;
+	g_autofree char *sub = NULL, *link = NULL, *via = NULL, *plain = NULL,
+			*gone = NULL;
+	char file[PATH_MAX];
+	struct stat st;
+
+	sr_init(&f);
+	exclude_compile();
+	sr_mkdir(&f);
+	sub = g_build_filename(f.dir, "sub", NULL);
+	link = g_build_filename(f.dir, "link", NULL);
+	via = g_build_filename(link, "f", NULL);
+	gone = g_build_filename(f.dir, "gone", "f", NULL);
+	plain = g_build_filename(sub, "f", "f", NULL);
+	if (mkdir(sub, 0700) || symlink(sub, link))
+		abort();
+	scratch_file(sub, "f", 100, 'x', file);
+	st = sr_stat(file);
+
+	mu_check(!scan_roots_reject_row(&f.r, file, st.st_ino, 0));
+	mu_check(scan_roots_reject_row(&f.r, via, st.st_ino, 0));
+	mu_check(scan_roots_reject_path(&f.r, via));
+	mu_check(!scan_roots_reject_path(&f.r, gone));
+	/* A file where a directory was. */
+	mu_check(scan_roots_reject_path(&f.r, plain));
 }
 
 /*
@@ -189,8 +187,8 @@ MU_TEST(test_scan_roots_overlap)
 MU_TEST(test_scan_roots_a_row_goes_by_what_is_at_its_path)
 {
 	_cleanup_(sr_free) struct sr_fixture f;
-	g_autofree char *file = NULL, *small = NULL, *big = NULL, *link = NULL,
-			*fifo = NULL, *sub = NULL, *gone = NULL;
+	g_autofree char *link = NULL, *fifo = NULL, *sub = NULL, *gone = NULL;
+	char file[PATH_MAX], small[PATH_MAX], big[PATH_MAX];
 	struct stat st;
 
 	sr_init(&f);
@@ -198,9 +196,9 @@ MU_TEST(test_scan_roots_a_row_goes_by_what_is_at_its_path)
 	sr_mkdir(&f);
 	f.r.min_filesize = 10;
 	f.r.max_filesize = 100;
-	file = sr_file(&f, "f", 100);
-	small = sr_file(&f, "small", 9);
-	big = sr_file(&f, "big", 101);
+	scratch_file(f.dir, "f", 100, 'x', file);
+	scratch_file(f.dir, "small", 9, 'x', small);
+	scratch_file(f.dir, "big", 101, 'x', big);
 	link = g_build_filename(f.dir, "link", NULL);
 	fifo = g_build_filename(f.dir, "fifo", NULL);
 	sub = g_build_filename(f.dir, "sub", NULL);
@@ -242,13 +240,13 @@ MU_TEST(test_scan_roots_a_row_goes_by_what_is_at_its_path)
 MU_TEST(test_scan_roots_a_row_of_another_subvolume_goes)
 {
 	_cleanup_(sr_free) struct sr_fixture f;
-	g_autofree char *file = NULL;
+	char file[PATH_MAX];
 	struct stat st;
 
 	sr_init(&f);
 	exclude_compile();
 	sr_mkdir(&f);
-	file = sr_file(&f, "f", 100);
+	scratch_file(f.dir, "f", 100, 'x', file);
 	st = sr_stat(file);
 	f.lock.fs.is_btrfs = true;
 
@@ -267,17 +265,18 @@ MU_TEST(test_scan_roots_a_row_of_another_subvolume_goes)
 MU_TEST(test_scan_roots_a_row_in_a_skipped_subvolume_goes)
 {
 	_cleanup_(sr_free) struct sr_fixture f;
-	g_autofree char *file = NULL, *sub = NULL, *deep = NULL;
+	g_autofree char *sub = NULL;
+	char file[PATH_MAX], deep[PATH_MAX];
 	struct stat st;
 
 	sr_init(&f);
 	exclude_compile();
 	sr_mkdir(&f);
-	file = sr_file(&f, "f", 100);
+	scratch_file(f.dir, "f", 100, 'x', file);
 	sub = g_build_filename(f.dir, "sub", NULL);
 	if (mkdir(sub, 0700))
 		abort();
-	deep = sr_file(&f, "sub/f", 100);
+	scratch_file(sub, "f", 100, 'x', deep);
 	st = sr_stat(file);
 	/* The answer for the device, as the walk would have cached it. */
 	f.subvols.ro = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -305,7 +304,7 @@ MU_TEST(test_scan_roots_a_row_in_a_skipped_subvolume_goes)
 MU_TEST(test_subvol_cache_asks_the_directory_of_an_unreadable_file)
 {
 	_cleanup_(sr_free) struct sr_fixture f;
-	g_autofree char *file = NULL;
+	char file[PATH_MAX];
 	struct stat st;
 
 	sr_init(&f);
@@ -314,7 +313,7 @@ MU_TEST(test_subvol_cache_asks_the_directory_of_an_unreadable_file)
 		return;
 	}
 	sr_mkdir(&f);
-	file = sr_file(&f, "f", 100);
+	scratch_file(f.dir, "f", 100, 'x', file);
 	if (chmod(file, 0))
 		abort();
 	st = sr_stat(file);

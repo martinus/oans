@@ -114,8 +114,8 @@ struct scan_row_batch {
  * filescan_free() releases all but what the prune after the scan reads: the
  * seen-file set and the walk's filter (the roots, the exclude set, the
  * subvolume caches). filescan_prune_deleted() frees those, or
- * filescan_release() for a run that ends before it. Zero it before filescan_init(); only the
- * functions below touch its fields.
+ * filescan_release() for a run that ends before it. Zero it before
+ * filescan_init(); only the functions below touch its fields.
  *
  * Nothing here is locked (.claude/rules/scan-walk.md). The consumer thread
  * owns it all; other threads only read fields that do not change while they

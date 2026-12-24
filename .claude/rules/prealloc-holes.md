@@ -35,6 +35,6 @@ paths:
 
 ## Checkpoints across versions
 
-- Refuse an older binary's checkpoint after such a gap. `ext_loff >= loff` is refused from anyone; later damage (extent state, or rows `dbfile_remove_hashes_from()` keeps) is invisible.
-- The checksum state magic tells the writer: `OANSCSM2` now, `OANSCSM1` before. `adopt_resume()` refuses version 1 when a data extent before its offset is one `hash_core_hole_read_before()` names. Decide at adoption; a re-save is version 2. Older binaries refuse version 2 and rehash.
-- `DUPEREMOVE_OLD_HOLE_DIGESTS` restores old gap hashing and saves version 1 states; never fake one by rewriting the magic (that cannot yield a wrong digest). Pinned by `test_an_older_binarys_checkpoint_*`.
+- `ext_loff >= loff` is refused from anyone; later damage (extent state, or rows `dbfile_remove_hashes_from()` keeps) is invisible.
+- An older binary's checkpoint is never resumed (`hash-resume.md`), so nothing has to find out whether it hashed a hole: its row lacks `FILE_HASH_KINDS_KNOWN`, and a state with the magic `OANSCSM1` (`OANSCSM2` since extent digests leave the hole out) does not restore.
+- `DUPEREMOVE_OLD_HOLE_DIGESTS` restores old gap hashing; with the row's flags nulled it leaves what an older binary did (`test_an_older_binarys_checkpoint_after_a_hole_it_read_is_refused`).

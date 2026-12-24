@@ -23,8 +23,8 @@ struct scan_walk;
 /*
  * Part of struct filescan. The filter's fields are set by filescan_init() and
  * only read after it, on the walker threads too. `roots` is built on the main
- * thread by scan_roots_add() before any walker exists and read there by the
- * seeder, the consumer and the prune, so it needs no lock.
+ * thread by scan_roots_add() before any walker exists and only read after that,
+ * so it needs no lock.
  */
 struct scan_rootset {
 	uint64_t	min_filesize;	/* skip regular files smaller than this */
@@ -48,16 +48,10 @@ struct scan_rootset {
 	 * scan_roots.c). The checkpoint seeder and the prune read them: a
 	 * hashfile may hold rows and checkpoints of trees this run was not
 	 * asked to look at (one hashfile, several roots on different days), and
-	 * those are not this run's to hash or drop. The walk does not need
-	 * them; it only ever descends from a root.
+	 * those are not this run's to hash or drop. The walkers look an entry
+	 * up, so that a root below another one is not walked twice.
 	 */
 	GHashTable	*roots;
-	bool		have_dir;	/* one of them is a directory */
-	/*
-	 * One root lies below another, so the walk may meet a file twice
-	 * (scan_roots_find_overlap()).
-	 */
-	bool		overlap;
 };
 
 /* Start an empty set of roots. Call before scan_roots_add(). */
@@ -73,12 +67,10 @@ void scan_roots_free(struct scan_rootset *r);
  */
 int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db);
 
-/* Set `overlap`. After the last root, before the walk. */
-void scan_roots_find_overlap(struct scan_rootset *r);
-
 /*
- * Whether to take an entry met below a root: the filter, then, for a
- * directory, the locked filesystem. Safe on the walker threads.
+ * Whether to take an entry met below a root: one that is no root itself, passes
+ * the filter and, for a directory, is on the locked filesystem. Counts a skip.
+ * Safe on the walker threads.
  */
 bool scan_roots_admit(const struct scan_rootset *r, const char *path,
 		      const struct statx *st);
@@ -91,11 +83,11 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
 				  struct dbhandle *db);
 
 /*
- * Whether this run's configuration keeps the walk from ever taking `path`, by
- * where it lies: under a root it left out, or in or below something excluded,
- * or below a read-only subvolume it skips. False for a path outside the roots
- * and, without -r, for one deeper than the walk goes: the run was not asked
- * about those. Main thread.
+ * Whether the walk never takes `path`, by where it lies: under a root it left
+ * out, excluded itself, or below a directory that is excluded, in a read-only
+ * subvolume the run skips, or a symlink by now. False for a path outside the
+ * roots and, without -r, for one deeper than the walk goes: the run was not
+ * asked about those. Stats each directory below the root. Main thread.
  */
 bool scan_roots_reject_path(const struct scan_rootset *r, const char *path);
 
@@ -104,8 +96,8 @@ bool scan_roots_reject_path(const struct scan_rootset *r, const char *path);
  * run would not take: scan_roots_reject_path(), or by what is at `path` now,
  * which is no regular file, outside the size limits, in a skipped read-only
  * subvolume, or another inode. For the prune, about rows the walk did not
- * confirm: such a row must not reach the dedupe phase. Counts no skip. It stats
- * the path; one that cannot be stat'ed is not rejected.
+ * confirm: such a row must not reach the dedupe phase. A path that cannot be
+ * stat'ed is not rejected.
  */
 bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
 			   uint64_t ino, uint64_t subvol);

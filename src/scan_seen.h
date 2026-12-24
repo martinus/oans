@@ -45,7 +45,7 @@ void scan_seen_mark_inode(struct scan_seen *s, uint64_t ino, uint64_t subvol);
 
 /*
  * True the first time (ino, subvol) is asked, false after: one link of a
- * hard-linked inode is counted as scanned. Unlike scan_seen_inode(), it does
+ * hard-linked inode is looked up and counted as scanned. Unlike scan_seen_inode(), it does
  * not depend on whether the scan wrote a row (an up-to-date file gets none).
  */
 bool scan_seen_first_link(struct scan_seen *s, uint64_t ino, uint64_t subvol);

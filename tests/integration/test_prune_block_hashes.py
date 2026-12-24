@@ -15,7 +15,7 @@ get rid of the ones already written.
 import os
 import unittest
 
-from harness import DuperemoveTest
+from harness import DuperemoveTest, FILE_FLAGS
 
 PARTIAL = ("-b", "4K", "--dedupe-options=partial")
 PLAIN = ("-b", "4K")
@@ -109,10 +109,11 @@ class PruneBlockHashesTest(DuperemoveTest):
 
     def test_pruning_keeps_the_hashfile_usable(self):
         """Only block hashes go, and each file's flag that says it has them
-        (FILE_BLOCK_HASHES, 0x80): files and extents survive untouched."""
+        (FILE_BLOCK_HASHES): files and extents survive untouched."""
         self._seed_with_partial()
         files = ("select id, filename, ino, subvol, size, mtime, "
-                 "quote(digest), flags & ~0x80 from files order by id")
+                 "quote(digest), flags & ~%d from files order by id"
+                 % FILE_FLAGS["FILE_BLOCK_HASHES"])
         files_before = self.hf_query(files)
         extents_before = self.extents_fingerprint()
 

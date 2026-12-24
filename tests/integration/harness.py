@@ -75,6 +75,38 @@ def sanitizer_findings(output):
     return [ln for ln in output.splitlines() if _SANITIZER_RE.search(ln)]
 
 
+def file_flags():
+    """The FILE_* bits of src/file_flags.h, FILE_SCAN_CHECKED being the OR of
+    the flags its #define names."""
+    with open(os.path.join(REPO_DIR, "src", "file_flags.h")) as f:
+        text = f.read().replace("\\\n", " ")
+    flags = {name: int(value, 0) for name, value in
+             re.findall(r"#define\s+(FILE_\w+)\s+(0x[0-9a-fA-F]+|\d+)\s*$",
+                        text, re.M)}
+    expr = re.search(r"#define\s+FILE_SCAN_CHECKED\s+\(([^)]*)\)", text).group(1)
+    flags["FILE_SCAN_CHECKED"] = 0
+    for name in expr.split("|"):
+        flags["FILE_SCAN_CHECKED"] |= flags[name.strip()]
+    return flags
+
+
+FILE_FLAGS = file_flags()
+
+
+def summary_rows(out):
+    """The Summary table's rows: label -> its figures, e.g. 'Files scanned'
+    -> ['4', '3.0 MiB']. A size or a time keeps its unit."""
+    rows = {}
+    lines = out.splitlines()
+    start = lines.index("Summary") + 1
+    for line in lines[start:]:
+        if not line.startswith("  "):
+            break
+        label, _, rest = line.strip().partition("  ")
+        rows[label] = re.findall(r"[\d.,]+(?: [A-Za-z]+)?", rest)
+    return rows
+
+
 # --------------------------------------------------------------------------
 # FIEMAP - read a file's physical extents to detect reflink sharing.
 #
@@ -588,6 +620,19 @@ class DuperemoveTest(unittest.TestCase):
         """
         return (self.files_fingerprint(), self.extents_fingerprint(),
                 self.blocks_fingerprint())
+
+    def assertLikeAFreshScan(self, *args):
+        """The hashfile holds what a scan with `args` stores in a new one."""
+        got = self.fingerprints()
+        used, self.hf = self.hf, self.path("fresh.db")
+        try:
+            self.drop_hashfile()
+            self.dm(*args)
+            self.assertDmOk("scan into a fresh hashfile")
+            self.assertEqual(self.fingerprints(), got,
+                             "not what a fresh scan stores")
+        finally:
+            self.hf = used
 
     def drop_hashfile(self):
         """Delete the hashfile and its WAL sidecars, so the next run starts

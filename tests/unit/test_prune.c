@@ -232,12 +232,6 @@ static bool rejects_subvol_7(const struct dbfile_path_row *row, void *ctx)
 	return row->subvol == 7 && row->ino != 3;
 }
 
-static bool saw_row_1(int64_t id, void *ctx)
-{
-	(void)ctx;
-	return id == 1;
-}
-
 /*
  * The scan's say about a row it did not confirm: one it leaves out goes though
  * its file exists or cannot be stat'ed, and is counted apart from the deleted
@@ -251,7 +245,7 @@ MU_TEST(test_prune_drops_what_the_scan_rejects) {
 	static const struct fake_path fs[] = {
 		{ "/r/gone", ENOENT }, { "/r/acces", EACCES },
 	};
-	const struct prune_oracles ask = { .seen = saw_row_1,
+	const struct prune_oracles ask = { .seen = saw_only_the_first,
 					   .reject = rejects_subvol_7,
 					   .ctx = log };
 

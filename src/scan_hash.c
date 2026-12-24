@@ -168,10 +168,9 @@ _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
  * worker reads it through test_hook() itself: main() set it before any thread.
  *
  * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
- * scan reads into the next extent's digest and saves version 1 checksum states
- * (running_checksum_save() reads it too): what binaries before
- * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the checkpoints such a
- * binary leaves and resume them with this one.
+ * scan reads into the next extent's digest: what binaries before
+ * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the rows and checkpoints
+ * such a binary leaves.
  */
 #define HASH_AWAIT_FRAME_MS	10000
 
@@ -197,7 +196,8 @@ static inline unsigned int checkpoint_pause_at(const struct scan_hash *sh)
 
 unsigned int scan_hash_kinds(const struct hash_params *p)
 {
-	return (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+	return FILE_HASH_KINDS_KNOWN |
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
 	       (p->block_hashes ? FILE_BLOCK_HASHES : 0);
 }
 
@@ -271,9 +271,6 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 	if (cp.size == size && cp.mtime == mtime &&
 	    cp.loff > 0 && cp.loff < size) {
 		resume->csum = running_checksum_restore(cp.file_state, cap);
-		/* Every checkpoint has a file state, and one binary wrote both. */
-		resume->v1 = running_checksum_state_version(cp.file_state,
-							    cap) == 1;
 		if (cp.has_ext_state)
 			resume->ext_csum = running_checksum_restore(cp.ext_state,
 								    cap);
@@ -596,8 +593,7 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
 	 * keep that up. No other flag means anything before the digest.
 	 */
 	if (!ret)
-		ret = dbfile_set_file_flags(wdb, u->fileid,
-					    u->kinds | FILE_HASH_KINDS_KNOWN);
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
 	return ret;
 }
 
@@ -817,31 +813,6 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 	struct fiemap_extent *e = get_extent(hc->fiemap, r->off,
 					     &hc->extent_cursor);
 
-	/*
-	 * A version 1 checkpoint was written by a binary that hashed a hole it
-	 * read into the next extent's digest. What it hashed before the offset
-	 * survives the resume - the extent rows it stored, which
-	 * dbfile_remove_hashes_from() keeps, and the digest in progress - and the
-	 * row this run finishes is marked as hashed by this binary, so a wrong
-	 * digest would stay for good. Refuse it if any data extent the old run
-	 * reached sits behind a hole it may have read. Only here: a checkpoint
-	 * saved again is version 2, and the evidence is gone.
-	 */
-	if (r->v1) {
-		for (unsigned int i = 0; i < hc->fiemap->fm_mapped_extents; i++) {
-			const struct fiemap_extent *x =
-				&hc->fiemap->fm_extents[i];
-
-			if (x->fe_logical >= r->off)
-				break;
-			if (!(x->fe_flags & FIEMAP_SKIP_FLAGS) &&
-			    hash_core_hole_read_before(hc->fiemap, i,
-						       hc->p.blocksize))
-				return decline_resume(w, hc, file, tprogress,
-					"an older binary's checkpoint follows a hole it may have hashed");
-		}
-	}
-
 	if (r->ext_csum) {
 		if (!e || e->fe_logical != r->ext_loff ||
 		    e->fe_length != r->ext_len)
@@ -856,19 +827,15 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 		if (e->fe_logical >= r->off)
 			return decline_resume(w, hc, file, tprogress,
 				"the checkpoint's extent state covers a hole");
-	} else if (hc->p.extent_hashes &&
-		   (r->no_extents ||
-		    (e && e->fe_logical < r->off &&
-		     !(e->fe_flags & FIEMAP_SKIP_FLAGS)))) {
+	} else if (hc->p.extent_hashes && e &&
+		   e->fe_logical < r->off &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
 		/*
 		 * No extent digest in progress, yet the offset is inside a data
 		 * extent: an only_whole_files run wrote this checkpoint, and it
 		 * kept no extent state (#281). Resumed, the extent's digest
 		 * would cover only the part from here on - wrong for good, and
-		 * silently, since a digest cannot be checked. At an extent's
-		 * end the offset does not show it, but no finished extent is
-		 * stored either (no_extents), and those before would stay
-		 * without a digest.
+		 * silently, since a digest cannot be checked.
 		 */
 		return decline_resume(w, hc, file, tprogress,
 			"the checkpoint carries no extent state");
@@ -1375,8 +1342,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.tprogress = tprogress,
 		.rows = hash_core_take_rows(&hc),
 		.fileid = file->fileid,
-		.flags = FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN |
-			 scan_hash_kinds(&hc.p) |
+		.flags = FILE_SCAN_CHECKED | scan_hash_kinds(&hc.p) |
 			 (inlined ? FILE_INLINED : 0) |
 			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
 		.nr_extents = hc.fiemap->fm_mapped_extents,

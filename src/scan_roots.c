@@ -21,6 +21,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <limits.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -49,9 +50,10 @@ enum root_kind {
 	ROOT_DIR,
 	/*
 	 * Left out by this run's own options (--exclude, a size limit,
-	 * --skip-readonly-subvols), or neither a file nor a directory. A root
-	 * that could not be used (gone, on another filesystem) is not recorded:
-	 * that says nothing about the rows below it.
+	 * --skip-readonly-subvols for a file), or neither a file nor a
+	 * directory. A root that could not be used (gone, on another
+	 * filesystem) is not recorded: that says nothing about the rows below
+	 * it.
 	 */
 	ROOT_REJECTED,
 };
@@ -65,75 +67,12 @@ void scan_roots_begin(struct scan_rootset *r)
 void scan_roots_free(struct scan_rootset *r)
 {
 	g_clear_pointer(&r->roots, g_hash_table_destroy);
-	r->have_dir = false;
-	r->overlap = false;
 }
 
 static void root_record(struct scan_rootset *r, const char *path,
 			enum root_kind kind)
 {
 	g_hash_table_insert(r->roots, g_strdup(path), GINT_TO_POINTER(kind));
-	if (kind == ROOT_DIR)
-		r->have_dir = true;
-}
-
-/*
- * The nearest root at or above `path`: what became of it, and the length of
- * its part of `path` (0 for "/"), after which `path` ends or has a '/'. The
- * nearest one decides: the walk from a root further up comes past it, and
- * without -r only the nearest can reach `path` at all.
- */
-static bool nearest_root(const struct scan_rootset *r, const char *path,
-			 enum root_kind *kind, size_t *len)
-{
-	g_autofree char *p = g_strdup(path);
-	gpointer val;
-
-	if (!r->roots)
-		return false;
-	for (;;) {
-		char *slash;
-
-		if (g_hash_table_lookup_extended(r->roots, *p ? p : "/", NULL,
-						 &val)) {
-			*kind = GPOINTER_TO_INT(val);
-			*len = strlen(p);
-			return true;
-		}
-		slash = strrchr(p, '/');
-		if (!slash)
-			return false;
-		*slash = '\0';
-	}
-}
-
-/* nearest_root(), for a path the walk from it would go as deep as. */
-static bool root_in_reach(const struct scan_rootset *r, const char *path,
-			  enum root_kind *kind, size_t *len)
-{
-	return nearest_root(r, path, kind, len) &&
-	       (r->recurse || !path[*len] || !strchr(path + *len + 1, '/'));
-}
-
-void scan_roots_find_overlap(struct scan_rootset *r)
-{
-	GHashTableIter it;
-	gpointer key, val;
-
-	/* A list of files on stdin can hold a million of them. */
-	if (!r->have_dir)
-		return;
-	g_hash_table_iter_init(&it, r->roots);
-	while (!r->overlap && g_hash_table_iter_next(&it, &key, &val)) {
-		g_autofree char *parent = g_path_get_dirname(key);
-		enum root_kind above;
-		size_t len;
-
-		r->overlap = GPOINTER_TO_INT(val) != ROOT_REJECTED &&
-			     strcmp(parent, key) != 0 &&
-			     nearest_root(r, parent, &above, &len) &&
-			     above == ROOT_DIR;
-	}
 }
 
 bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd)
@@ -149,7 +88,7 @@ bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd)
 	return ro_subvol_lookup(r->subvols, fd, st.st_dev, NULL);
 }
 
-/* scan_filter_config()'s verdict on a path the configuration lets in. */
+/* filter_stat()'s verdict on a file the configuration lets in. */
 #define SCAN_ADMITTED	SCAN_SKIP__COUNT
 
 /* Whether a file of this type and size is one to scan, or why not. */
@@ -168,24 +107,9 @@ static enum scan_skip_bucket filter_stat(const struct scan_rootset *r,
 }
 
 /*
- * Whether the user's configuration lets `path` in, by its name, type and size:
- * - not excluded;
- * - a regular file or a directory;
- * - a file within --min-filesize and --max-filesize.
- * Answers SCAN_ADMITTED or the reason to skip it, and counts nothing.
- */
-static enum scan_skip_bucket scan_filter_config(const struct scan_rootset *r,
-					 const char *path, mode_t mode,
-					 uint64_t size)
-{
-	if (is_excluded(path, S_ISDIR(mode)))
-		return SCAN_SKIP_EXCLUDED;
-	return filter_stat(r, mode, size);
-}
-
-/*
- * Whether --skip-readonly-subvols leaves `path` (on device `dev`) out; a newly
- * found read-only subvolume is counted in `count_in`, if given.
+ * Whether --skip-readonly-subvols leaves `path` (on device `dev`) out. A newly
+ * found read-only subvolume is counted, whoever asks first: later answers come
+ * from the cache.
  *
  * The option keeps snapshots out of the scan (#156, #182).
  *
@@ -205,13 +129,13 @@ static enum scan_skip_bucket scan_filter_config(const struct scan_rootset *r,
  * backup target, where every snapshot holds independent copies, does not.
  *
  * Non-btrfs filesystems have no subvolumes at all, and until the first root is
- * locked nothing is known to be btrfs: check_root() asks again after it.
+ * locked nothing is known to be btrfs, so check_root() asks after it.
  */
 static bool in_skipped_subvol(const struct scan_rootset *r, const char *path,
-			      dev_t dev, struct scan_stats *count_in)
+			      dev_t dev)
 {
 	return r->skip_readonly_subvols && fs_lock_get(r->lock)->is_btrfs &&
-	       dev_is_readonly_subvol(r->subvols, dev, path, count_in);
+	       dev_is_readonly_subvol(r->subvols, dev, path, r->stats);
 }
 
 /* Say under -v why `path` is skipped. */
@@ -233,11 +157,11 @@ static void explain_skip(const struct scan_rootset *r, const char *path,
 	/* is_excluded() has named the pattern. */
 }
 
-/* The same for a path the scan met: counted, and named under -v. */
+/* in_skipped_subvol() for a path the scan met, named under -v. */
 static bool skip_subvol(const struct scan_rootset *r, const char *path,
 			const struct statx *st)
 {
-	if (!in_skipped_subvol(r, path, stx_to_dev(st), r->stats))
+	if (!in_skipped_subvol(r, path, stx_to_dev(st)))
 		return false;
 	if (verbose) {
 		declare_display_path(disp, path);
@@ -248,55 +172,45 @@ static bool skip_subvol(const struct scan_rootset *r, const char *path,
 }
 
 /*
- * The walk's filter: scan_filter_config(), then the read-only subvolumes, with
- * every skip counted.
- *
- * Whether `path` lives on the locked filesystem is fs_lock's question, which
- * check_root() and check_child() ask next. Safe on the walker threads: the
- * exclude set is read-only once compiled, the lock once the roots are seeded,
- * and the read-only subvolume cache has its own mutex.
+ * Whether the user's configuration lets a path the scan met in: not excluded,
+ * and a directory or a regular file within the size limits. A skip is counted.
+ * Safe on the walker threads: the exclude set is read-only once compiled.
  */
 static bool scan_filter(const struct scan_rootset *r, const char *path,
 			const struct statx *st)
 {
-	enum scan_skip_bucket why = scan_filter_config(r, path, st->stx_mode,
-						st->stx_size);
+	enum scan_skip_bucket why = SCAN_SKIP_EXCLUDED;
 
-	if (why != SCAN_ADMITTED) {
-		/* This runs per directory entry, and escaping the name
-		 * allocates - so pay it only when -v will actually print. */
-		if (verbose)
-			explain_skip(r, path, st->stx_size, why);
-		filescan_count_skip(r->stats, why);
-		return false;
-	}
+	if (!is_excluded(path, S_ISDIR(st->stx_mode)))
+		why = filter_stat(r, st->stx_mode, st->stx_size);
+	if (why == SCAN_ADMITTED)
+		return true;
 
-	/*
-	 * After the config skips so an explicit --exclude still wins, and
-	 * before the locked-fs probe so a snapshot costs one ioctl rather than
-	 * a full probe.
-	 */
-	return !skip_subvol(r, path, st);
+	/* This runs per directory entry, and escaping the name allocates - so
+	 * pay it only when -v will actually print. */
+	if (verbose)
+		explain_skip(r, path, st->stx_size, why);
+	filescan_count_skip(r->stats, why);
+	return false;
 }
 
 /*
- * A path met below a root: a directory entry on a walker, or a checkpointed
- * file or one of its directories on the main thread. A directory must be on
- * the locked filesystem; a regular file needs no check of its own, since its
- * parent was checked. Walker-safe, like scan_filter().
+ * The subvolume after the filter, so an explicit --exclude still wins, and
+ * before the locked filesystem, so a snapshot costs one ioctl rather than a
+ * full probe. A regular file is on its directory's filesystem, which was
+ * checked. The lock is read-only once the roots are seeded, and the read-only
+ * subvolume cache has its own mutex.
  */
-static bool check_child(const struct scan_rootset *r, const char *path,
-			const struct statx *st)
-{
-	if (!scan_filter(r, path, st))
-		return false;
-	return S_ISREG(st->stx_mode) || fs_lock_same_fs(r->lock, path, st);
-}
-
 bool scan_roots_admit(const struct scan_rootset *r, const char *path,
 		      const struct statx *st)
 {
-	return check_child(r, path, st);
+	/* A root below another one was seeded, or left out, on its own. The
+	 * walk never comes past the only root. */
+	if (g_hash_table_size(r->roots) > 1 &&
+	    g_hash_table_contains(r->roots, path))
+		return false;
+	return scan_filter(r, path, st) && !skip_subvol(r, path, st) &&
+	       (S_ISREG(st->stx_mode) || fs_lock_same_fs(r->lock, path, st));
 }
 
 /*
@@ -326,15 +240,109 @@ static bool check_root(struct scan_rootset *r, struct dbhandle *db,
 	if (!fs_lock_root(r->lock, path, st))
 		return false;
 	/*
-	 * The first root has only now shown the filesystem to be btrfs, so the
-	 * filter could not ask about its subvolume. Nothing below a directory
-	 * would get past the filter either, but a file named as the root would.
+	 * Only a file. A directory is walked though its subvolume is read-only,
+	 * and the walk leaves out what lies in it: writable subvolumes may lie
+	 * below (/home and /var on a system whose / is a read-only snapshot).
 	 */
-	if (skip_subvol(r, path, st)) {
+	if (S_ISREG(st->stx_mode) && skip_subvol(r, path, st)) {
 		root_record(r, path, ROOT_REJECTED);
 		return false;
 	}
 	return true;
+}
+
+/*
+ * The way the walk takes from the nearest root at or above a path down to it,
+ * one directory at a time. The nearest root decides: the walk from one further
+ * up leaves it to its own (scan_roots_admit()), and without -r only the nearest
+ * can reach the path at all.
+ */
+struct descent {
+	const struct scan_rootset *r;
+	enum root_kind	root;	/* what became of that root */
+	/*
+	 * A copy of the path, cut behind the directory reached. Zeroed past the
+	 * end: PCRE2's JIT reads a word at a time, and memcheck flags a branch
+	 * on what follows a stored row's path (process_dir()).
+	 */
+	char		*path;
+	char		*at;	/* where the directory reached (or the root) ends */
+	bool		cut;	/* *at was a '/' */
+	struct stat	st;	/* of the directory reached */
+};
+
+enum descent_step {
+	STEP_ENTER,		/* `path` is the next directory; walked into */
+	STEP_LEFT_OUT,		/* ... one the walk passes by */
+	STEP_UNKNOWN,		/* ... one that cannot be stat'ed */
+	STEP_DONE,		/* no directory left: `path` is whole again */
+};
+
+static void descent_end(struct descent *d)
+{
+	g_free(d->path);
+}
+
+/* False for a path no root of this run covers, by place or by depth. */
+static bool descent_begin(struct descent *d, const struct scan_rootset *r,
+			  const char *path)
+{
+	size_t len = strlen(path);
+	gpointer kind;
+
+	*d = (struct descent){ .r = r };
+	if (!r->roots)
+		return false;
+	d->path = g_malloc0(len + 1 + NAME_MAX);
+	memcpy(d->path, path, len);
+	d->at = d->path + len;
+	for (;;) {
+		char end = *d->at;
+		bool found;
+
+		*d->at = '\0';
+		found = g_hash_table_lookup_extended(r->roots,
+						     *d->path ? d->path : "/",
+						     NULL, &kind);
+		*d->at = end;
+		if (found)
+			break;
+		d->at = memrchr(d->path, '/', (size_t)(d->at - d->path));
+		if (!d->at)
+			return false;
+	}
+	d->root = GPOINTER_TO_INT(kind);
+	return r->recurse || !*d->at || !strchr(d->at + 1, '/');
+}
+
+/* Whether the path is itself a root. */
+static bool descent_at_root(const struct descent *d)
+{
+	return !d->cut && !*d->at;
+}
+
+static enum descent_step descend(struct descent *d)
+{
+	char *next;
+
+	if (d->cut)
+		*d->at = '/';
+	next = *d->at ? strchr(d->at + 1, '/') : NULL;
+	d->cut = next != NULL;
+	if (!next)
+		return STEP_DONE;
+	*next = '\0';
+	d->at = next;
+
+	if (is_excluded(d->path, true))
+		return STEP_LEFT_OUT;
+	if (longpath_lstat(d->path, &d->st))
+		return STEP_UNKNOWN;
+	/* A symlink by now: the walk does not follow it (process_dir()). */
+	if (!S_ISDIR(d->st.st_mode) ||
+	    in_skipped_subvol(d->r, d->path, d->st.st_dev))
+		return STEP_LEFT_OUT;
+	return STEP_ENTER;
 }
 
 /*
@@ -361,36 +369,27 @@ static bool check_root(struct scan_rootset *r, struct dbhandle *db,
  * below a subdirectory only with -r, and through no directory that is
  * excluded, a symlink or another filesystem. An exclude works only because the
  * walk never enters the directory, so a prefix match seeded a file under
- * `--exclude vm` all the same (#281).
+ * `--exclude vm` all the same (#281). A root is not seeded here: it is queued
+ * already, ahead of these.
  */
 static bool walk_would_reach(const struct scan_rootset *r, const char *path)
 {
-	_cleanup_(freep) char *dir = strdup(path);
-	enum root_kind kind;
-	size_t len;
-	char *p;
+	_cleanup_(descent_end) struct descent d;
+	enum descent_step step;
 
-	if (!dir || !nearest_root(r, path, &kind, &len) ||
-	    kind == ROOT_REJECTED)
+	if (!descent_begin(&d, r, path) || d.root == ROOT_REJECTED ||
+	    descent_at_root(&d))
 		return false;
-	if (!dir[len])
-		return true;			/* the root itself */
-	for (p = dir + len;; *p = '/') {
-		struct statx st;
+	while ((step = descend(&d)) == STEP_ENTER) {
+		const struct statx st = {
+			.stx_dev_major = major(d.st.st_dev),
+			.stx_dev_minor = minor(d.st.st_dev),
+		};
 
-		p = strchr(p + 1, '/');
-		if (!p)
-			return true;		/* the file's own component */
-		if (!r->recurse)
-			return false;
-		*p = '\0';
-		/* longpath-ok: as for the file below; declining is safe. */
-		if (statx(AT_FDCWD, dir, AT_SYMLINK_NOFOLLOW,
-			  STATX_BASIC_STATS, &st) ||
-		    !(st.stx_mask & STATX_BASIC_STATS) ||
-		    !S_ISDIR(st.stx_mode) || !check_child(r, dir, &st))
+		if (!fs_lock_same_fs(r->lock, d.path, &st))
 			return false;
 	}
+	return step == STEP_DONE;
 }
 
 void scan_roots_seed_checkpointed(const struct scan_rootset *r,
@@ -417,9 +416,7 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
 			  STATX_BASIC_STATS, &st) ||
 		    !(st.stx_mask & STATX_BASIC_STATS) || !S_ISREG(st.stx_mode))
 			continue;
-		/* Not a root, so a rejection must not count as a root that
-		 * failed to lock. */
-		if (!check_child(r, paths[i], &st))
+		if (!scan_roots_admit(r, paths[i], &st))
 			continue;
 
 		scan_walk_push_file(r->walk, paths[i], &st);
@@ -435,54 +432,45 @@ void scan_roots_seed_checkpointed(const struct scan_rootset *r,
 	free(paths);
 }
 
+enum reach {
+	REACH_NOT_ASKED,	/* outside the roots, or deeper than the walk */
+	REACH_LEFT_OUT,		/* the walk never takes a path there */
+	REACH_YES,
+};
+
+/* What the way to a stored path, and its name, say about it. */
+static enum reach stored_path_reach(const struct scan_rootset *r,
+				    const char *path)
+{
+	_cleanup_(descent_end) struct descent d;
+	enum descent_step step;
+
+	if (!descent_begin(&d, r, path))
+		return REACH_NOT_ASKED;
+	if (d.root == ROOT_REJECTED)
+		return REACH_LEFT_OUT;
+	if (descent_at_root(&d))
+		return REACH_YES;		/* whatever its name */
+	while ((step = descend(&d)) != STEP_DONE)
+		if (step == STEP_LEFT_OUT)
+			return REACH_LEFT_OUT;
+	return is_excluded(d.path, false) ? REACH_LEFT_OUT : REACH_YES;
+}
+
 bool scan_roots_reject_path(const struct scan_rootset *r, const char *path)
 {
-	g_autofree char *dir = NULL;
-	enum root_kind kind;
-	size_t len, n;
-
-	if (!root_in_reach(r, path, &kind, &len))
-		return false;
-	if (kind == ROOT_REJECTED)
-		return true;
-	if (!path[len])
-		return false;			/* a root it took */
-
-	/*
-	 * Zeroed past the end: PCRE2's JIT reads a word at a time, and memcheck
-	 * flags a branch on what follows a stored row's path (process_dir()).
-	 */
-	n = strlen(path);
-	dir = g_malloc0(n + 1 + NAME_MAX);
-	memcpy(dir, path, n);
-	for (char *p = strchr(dir + len + 1, '/'); p; p = strchr(p + 1, '/')) {
-		struct stat st;
-		bool rejected;
-
-		*p = '\0';
-		rejected = is_excluded(dir, true) ||
-			   (r->skip_readonly_subvols &&
-			    longpath_lstat(dir, &st) == 0 &&
-			    in_skipped_subvol(r, dir, st.st_dev, NULL));
-		*p = '/';
-		if (rejected)
-			return true;
-	}
-	return is_excluded(dir, false);
+	return stored_path_reach(r, path) == REACH_LEFT_OUT;
 }
 
 bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
 			   uint64_t ino, uint64_t subvol)
 {
-	enum root_kind kind;
+	enum reach reach = stored_path_reach(r, path);
 	uint64_t now;
 	struct stat st;
-	size_t len;
 
-	if (scan_roots_reject_path(r, path))
-		return true;
-	if (!root_in_reach(r, path, &kind, &len))
-		return false;
+	if (reach != REACH_YES)
+		return reach == REACH_LEFT_OUT;
 	/* Unreadable, or gone this instant: nothing to say about it. */
 	if (longpath_lstat(path, &st))
 		return false;
@@ -500,7 +488,7 @@ bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
 	if (fs_lock_get(r->lock)->is_btrfs &&
 	    subvol_cache_get(r->subvols, st.st_dev, &now) && now != subvol)
 		return true;
-	return in_skipped_subvol(r, path, st.st_dev, NULL);
+	return in_skipped_subvol(r, path, st.st_dev);
 }
 
 int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)

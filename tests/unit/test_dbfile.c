@@ -708,6 +708,12 @@ MU_TEST(test_dbfile_dropping_block_hashes_clears_their_flag) {
 		 rest + FILE_HASH_KINDS_KNOWN);
 	/* Nothing left open. */
 	mu_check(!dbfile_group_open(db));
+
+	/* Block hashes dropped by a binary that did not know the flag. */
+	mu_check(!dbfile_set_file_flags(db, a, rest | FILE_BLOCK_HASHES));
+	mu_check(dbfile_drop_block_hashes(db) == 0);
+	mu_check(dbfile_query_u64(db->db, "select sum(flags) from files") ==
+		 rest + FILE_HASH_KINDS_KNOWN);
 }
 
 /*

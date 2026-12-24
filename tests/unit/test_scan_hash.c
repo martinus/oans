@@ -508,9 +508,11 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 
 /* The hashes a run computes, as the flags its rows carry. */
 MU_TEST(test_scan_hash_kinds_follow_the_parameters) {
-	const unsigned int e = FILE_EXTENT_HASHES, b = FILE_BLOCK_HASHES;
+	const unsigned int known = FILE_HASH_KINDS_KNOWN,
+			   e = known | FILE_EXTENT_HASHES,
+			   b = known | FILE_BLOCK_HASHES;
 
-	mu_check(scan_hash_kinds(&(struct hash_params){0}) == 0);
+	mu_check(scan_hash_kinds(&(struct hash_params){0}) == known);
 	mu_check(scan_hash_kinds(&(struct hash_params){
 				 .extent_hashes = true }) == e);
 	mu_check(scan_hash_kinds(&(struct hash_params){
@@ -532,8 +534,10 @@ MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 				      .file_state = state };
 	struct hash_rows rows = {0};
 	struct checkpoint_unit u = { .rows = &rows, .fileid = id, .cp = &cp };
-	const unsigned int kinds[] = { FILE_BLOCK_HASHES | FILE_EXTENT_HASHES,
-				       FILE_EXTENT_HASHES };
+	const unsigned int kinds[] = {
+		FILE_HASH_KINDS_KNOWN | FILE_BLOCK_HASHES | FILE_EXTENT_HASHES,
+		FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES,
+	};
 
 	mu_check(state != NULL);
 	for (unsigned int i = 0; i < ARRAY_SIZE(kinds); i++) {
@@ -542,7 +546,7 @@ MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 		u.kinds = kinds[i];
 		mu_assert_int_eq(0, checkpoint_work(db, &u));
 		mu_assert_int_eq(0, dbfile_describe_file(db, 930700, 0, &got));
-		mu_check(got.flags == (kinds[i] | FILE_HASH_KINDS_KNOWN));
+		mu_check(got.flags == kinds[i]);
 	}
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from scan_checkpoints") == 1);
@@ -550,18 +554,18 @@ MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 
 /*
  * A checkpoint without an extent digest in progress is resumed by a run that
- * hashes extents only if its own run hashed them too: not inside a data extent
- * (#281), nor at an extent's end with none stored.
+ * hashes extents at an extent's end, but not inside a data extent: its own run
+ * hashed none (#281). The row's flags say so too, unless the run was an older
+ * binary's.
  */
 MU_TEST(test_a_resume_needs_the_extents_before_it) {
 	static const struct {
 		uint64_t off;
-		bool no_extents, extent_hashes, adopted;
+		bool extent_hashes, adopted;
 	} cases[] = {
-		{ 4096, false, true, true },
-		{ 4096, true, true, false },
-		{ 4096, true, false, true },
-		{ 12288, false, true, false },
+		{ 4096, true, true },
+		{ 12288, true, false },
+		{ 12288, false, true },
 	};
 	const struct fm_rec recs[] = {
 		{ 0, 1 << 20, 4096, 0 },
@@ -576,8 +580,7 @@ MU_TEST(test_a_resume_needs_the_extents_before_it) {
 	hb_init(&fs, &wk, ids, ARRAY_SIZE(cases), 930800, NULL);
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
 		struct scan_resume r = { .off = cases[i].off,
-					 .csum = start_running_checksum(),
-					 .no_extents = cases[i].no_extents };
+					 .csum = start_running_checksum() };
 		struct file_to_scan file = { .path = "/hb/resumed",
 					     .fileid = ids[i], .resume = &r };
 		struct hash_core hc = { .fiemap = map,

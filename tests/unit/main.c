@@ -67,7 +67,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_SUITE_CONFIGURE(NULL, teardown_no_filerec_referenced);
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
-	MU_RUN(test_running_checksum_state_version);
+	MU_RUN(test_running_checksum_refuses_another_generation);
 	MU_RUN(test_a_reused_running_checksum_saves_what_a_fresh_one_does);
 	MU_RUN(test_digest_to_hex);
 	MU_RUN(test_is_block_zeroed);
@@ -93,7 +93,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_sizes_the_staging_rows_from_the_mapped_blocks);
 	MU_RUN(test_hash_core_saves_no_extent_state_between_extents);
 	MU_RUN(test_block_len);
-	MU_RUN(test_is_file_renamed);
+	MU_RUN(test_a_row_moves_when_its_name_is_stale);
 	MU_RUN(test_two_swapped_files_each_get_a_row_of_their_own);
 	MU_RUN(test_seen_inode);
 	MU_RUN(test_seen_files);
@@ -111,9 +111,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
-	MU_RUN(test_a_file_met_twice_is_scanned_once);
-	MU_RUN(test_a_row_under_a_left_out_link_moves_to_the_visited_one);
+	MU_RUN(test_a_seeded_file_is_scanned_once);
 	MU_RUN(test_a_row_lacking_a_needed_kind_is_not_up_to_date);
+	MU_RUN(test_a_file_that_cannot_be_opened_keeps_its_hashes);
 	MU_RUN(test_an_older_row_is_asked_for_its_hashes_once);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
@@ -295,7 +295,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_roots_a_path_is_left_out_by_where_it_lies);
 	MU_RUN(test_scan_roots_without_recurse_a_deeper_path_is_not_judged);
 	MU_RUN(test_scan_roots_the_root_directory_covers_everything);
-	MU_RUN(test_scan_roots_overlap);
+	MU_RUN(test_scan_roots_the_walk_leaves_a_root_to_itself);
+	MU_RUN(test_scan_roots_a_row_below_a_symlink_goes);
 	MU_RUN(test_scan_roots_a_row_goes_by_what_is_at_its_path);
 	MU_RUN(test_scan_roots_a_row_of_another_subvolume_goes);
 	MU_RUN(test_scan_roots_a_row_in_a_skipped_subvolume_goes);

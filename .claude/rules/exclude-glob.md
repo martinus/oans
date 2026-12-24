@@ -20,4 +20,4 @@ paths:
 - The hashfile and its `-wal`/`-shm` go in via `add_exclude_path()` (literal, from `cli_parse()`), never as globs: `*` or `[` in that path must not be a wildcard.
 - Per-pattern match counts back the "matched nothing" warning; `glob_set_stat()` enumerates user patterns only.
 - The set lives until `filescan_release()`: the prune matches stored rows against it (`hashfile-sqlite.md`), each directory below the root and then the file, as the walk would have met them.
-- A path handed to the matcher needs defined bytes past its end: PCRE2's JIT reads a word at a time, and memcheck flags the branch. Zero the tail (`process_dir()`, `scan_roots_reject_path()`), or the valgrind legs fail.
+- A path handed to the matcher needs defined bytes past its end: PCRE2's JIT reads a word at a time, and memcheck flags the branch. Zero the tail (`process_dir()`, `descent_begin()`), or the valgrind legs fail.

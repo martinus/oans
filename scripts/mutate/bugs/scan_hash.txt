@@ -173,8 +173,7 @@
 # test_a_checkpoint_says_which_hashes_its_run_computed.
 <<<
 	if (!ret)
-		ret = dbfile_set_file_flags(wdb, u->fileid,
-					    u->kinds | FILE_HASH_KINDS_KNOWN);
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
 	return ret;
 ===
 	return ret;
@@ -184,27 +183,37 @@
 # Not a shipped bug: an ordinary run resuming a partial one claims block hashes
 # for the part it hashed without them. Caught by the same test.
 <<<
-		ret = dbfile_set_file_flags(wdb, u->fileid,
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
 ===
-		ret = dbfile_add_file_flags(wdb, u->fileid,
+		ret = dbfile_add_file_flags(wdb, u->fileid, u->kinds);
 >>>
 
 # a run claims extent hashes it does not compute
 # Not a shipped bug: an ordinary run after an only_whole_files one takes every
 # file for up to date. Caught by test_scan_hash_kinds_follow_the_parameters.
 <<<
-	return (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
 ===
-	return FILE_EXTENT_HASHES |
+	       FILE_EXTENT_HASHES |
 >>>
 
-# a checkpoint whose run hashed no extents is resumed at an extent's end
-# The extents before it stay without a digest for good. Caught by
-# test_a_resume_needs_the_extents_before_it.
+# a checkpoint without extent state is resumed inside a data extent
+# #281: the extent's digest covered only the part from the offset on, for good.
+# Caught by test_a_resume_needs_the_extents_before_it.
 <<<
-		   (r->no_extents ||
-		    (e && e->fe_logical < r->off &&
+		   e->fe_logical < r->off &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
 ===
-		   (
-		    (e && e->fe_logical < r->off &&
+		   e->fe_logical < r->off && r->ext_len &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+>>>
+
+# a run's rows do not say that they know their hashes
+# Not a shipped bug: every later run asks the stored rows, which for a file
+# without any (zeroes under --skip-zeroes) means hashing it again each time.
+# Caught by test_scan_hash_kinds_follow_the_parameters.
+<<<
+	return FILE_HASH_KINDS_KNOWN |
+===
+	return
 >>>

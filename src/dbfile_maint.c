@@ -5,7 +5,6 @@
  * nothing here looks at the filesystem.
  */
 
-#include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -33,8 +32,6 @@
  */
 int dbfile_create_search_indexes(struct dbhandle *db)
 {
-	int ret;
-
 #define CREATE_SEARCH_INDEXES						\
 "create index if not exists idx_blocks_digest on blocks(digest);"	\
 "create index if not exists idx_extents_digest_len on extents(digest, len);" \
@@ -44,10 +41,7 @@ int dbfile_create_search_indexes(struct dbhandle *db)
 "drop index if exists idx_blocks_digest;"				\
 "drop index if exists idx_extents_digest_len;"				\
 "drop index if exists idx_files_digest_size;"
-	ret = sqlite3_exec(db->db, CREATE_SEARCH_INDEXES, NULL, NULL, NULL);
-	if (ret)
-		perror_sqlite(ret, "creating search indexes");
-	return ret;
+	return dbfile_exec(db->db, CREATE_SEARCH_INDEXES);
 }
 
 /*
@@ -65,31 +59,23 @@ int dbfile_create_search_indexes(struct dbhandle *db)
 
 int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 {
-	int64_t before;
-	int ret;
-
-	before = (int64_t)dbfile_query_u64(db->db, "select count(*) from blocks");
-	if (!before)
-		return 0;
+	int64_t before = (int64_t)dbfile_query_u64(db->db,
+						   "select count(*) from blocks");
 
 	/*
 	 * In one transaction, so that no row claims block hashes that are gone:
 	 * the next partial run would take it for up to date and find nothing.
+	 * Also with no block hash stored: a binary that did not know the flag
+	 * may have dropped them.
 	 */
 #define CLEAR_BLOCK_HASHES_FLAG						\
-"update files set flags = flags & ~0x80 where flags & 0x80"
-	static_assert(FILE_BLOCK_HASHES == 0x80, "the mask above");
+"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
+" where flags & " G_STRINGIFY(FILE_BLOCK_HASHES)
 	if (dbfile_begin_trans(db->db))
 		return -1;
-	ret = sqlite3_exec(db->db, "delete from blocks", NULL, NULL, NULL);
-	if (!ret)
-		ret = sqlite3_exec(db->db, CLEAR_BLOCK_HASHES_FLAG, NULL, NULL,
-				   NULL);
-	if (ret)
-		perror_sqlite(ret, "deleting block hashes");
-	else
-		ret = dbfile_commit_trans(db->db);
-	if (ret) {
+	if (dbfile_exec(db->db, "delete from blocks") ||
+	    dbfile_exec(db->db, CLEAR_BLOCK_HASHES_FLAG) ||
+	    dbfile_commit_trans(db->db)) {
 		dbfile_abort_trans(db->db);
 		return -1;
 	}
@@ -99,11 +85,7 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 
 int dbfile_vacuum(struct dbhandle *db)
 {
-	int ret = sqlite3_exec(db->db, "VACUUM", NULL, NULL, NULL);
-
-	if (ret)
-		perror_sqlite(ret, "vacuuming hashfile");
-	return ret;
+	return dbfile_exec(db->db, "VACUUM");
 }
 
 void dbfile_maybe_vacuum(struct dbhandle *db)
