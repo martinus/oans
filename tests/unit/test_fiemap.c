@@ -1028,6 +1028,7 @@ static struct {
 	unsigned int fail_at;		/* 1-based call to fail; 0 none */
 	unsigned int first_count;	/* what the first count answers */
 	uint32_t flags[8];		/* fm_flags, per call */
+	uint64_t start[8];		/* fm_start, per call */
 } ff;
 
 static int ff_ioctl(int fd, unsigned long request, void *arg)
@@ -1037,6 +1038,7 @@ static int ff_ioctl(int fd, unsigned long request, void *arg)
 
 	if (fd != 77 || request != FS_IOC_FIEMAP || ff.calls >= 8)
 		abort();
+	ff.start[ff.calls] = fm->fm_start;
 	ff.flags[ff.calls++] = fm->fm_flags;
 	if (ff.calls == ff.fail_at) {
 		errno = EIO;
@@ -1080,6 +1082,7 @@ MU_TEST(test_fiemap_a_failed_ioctl_fails_the_map) {
 	struct capture c;
 	char *out, *err;
 	unsigned int got[5];
+	bool mapped[5];
 	int errs[5];
 
 	capture_start(&c);
@@ -1088,6 +1091,7 @@ MU_TEST(test_fiemap_a_failed_ioctl_fails_the_map) {
 		errno = 0;
 		fm = map_whole_file(&ff_ops, 77);
 		errs[i] = errno;
+		mapped[i] = fm != NULL;
 		got[i] = fm ? fm->fm_mapped_extents : 0;
 		free(fm);
 	}
@@ -1097,36 +1101,49 @@ MU_TEST(test_fiemap_a_failed_ioctl_fails_the_map) {
 	g_free(err);
 
 	mu_assert_int_eq(3, got[0]);
-	mu_check(ff.flags[0] & FIEMAP_FLAG_SYNC);
+	/* One flush, and only the count of the tail starts past the head. */
+	for (unsigned int i = 0; i < calls; i++) {
+		mu_check(ff.flags[i] == (i == 0 ? FIEMAP_FLAG_SYNC : 0));
+		mu_check((ff.start[i] == 0) == (i != 2));
+	}
 	for (unsigned int i = 1; i <= calls; i++) {
-		mu_assert_int_eq(0, got[i]);
+		mu_check(!mapped[i]);
 		mu_assert_int_eq(EIO, errs[i]);
 	}
 }
 
 /*
  * A range without extents is an answer; an error is not, and says so. Both give
- * the dedupe phase no map.
+ * the dedupe phase no map. A count alone has no other answer than 0.
  */
 MU_TEST(test_fiemap_range_reports_an_error_but_not_a_hole) {
 	struct fiemap *hole, *failed;
-	char *out[2], *err[2];
+	unsigned int count, flags;
+	char *out[3], *err[3];
 	struct capture c;
 
 	ff = (typeof(ff)){0};
 	capture_start(&c);
 	hole = do_fiemap_range(&ff_ops, 77, 4096, 4096);
 	capture_stop(&c, &out[0], &err[0]);
+	flags = ff.flags[0];
 
 	ff = (typeof(ff)){ .fail_at = 1 };
 	capture_start(&c);
 	failed = do_fiemap_range(&ff_ops, 77, 0, 4096);
 	capture_stop(&c, &out[1], &err[1]);
 
+	capture_start(&c);
+	count = fiemap_count_extents(-1, 0, 4096);
+	capture_stop(&c, &out[2], &err[2]);
+
 	mu_check(!hole && !failed);
+	mu_assert_int_eq(0, flags);
+	mu_assert_int_eq(0, count);
 	mu_check(err[0][0] == '\0');
 	mu_check(strstr(err[1], strerror(EIO)) != NULL);
-	for (unsigned int i = 0; i < 2; i++) {
+	mu_check(strstr(err[2], strerror(EBADF)) != NULL);
+	for (unsigned int i = 0; i < 3; i++) {
 		g_free(out[i]);
 		g_free(err[i]);
 	}
