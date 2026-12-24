@@ -82,8 +82,7 @@ class ScanScopeTest(DuperemoveTest):
         self.mkrand("tree/a", 8000)
         self.dm("-r", self.path("tree"))
         self.assertEqual(0, self.rc, self.out)
-        real = self.hf_query("select keyval from config "
-                             "where keyname = 'fs_uuid'")[0][0]
+        real = self.hf_config("fs_uuid")
         if isinstance(real, bytes):
             real = real.decode()
         other = "01234567-89ab-cdef-0123-456789abcdef"

@@ -565,6 +565,11 @@ class DuperemoveTest(unittest.TestCase):
         rows = self.hf_query(sql, params)
         return rows[0][0] if rows else None
 
+    def hf_config(self, name):
+        """One value of the hashfile's config table, None when not stored."""
+        return self.hf_scalar("select keyval from config where keyname = ?",
+                              (name,))
+
     def files_fingerprint(self):
         """Stable digest over the files table identity columns."""
         rows = self.hf_query(
