@@ -138,15 +138,36 @@
 		st->wall_ns / 1e9, st->commits, st->groups,
 >>>
 
-# partial mode batches its commits too
-# Written with the batched commits, caught by ab-compare's partial cases before
-# it shipped: the search threads' handle opens write the config table, which
-# the sink's open transaction refuses ("database is locked"), so they search
-# nothing. Caught by test_dedupe_driver_partial_mode_commits_each_group.
+# the block search starts with groups in flight and their rows uncommitted
+# Not a shipped bug: as the batched commits were first written, there was no
+# drain here, the search threads' handle opens (which write the config table)
+# failed behind the sink's open transaction, and they searched nothing. Caught
+# by test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction.
 <<<
-	if (cfg->do_block_hash)
-		s->max_groups = 1;
+	dedupe_drain(ph);
+	if (interrupted()) {
 ===
+	if (interrupted()) {
+>>>
+
+# the block search starts behind a COMMIT that failed
+# Not a shipped bug: written with the batched commits of partial mode. Caught by
+# test_dedupe_driver_no_search_behind_a_transaction_left_open.
+<<<
+	if (rows_uncommitted(dd)) {
+===
+	if (0 && rows_uncommitted(dd)) {
+>>>
+
+# a window not searched for a failed COMMIT counts as done
+# Caught by test_dedupe_driver_no_search_behind_a_transaction_left_open.
+<<<
+			"(%u, %u]\n", seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
+		return true;
+===
+			"(%u, %u]\n", seq_lo, seq_hi);
+		return true;
 >>>
 
 # a failed block search moves the watermark past its window

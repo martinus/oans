@@ -379,7 +379,6 @@ MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
 	char dir[PATH_MAX], *path;
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
-	struct options cfg = {0};
 	struct dedupe_sink_hashfile hs;
 	struct dedupe_sink_ops ops;
 	struct dedupe_sink_group group = { .locked = dd_locked };
@@ -395,7 +394,7 @@ MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
 
 	dd.write_db = db;
 	dd.config.dedupe_seq = 0;
-	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	ops = dedupe_sink_hashfile(&hs, db);
 	dd.sink = &hs;
 	dedupe_advance_seq(&dd, 1);
 	stored[0] = dd_stored_seq(db);
@@ -455,7 +454,6 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	char dir[PATH_MAX], *path;
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
-	struct options cfg = {0};
 	struct dedupe_sink_hashfile hs;
 	struct dedupe_sink_ops ops;
 	/* B sorts before A before C ... on every byte order. */
@@ -480,7 +478,7 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 
 	dd.write_db = db;
 	dd.config.dedupe_seq = 5;
-	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	ops = dedupe_sink_hashfile(&hs, db);
 	ops.retry_files(ops.arg, dig[4], f + E, 2);
 	ops.retry_files(ops.arg, dig[3], f + D, 2);
 	ops.retry_files(ops.arg, dig[1], f + A, 2);
@@ -861,41 +859,10 @@ MU_TEST(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes) {
 }
 
 /*
- * The run's sink commits DEDUPE_COMMIT_GROUPS groups at a time, but in
- * partial mode each group by itself: its search threads open their handles
- * during the phase, and the open writes the config table, which a transaction
- * kept open across groups would refuse them.
- */
-MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
-	struct options partial = { .do_block_hash = true };
-	struct options plain = { .do_block_hash = false };
-	struct dedupe_sink_hashfile hs;
-	struct dedupe_sink_ops ops;
-	unsigned int partial_groups, plain_groups;
-	struct dbhandle *db = dbfile_open_handle(NULL);
-
-	if (!db)
-		abort();
-	ops = dedupe_sink_for_run(&hs, db, &partial);
-	partial_groups = hs.max_groups;
-	dedupe_sink_hashfile_end(&hs);
-	ops = dedupe_sink_for_run(&hs, db, &plain);
-	plain_groups = hs.max_groups;
-	mu_check(ops.arg == &hs && ops.commit_group && ops.flush);
-	dedupe_sink_hashfile_end(&hs);
-	dbfile_close_handle(db);
-
-	mu_assert_int_eq(1, (int)partial_groups);
-	mu_assert_int_eq(DEDUPE_COMMIT_GROUPS, (int)plain_groups);
-}
-
-/*
  * A search worker that cannot open the hashfile leaves its file unsearched, so
  * the window counts as one whose load failed: the run exits 1 and the
  * watermark stays before it. Without -d the groups found are still printed, and
  * that the list is incomplete.
- * Registered ahead of
- * test_the_extent_search_driven_by_its_pool, whose threads keep a handle.
  */
 MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	char dir[PATH_MAX], *path, *out, *err, *rep_out, *rep_err;
@@ -932,7 +899,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 
 	dd.write_db = db;
 	dd.config.dedupe_seq = 0;
-	sink = dedupe_sink_for_run(&hs, db, &cfg);
+	sink = dedupe_sink_hashfile(&hs, db);
 	dd.sink = &hs;
 	extents_search_init(&sp);
 	capture_start(&c);
@@ -975,6 +942,170 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	g_free(err);
 	g_free(rep_out);
 	g_free(rep_err);
+}
+
+/*
+ * A phase on the in-memory hashfile, with a sink whose timer never commits and
+ * a search pool that opens handles of its own: in memory an open behind another
+ * connection's transaction fails at once (SQLITE_LOCKED), where a hashfile
+ * waits out the busy timeout. Files 0 to 3 are for the caller's groups, 4 and 5
+ * have a block in common for the search. All exist: a worker commits no group
+ * whose members are gone.
+ */
+struct dd_partial {
+	char			dir[PATH_MAX];
+	struct dbhandle		*db;
+	struct dedupe_driver	dd;
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops	sink;
+	struct dedupe_phase	phase;
+	int64_t			id[6];
+	char			name[6][PATH_MAX];
+};
+
+static void dd_partial_begin(struct dd_partial *p, char *search_hashfile)
+{
+	const struct search_params sp = {
+		.nthreads = 2, .hashfile = search_hashfile,
+	};
+	struct block_csum block = { .loff = 0 };
+	struct extent_csum ext = { .loff = 0, .len = 8192 };
+
+	*p = (struct dd_partial){0};
+	scratch_make(p->dir, "partial");
+	p->db = memdb();
+	digest_of(block.digest, 9);
+	for (unsigned int i = 0; i < 6; i++) {
+		g_autofree char *base = g_strdup_printf("f%u", i);
+		unsigned char d[DIGEST_LEN];
+		struct stat st;
+
+		scratch_file(p->dir, base, 8192, 1, p->name[i]);
+		if (stat(p->name[i], &st))
+			abort();
+		p->id[i] = put_row(p->db, p->name[i], st.st_ino, 0, 8192, 1);
+		digest_of(d, i + 1);
+		/* An extent of its own, which the search may move. */
+		digest_of(ext.digest, 30 + i);
+		ext.poff = 1048576 * i;
+		if (dbfile_update_scanned_file(p->db, p->id[i], d, 0, 1) ||
+		    dbfile_store_extent_hashes(p->db, p->id[i], 1, &ext) ||
+		    (i >= 4 && dbfile_store_block_hashes(p->db, p->id[i], 1,
+							 &block)))
+			abort();
+	}
+	if (dedupe_driver_load_config(&p->dd, p->db))
+		abort();
+	p->dd.write_db = p->db;
+	p->sink = dedupe_sink_hashfile(&p->hs, p->db);
+	p->hs.max_age_ns = UINT64_MAX;
+	p->dd.sink = &p->hs;
+	extents_search_init(&sp);
+	dedupe_phase_begin(&p->phase, dedupe_advance_seq, &p->dd,
+			   &dedupe_io_sys, &p->sink, 1);
+}
+
+/* The phase's end; the watermark it stored. */
+static unsigned int dd_partial_end(struct dd_partial *p)
+{
+	unsigned int stored;
+
+	dedupe_phase_end(&p->phase);
+	dedupe_sink_hashfile_end(&p->hs);
+	extents_search_free();
+	free_all_filerecs();
+	stored = dd_stored_seq(p->db);
+	dbfile_close_handle(p->db);
+	scratch_remove(p->dir);
+	return stored;
+}
+
+/*
+ * The search threads open their handles with no transaction open: the drain
+ * before the search waits for every group, and its reap commits their rows.
+ * Two groups and one worker, held back per group: the search is asked for with
+ * the first one's rows uncommitted and the second one still to come.
+ */
+MU_TEST(test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction) {
+	struct dd_partial p;
+	struct dedupe_batch *batch;
+	struct capture c;
+	char *out, *err;
+	uint64_t before = 0;
+	bool open_before = false, searched, open_after;
+	unsigned int stored;
+
+	dd_partial_begin(&p, NULL);
+	p.phase.queue.dedupe_delay_us = 100 * 1000;
+	capture_start(&c);
+	batch = dedupe_begin_batch(&p.phase, 0);
+	for (unsigned int i = 0; i < 4; i++) {
+		struct filerec *f = filerec_new(p.name[i], p.id[i], 8192);
+		unsigned char d[DIGEST_LEN];
+
+		digest_of(d, 20 + i / 2);
+		if (!f || insert_one_result(dedupe_batch_files(batch), d, f, 0,
+					    8192, 0))
+			abort();
+	}
+	dedupe_push(&p.phase, batch, true);
+	dedupe_seal_batch(&p.phase, batch);
+	for (unsigned int i = 0; i < 5000 && !before; i++) {
+		g_usleep(1000);
+		dbfile_lock();
+		before = p.hs.groups;
+		open_before = dbfile_group_open(p.db);
+		dbfile_unlock();
+	}
+	searched = stream_search_blocks(&p.dd, p.db, true, &p.phase, 0, 1);
+	dedupe_drain(&p.phase);
+	open_after = dbfile_group_open(p.db);
+	stored = dd_partial_end(&p);
+	capture_stop(&c, &out, &err);
+
+	mu_check(before == 1 && open_before);
+	mu_check(searched && !p.dd.load_failed_any && !p.hs.failed);
+	/* The two groups in one transaction, the search's in one of its own. */
+	mu_check(p.hs.groups == 3 && p.hs.commits == 2 && !open_after);
+	mu_assert_int_eq(1, (int)stored);
+	mu_check(!strstr(err, "locked") && !strstr(err, "Couldn't open"));
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * A COMMIT that failed can leave the transaction open (here for a deferred
+ * foreign key, SQLITE_BUSY in a run). The blocks are not searched then: each
+ * search thread would wait for the write lock with dbfile_lock() held, which
+ * the timer's next try needs. The window counts as failed.
+ */
+MU_TEST(test_dedupe_driver_no_search_behind_a_transaction_left_open) {
+	struct dd_partial p;
+	struct capture c;
+	char *out, *err;
+	bool searched, was_open;
+	unsigned int stored;
+
+	dd_partial_begin(&p, "/nonexistent/h.db");
+	exec(p.db, "create temp table dd_parent(id integer primary key);"
+		   "create temp table dd_child(p integer references"
+		   " dd_parent(id) deferrable initially deferred);"
+		   "begin; insert into dd_child values (7)");
+	capture_start(&c);
+	dedupe_seal_batch(&p.phase, dedupe_begin_batch(&p.phase, 0));
+	was_open = dbfile_group_open(p.db);
+	searched = stream_search_blocks(&p.dd, p.db, true, &p.phase, 0, 1);
+	exec(p.db, "delete from dd_child");
+	stored = dd_partial_end(&p);
+	capture_stop(&c, &out, &err);
+
+	mu_check(was_open && p.hs.failed);
+	mu_check(searched && p.dd.load_failed_any && p.dd.load_failed_at == 0);
+	mu_check(strstr(err, "not searching the blocks of generations (0, 1]"));
+	mu_check(!strstr(err, "Couldn't open db file"));
+	mu_assert_int_eq(0, (int)stored);
+	g_free(out);
+	g_free(err);
 }
 
 /*
