@@ -318,6 +318,10 @@ out:
  * flush); a worker of a later batch may have opened the sink's transaction
  * again since, and then this write commits with that transaction: later, never
  * before the rows it covers.
+ *
+ * Nor does it move once a write of this phase failed: which groups' rows that
+ * took is not known here, so the next run does every group again from where the
+ * watermark stood, and finds shared what is.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
@@ -327,10 +331,17 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 		seq_hi = dd->load_failed_at;
 	if (seq_hi <= dd->config.dedupe_seq)
 		return;
-	dd->config.dedupe_seq = seq_hi;
-	dd->config.blocksize = blocksize;
 	dbfile_lock();
-	dbfile_sync_config(dd->write_db, &dd->config);
+	if (!dd->sink->failed) {
+		unsigned int before = dd->config.dedupe_seq;
+
+		dd->config.dedupe_seq = seq_hi;
+		dd->config.blocksize = blocksize;
+		if (dbfile_sync_config(dd->write_db, &dd->config)) {
+			dd->config.dedupe_seq = before;
+			dd->sink->failed = true;
+		}
+	}
 	dbfile_unlock();
 }
 
@@ -503,6 +514,20 @@ static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s
 }
 
 /*
+ * Where the window at or after `from` that has a file begins, or `max` when
+ * none has. The windows keep their grid; those without a file have nothing to
+ * load, and a hashfile whose highest generation is far off (many small runs, a
+ * damaged row) has millions.
+ */
+static unsigned int next_window(struct dbhandle *db, unsigned int from,
+				unsigned int max, unsigned int stride)
+{
+	unsigned int next = from < max ? dbfile_next_dedupe_seq(db, from) : 0;
+
+	return next ? from + (next - 1 - from) / stride * stride : max;
+}
+
+/*
  * Streaming dedupe: one persistent pool for the whole phase; the main thread is
  * a bounded producer that loads batch i+1 while batch i dedupes (at most two
  * batches in flight), so the pool never drains between generations or between
@@ -520,7 +545,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
-	unsigned int pass = 0;
+	unsigned int i = first_seq;
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -536,13 +561,21 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_for_run(&hs, db, cfg);
+	dd->sink = &hs;
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
-	for (unsigned int i = first_seq; i < max; i += stride) {
-		unsigned int hi = i + stride < max ? i + stride : max;
+	for (;; i += stride) {
+		unsigned int hi;
 		struct dedupe_batch *batch;
+
+		load_lock(inmem);
+		i = next_window(pdb, i, max, stride);
+		load_unlock(inmem);
+		if (i >= max)
+			break;
+		hi = i + stride < max ? i + stride : max;
 
 		/*
 		 * Interrupted: load no further batches. Groups already running
@@ -578,7 +611,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		if (cfg->do_block_hash)
 			dedupe_drain(&phase);
 
-		pdedupe_set_batch(++pass);
+		pdedupe_set_batch((i - first_seq) / stride + 1);
 		batch = dedupe_begin_batch(&phase, hi);
 		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, i, hi,
 				  first_seq);
@@ -588,6 +621,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	*report = dedupe_phase_end(&phase);
 	dedupe_sink_hashfile_end(&hs);
+	dd->sink = NULL;
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, &dd->scanned, elapsed_seconds());
 	if (cfg->scan_stats)
@@ -595,8 +629,12 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	if (!inmem)
 		dbfile_close_handle(pdb);
-	/* A database error while loading is a failed run (#288). */
-	return dd->load_failed_any ? -1 : 0;
+	if (hs.failed)
+		eprintf("Error: a write to the hashfile failed while "
+			"deduplicating. What was deduplicated stays so; the "
+			"next run checks these files again.\n");
+	/* A database error is a failed run (#288). */
+	return dd->load_failed_any || hs.failed ? -1 : 0;
 }
 
 /*
@@ -739,7 +777,8 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		ret = stream_duplicates(dd, cfg, db, first_seq, max, stride,
 					report);
 	} else {
-		for (unsigned int i = first_seq; i < max; i += stride) {
+		for (unsigned int i = next_window(db, first_seq, max, stride);
+		     i < max; i = next_window(db, i + stride, max, stride)) {
 			unsigned int hi = i + stride < max ? i + stride : max;
 
 			if (interrupted())

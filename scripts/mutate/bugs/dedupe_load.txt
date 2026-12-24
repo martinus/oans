@@ -16,7 +16,8 @@
 # before the flush).
 <<<
 	if (!dbfile_group_open(db)) {
-		dbfile_group_begin(db);
+		if (dbfile_group_begin(db))
+			s->failed = true;
 		s->pending = 0;
 ===
 	if (!dbfile_group_open(db)) {
@@ -41,17 +42,18 @@
 # test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush.
 <<<
 		if (g->whole_file)
-			dbfile_remove_extent_hashes(db, r->fileid);
+			ret = dbfile_remove_extent_hashes(db, r->fileid);
 ===
 		if (g->whole_file || r->poff)
-			dbfile_remove_extent_hashes(db, r->fileid);
+			ret = dbfile_remove_extent_hashes(db, r->fileid);
 >>>
 
 # a gone member's files row stays
 # Caught by test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush.
 <<<
 	dbfile_lock();
-	dbfile_remove_file(s->db, filename);
+	if (dbfile_remove_file(s->db, filename))
+		s->failed = true;
 	dbfile_unlock();
 ===
 	dbfile_lock();
@@ -65,10 +67,12 @@
 # from a second thread whether the lock is free after each removal, and frees
 # it if not, so the dbfile tests after it do not hang instead.
 <<<
-	dbfile_remove_file(s->db, filename);
+	if (dbfile_remove_file(s->db, filename))
+		s->failed = true;
 	dbfile_unlock();
 ===
-	dbfile_remove_file(s->db, filename);
+	if (dbfile_remove_file(s->db, filename))
+		s->failed = true;
 >>>
 
 # the group's loop reads one row past n
@@ -240,4 +244,51 @@
 		sink_commit_locked(s);
 ===
 	sink_commit_locked(s);
+>>>
+
+# ---------------------------------------------------------------- failed writes
+
+# a COMMIT that fails is forgotten
+# Shipped up to 1.16.1, as were the next four: a full disk in the dedupe phase
+# printed its error, and the run went on, moved the watermark past the lost
+# rows and exited 0. Each caught by
+# test_dedupe_sink_hashfile_records_every_failed_write.
+<<<
+	if (dbfile_group_commit(s->db))
+		s->failed = true;
+===
+	dbfile_group_commit(s->db);
+>>>
+
+# a BEGIN that fails is forgotten
+<<<
+		if (dbfile_group_begin(db))
+			s->failed = true;
+===
+		dbfile_group_begin(db);
+>>>
+
+# a group's row that fails is forgotten
+<<<
+		if (ret)
+			s->failed = true;
+===
+		(void)ret;
+>>>
+
+# a gone member's removal that fails is forgotten
+<<<
+	if (dbfile_remove_file(s->db, filename))
+		s->failed = true;
+===
+	dbfile_remove_file(s->db, filename);
+>>>
+
+# a group's later row hides an earlier one's failure
+# Not shipped: the way to write it wrong.
+<<<
+		if (ret)
+			s->failed = true;
+===
+		s->failed = ret != 0;
 >>>

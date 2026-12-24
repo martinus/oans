@@ -223,6 +223,16 @@ unsigned int get_max_dedupe_seq(struct dbhandle *db)
 	return sqlite3_column_int64(stmt, 0);
 }
 
+unsigned int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq)
+{
+	char sql[80];
+
+	snprintf(sql, sizeof(sql),
+		 "select min(dedupe_seq) from files where dedupe_seq > %u;",
+		 seq);
+	return dbfile_query_u64(db->db, sql);
+}
+
 /*
  * The two queries of dbfile_count_dupe_work(): how many duplicate groups this
  * dedupe phase touches, and how many bytes it will byte-compare.

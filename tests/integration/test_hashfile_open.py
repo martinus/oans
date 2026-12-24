@@ -9,13 +9,15 @@ reports as it does a full disk, and against hashfiles damaged between runs.
 """
 
 import os
+import re
 import resource
 import signal
 import sqlite3
 import subprocess
 
 import hashfile_fixtures as fx
-from harness import DUPEREMOVE, DuperemoveTest, _settle_scratch
+from harness import (DUPEREMOVE, DuperemoveTest, _settle_scratch,
+                     requires_reflink)
 
 OANS_APP_ID = 0x6F616E73  # ascii "oans"
 
@@ -195,3 +197,68 @@ class HashfileOpenTest(DuperemoveTest):
                 self.assertEqual(want, self.fingerprints())
                 self.dm("-r", self.tree)
                 self.assertNotIn("damaged", self.out)
+
+    def test_a_far_off_generation_takes_no_time(self):
+        """The highest legal one: 2^31 generations, all but two empty."""
+        self.scan(self.tree)
+        self.hf_exec("update files set dedupe_seq = 2147483647 where id = 3")
+        # -v: a -q run without -d or -v loads nothing.
+        self.dm("-rv", self.tree, timeout=60)
+        self.assertDmOk()
+        self.assertNotIn("damaged", self.out)
+
+
+@requires_reflink
+class DedupeWriteFailureTest(DuperemoveTest):
+    """A write that fails in the dedupe phase: the run says so and exits 1,
+    and the watermark stays, so the next run does those groups again."""
+
+    def setUp(self):
+        super().setUp()
+        self.mkdup("tree/a", "tree/b", 131072)
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+
+    def watermark(self):
+        return self.hf_scalar("select keyval from config "
+                              "where keyname = 'dedupe_sequence'")
+
+    def check(self, trigger):
+        before = self.watermark()
+        self.hf_exec(f"create trigger full {trigger} begin "
+                     "select raise(abort, 'disk full'); end")
+        self.dedupe(self.path("tree"))
+        self.assertEqual(1, self.rc, self.out)
+        self.assertEqual(before, self.watermark())
+        return before
+
+    def check_next_run(self, before):
+        self.hf_exec("drop trigger full")
+        self.dedupe(self.path("tree"))
+        self.assertDmOk("with room again")
+        self.assertGreater(self.watermark(), before)
+        self.assertShared(self.path("tree/a"), self.path("tree/b"))
+
+    def test_a_groups_rows(self):
+        before = self.check("before delete on extents")
+        self.assertIn("a write to the hashfile failed while deduplicating",
+                      self.out)
+        self.assertTrue(re.search(r"Reclaimed .* across 1 group", self.out),
+                        "what was deduplicated is still reported: " + self.out)
+        self.check_next_run(before)
+
+    def test_the_watermark(self):
+        before = self.check("before insert on config when "
+                            "new.keyname = 'dedupe_sequence' and "
+                            "new.keyval > 0")
+        self.assertIn("a write to the hashfile failed while deduplicating",
+                      self.out)
+        self.check_next_run(before)
+
+    def test_the_run_history(self):
+        """Not the dedupe phase's, but a failed write all the same."""
+        self.hf_exec("create trigger full before insert on run_history begin "
+                     "select raise(abort, 'disk full'); end")
+        self.dedupe(self.path("tree"))
+        self.assertEqual(1, self.rc, self.out)
+        self.assertGreater(self.watermark(), 0)

@@ -46,8 +46,10 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	unsigned int seq[6], stored[6];
 	unsigned int saved_bs = blocksize, stored_bs;
 	struct dbfile_config cfg;
+	struct dedupe_sink_hashfile hs = {0};
 
 	dd.write_db = db;
+	dd.sink = &hs;
 	dd.config.dedupe_seq = 0;		/* a first scan */
 	blocksize = 8192;
 
@@ -95,6 +97,124 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	mu_assert_int_eq(7, (int)seq[3]);
 	mu_assert_int_eq(0, (int)seq[4]);
 	mu_assert_int_eq(7, (int)stored[4]);	/* untouched since */
+}
+
+/*
+ * After a failed write the watermark stays where it was, in memory and in the
+ * file, for the rest of the phase: which generations lost rows is not known.
+ * Its own write failing is such a failure too, and leaves the value it had.
+ */
+MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_write) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dedupe_sink_hashfile hs = {0};
+	unsigned int seq[4], stored[4];
+	bool failed[4];
+	struct capture c;
+
+	dd.write_db = db;
+	dd.sink = &hs;
+	capture_start(&c);
+	for (unsigned int i = 0; i < 4; i++) {
+		if (i == 1)
+			exec(db, "create trigger t before insert on config "
+				 "begin select raise(abort, 'full'); end");
+		if (i == 2)		/* the disk has room again */
+			exec(db, "drop trigger t");
+		if (i == 3)
+			hs.failed = false;
+		dedupe_advance_seq(&dd, 5 + i);
+		seq[i] = dd.config.dedupe_seq;
+		stored[i] = dd_stored_seq(db);
+		failed[i] = hs.failed;
+	}
+	capture_stop(&c, &out, &err);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_assert_int_eq(5, (int)seq[0]);
+	mu_assert_int_eq(5, (int)stored[0]);
+	mu_check(!failed[0]);
+	mu_assert_int_eq(5, (int)seq[1]);	/* its own write failed */
+	mu_assert_int_eq(5, (int)stored[1]);
+	mu_check(failed[1]);
+	mu_assert_int_eq(5, (int)seq[2]);
+	mu_assert_int_eq(5, (int)stored[2]);
+	mu_assert_int_eq(8, (int)seq[3]);
+	mu_assert_int_eq(8, (int)stored[3]);
+}
+
+/*
+ * The windows keep their grid from the first on, and those without a file are
+ * skipped: a hashfile whose highest generation is 2^31 - 1 has two million of
+ * them at the default stride.
+ */
+MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	unsigned int max = 2000000000, got[8];
+
+	put_row(db, "/w/a", 1, 1, 4096, 10);
+	put_row(db, "/w/b", 2, 1, 4096, 24);
+	put_row(db, "/w/c", 3, 1, 4096, max);
+	got[0] = next_window(db, 0, max, 10);	/* (0, 10] */
+	got[1] = next_window(db, 10, max, 10);	/* (20, 30] */
+	got[2] = next_window(db, 30, max, 10);	/* (max - 10, max] */
+	got[3] = next_window(db, max, max, 10);
+	got[4] = next_window(db, max + 10, max, 10);
+	got[5] = next_window(db, 3, max, 10);	/* (3, 13]: the grid is `from`'s */
+	got[6] = next_window(db, 13, max, 10);	/* (23, 33] */
+	exec(db, "delete from files");
+	got[7] = next_window(db, 0, max, 10);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_assert_int_eq(0, (int)got[0]);
+	mu_assert_int_eq(20, (int)got[1]);
+	mu_assert_int_eq((int)max - 10, (int)got[2]);
+	mu_assert_int_eq((int)max, (int)got[3]);
+	mu_assert_int_eq((int)max, (int)got[4]);
+	mu_assert_int_eq(3, (int)got[5]);
+	mu_assert_int_eq(23, (int)got[6]);
+	mu_assert_int_eq((int)max, (int)got[7]);
+}
+
+/*
+ * A scan whose writer cannot open the hashfile - the disk filled up since the
+ * run opened it - fails the run, before it starts a thread. It aborted.
+ */
+MU_TEST(test_dedupe_driver_a_scan_without_a_writer_fails) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024 };
+	struct filescan fs = {0};
+	uint64_t scanned = 0, skips[SCAN_SKIP__COUNT] = {0};
+	char *roots[] = { dir };
+	struct capture c;
+	int ret;
+
+	cfg.hashfile = g_strdup_printf("%s/gone/h.db", dir);
+	capture_start(&c);
+	ret = scan_files(&dd, &fs, &cfg, false, roots, 1, db, &scanned, skips);
+	capture_stop(&c, &out, &err);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+
+	bool said = strstr(err, "Error: cannot open hashfile") != NULL;
+
+	g_free(cfg.hashfile);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+	mu_assert_int_eq(1, ret);
+	mu_check(said);
 }
 
 /* A hashed file row of `size` bytes with whole-file digest `dig`'s. */

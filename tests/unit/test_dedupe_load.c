@@ -1217,3 +1217,98 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
 	mu_check(sink_poff(db, id[0], 8192) == 1056768);
 }
+
+/* A group of `id`'s two rows through a sink of its own; whether it failed. */
+static bool sink_fails(struct dbhandle *db, int64_t id, bool whole_file)
+{
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+
+	sink_commit(&sink, db, whole_file, (struct dedupe_sink_row[]){
+			{ .fileid = id, .loff = 0, .poff = 1048576 },
+			{ .fileid = id, .loff = 8192, .poff = 1056768 },
+		    }, 2, &probe);
+	sink.flush(sink.arg);
+	sink_stop();
+	return sink_hs.failed;
+}
+
+static int sink_refuse_commit(void *arg [[maybe_unused]])
+{
+	return 1;
+}
+
+static int sink_deny_begin(void *arg, int action, const char *a, const char *b,
+			   const char *c, const char *d)
+{
+	(void)arg, (void)b, (void)c, (void)d;
+	return action == SQLITE_TRANSACTION && !strcmp(a, "BEGIN") ?
+		SQLITE_DENY : SQLITE_OK;
+}
+
+/*
+ * Every write of a worker's report that fails - its BEGIN, a row, the COMMIT,
+ * a gone member's removal - is on record in `failed`, which stops the
+ * watermark and fails the run. They were dropped: a full disk during the
+ * dedupe phase exited 0 with the watermark past rows that never landed. A
+ * sink whose writes worked says so.
+ */
+MU_TEST(test_dedupe_sink_hashfile_records_every_failed_write) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	bool good, good_whole, row, whole, commit, begin, removal, removed;
+	bool released;
+	struct dedupe_sink_ops sink;
+	struct sink_locked_probe probe;
+	int64_t id[3];
+	struct capture c;
+	char *out, *err;
+
+	sink_fixture(db, id);
+	capture_start(&c);
+	good = sink_fails(db, id[0], false);
+	good_whole = sink_fails(db, id[2], true);
+
+	/* The first of two rows: the second one's success must not hide it. */
+	exec(db, "create temp trigger sink_t before update on main.extents "
+		 "when old.loff = 0 begin select raise(abort, 'full'); end");
+	row = sink_fails(db, id[0], false);
+	exec(db, "drop trigger sink_t; create temp trigger sink_t before "
+		 "delete on main.extents begin select raise(abort, 'full'); end");
+	whole = sink_fails(db, id[0], true);
+	exec(db, "drop trigger sink_t");
+
+	sqlite3_commit_hook(db->db, sink_refuse_commit, NULL);
+	commit = sink_fails(db, id[0], false);
+	sqlite3_commit_hook(db->db, NULL, NULL);
+
+	/* BEGIN alone: refused by the authorizer, as SQLITE_BUSY would. */
+	sqlite3_set_authorizer(db->db, sink_deny_begin, NULL);
+	sink = sink_start(db, UINT64_MAX);
+	sink_commit(&sink, db, false, NULL, 0, &probe);
+	sqlite3_set_authorizer(db->db, NULL, NULL);
+	sink_stop();
+	begin = sink_hs.failed;
+
+	sink = sink_start(db, UINT64_MAX);
+	sink.remove_file(sink.arg, "/sink/b");
+	released = sink_lock_released();
+	removed = !sink_hs.failed;
+	exec(db, "create temp trigger sink_t before delete on main.files begin "
+		 "select raise(abort, 'full'); end");
+	sink.remove_file(sink.arg, "/sink/a");
+	released &= sink_lock_released();
+	exec(db, "drop trigger sink_t");
+	sink_stop();
+	removal = sink_hs.failed;
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+
+	mu_check(released);
+	mu_check(!good && !good_whole && removed);
+	mu_check(row);
+	mu_check(whole);
+	mu_check(commit);
+	mu_check(begin);
+	mu_check(removal);
+}

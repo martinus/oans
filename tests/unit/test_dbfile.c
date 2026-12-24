@@ -603,6 +603,30 @@ MU_TEST(test_dbfile_has_scan_config_asks_without_writing) {
 	}
 }
 
+/* The next generation with a file in it, strictly above the one asked for. */
+MU_TEST(test_dbfile_next_dedupe_seq_skips_empty_generations) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	unsigned int got[5];
+
+	exec(db, "create temp table old_seqs as select id, dedupe_seq from "
+		 "files; update files set dedupe_seq = 0");
+	put_row(db, "/next/a", 77001, 1, 4096, 5);
+	put_row(db, "/next/b", 77002, 1, 4096, 2000000000);
+	got[0] = dbfile_next_dedupe_seq(db, 0);
+	got[1] = dbfile_next_dedupe_seq(db, 4);
+	got[2] = dbfile_next_dedupe_seq(db, 5);
+	got[3] = dbfile_next_dedupe_seq(db, 1999999999);
+	got[4] = dbfile_next_dedupe_seq(db, 2000000000);
+	exec(db, "delete from files where filename like '/next/%';"
+		 "update files set dedupe_seq = (select dedupe_seq from "
+		 "old_seqs o where o.id = files.id); drop table old_seqs");
+	mu_assert_int_eq(5, (int)got[0]);
+	mu_assert_int_eq(5, (int)got[1]);
+	mu_assert_int_eq(2000000000, (int)got[2]);
+	mu_assert_int_eq(2000000000, (int)got[3]);
+	mu_assert_int_eq(0, (int)got[4]);
+}
+
 MU_TEST(test_dbfile_files_are_unique_on_the_inode_pair) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 

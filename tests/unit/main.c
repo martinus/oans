@@ -261,6 +261,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
+	MU_RUN(test_dbfile_next_dedupe_seq_skips_empty_generations);
 	MU_RUN(test_dbfile_removing_a_file_takes_its_hashes);
 	MU_RUN(test_dbfile_advancing_the_generation_keeps_hashes_and_checkpoint);
 	MU_RUN(test_dbfile_pruning_unscanned_files_spares_checkpointed_ones);
@@ -431,6 +432,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
+	MU_RUN(test_dedupe_sink_hashfile_records_every_failed_write);
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
@@ -500,18 +502,21 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
+	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
+	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);
+	MU_RUN(test_dedupe_driver_a_scan_without_a_writer_fails);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes);
 	MU_RUN(test_dedupe_driver_partial_mode_commits_each_group);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
+	MU_RUN(test_scan_config_can_replay_asks_before_the_open);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
-	MU_RUN(test_scan_config_can_replay_asks_before_the_open);
 	init_filerec();		/* this thread owns the filerec registry */
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);

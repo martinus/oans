@@ -684,7 +684,9 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
     written, a replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
-    seconds with it. The next run hashes those files again.
+    seconds with it. The next run hashes those files again. Also a write to the
+    hashfile that failed while deduplicating: the run finishes, what it
+    deduplicated stays so, and the next run checks those files again.
 
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named

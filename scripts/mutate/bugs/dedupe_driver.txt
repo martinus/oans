@@ -148,3 +148,67 @@
 		s->max_groups = 1;
 ===
 >>>
+
+# ---------------------------------------------------------------- failed writes
+
+# the watermark moves past a failed write
+# Shipped up to 1.16.1: the rows of up to 256 groups were lost, and the next
+# run did not look at them again. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_write.
+<<<
+	if (!dd->sink->failed) {
+		unsigned int before
+===
+	if (true) {
+		unsigned int before
+>>>
+
+# the watermark's own failed write is not a failure
+# Shipped up to 1.16.1: the run exited 0. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_write.
+<<<
+			dd->config.dedupe_seq = before;
+			dd->sink->failed = true;
+===
+			dd->config.dedupe_seq = before;
+>>>
+
+# a watermark that could not be stored counts as moved
+# Not shipped by itself. The scan's next generation comes from it. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_write.
+<<<
+			dd->config.dedupe_seq = before;
+			dd->sink->failed = true;
+===
+			dd->sink->failed = before != seq_hi;
+>>>
+
+# every window is loaded, also those without a file
+# Shipped up to 1.16.1: one file whose generation is far off, and the phase
+# walked there window by window, two million of them to 2^31. Caught by
+# test_dedupe_driver_the_next_window_is_one_with_a_file.
+<<<
+	return next ? from + (next - 1 - from) / stride * stride : max;
+===
+	return next ? from : max;
+>>>
+
+# the next window starts at the file, off the grid
+# Not shipped: the window then ends elsewhere than the pass count and the
+# watermark of a run that loads them all. Caught by the same test.
+<<<
+	return next ? from + (next - 1 - from) / stride * stride : max;
+===
+	return next ? next - 1 : max;
+>>>
+
+# a scan goes on without its writer
+# Shipped up to 1.16.1 as an abort in filescan_init(). Caught by
+# test_dedupe_driver_a_scan_without_a_writer_fails.
+<<<
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		return 1;
+===
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		abort();
+>>>

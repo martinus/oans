@@ -512,6 +512,9 @@ int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 
 unsigned int get_max_dedupe_seq(struct dbhandle *db);
 
+/* The lowest generation above `seq` that has a file, or 0 when none has. */
+unsigned int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq);
+
 /*
  * What the dedupe phase is about to do, for the progress bar and ETA, counting
  * only generations > seq_lo - the ones this run can touch. Both figures come

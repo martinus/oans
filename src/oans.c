@@ -189,7 +189,8 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 				.skip_unsupported_fs = scan_skips[SCAN_SKIP_UNSUPPORTED_FS],
 				.readonly_subvols = scan_skips[SCAN_SKIP_READONLY_SUBVOL],
 			};
-			dbfile_record_run(db, &rec);
+			if (dbfile_record_run(db, &rec))
+				ret = 1;
 		}
 	}
 
@@ -237,7 +238,9 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	/*
 	 * A bare replay reads a stored configuration, so there must be a
 	 * hashfile to read it from: opening one creates it, and a typo in the
-	 * path then left an empty hashfile behind (#284).
+	 * path then left an empty hashfile behind (#284). And that hashfile
+	 * must hold one: the open below rebuilds a duperemove hashfile, which
+	 * has none, so the refused replay left it empty.
 	 */
 	if (req->nfiles == 0 && !req->stdin_list &&
 	    (!hashfile_exists(req->opts.hashfile,

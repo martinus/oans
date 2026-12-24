@@ -269,7 +269,8 @@ Batches are reaped strictly in order, and only then
 does the stored `dedupe_seq` watermark move past their generations, so after a
 Ctrl+C the hashfile still says exactly which generations are done. The workers'
 hashfile rows share a transaction across groups; the reap commits it before the
-watermark moves.
+watermark moves. Once one of those writes fails, the watermark stays where it is
+for the rest of the run and the run exits 1.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
@@ -443,7 +444,7 @@ stored scan configuration.
 
 The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
 [`dbfile.h`](../src/dbfile.h), 5.0 today. A hashfile with another version is
-recreated, so the next scan hashes everything again. The version therefore
+rebuilt, so the next scan hashes everything again. The version therefore
 changes only when an older binary could misread the new format. Additive
 changes (a new table, a new `config` key, a new column with a default) do not
 bump it: a scan applies them when it opens the hashfile. A report (`-L`,
