@@ -32,6 +32,13 @@ void config_to_stored(const struct options *o, struct scan_config *sc);
 char *scan_config_options_str(const struct scan_config *sc);
 
 /*
+ * Whether the hashfile, which must exist, has a scan config to replay; false
+ * once it said why not. Asked before the hashfile is opened, since the open
+ * may create, upgrade or rebuild it, and a refused replay must not.
+ */
+bool can_replay(char *hashfile);
+
+/*
  * Replay the hashfile's stored scan config into `o` and `replay` (freed by
  * the caller with scan_config_free() either way). Answers 1 when the run must
  * stop, having said why: a stored config it cannot read, none stored, a

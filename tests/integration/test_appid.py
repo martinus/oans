@@ -6,9 +6,7 @@ mistyped --hashfile can name another program's data.
 
 import sqlite3
 import subprocess
-from harness import DuperemoveTest, DUPEREMOVE
-
-OANS_APP_ID = 0x6F616E73  # ascii "oans"
+from harness import DuperemoveTest, DUPEREMOVE, OANS_APP_ID
 
 
 def app_id(path):

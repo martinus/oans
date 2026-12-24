@@ -159,7 +159,8 @@ static void sink_remove_file(void *arg, const char *filename)
 	struct dedupe_sink_hashfile *s = arg;
 
 	dbfile_lock();
-	dbfile_remove_file(s->db, filename);
+	if (dbfile_remove_file(s->db, filename))
+		s->failed = true;
 	dbfile_unlock();
 }
 
@@ -181,7 +182,8 @@ static void sink_commit_locked(struct dedupe_sink_hashfile *s)
 {
 	uint64_t t0 = mono_ns();
 
-	dbfile_group_commit(s->db);
+	if (dbfile_group_commit(s->db))
+		s->failed = true;
 	s->commit_ns += mono_ns() - t0;
 	s->commits++;
 	s->pending = 0;
@@ -254,7 +256,8 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 	 * on their own until the count ran out.
 	 */
 	if (!dbfile_group_open(db)) {
-		dbfile_group_begin(db);
+		if (dbfile_group_begin(db))
+			s->failed = true;
 		s->pending = 0;
 		s->begun_ns = mono_ns();
 		if (!s->timer)
@@ -264,15 +267,18 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 	}
 	for (unsigned int i = 0; i < g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
+		int ret;
 
 		if (g->whole_file)
-			dbfile_remove_extent_hashes(db, r->fileid);
+			ret = dbfile_remove_extent_hashes(db, r->fileid);
 		else
-			dbfile_update_extent_poff(db, r->fileid, r->loff,
-						  r->poff);
-		if (r->accepted)
-			dbfile_clear_file_flags(db, r->fileid,
-						FILE_DEDUPE_REFUSED);
+			ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
+							r->poff);
+		if (r->accepted && !ret)
+			ret = dbfile_clear_file_flags(db, r->fileid,
+						      FILE_DEDUPE_REFUSED);
+		if (ret)
+			s->failed = true;
 	}
 	s->groups++;
 	if (++s->pending >= s->max_groups)

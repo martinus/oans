@@ -17,6 +17,7 @@
 #include "debug.h"
 
 struct dbfile_config;
+struct scan_config;
 
 struct stmts {
 	sqlite3_stmt *insert_block;
@@ -114,8 +115,13 @@ struct dbhandle {
 
 /* Shared between the src/dbfile_*.c, so not static; nothing else calls them. */
 int read_config(sqlite3 *db, struct dbfile_config *cfg);	/* dbfile_history.c */
+void dbfile_config_defaults(struct dbfile_config *cfg);		/* likewise */
 int load_string_rows(sqlite3 *db, const char *sql,
 		     char ***out, int *nout);			/* dbfile_history.c */
+/* dbfile_load_scan_config() and dbfile_store_scan_config() on a raw handle, the
+ * store in the caller's transaction (dbfile_history.c). */
+int read_scan_config(sqlite3 *db, struct scan_config *sc);
+int write_scan_config(sqlite3 *db, const struct scan_config *sc);
 /* Set when this run built the hashfile from scratch (dbfile_schema.c). */
 extern bool hashfile_rebuilt;
 
@@ -130,7 +136,7 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * each under SQLite's global memory mutex, and all of them under the write
  * lock (.claude/rules/hashfile-sqlite.md).
  *
- * Every dbfile_open_handle() connection gets HANDLE_LOOKASIDE_SLOTS for the
+ * Every other writing connection gets HANDLE_LOOKASIDE_SLOTS for the
  * same reason, about 300 KB each: the listing connection's lookup
  * (dbfile_describe_file()) took 4 mallocs per file, the report's and the
  * dedupe loader's queries and the search pool's lookups likewise. Sized by

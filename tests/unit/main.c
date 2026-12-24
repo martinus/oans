@@ -66,6 +66,7 @@ static void teardown_no_filerec_referenced(void)
 MU_TEST_SUITE(test_suite) {
 	MU_SUITE_CONFIGURE(NULL, teardown_no_filerec_referenced);
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
+	MU_RUN(test_running_checksum_refuses_a_damaged_state);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
 	MU_RUN(test_running_checksum_state_version);
 	MU_RUN(test_a_reused_running_checksum_saves_what_a_fresh_one_does);
@@ -257,8 +258,24 @@ MU_TEST_SUITE(test_suite) {
 	 * here only to be read beside the format it pins. */
 	MU_RUN(test_dbfile_the_format_matches_the_golden_file);
 	MU_RUN(test_dbfile_identify_touches_only_what_is_ours);
+	MU_RUN(test_dbfile_identify_knows_what_a_killed_first_run_left);
+	MU_RUN(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file);
+	MU_RUN(test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file);
+	MU_RUN(test_dbfile_a_damage_check_that_fails_fails_the_open);
+	MU_RUN(test_dbfile_a_rebuild_without_a_scan_config_stores_none);
+	MU_RUN(test_dbfile_a_scan_rebuilds_a_damaged_hashfile);
+	MU_RUN(test_dbfile_only_a_scans_open_rebuilds);
+	MU_RUN(test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode);
+	MU_RUN(test_dbfile_a_file_another_run_rebuilt_meanwhile_stays);
+	MU_RUN(test_dbfile_a_rebuild_names_an_unreadable_scan_config);
+	MU_RUN(test_dbfile_an_open_that_cannot_write_says_so_once);
+	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
+	MU_RUN(test_dbfile_freed_pages_are_not_overwritten);
+	MU_RUN(test_dbfile_a_version_past_32_bits_is_another_version);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
+	MU_RUN(test_dbfile_next_dedupe_seq_skips_empty_generations);
+	MU_RUN(test_dbfile_a_failed_row_says_why);
 	MU_RUN(test_dbfile_removing_a_file_takes_its_hashes);
 	MU_RUN(test_dbfile_advancing_the_generation_keeps_hashes_and_checkpoint);
 	MU_RUN(test_dbfile_pruning_unscanned_files_spares_checkpointed_ones);
@@ -449,6 +466,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
+	MU_RUN(test_dedupe_sink_hashfile_records_every_failed_write);
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);
@@ -523,9 +541,14 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
+	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
+	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);
+	MU_RUN(test_dedupe_driver_a_lost_window_fails_the_run);
+	MU_RUN(test_dedupe_driver_a_scan_without_a_writer_fails);
 	MU_RUN(test_dedupe_driver_files_to_retry_move_above_the_watermark);
 	MU_RUN(test_dedupe_driver_files_to_retry_fill_several_generations);
 	MU_RUN(test_dedupe_driver_a_failed_requeue_moves_nothing);
+	MU_RUN(test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
@@ -533,6 +556,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_partial_mode_commits_each_group);
 	MU_RUN(test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
+	MU_RUN(test_scan_config_can_replay_asks_before_the_open);
 }
 
 int main(int argc [[maybe_unused]], char *argv[]) {

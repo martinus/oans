@@ -90,6 +90,7 @@ struct dedupe_sink_hashfile {
 	uint64_t	commits;	/* COMMITs it ran */
 	uint64_t	commit_ns;	/* and how long they took */
 	uint64_t	aged;		/* of which the timer's */
+	bool		failed;		/* a write or a COMMIT did */
 	/*
 	 * The timer thread (sink_timer()), started by the first transaction.
 	 * Under `mu`: open_since, the open transaction's begun_ns as the timer
@@ -109,10 +110,11 @@ struct dedupe_sink_hashfile {
  * The workers' reports (struct dedupe_sink_ops, dedupe_sink.h) written to `db`,
  * the run's hashfile handle, each under dbfile_lock(): a gone member's files
  * row deleted; a group's rows in the open transaction, committed with the
- * groups around it (above). A failed statement is not reported back: the next
- * scan corrects the row. A transaction SQLite rolls back (disk full, I/O
- * error) or whose COMMIT fails loses the rows of every group in it, at most
- * DEDUPE_COMMIT_GROUPS; the next group begins a new one. `s` is set up here
+ * groups around it (above). A failed statement, BEGIN or COMMIT is not reported
+ * to the worker but sets `failed`, which stops the watermark and fails the run.
+ * A transaction SQLite rolls back (disk full, I/O error) or whose COMMIT fails
+ * loses the rows of every group in it, at most DEDUPE_COMMIT_GROUPS; the next
+ * group begins a new one. `s` is set up here
  * and must outlive the ops; end it with dedupe_sink_hashfile_end().
  *
  * Files to try again are only collected here: their generation decides what

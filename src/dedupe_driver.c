@@ -149,7 +149,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 * the same thing, so decide once. */
 	bool want_progress = !quiet || cfg->progress_json;
 
-	filescan_init(fs, &params, dd->config.dedupe_seq);
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		return 1;
 	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();
@@ -334,6 +335,10 @@ out:
  * again since, and then this write commits with that transaction: later, never
  * before the rows it covers.
  *
+ * Nor does it move once a write of this phase failed: which groups' rows that
+ * took is not known here, so the next run does every group again from where the
+ * watermark stood, and finds shared what is.
+ *
  * Once a file has to be tried again by the next run, the stored watermark
  * stays where it is until the phase's end stores both (stream_duplicates()):
  * moved past that file's generation, a run killed before its end, or one that
@@ -343,17 +348,24 @@ out:
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
 	struct dedupe_driver *dd = ctx;
+	bool in_memory;
 
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
 	if (seq_hi <= dd->config.dedupe_seq)
 		return;
-	dd->config.dedupe_seq = seq_hi;
-	dd->config.blocksize = blocksize;
-	if (dedupe_sink_hashfile_retries(dd->sink))
-		return;
+	in_memory = dedupe_sink_hashfile_retries(dd->sink);
 	dbfile_lock();
-	dbfile_sync_config(dd->write_db, &dd->config);
+	if (!dd->sink->failed) {
+		struct dbfile_config moved = dd->config;
+
+		moved.dedupe_seq = seq_hi;
+		moved.blocksize = blocksize;
+		if (!in_memory && dbfile_sync_config(dd->write_db, &moved))
+			dd->sink->failed = true;
+		else
+			dd->config = moved;
+	}
 	dbfile_unlock();
 }
 
@@ -526,6 +538,34 @@ static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s
 }
 
 /*
+ * The next window (*lo, *hi] of generations that has a file, from where the
+ * last one ended (*hi; the caller starts it at the first generation) up to
+ * `max`. Returns 1, 0 when no file is left, or -1 when the hashfile could not
+ * say: nothing after *lo is done then.
+ *
+ * The windows keep their grid; those without a file have nothing to load, and a
+ * hashfile whose highest generation is far off (many small runs, a damaged row)
+ * has millions.
+ */
+static int next_window(struct dbhandle *db, unsigned int max,
+		       unsigned int stride, unsigned int *lo, unsigned int *hi)
+{
+	unsigned int next = 0;
+
+	*lo = *hi;
+	if (*lo < max && dbfile_next_dedupe_seq(db, *lo, &next)) {
+		eprintf("Error: cannot tell which files are left to check for "
+			"duplicates; the next run checks them\n");
+		return -1;
+	}
+	if (!next)
+		return 0;
+	*lo += (next - 1 - *lo) / stride * stride;
+	*hi = *lo + stride < max ? *lo + stride : max;
+	return 1;
+}
+
+/*
  * Streaming dedupe: one persistent pool for the whole phase; the main thread is
  * a bounded producer that loads batch i+1 while batch i dedupes (at most two
  * batches in flight), so the pool never drains between generations or between
@@ -543,8 +583,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
-	unsigned int pass = 0;
-	int ret = 0;
+	unsigned int lo, hi = first_seq;
+	int more;
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -565,9 +605,14 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
-	for (unsigned int i = first_seq; i < max; i += stride) {
-		unsigned int hi = i + stride < max ? i + stride : max;
+	for (;;) {
 		struct dedupe_batch *batch;
+
+		load_lock(inmem);
+		more = next_window(pdb, max, stride, &lo, &hi);
+		load_unlock(inmem);
+		if (more <= 0)
+			break;
 
 		/*
 		 * Interrupted: load no further batches. Groups already running
@@ -603,24 +648,24 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		if (cfg->do_block_hash)
 			dedupe_drain(&phase);
 
-		pdedupe_set_batch(++pass);
+		pdedupe_set_batch((lo - first_seq) / stride + 1);
 		batch = dedupe_begin_batch(&phase, hi);
-		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, i, hi,
+		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, lo, hi,
 				  first_seq);
 		dedupe_seal_batch(&phase, batch);
 		interrupt_test_batch_tick();
 	}
+	if (more < 0)
+		load_failed(dd, lo);
 
 	*report = dedupe_phase_end(&phase);
 	/* On an error the next run gets to them too (dedupe_advance_seq()). */
 	if (dedupe_sink_hashfile_retries(&hs) &&
 	    dedupe_sink_hashfile_requeue(&hs, cfg->batch_size,
-					 &dd->config)) {
-		eprintf("Error storing the files to try again; the next run "
-			"repeats this one's dedupe\n");
-		ret = -1;
-	}
+					 &dd->config))
+		hs.failed = true;
 	dedupe_sink_hashfile_end(&hs);
+	dd->sink = NULL;
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, &dd->scanned, elapsed_seconds());
 	if (cfg->scan_stats)
@@ -628,8 +673,12 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	if (!inmem)
 		dbfile_close_handle(pdb);
-	/* A database error while loading is a failed run (#288). */
-	return dd->load_failed_any ? -1 : ret;
+	if (hs.failed)
+		eprintf("Error: a write to the hashfile failed while "
+			"deduplicating. What was deduplicated stays so; the "
+			"next run checks these files again.\n");
+	/* A database error is a failed run (#288). */
+	return dd->load_failed_any || hs.failed ? -1 : 0;
 }
 
 /*
@@ -772,16 +821,18 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		ret = stream_duplicates(dd, cfg, db, first_seq, max, stride,
 					report);
 	} else {
-		for (unsigned int i = first_seq; i < max; i += stride) {
-			unsigned int hi = i + stride < max ? i + stride : max;
+		unsigned int lo, hi = first_seq;
 
-			if (interrupted())
+		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
+			if (interrupted()) {
+				ret = 0;
 				break;
+			}
 
 			/* Report path is sequential; drop the previous window's
 			 * filerecs, which report_duplicates() recreates. */
 			free_all_filerecs();
-			report_duplicates(cfg, db, i, hi, first_seq);
+			report_duplicates(cfg, db, lo, hi, first_seq);
 		}
 	}
 

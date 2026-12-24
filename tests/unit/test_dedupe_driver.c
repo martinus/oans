@@ -101,6 +101,252 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	mu_assert_int_eq(7, (int)stored[4]);	/* untouched since */
 }
 
+/*
+ * After a failed write the watermark stays where it was, in memory and in the
+ * file, for the rest of the phase: which generations lost rows is not known.
+ * Its own write failing is such a failure too, and leaves the value it had.
+ */
+MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_write) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dedupe_sink_hashfile hs;
+	unsigned int seq[4], stored[4];
+	bool failed[4];
+	struct capture c;
+
+	dd.write_db = db;
+	dedupe_sink_hashfile(&hs, db);
+	dd.sink = &hs;
+	capture_start(&c);
+	for (unsigned int i = 0; i < 4; i++) {
+		if (i == 1)
+			exec(db, "create trigger t before insert on config "
+				 "begin select raise(abort, 'full'); end");
+		if (i == 2)		/* the disk has room again */
+			exec(db, "drop trigger t");
+		if (i == 3)
+			hs.failed = false;
+		dedupe_advance_seq(&dd, 5 + i);
+		seq[i] = dd.config.dedupe_seq;
+		stored[i] = dd_stored_seq(db);
+		failed[i] = hs.failed;
+	}
+	dedupe_sink_hashfile_end(&hs);
+	capture_stop(&c, &out, &err);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_assert_int_eq(5, (int)seq[0]);
+	mu_assert_int_eq(5, (int)stored[0]);
+	mu_check(!failed[0]);
+	mu_assert_int_eq(5, (int)seq[1]);	/* its own write failed */
+	mu_assert_int_eq(5, (int)stored[1]);
+	mu_check(failed[1]);
+	mu_assert_int_eq(5, (int)seq[2]);
+	mu_assert_int_eq(5, (int)stored[2]);
+	mu_assert_int_eq(8, (int)seq[3]);
+	mu_assert_int_eq(8, (int)stored[3]);
+}
+
+/*
+ * The windows keep their grid from the first on, and those without a file are
+ * skipped: a hashfile whose highest generation is 2^31 - 1 has two million of
+ * them at the default stride.
+ */
+MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	unsigned int max = 2000000000;
+	/* From `from` on: the next window with a file, or none. */
+	static const struct { unsigned int from; int ret; unsigned int lo, hi; }
+		want[] = {
+		{ 0, 1, 0, 10 },
+		{ 10, 1, 20, 30 },
+		{ 30, 1, 1999999990, 2000000000 },
+		{ 2000000000, 0, 2000000000, 2000000000 },
+		{ 2000000010, 0, 2000000010, 2000000010 },
+		{ 3, 1, 3, 13 },		/* the grid is `from`'s */
+		{ 13, 1, 23, 33 },
+		{ 33, 1, 1999999993, 2000000000 },	/* cut off at max */
+	};
+	unsigned int lo[ARRAY_SIZE(want) + 1], hi[ARRAY_SIZE(want) + 1] = {0};
+	int ret[ARRAY_SIZE(want) + 1];
+
+	put_row(db, "/w/a", 1, 1, 4096, 10);
+	put_row(db, "/w/b", 2, 1, 4096, 24);
+	put_row(db, "/w/c", 3, 1, 4096, max);
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
+		hi[i] = want[i].from;
+		ret[i] = next_window(db, max, 10, &lo[i], &hi[i]);
+	}
+	exec(db, "delete from files");
+	ret[ARRAY_SIZE(want)] = next_window(db, max, 10, &lo[ARRAY_SIZE(want)],
+					    &hi[ARRAY_SIZE(want)]);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
+		mu_assert_int_eq(want[i].ret, ret[i]);
+		mu_assert_int_eq((int)want[i].lo, (int)lo[i]);
+		mu_assert_int_eq((int)want[i].hi, (int)hi[i]);
+	}
+	mu_assert_int_eq(0, ret[ARRAY_SIZE(want)]);	/* no file at all */
+}
+
+static int dd_connect_deny_min(sqlite3 *db, char **err, const void *api)
+{
+	(void)err, (void)api;
+	return sqlite3_set_authorizer(db, deny_min, NULL);
+}
+
+/*
+ * A hashfile that cannot say where the next window is ends the phase as a
+ * failed load does: the run fails, and the watermark stays before the files it
+ * did not get to. It read as "no more files", and the run exited 0.
+ */
+MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
+	int ret[2];
+	bool said[2], failed[2];
+	unsigned int failed_at[2], stored[2];
+
+	for (int dedupe = 0; dedupe < 2; dedupe++) {
+		char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+		struct dedupe_driver dd;
+		struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+		struct options cfg = { .batch_size = 1024, .hashfile = path,
+				       .run_dedupe = dedupe,
+				       .dedupe_threads = 1 };
+		struct dedupe_report report = {0};
+		struct filescan fs = {0};
+		int saved_q = quiet;
+		struct capture c;
+
+		scratch_file(dir, "f", 8192, 'a', f);
+		put_row(db, f, 1, 0, 8192, 9);
+		dd.config.dedupe_seq = 4;
+		if (dbfile_sync_config(db, &dd.config))
+			abort();
+		quiet = 0;
+		capture_start(&c);
+		/* The dedupe phase reads through a handle of its own. */
+		sqlite3_set_authorizer(db->db, deny_min, NULL);
+		sqlite3_auto_extension((void (*)(void))dd_connect_deny_min);
+		ret[dedupe] = process_duplicates(&dd, &fs, &cfg, db, &report);
+		sqlite3_cancel_auto_extension(
+			(void (*)(void))dd_connect_deny_min);
+		sqlite3_set_authorizer(db->db, NULL, NULL);
+		capture_stop(&c, &out, &err);
+		quiet = saved_q;
+		said[dedupe] = strstr(err, "Error: cannot tell which files are "
+				      "left to check") != NULL;
+		failed[dedupe] = dd.load_failed_any;
+		failed_at[dedupe] = dd.load_failed_at;
+		stored[dedupe] = dd_stored_seq(db);
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(path);
+		g_free(out);
+		g_free(err);
+	}
+	for (int i = 0; i < 2; i++) {
+		mu_check(ret[i] != 0);
+		mu_check(said[i]);
+		mu_assert_int_eq(4, (int)stored[i]);
+	}
+	mu_check(failed[1]);
+	mu_assert_int_eq(4, (int)failed_at[1]);
+}
+
+/*
+ * The files to try again that cannot be stored are a failed write of the
+ * phase: the run fails, and the watermark in the file stays below them. A group
+ * whose target was replaced is one to try again.
+ */
+MU_TEST(test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run) {
+	char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024, .hashfile = path,
+			       .run_dedupe = true, .dedupe_threads = 1 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	struct capture c;
+	unsigned int stored;
+	bool said;
+	int ret;
+
+	for (int i = 0; i < 3; i++) {
+		char name[2] = { (char)('a' + i), 0 };
+		struct stat st;
+
+		scratch_file(dir, name, 8192, 'x', f);
+		if (stat(f, &st))
+			abort();
+		/* The target, which has the fewest extents, was replaced. */
+		put_dupe(db, f, st.st_ino + (i ? 0 : 1000), 1, 8192, 9, 0,
+			 i ? 2 : 1);
+	}
+	dd.config.dedupe_seq = 4;
+	if (dbfile_sync_config(db, &dd.config))
+		abort();
+	exec(db, "create trigger t before update of dedupe_seq on files "
+		 "begin select raise(abort, 'full'); end");
+	capture_start(&c);
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	capture_stop(&c, &out, &err);
+	said = strstr(err, "a write to the hashfile failed while") != NULL;
+	stored = dd_stored_seq(db);
+	free_all_filerecs();
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(said);
+	mu_assert_int_eq(4, (int)stored);
+}
+
+/*
+ * A scan whose writer cannot open the hashfile - the disk filled up since the
+ * run opened it - fails the run, before it starts a thread. It aborted.
+ */
+MU_TEST(test_dedupe_driver_a_scan_without_a_writer_fails) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024 };
+	struct filescan fs = {0};
+	uint64_t scanned = 0, skips[SCAN_SKIP__COUNT] = {0};
+	char *roots[] = { dir };
+	struct capture c;
+	int ret;
+
+	cfg.hashfile = g_strdup_printf("%s/gone/h.db", dir);
+	capture_start(&c);
+	ret = scan_files(&dd, &fs, &cfg, false, roots, 1, db, &scanned, skips);
+	capture_stop(&c, &out, &err);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+
+	bool said = strstr(err, "Error: cannot open hashfile") != NULL;
+
+	g_free(cfg.hashfile);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+	mu_assert_int_eq(1, ret);
+	mu_check(said);
+}
+
 static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
 {
 	char sql[80];

@@ -103,10 +103,14 @@ file is recorded once.
     keeps the memory footprint modest and makes runs **incremental** and
     **resumable**.
 
-    If *FILE* does not exist it is created. A hashfile from `duperemove` or an
-    older `oans` is rebuilt; any other existing database is refused and left
-    untouched (exit status 1), since a mistyped path can name another
-    program's data. If it exists, `oans` compares the
+    If *FILE* does not exist it is created. A scan rebuilds a hashfile from
+    `duperemove` or an older `oans`, and one with a damaged block size or dedupe
+    sequence: every file is hashed again. The stored scan configuration (see
+    below) is kept, and so is the block size unless **-b** is given. A rebuild
+    that fails, on a full disk for example,
+    leaves the old hashfile as it was (exit status 1). Any other existing
+    database is refused and left untouched (exit status 1), since a mistyped
+    path can name another program's data. If it exists, `oans` compares the
     stored size/mtime of each recorded path and re-hashes only what changed.
     Paths that no longer exist on disk are pruned automatically (by existence,
     so files merely outside the paths scanned this run are kept); the database
@@ -128,7 +132,9 @@ file is recorded once.
     run replays as read-only forever, so `oans` warns on such a replay and
     prints the command to update it. If none of the stored paths still exist `oans` refuses rather
     than prune every entry — guarding against, e.g., an unmounted drive — while
-    individually missing paths are skipped with a warning.
+    individually missing paths are skipped with a warning. A hashfile without
+    a stored configuration, such as one from `duperemove`, is refused and left
+    as it is.
 
     When deduping from a hashfile, files that have not changed since they were
     last deduped are skipped. Files that could not be deduped, because they
@@ -385,7 +391,8 @@ to, a replay included.
     directory first. A path the hashfile does not
     hold is reported, and the exit status is then 1. (Deleted files are also
     pruned automatically on the next scan; **-R** is for removing paths that
-    still exist.)
+    still exist.) Neither **-R** nor **\--prune-block-hashes** rebuilds a
+    hashfile: one that a scan would rebuild because of its version is refused.
 
 ## Output and information
 
@@ -688,15 +695,17 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
   ~ Success.
 
 **1**
-  ~ A fatal error: invalid options, a hashfile that could not be opened, a
-    replay in which *none* of the stored paths still exist (`oans` refuses that
+  ~ A fatal error: invalid options, a hashfile that could not be opened or
+    written, a replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
-    seconds with it. The next run hashes those files again. Also when standard
-    output could not be written (a full disk, a closed descriptor), so that a
-    lost report is not taken for a good one; a scan or dedupe has done its work
-    nevertheless. A reader that stops early, as in `oans ... | head`, is not an
-    error.
+    seconds with it. The next run hashes those files again. Also a write to the
+    hashfile that failed while deduplicating: the run finishes, what it
+    deduplicated stays so, and the next run checks those files again. Also when
+    standard output could not be written (a full disk, a closed descriptor), so
+    that a lost report is not taken for a good one; a scan or dedupe has done its
+    work nevertheless. A reader that stops early, as in `oans ... | head`, is not
+    an error.
 
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named

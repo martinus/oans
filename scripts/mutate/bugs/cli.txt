@@ -542,3 +542,13 @@
 ===
 		.stats = false,
 >>>
+
+# ---------------------------------------------------------------- not shipped
+
+# -b is not known to have been given
+# A rebuild of the hashfile then keeps the old block size instead. Caught by
+# test_cli_one_option_sets_only_its_field.
+<<<
+			o->blocksize_given = true;
+===
+>>>
