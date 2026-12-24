@@ -12,10 +12,10 @@
 
 #include "csum.h"
 #include "debug.h"
+#include "file_flags.h"
 #include "term.h"
 #include "util.h"
 #include "dbfile.h"
-#include "file_flags.h"
 #include "dbfile_int.h"
 
 int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
@@ -486,6 +486,33 @@ int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 	return run_by_fileid_arg(stmt, fileid, flags);
 }
 
+int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
+			  unsigned int flags)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.set_file_flags;
+	return run_by_fileid_arg(stmt, fileid, flags);
+}
+
+unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.stored_hash_kinds;
+	int ret;
+
+	ret = sqlite3_bind_int64(stmt, 1, fileid);
+	if (ret) {
+		perror_sqlite(ret, "binding values");
+		return 0;
+	}
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		if (ret != SQLITE_DONE)
+			perror_sqlite(ret, "asking which hashes a file has");
+		return 0;
+	}
+	return (sqlite3_column_int(stmt, 0) ? FILE_EXTENT_HASHES : 0) |
+	       (sqlite3_column_int(stmt, 1) ? FILE_BLOCK_HASHES : 0);
+}
+
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags)
 {
@@ -640,34 +667,3 @@ out:
 	return ret;
 }
 
-int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path)
-{
-	int ret;
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.rename_file;
-
-	ret = sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
-	if (ret) {
-		perror_sqlite(ret, "binding values");
-		return ret;
-	}
-
-	ret = sqlite3_bind_int64(stmt, 2, csum_path(path));
-	if (ret) {
-		perror_sqlite(ret, "binding values");
-		return ret;
-	}
-
-	ret = sqlite3_bind_int64(stmt, 3, fileid);
-	if (ret) {
-		perror_sqlite(ret, "binding values");
-		return ret;
-	}
-
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "renaming a file");
-		return ret;
-	}
-
-	return 0;
-}

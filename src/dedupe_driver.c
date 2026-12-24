@@ -707,6 +707,39 @@ static void report_kept_rows(const struct prune_keep *away)
 	}
 }
 
+/* Drop the rows of files that are gone or left out by now, and say how many. */
+static void prune_and_report(struct dedupe_driver *dd, struct filescan *fs,
+			     struct dbhandle *db)
+{
+	struct prune_report pr = { .keep = &dd->away };
+	int64_t pruned = filescan_prune_deleted(fs, db, &pr);
+	int64_t deleted = pruned - pr.rejected;
+
+	if (pruned > 0 && deleted)
+		qprintf("Pruned %lld deleted file%s from the hashfile\n",
+			(long long)deleted, deleted == 1 ? "" : "s");
+	if (pruned > 0 && pr.rejected)
+		qprintf("Dropped %lld file%s from the hashfile that this scan "
+			"leaves out\n",
+			(long long)pr.rejected, pr.rejected == 1 ? "" : "s");
+	/*
+	 * Not only -v: the prune is by existence, so a filesystem that is not
+	 * mounted right now loses its rows, and they are hashed again once it
+	 * is back (#288).
+	 */
+	if (pr.in_gone_dirs && pr.gone_dir) {
+		declare_display_path(dir, pr.gone_dir);
+
+		eprintf("Note: %lld of them were in directories that are gone "
+			"too, such as %s. If that is a filesystem that is not "
+			"mounted right now, its files are hashed again once it "
+			"is back.\n",
+			(long long)pr.in_gone_dirs, dir);
+	}
+	free(pr.gone_dir);
+	report_kept_rows(&dd->away);
+}
+
 /*
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
@@ -767,30 +800,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		pdedupe_begin(passes, cfg->dedupe_threads);
 
 	pdedupe_set_activity("checking for deleted files");
-	{
-		struct prune_report pr = { .keep = &dd->away };
-		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
-
-		if (pruned > 0)
-			qprintf("Pruned %lld deleted file%s from the hashfile\n",
-				(long long)pruned, pruned == 1 ? "" : "s");
-		/*
-		 * Not only -v: the prune is by existence, so a filesystem that
-		 * is not mounted right now loses its rows, and they are hashed
-		 * again once it is back (#288).
-		 */
-		if (pr.in_gone_dirs && pr.gone_dir) {
-			declare_display_path(dir, pr.gone_dir);
-
-			eprintf("Note: %lld of them were in directories that are "
-				"gone too, such as %s. If that is a filesystem "
-				"that is not mounted right now, its files are "
-				"hashed again once it is back.\n",
-				(long long)pr.in_gone_dirs, dir);
-		}
-		free(pr.gone_dir);
-		report_kept_rows(&dd->away);
-	}
+	prune_and_report(dd, fs, db);
 
 	/*
 	 * A run that looks for no duplicates stops after the prune: the indexes

@@ -61,21 +61,31 @@ class InterruptResumeTest(DuperemoveTest):
             "select count(*) from scan_checkpoints c join files f "
             f"on f.id = c.fileid where f.filename like '%/{path}'"))
 
-    def assertNotResumed(self, *args):
-        before = self.hf_scalar("select loff from scan_checkpoints")
+    def scan_unseeded(self, *args):
         self.dm("-v", *args, env=CKPT, quiet=False)
         self.assertEqual(0, self.rc, self.out)
         self.assertNotIn("partially hashed file", self.out)
+
+    def assertNotResumed(self, *args):
+        before = self.hf_scalar("select loff from scan_checkpoints")
+        self.scan_unseeded(*args)
         self.assertEqual(before,
                          self.hf_scalar("select loff from scan_checkpoints"),
                          "the checkpoint was consumed")
+
+    def assertLeftOut(self, *args):
+        """Its row goes, as any row's the walk leaves out, and the checkpoint
+        with it."""
+        self.scan_unseeded(*args)
+        self.assertEqual(0, self.hf_count("scan_checkpoints"))
 
     def test_an_excluded_directory_is_not_seeded(self):
         self.write("data/vm/big.img", os.urandom(6 * MiB))
         self.write("data/a", os.urandom(64 * KiB))
         self.sync()
         self.interrupted("vm/big.img")
-        self.assertNotResumed("-r", "--exclude", "vm", self.path("data"))
+        self.assertLeftOut("-r", "--exclude", "vm", self.path("data"))
+        self.assertEqual(1, self.hf_count("files"))
 
     def test_without_r_a_file_in_a_subdirectory_is_not_seeded(self):
         self.write("data/vm/big.img", os.urandom(6 * MiB))
@@ -90,7 +100,7 @@ class InterruptResumeTest(DuperemoveTest):
         self.interrupted("vm/big.img")
         os.rename(self.path("data/vm"), self.path("elsewhere"))
         os.symlink(self.path("elsewhere"), self.path("data/vm"))
-        self.assertNotResumed("-r", self.path("data"))
+        self.assertLeftOut("-r", self.path("data"))
 
     def test_a_checkpoint_without_extent_state_is_not_resumed_into_one(self):
         """only_whole_files keeps no extent digest in a checkpoint. A default

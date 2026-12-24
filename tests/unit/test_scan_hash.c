@@ -608,3 +608,90 @@ MU_TEST(test_a_file_stopped_midway_credits_only_what_was_read) {
 	mu_check(bytes == READ_BUF_LEN);
 	mu_check(files == 0);
 }
+
+/* The hashes a run computes, as the flags its rows carry. */
+MU_TEST(test_scan_hash_kinds_follow_the_parameters) {
+	const unsigned int known = FILE_HASH_KINDS_KNOWN,
+			   e = known | FILE_EXTENT_HASHES,
+			   b = known | FILE_BLOCK_HASHES;
+
+	mu_check(scan_hash_kinds(&(struct hash_params){0}) == known);
+	mu_check(scan_hash_kinds(&(struct hash_params){
+				 .extent_hashes = true }) == e);
+	mu_check(scan_hash_kinds(&(struct hash_params){
+				 .block_hashes = true }) == b);
+	mu_check(scan_hash_kinds(&(struct hash_params){
+				 .extent_hashes = true,
+				 .block_hashes = true }) == (e | b));
+}
+
+/*
+ * A checkpoint's row says which hashes the run computed up to it, and only
+ * those: the run may have carried on from one that computed more.
+ */
+MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t id = put_unscanned_file(db, "/hb/kinds", 930700, 0);
+	_cleanup_(freep) void *state = calloc(1, running_checksum_state_size());
+	struct scan_checkpoint cp = { .loff = 4096, .size = 8192, .mtime = 1,
+				      .file_state = state };
+	struct hash_rows rows = {0};
+	struct checkpoint_unit u = { .rows = &rows, .fileid = id, .cp = &cp };
+	const unsigned int kinds[] = {
+		FILE_HASH_KINDS_KNOWN | FILE_BLOCK_HASHES | FILE_EXTENT_HASHES,
+		FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES,
+	};
+
+	mu_check(state != NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(kinds); i++) {
+		_cleanup_(file_cleanup) struct file got = {0};
+
+		u.kinds = kinds[i];
+		mu_assert_int_eq(0, checkpoint_work(db, &u));
+		mu_assert_int_eq(0, dbfile_describe_file(db, 930700, 0, &got));
+		mu_check(got.flags == kinds[i]);
+	}
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from scan_checkpoints") == 1);
+}
+
+/*
+ * A checkpoint without an extent digest in progress is resumed by a run that
+ * hashes extents at an extent's end, but not inside a data extent: its own run
+ * hashed none (#281). The row's flags say so too, unless the run was an older
+ * binary's.
+ */
+MU_TEST(test_a_resume_needs_the_extents_before_it) {
+	static const struct {
+		uint64_t off;
+		bool extent_hashes, adopted;
+	} cases[] = {
+		{ 4096, true, true },
+		{ 12288, true, false },
+		{ 12288, false, true },
+	};
+	const struct fm_rec recs[] = {
+		{ 0, 1 << 20, 4096, 0 },
+		{ 8192, 2 << 20, 8192, FIEMAP_EXTENT_LAST },
+	};
+	_cleanup_(freep) struct fiemap *map = mkmap(recs, ARRAY_SIZE(recs));
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot = {0};
+	int64_t ids[ARRAY_SIZE(cases)];
+
+	hb_init(&fs, &wk, ids, ARRAY_SIZE(cases), 930800, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct scan_resume r = { .off = cases[i].off,
+					 .csum = start_running_checksum() };
+		struct file_to_scan file = { .path = "/hb/resumed",
+					     .fileid = ids[i], .resume = &r };
+		struct hash_core hc = { .fiemap = map,
+				.p.extent_hashes = cases[i].extent_hashes };
+
+		mu_check(adopt_resume(fs.writer, &hc, &file, &slot) ==
+			 cases[i].adopted);
+		mu_check(r.csum == NULL);
+		mu_check(hc.off == (cases[i].adopted ? cases[i].off : 0));
+	}
+}

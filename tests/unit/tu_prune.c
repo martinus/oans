@@ -1,6 +1,6 @@
 /*
  * The prune after a scan (#288, #334): which hashfile rows name files that
- * are gone.
+ * are gone, or that the scan leaves out (scan_roots.c).
  *
  * Its own translation unit since the tests reach prune_missing(), which is
  * static: the walk with a stand-in for stat(), so every errno and the
@@ -10,5 +10,7 @@
 #include "suite.h"
 
 #include "prune.c"
+#include "scan_roots.c"
 
 #include "test_prune.c"
+#include "test_scan_roots.c"

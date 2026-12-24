@@ -3,24 +3,10 @@ reports what was freed. A second run's no-op is test_integrity.py's
 test_second_run_stable. Requires a reflink-capable filesystem."""
 
 import os
-import re
-from harness import DuperemoveTest, phys_extents, requires_reflink
+from harness import (DuperemoveTest, phys_extents, requires_reflink,
+                     summary_rows)
 
 MiB = 1 << 20
-
-
-def summary_rows(out):
-    """The Summary table's rows: label -> its figures, e.g. 'Files scanned'
-    -> ['4', '3.0 MiB']. A size or a time keeps its unit."""
-    rows = {}
-    lines = out.splitlines()
-    start = lines.index("Summary") + 1
-    for line in lines[start:]:
-        if not line.startswith("  "):
-            break
-        label, _, rest = line.strip().partition("  ")
-        rows[label] = re.findall(r"[\d.,]+(?: [A-Za-z]+)?", rest)
-    return rows
 
 
 @requires_reflink

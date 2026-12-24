@@ -21,7 +21,6 @@
 
 #include "csum.h"
 #include "debug.h"
-#include "test_hooks.h"
 #include "util.h"
 
 #define XXH_STATIC_LINKING_ONLY
@@ -140,40 +139,14 @@ void finish_running_checksum(struct running_checksum *c, unsigned char *digest)
 #define CSUM_STATE_MAGIC	0x4f414e5343534d32ULL	/* "OANSCSM2" */
 
 /*
- * The magic doubles as the writer's generation; the layout behind it is the
- * same. Version 1 is what binaries wrote before an extent digest left out the
- * hole in front of its extent, so an extent state of that version may hold the
- * hole's zeroes, and only the caller can tell from the layout whether it does.
- * Binaries that know only version 1 refuse version 2 and rehash, which is safe.
+ * "OANSCSM1", from binaries whose extent digests took in the hole before their
+ * extent, is refused like any other: the hole's zeroes may be in the state.
  */
-#define CSUM_STATE_MAGIC_V1	0x4f414e5343534d31ULL	/* "OANSCSM1" */
-
 struct csum_state_hdr {
 	uint64_t	magic;
 	uint32_t	xxh_version;	/* XXH_versionNumber() at save time */
 	uint32_t	state_size;	/* sizeof(XXH3_state_t) at save time */
 };
-
-static unsigned int state_version(uint64_t magic)
-{
-	switch (magic) {
-	case CSUM_STATE_MAGIC_V1:
-		return 1;
-	case CSUM_STATE_MAGIC:
-		return 2;
-	}
-	return 0;
-}
-
-unsigned int running_checksum_state_version(const void *buf, size_t len)
-{
-	struct csum_state_hdr hdr;
-
-	if (len != running_checksum_state_size())
-		return 0;
-	memcpy(&hdr, buf, sizeof(hdr));
-	return state_version(hdr.magic);
-}
 
 size_t running_checksum_state_size(void)
 {
@@ -182,13 +155,8 @@ size_t running_checksum_state_size(void)
 
 int running_checksum_save(struct running_checksum *c, void *buf, size_t len)
 {
-	/*
-	 * The version an older binary wrote, for DUPEREMOVE_OLD_HOLE_DIGESTS.
-	 * Must agree with hash_params.old_hole_digests (scan_hash_start()).
-	 */
 	struct csum_state_hdr hdr = {
-		.magic		= test_hook(HOOK_OLD_HOLE_DIGESTS) ?
-				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC,
+		.magic		= CSUM_STATE_MAGIC,
 		.xxh_version	= XXH_versionNumber(),
 		.state_size	= sizeof(XXH3_state_t),
 	};
@@ -229,7 +197,7 @@ struct running_checksum *running_checksum_restore(const void *buf, size_t len)
 		return NULL;
 
 	memcpy(&hdr, buf, sizeof(hdr));
-	if (!state_version(hdr.magic) ||
+	if (hdr.magic != CSUM_STATE_MAGIC ||
 	    hdr.xxh_version != XXH_versionNumber() ||
 	    hdr.state_size != sizeof(XXH3_state_t))
 		return NULL;

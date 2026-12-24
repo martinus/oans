@@ -464,7 +464,6 @@ int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 				struct file *dbfile);
-int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path);
 
 /* A _cleanup_ handler for a `struct dbhandle *` that may be NULL. */
 static inline void dbfile_close_cleanup(struct dbhandle **db)
@@ -549,6 +548,19 @@ int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 /* Set or clear FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
+/* The same, replacing whatever the row had (NULL on one not hashed yet). */
+int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
+			  unsigned int flags);
+
+/*
+ * The kinds of hashes a file has, as FILE_EXTENT_HASHES and FILE_BLOCK_HASHES,
+ * read from its rows: for a row without FILE_HASH_KINDS_KNOWN. An inlined file
+ * has both, as no run stores rows for it. So does a member of a whole-file
+ * group have its extent hashes: the dedupe phase deleted the rows. 0 on error,
+ * which costs hashing the file again.
+ */
+unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
+
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags);
 
@@ -585,6 +597,8 @@ int dbfile_prune_unscanned_files(struct dbhandle *db);
 struct dbfile_path_row {
 	int64_t		fileid;
 	const char	*filename;
+	uint64_t	ino;
+	uint64_t	subvol;
 };
 typedef int (*dbfile_path_row_fn)(const struct dbfile_path_row *row,
 				  void *priv);

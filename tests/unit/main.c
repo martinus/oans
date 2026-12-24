@@ -68,7 +68,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_refuses_a_damaged_state);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
-	MU_RUN(test_running_checksum_state_version);
+	MU_RUN(test_running_checksum_refuses_another_generation);
 	MU_RUN(test_a_reused_running_checksum_saves_what_a_fresh_one_does);
 	MU_RUN(test_digest_to_hex);
 	MU_RUN(test_is_block_zeroed);
@@ -94,7 +94,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_sizes_the_staging_rows_from_the_mapped_blocks);
 	MU_RUN(test_hash_core_saves_no_extent_state_between_extents);
 	MU_RUN(test_block_len);
-	MU_RUN(test_is_file_renamed);
+	MU_RUN(test_a_row_moves_when_its_name_is_stale);
+	MU_RUN(test_two_swapped_files_each_get_a_row_of_their_own);
 	MU_RUN(test_seen_inode);
 	MU_RUN(test_seen_files);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
@@ -112,6 +113,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
+	MU_RUN(test_a_seeded_file_is_scanned_once);
+	MU_RUN(test_a_row_lacking_a_needed_kind_is_not_up_to_date);
+	MU_RUN(test_a_file_that_cannot_be_opened_keeps_its_hashes);
+	MU_RUN(test_an_older_row_is_asked_for_its_hashes_once);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
@@ -167,6 +172,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
+	MU_RUN(test_scan_hash_kinds_follow_the_parameters);
+	MU_RUN(test_a_checkpoint_says_which_hashes_its_run_computed);
+	MU_RUN(test_a_resume_needs_the_extents_before_it);
 	MU_RUN(test_a_copied_layout_credits_the_files_bytes);
 	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);
@@ -293,6 +301,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_layout_matches_compares_every_record);
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
+	MU_RUN(test_dbfile_stored_hash_kinds_go_by_the_rows);
+	MU_RUN(test_dbfile_dropping_block_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_a_lookup_runs_in_the_handles_lookaside);
 	MU_RUN(test_a_refused_write_is_reported_rather_than_swallowed);
 	MU_RUN(test_reads_still_answer_while_writes_are_refused);
@@ -312,7 +322,18 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prune_asks_no_stat_for_what_the_walk_saw);
 	MU_RUN(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file);
 	MU_RUN(test_prune_grows_past_its_initial_capacity);
+	MU_RUN(test_prune_drops_what_the_scan_rejects);
+	MU_RUN(test_scan_roots_a_path_is_left_out_by_where_it_lies);
+	MU_RUN(test_scan_roots_without_recurse_a_deeper_path_is_not_judged);
+	MU_RUN(test_scan_roots_the_root_directory_covers_everything);
+	MU_RUN(test_scan_roots_the_walk_leaves_a_root_to_itself);
+	MU_RUN(test_scan_roots_a_row_below_a_symlink_goes);
+	MU_RUN(test_scan_roots_a_row_goes_by_what_is_at_its_path);
+	MU_RUN(test_scan_roots_a_row_of_another_subvolume_goes);
+	MU_RUN(test_scan_roots_a_row_in_a_skipped_subvolume_goes);
+	MU_RUN(test_subvol_cache_asks_the_directory_of_an_unreadable_file);
 	MU_RUN(test_prune_keeps_the_rows_of_a_root_that_is_away);
+	MU_RUN(test_prune_a_root_that_is_away_keeps_what_the_scan_rejects);
 	MU_RUN(test_prune_removes_a_deleted_root_that_was_a_file);
 	/* The report modes' queries (dbfile_report.c). Each stores its own rows
 	 * and closes its handle, so they come after every test that needs the
@@ -374,12 +395,14 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fs_lock_only_btrfs_and_xfs_are_known_by_name);
 	MU_RUN(test_walk_lists_every_file_once);
 	MU_RUN(test_walk_without_recurse_lists_only_the_root);
+	MU_RUN(test_walk_does_not_follow_a_directory_that_became_a_link);
 	MU_RUN(test_walk_of_nothing_ends);
 	MU_RUN(test_walk_hands_files_over_in_order);
 	MU_RUN(test_walk_queues_files_in_chains);
 	MU_RUN(test_walk_the_consumer_takes_everything_queued_at_once);
 	MU_RUN(test_walk_hands_over_directories_across_block_boundaries);
 	MU_RUN(test_walk_hands_over_a_path_longer_than_path_max);
+	MU_RUN(test_walk_a_far_mtime_is_kept_apart);
 	MU_RUN(test_walk_abort_stops_the_walkers);
 	MU_RUN(test_walk_interrupt_stops_the_walkers);
 	MU_RUN(test_walk_the_callers_stop_stops_the_walkers);

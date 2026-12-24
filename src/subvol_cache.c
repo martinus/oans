@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -107,6 +108,23 @@ bool ro_subvol_lookup(struct subvol_cache *c, int fd, dev_t dev,
 }
 
 /*
+ * `path`'s directory, if it is on the same device, or -1. Any file or directory
+ * of a subvolume answers for all of it, so an unreadable file need not.
+ */
+static int open_parent_on(const char *path, dev_t dev)
+{
+	g_autofree char *dir = g_path_get_dirname(path);
+	struct stat st;
+	int fd = longpath_open(dir, O_RDONLY | O_DIRECTORY);
+
+	if (fd != -1 && (fstat(fd, &st) || st.st_dev != dev)) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+/*
  * True when `path` (on device `dev`) lives in a read-only btrfs subvolume.
  * One ioctl per device; the answer is cached for every later path on it, and
  * for the csum workers (see scan_fd_is_readonly_subvol).
@@ -123,6 +141,8 @@ bool dev_is_readonly_subvol(struct subvol_cache *c, dev_t dev,
 
 	/* O_NONBLOCK for a FIFO (#281); O_NOFOLLOW, as the walk's statx. */
 	fd = longpath_open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+	if (fd == -1)
+		fd = open_parent_on(path, dev);
 	if (fd == -1)
 		return false;	/* unreadable is someone else's error to report */
 	rdonly = ro_subvol_lookup(c, fd, dev, count_in);
