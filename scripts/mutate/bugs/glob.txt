@@ -201,6 +201,17 @@ void glob_set_add_literal(struct glob_set *gs, const char *path)
 	joined = NULL;
 >>>
 
+# a joined regex starts with an empty alternative (not shipped)
+# It matches every path, so each one is tried against every pattern: right
+# answers, slowly. Caught by test_glob_any_number_of_patterns_works.
+<<<
+	for (unsigned int i = 0; i < n; i++)
+		g_string_append_printf(all, "%s(?:%s)", i ? "|" : "",
+===
+	for (unsigned int i = 1; i < n; i++)
+		g_string_append_printf(all, "%s(?:%s)", i ? "|" : "",
+>>>
+
 # a star that is a whole component may be empty
 # The any-depth prefix may be empty as well, so a star, '/' and `tmp` excluded
 # /tmp itself. Caught by test_glob_a_star_component_is_never_empty.

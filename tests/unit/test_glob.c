@@ -370,6 +370,10 @@ MU_TEST(test_glob_any_number_of_patterns_works) {
 	mu_check(missed == 0);
 	mu_check(missed_raw == 0);
 	mu_check(!glob_set_match(many, "/d/nomatch3000x", false, NULL));
+	/* The joined regexes alone turn a path away: one that let everything
+	 * through would still give right answers, by trying every pattern. */
+	mu_check(!any_matches(many->re, "/d/nomatch3000x"));
+	mu_check(!any_matches(many->re_raw, "/d/nomatch3000\xe9"));
 	glob_set_free(many);
 }
 
