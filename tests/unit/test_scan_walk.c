@@ -686,6 +686,34 @@ MU_TEST(test_walk_hands_over_a_path_longer_than_path_max)
 	mu_check(ended);
 }
 
+/* The mtime a listed file with this timestamp is queued with. */
+static uint64_t wt_mtime(int64_t sec, uint32_t nsec)
+{
+	struct statx st = { .stx_mtime = { .tv_sec = sec, .tv_nsec = nsec } };
+	struct walk_stat ws;
+
+	walk_stat_of(&ws, &st);
+	return ws.mtime;
+}
+
+/*
+ * A timestamp past 2262 does not fit a signed 64-bit count of nanoseconds. It
+ * must not overflow one (UBSan), must stay what older hashfiles stored, the
+ * wrapped product, and two such times must stay different, or a changed file
+ * looks unchanged. A time before 1970 is the same case with a borrow.
+ */
+MU_TEST(test_walk_a_far_mtime_is_kept_apart)
+{
+	const int64_t far = 10000000000;	/* the year 2286 */
+
+	mu_check(wt_mtime(far, 7) == 10000000000000000007ULL);
+	mu_check(wt_mtime(far, 7) != wt_mtime(far, 8));
+	mu_check(wt_mtime(far, 7) != wt_mtime(far + 1, 7));
+	/* Past 64 bits too: 2^64 ns is the year 2554. */
+	mu_check(wt_mtime(3 * far, 0) == 11553255926290448384ULL);
+	mu_check(wt_mtime(-1, 999999999) == UINT64_MAX);
+}
+
 enum wt_stop { WT_ABORT, WT_INTERRUPT, WT_STOPPED };
 
 #define WT_SUBDIRS	16
