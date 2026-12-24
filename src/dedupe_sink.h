@@ -62,6 +62,15 @@ struct dedupe_sink_ops {
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
 	/*
+	 * Files an error kept a group's dedupe from finishing (one that would
+	 * not open, or that the kernel refused), for the next run to load
+	 * again though they do not change: called before the group's
+	 * commit_group(), only when there are any; an id may repeat. The
+	 * hashfile sink keeps them until the phase is over.
+	 */
+	void	(*retry_files)(void *arg, const int64_t *fileids,
+			       unsigned int n);
+	/*
 	 * Commit whatever commit_group() and remove_file() left waiting. The
 	 * phase calls it as it reaps each batch, before the batch's generations
 	 * may move the watermark: a batch's rows are committed before the

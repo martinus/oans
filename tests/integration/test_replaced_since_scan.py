@@ -22,13 +22,11 @@ class ReplacedSinceScanTest(DuperemoveTest):
         self.data = os.urandom(MiB)
         self.a, self.b, self.c = (
             self.write(f"tree/{n}", self.data) for n in ("a", "b", "sub/c"))
-        self.sync()
         self.dm("-r", self.path("tree"))
         self.assertDmOk()
 
     def dedupe_as_recorded(self):
         """Dedupe the rows as they are: scan only an unrelated empty dir."""
-        self.sync()
         empty = self.path("empty")
         os.makedirs(empty)
         self.dm("-d", "-r", empty, quiet=False, timeout=60)

@@ -138,6 +138,12 @@ int dedupe_extents(struct dedupe_ctxt *ctxt);
 int pop_one_dedupe_result(struct dedupe_ctxt *ctxt, int *status,
 			  uint64_t *bytes_freed, uint64_t *bytes_done,
 			  struct filerec **file);
+/*
+ * The offset, as queued, of the destination the next pop_one_dedupe_result()
+ * answers: with its file it names one member, where an extent group can hold
+ * several of one file.
+ */
+uint64_t dedupe_next_result_off(const struct dedupe_ctxt *ctxt);
 
 /* What a FIDEDUPERANGE probe learned about a filesystem (#224). */
 enum dedupe_support {

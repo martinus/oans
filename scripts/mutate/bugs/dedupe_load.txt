@@ -259,3 +259,14 @@
 	(*file)->ino = row->ino;
 ===
 >>>
+
+# ------------------------------------------------- files to try again (not shipped)
+
+# the sink drops the files to try again
+# Caught by test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	g_array_append_vals(s->retry, fileids, n);
+===
+	(void)fileids;
+	(void)n;
+>>>

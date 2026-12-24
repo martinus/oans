@@ -30,16 +30,16 @@
 # belonging to the call rather than to the batch. Caught by
 # test_dedupe_io_closes_the_target_when_the_last_member_is_skipped (SIGABRT).
 <<<
-		run_batch(ctxt, dext, &env->tally, freed_bytes);
+			run_batch(&plan, ctxt, dext, freed_bytes);
 
-		/* Every member the batch opened, skipped ones and the target
-		 * included. */
-		filerec_close_open_list(&open_files);
-===
-		if (ctxt->num_queued) {
-			run_batch(ctxt, dext, &env->tally, freed_bytes);
+			/* Every member the batch opened, skipped ones and the
+			 * target included. */
 			filerec_close_open_list(&open_files);
-		}
+===
+			if (ctxt->num_queued) {
+				run_batch(&plan, ctxt, dext, freed_bytes);
+				filerec_close_open_list(&open_files);
+			}
 >>>
 
 # ---------------------------------------------------------------- #186
@@ -127,13 +127,10 @@
 # of -q that reports trouble. Caught by
 # test_dedupe_io_counts_a_member_that_cannot_be_opened.
 <<<
-		} else {
-			/* Still there, and not deduped: a failure the
-			 * summary has to name (EACCES, EIO, ...). */
 			atomic_fetch_add(&env->tally.dest_errors, 1);
-		}
+			plan_retry(plan, file);
 ===
-		}
+			plan_retry(plan, file);
 >>>
 
 # ---------------------------------------------------------------- #280
@@ -162,10 +159,10 @@
 			strerror(err));
 	}
 	/* Earlier rounds may have shared part of it (#280). */
-	process_dedupe_results(ctxt, tally, freed_bytes);
+	process_dedupe_results(plan, ctxt, freed_bytes);
 ===
 	if (dedupe_extents(ctxt) == 0) {
-		process_dedupe_results(ctxt, tally, freed_bytes);
+		process_dedupe_results(plan, ctxt, freed_bytes);
 	} else {
 		int err = errno;
 
@@ -186,7 +183,158 @@
 ===
 >>>
 
+# ------------------------------------------------- the members a target is refused for
+
+# members the kernel refuses against the target are given up
+# NOCOW files share only with NOCOW files, so one ranked first left every
+# normal copy where it was, on this run and on each later one. Caught by
+# test_dedupe_io_dedupes_refused_members_among_themselves.
+<<<
+	if (left < 2 || plan->fruitless >= MAX_FRUITLESS_TARGETS) {
+===
+	if (left || !left) {
+>>>
+
+# a failed member is forgotten by the next run
+# The watermark moves past its generation, so nothing tried it again until its
+# contents changed. Caught by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+			atomic_fetch_add(&env->tally.dest_errors, 1);
+			plan_retry(plan, file);
+===
+			atomic_fetch_add(&env->tally.dest_errors, 1);
+>>>
+
+# a member the ioctl failed for is forgotten by the next run
+# The same for an error from the kernel (EROFS, EIO, a refusal). Caught by
+# test_dedupe_io_reports_the_files_to_try_again.
+<<<
+			plan_retry(plan, f);
+			/* Refused: counted once no target is left for it. */
+===
+			/* Refused: counted once no target is left for it. */
+>>>
+
+# a group whose target would not open is tried again without the rest of it
+# The members of this window went to the next member instead, those of another
+# window to the one it met first; with only the target loaded again the two
+# never come together. Caught by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+				plan->retry_all = true;
+===
+				(void)0;
+>>>
+
+# a group whose target would not open again is not tried again
+# Caught by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+	atomic_fetch_add(&plan->env->tally.dest_errors, dropped);
+	plan->retry_all = true;
+===
+	atomic_fetch_add(&plan->env->tally.dest_errors, dropped);
+>>>
+
 # ---------------------------------------------------------------- not shipped
+
+# The blocks from here to the count's were written with the second target, to
+# show its tests can fail; none shipped.
+
+# a refusal counts as an error although another target takes the member
+# Caught by test_dedupe_io_dedupes_refused_members_among_themselves.
+<<<
+			/* Refused: counted once no target is left for it. */
+===
+			if (refused_by_target(target_status, target_done))
+				atomic_fetch_add(&tally->dest_errors, 1);
+>>>
+
+# EINVAL after bytes got through counts as a refusal
+# Caught by test_dedupe_io_tries_no_other_target_after_a_partial_dedupe.
+<<<
+	return !done && (status == -EINVAL || status == -EXDEV ||
+===
+	return (status == -EINVAL || status == -EXDEV ||
+>>>
+
+# members on another filesystem get no second target
+# Caught by test_dedupe_io_counts_a_refused_member_left_alone_once.
+<<<
+	return !done && (status == -EINVAL || status == -EXDEV ||
+===
+	return !done && (status == -EINVAL ||
+>>>
+
+# every pair a filesystem refuses is asked
+# Without the bound a group of n costs n calls of n members, each run. Caught by
+# test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair.
+<<<
+	if (left < 2 || plan->fruitless >= MAX_FRUITLESS_TARGETS) {
+===
+	if (left < 2) {
+>>>
+
+# the bound counts every target, also those that took members
+# Caught by test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair.
+<<<
+	plan->fruitless = plan->took ? 0 : plan->fruitless + 1;
+===
+	plan->fruitless++;
+>>>
+
+# members already on the second target's storage do not count as taken
+# A run over the unchanged tree then reports the target as failed. Caught by
+# test_dedupe_io_dedupes_refused_members_among_themselves.
+<<<
+		plan->took++;
+		group_tick(gp, plan->len); /* skipped, but credit its work */
+===
+		group_tick(gp, plan->len); /* skipped, but credit its work */
+>>>
+
+# a target nobody was left for is no failure
+# Caught by test_dedupe_io_counts_a_refused_member_left_alone_once.
+<<<
+	if (target && plan->only)
+		atomic_fetch_add(&plan->env->tally.dest_errors, 1);
+===
+>>>
+
+# a refused member that every other one turns down is no failure
+# Caught by test_dedupe_io_counts_a_refused_member_left_alone_once.
+<<<
+	if (plan->target && plan->only && !plan->took)
+		atomic_fetch_add(&plan->env->tally.dest_errors, 1);
+===
+>>>
+
+# the second round measures against the first target's storage
+# Its members' unshared bytes, and whether they share the target already, are
+# then those of a file the kernel would not pair them with. Caught by
+# test_dedupe_io_dedupes_refused_members_among_themselves.
+<<<
+	plan->tgt_mapped = plan->seen_built = false;
+===
+	plan->tgt_mapped = plan->seen_built = plan->only != NULL;
+>>>
+
+# a result names its member by file alone
+# A file can be in an extent group twice. Caught by
+# test_dedupe_io_tells_two_extents_of_one_refused_file_apart.
+<<<
+		if (plan->batch[i]->e_file == file &&
+		    plan->batch[i]->e_loff == loff)
+===
+		if (plan->batch[i]->e_file == file && loff != UINT64_MAX)
+>>>
+
+# a batch's members are looked up among the batch before's
+# Caught by test_dedupe_io_batches_the_refused_members_too.
+<<<
+	plan->nr_batch = 0;
+===
+	if (plan->nr_batch == MAX_DEDUPES_PER_IOCTL - 1)
+		plan->nr_batch = 1;
+>>>
 
 # The blocks below were written with the summary's "Files deduped" count, to
 # show its tests can fail; none shipped.
@@ -196,16 +344,15 @@
 # both deduped and failed. Caught by
 # test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later.
 <<<
-		if (target_status == 0 && target_done)
+		if (target_status == 0 && target_done) {
 ===
-		if (target_done)
+		if (target_done) {
 >>>
 
 # no destination is counted
 # Caught by test_dedupe_io_splits_a_large_group_by_destinations and
 # test_dedupe_io_counts_each_way_a_destination_is_left_alone.
 <<<
-		if (target_status == 0 && target_done)
 			atomic_fetch_add(&tally->dest_deduped, 1);
 ===
 >>>

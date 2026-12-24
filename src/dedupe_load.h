@@ -6,6 +6,7 @@
 
 #include <glib.h>
 
+struct dbfile_config;
 struct dbhandle;
 struct filerec;
 struct hash_tree;
@@ -99,6 +100,8 @@ struct dedupe_sink_hashfile {
 	GCond		cond;
 	uint64_t	open_since;
 	bool		stop;
+	/* Under `mu` too: the files to try again next run (retry_files()). */
+	GArray		*retry;
 };
 
 /*
@@ -110,9 +113,20 @@ struct dedupe_sink_hashfile {
  * error) or whose COMMIT fails loses the rows of every group in it, at most
  * DEDUPE_COMMIT_GROUPS; the next group begins a new one. `s` is set up here
  * and must outlive the ops; end it with dedupe_sink_hashfile_end().
+ *
+ * Files to try again are only collected here: their generation decides what
+ * the phase's own windows load, so it may not change before the last of them.
+ * dedupe_sink_hashfile_retries() says whether there are any yet, and once the
+ * phase is over dedupe_sink_hashfile_requeue() writes them: a generation just
+ * above cfg->dedupe_seq, stored together with `cfg` itself, so no stored
+ * watermark ever covers a file still to be tried. 0, or the SQLite error, and
+ * then neither was written.
  */
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db);
+bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s);
+int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
+				 struct dbfile_config *cfg);
 /* Commit what is open, stop the timer, free what the sink holds. After the
  * last call through its ops (the phase's end). */
 void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s);

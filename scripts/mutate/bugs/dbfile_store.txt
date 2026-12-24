@@ -77,3 +77,23 @@
 	cp->size = sqlite3_column_int64(stmt, 2);
 	cp->mtime = sqlite3_column_int64(stmt, 1);
 >>>
+
+# ------------------------------------------------- files to try again (not shipped)
+
+# a requeue that fails halfway keeps the transaction open
+# Every later write joins it, and other processes wait for the hashfile. Caught
+# by test_dedupe_driver_a_failed_requeue_moves_nothing.
+<<<
+	if (ret && dbfile_group_open(db))
+		dbfile_abort_trans(db->db);
+===
+>>>
+
+# the requeue leaves the watermark to somebody else
+# Stored in two steps, a kill in between forgets the files, or redoes the run.
+# Caught by test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	if (!ret)
+		ret = dbfile_sync_config(db, cfg);
+===
+>>>

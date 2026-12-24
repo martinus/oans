@@ -415,6 +415,14 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_round_next_ends_each_destination_on_its_own);
 	MU_RUN(test_dedupe_io_finishes_a_destination_shared_piecemeal);
 	MU_RUN(test_dedupe_io_skips_a_member_that_is_another_file);
+	MU_RUN(test_dedupe_io_dedupes_refused_members_among_themselves);
+	MU_RUN(test_dedupe_io_retries_whole_blocks_before_another_target);
+	MU_RUN(test_dedupe_io_counts_a_refused_member_left_alone_once);
+	MU_RUN(test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair);
+	MU_RUN(test_dedupe_io_batches_the_refused_members_too);
+	MU_RUN(test_dedupe_io_reports_the_files_to_try_again);
+	MU_RUN(test_dedupe_io_tries_no_other_target_after_a_partial_dedupe);
+	MU_RUN(test_dedupe_io_tells_two_extents_of_one_refused_file_apart);
 	MU_RUN(test_dedupe_io_culls_members_on_the_targets_extent_unopened);
 	MU_RUN(test_dedupe_io_does_not_prefetch_a_retry_again);
 	MU_RUN(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped);
@@ -498,6 +506,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
+	MU_RUN(test_dedupe_driver_files_to_retry_move_above_the_watermark);
+	MU_RUN(test_dedupe_driver_a_failed_requeue_moves_nothing);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);

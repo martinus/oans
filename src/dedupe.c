@@ -621,6 +621,14 @@ int dedupe_extents(struct dedupe_ctxt *ctxt)
 	return 0;
 }
 
+uint64_t dedupe_next_result_off(const struct dedupe_ctxt *ctxt)
+{
+	const struct dedupe_req *req = list_entry(ctxt->completed.next,
+						  struct dedupe_req, req_list);
+
+	return req->req_loff - req->req_total;
+}
+
 /*
  * Returns 1 when we have no more items.
  */

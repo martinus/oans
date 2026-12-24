@@ -148,3 +148,16 @@
 		s->max_groups = 1;
 ===
 >>>
+
+# ------------------------------------------------- files to try again
+
+# the watermark is stored past a file that has to be tried again
+# A run killed before the phase ends then leaves the file below the watermark,
+# and no run loads it again. Not shipped: the files are only given a generation
+# since they are tried again at all. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	if (dd->sink && dedupe_sink_hashfile_retries(dd->sink))
+		return;
+===
+>>>

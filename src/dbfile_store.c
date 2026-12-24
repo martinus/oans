@@ -403,6 +403,28 @@ int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq)
 	return run_by_fileid_arg(stmt, fileid, seq);
 }
 
+int dbfile_requeue_files(struct dbhandle *db, const int64_t *fileids,
+			 unsigned int n, struct dbfile_config *cfg)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.requeue_file;
+	int ret = dbfile_begin_trans(db->db);
+
+	if (ret)
+		return ret;
+	for (unsigned int i = 0; !ret && i < n; i++) {
+		ret = run_by_fileid_arg(stmt, fileids[i], cfg->dedupe_seq);
+		sqlite3_reset(stmt);
+	}
+	if (!ret)
+		ret = dbfile_sync_config(db, cfg);
+	if (!ret)
+		ret = dbfile_commit_trans(db->db);
+	/* SQLite may have rolled it back by itself. */
+	if (ret && dbfile_group_open(db))
+		dbfile_abort_trans(db->db);
+	return ret;
+}
+
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags)
 {

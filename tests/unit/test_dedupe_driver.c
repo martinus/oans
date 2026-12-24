@@ -97,6 +97,138 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	mu_assert_int_eq(7, (int)stored[4]);	/* untouched since */
 }
 
+static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
+{
+	char sql[80];
+
+	snprintf(sql, sizeof(sql), "select dedupe_seq from files where id = %lld",
+		 (long long)id);
+	return (unsigned int)dbfile_query_u64(db->db, sql);
+}
+
+static int dd_count_commit(void *n)
+{
+	++*(int *)n;
+	return 0;
+}
+
+/*
+ * Files an error kept from being deduped get, at the phase's end, a generation
+ * just above the final watermark, so the next run loads them as new. Until
+ * then the watermark moves in memory only: stored past their generation, a run
+ * killed in between would never try them again. The end writes both in one
+ * transaction. A file already above the watermark (Ctrl+C left its window
+ * undone) keeps its generation, a pruned one is no error, and a phase with
+ * nothing to try again stores the watermark as it moves.
+ */
+MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = {0};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops;
+	int64_t failed, ok, above;
+	unsigned int stored[3], in_memory, seq[3];
+	bool none, some;
+	int ret, commits = 0;
+
+	failed = put_row(db, "/dd/failed", 1, 0, 8192, 2);
+	ok = put_row(db, "/dd/ok", 2, 0, 8192, 2);
+	above = put_row(db, "/dd/above", 3, 0, 8192, 9);
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 0;
+	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	dd.sink = &hs;
+	dedupe_advance_seq(&dd, 1);
+	stored[0] = dd_stored_seq(db);
+	none = dedupe_sink_hashfile_retries(&hs);
+
+	/* The second one is not to be read; an id may come twice. */
+	ops.retry_files(ops.arg, (int64_t[]){ failed, ok }, 1);
+	some = dedupe_sink_hashfile_retries(&hs);
+	ops.retry_files(ops.arg, (int64_t[]){ above, above + 1000, failed }, 3);
+	dedupe_advance_seq(&dd, 5);
+	in_memory = dd.config.dedupe_seq;
+	stored[1] = dd_stored_seq(db);
+
+	sqlite3_commit_hook(db->db, dd_count_commit, &commits);
+	ret = dedupe_sink_hashfile_requeue(&hs, &dd.config);
+	sqlite3_commit_hook(db->db, NULL, NULL);
+	stored[2] = dd_stored_seq(db);
+	seq[0] = dd_file_seq(db, failed);
+	seq[1] = dd_file_seq(db, ok);
+	seq[2] = dd_file_seq(db, above);
+
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_check(!none && some);
+	mu_assert_int_eq(1, (int)stored[0]);
+	mu_assert_int_eq(5, (int)in_memory);
+	mu_assert_int_eq(1, (int)stored[1]);
+	mu_assert_int_eq(0, ret);
+	mu_assert_int_eq(1, commits);
+	mu_assert_int_eq(5, (int)stored[2]);
+	mu_assert_int_eq(6, (int)seq[0]);
+	mu_assert_int_eq(2, (int)seq[1]);
+	mu_assert_int_eq(9, (int)seq[2]);
+}
+
+/*
+ * A write that fails rolls the whole thing back and says so: the files keep
+ * their generations under a watermark that stays below them.
+ */
+MU_TEST(test_dedupe_driver_a_failed_requeue_moves_nothing) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	int64_t ids[2];
+	unsigned int seq, stored, one[2];
+	struct capture c;
+	bool in_trans;
+	int ret, ret_one;
+
+	ids[0] = put_row(db, "/dd/a", 1, 0, 8192, 2);
+	ids[1] = put_row(db, "/dd/b", 2, 0, 8192, 2);
+	dd.config.dedupe_seq = 1;
+	dbfile_sync_config(db, &dd.config);
+	exec(db, "create temp trigger no_b before update on files "
+		 "when old.filename = '/dd/b' "
+		 "begin select raise(abort, 'planted'); end");
+	dd.config.dedupe_seq = 5;
+
+	capture_start(&c);
+	ret = dbfile_requeue_files(db, ids, 2, &dd.config);
+	capture_stop(&c, &out, &err);
+	in_trans = !sqlite3_get_autocommit(db->db);
+	seq = dd_file_seq(db, ids[0]);
+	stored = dd_stored_seq(db);
+
+	/* Asked for the first only, it does not touch the second. */
+	exec(db, "drop trigger no_b");
+	ret_one = dbfile_requeue_files(db, ids, 1, &dd.config);
+	one[0] = dd_file_seq(db, ids[0]);
+	one[1] = dd_file_seq(db, ids[1]);
+
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(!in_trans);
+	mu_assert_int_eq(2, (int)seq);
+	mu_assert_int_eq(1, (int)stored);
+	mu_assert_int_eq(0, ret_one);
+	mu_assert_int_eq(6, (int)one[0]);
+	mu_assert_int_eq(2, (int)one[1]);
+}
+
 /* A hashed file row of `size` bytes with whole-file digest `dig`'s. */
 static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 		    uint64_t size, unsigned int dig)

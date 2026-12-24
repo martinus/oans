@@ -288,6 +288,39 @@ static void sink_flush(void *arg)
 	dbfile_unlock();
 }
 
+static void sink_retry_files(void *arg, const int64_t *fileids, unsigned int n)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	g_mutex_lock(&s->mu);
+	g_array_append_vals(s->retry, fileids, n);
+	g_mutex_unlock(&s->mu);
+}
+
+bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
+{
+	bool any;
+
+	g_mutex_lock(&s->mu);
+	any = s->retry->len > 0;
+	g_mutex_unlock(&s->mu);
+	return any;
+}
+
+int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
+				 struct dbfile_config *cfg)
+{
+	int ret;
+
+	sink_flush(s);
+	dbfile_lock();
+	ret = dbfile_requeue_files(s->db,
+				   (const int64_t *)(void *)s->retry->data,
+				   s->retry->len, cfg);
+	dbfile_unlock();
+	return ret;
+}
+
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db)
 {
@@ -295,12 +328,14 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.db		= db,
 		.max_groups	= DEDUPE_COMMIT_GROUPS,
 		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
+		.retry		= g_array_new(FALSE, FALSE, sizeof(int64_t)),
 	};
 	g_mutex_init(&s->mu);
 	g_cond_init(&s->cond);
 	return (struct dedupe_sink_ops){
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
+		.retry_files	= sink_retry_files,
 		.flush		= sink_flush,
 		.arg		= s,
 	};
@@ -317,6 +352,8 @@ void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s)
 		g_thread_join(s->timer);
 		s->timer = NULL;
 	}
+	g_array_free(s->retry, TRUE);
+	s->retry = NULL;
 	g_cond_clear(&s->cond);
 	g_mutex_clear(&s->mu);
 }

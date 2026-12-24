@@ -1237,6 +1237,11 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 #define UPDATE_DEDUPE_SEQ "update files set dedupe_seq = ?2 where id = ?1;"
 	dbfile_prepare_stmt(update_dedupe_seq, UPDATE_DEDUPE_SEQ);
 
+	/* A file the dedupe failed on, back above the watermark ?2. */
+#define REQUEUE_FILE							\
+"update files set dedupe_seq = ?2 + 1 where id = ?1 and dedupe_seq <= ?2;"
+	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
+
 	/* Mark an up-to-date row as rechecked (#273). */
 #define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);

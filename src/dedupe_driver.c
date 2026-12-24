@@ -317,6 +317,11 @@ out:
  * flush); a worker of a later batch may have opened the sink's transaction
  * again since, and then this write commits with that transaction: later, never
  * before the rows it covers.
+ *
+ * Once a file has to be tried again by the next run, the stored watermark
+ * stays where it is until the phase ends (stream_duplicates()): moved past
+ * that file's generation, a run killed before its end would forget it, where
+ * now the next one goes over the generations since and finds them shared.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
@@ -328,6 +333,8 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 		return;
 	dd->config.dedupe_seq = seq_hi;
 	dd->config.blocksize = blocksize;
+	if (dd->sink && dedupe_sink_hashfile_retries(dd->sink))
+		return;
 	dbfile_lock();
 	dbfile_sync_config(dd->write_db, &dd->config);
 	dbfile_unlock();
@@ -520,6 +527,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
 	unsigned int pass = 0;
+	int ret = 0;
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -535,6 +543,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_for_run(&hs, db, cfg);
+	dd->sink = &hs;
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
@@ -586,6 +595,15 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	*report = dedupe_phase_end(&phase);
+	/* On an error the hashfile keeps its old watermark, from before the
+	 * first of those files, so the next run still gets to them. */
+	if (dedupe_sink_hashfile_retries(&hs) &&
+	    dedupe_sink_hashfile_requeue(&hs, &dd->config)) {
+		eprintf("Error storing the files to try again; the next run "
+			"repeats this one's dedupe\n");
+		ret = -1;
+	}
+	dd->sink = NULL;
 	dedupe_sink_hashfile_end(&hs);
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, &dd->scanned, elapsed_seconds());
@@ -595,7 +613,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	if (!inmem)
 		dbfile_close_handle(pdb);
 	/* A database error while loading is a failed run (#288). */
-	return dd->load_failed_any ? -1 : 0;
+	return dd->load_failed_any ? -1 : ret;
 }
 
 /*

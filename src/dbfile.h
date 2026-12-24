@@ -326,8 +326,8 @@ struct dbfile_extent_row {
 };
 
 /*
- * A files row. GET_DUPLICATE_FILES fills all four; dbfile_get_file_row() reads
- * no digest and leaves it NULL. The query's is_target column is left out on
+ * A files row. GET_DUPLICATE_FILES fills every field; dbfile_get_file_row()
+ * reads no digest and leaves it NULL. The query's is_target column is left out on
  * purpose: the target is the group's first row, and a reader of a flag would
  * restore the per-window election #197 removed (#237).
  */
@@ -492,6 +492,15 @@ int dbfile_load_checkpointed_paths(struct dbhandle *db, char ***out, int *nout);
 /* Put a resumed file in this run's dedupe generation, leaving its row (and so
  * its checkpoint and stored hashes) otherwise intact. */
 int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq);
+/*
+ * At the end of a dedupe phase: give each file that is at or below the
+ * watermark cfg->dedupe_seq the generation above it, so the next run loads it
+ * as new, and store cfg. One transaction, rolled back on an error, which is
+ * returned. A file already above the watermark, or gone, is left alone. The
+ * caller holds dbfile_lock(), with no transaction open.
+ */
+int dbfile_requeue_files(struct dbhandle *db, const int64_t *fileids,
+			 unsigned int n, struct dbfile_config *cfg);
 /* Set FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);

@@ -354,3 +354,22 @@
 ===
 	return open_handle(filename, false, 0);
 >>>
+
+# a file to try again gets the watermark's own generation
+# Not a shipped bug: the next run starts above the watermark, so it would not
+# load the file. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+"update files set dedupe_seq = ?2 + 1 where id = ?1 and dedupe_seq <= ?2;"
+===
+"update files set dedupe_seq = ?2 where id = ?1 and dedupe_seq <= ?2;"
+>>>
+
+# a file of a window Ctrl+C left undone is moved down to the watermark
+# Not a shipped bug. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+"update files set dedupe_seq = ?2 + 1 where id = ?1 and dedupe_seq <= ?2;"
+===
+"update files set dedupe_seq = ?2 + 1 where id = ?1;"
+>>>
