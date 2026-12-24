@@ -944,6 +944,21 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	g_free(rep_err);
 }
 
+/* The kernel's FIDEDUPERANGE on files with equal data, on a filesystem without
+ * it too: a refused member would hold the watermark back. */
+static int dd_ioctl(int fd, unsigned long request, void *arg)
+{
+	struct file_dedupe_range *r = arg;
+
+	if (request != FIDEDUPERANGE)
+		return ioctl(fd, request, arg);
+	for (unsigned int i = 0; i < r->dest_count; i++) {
+		r->info[i].status = FILE_DEDUPE_RANGE_SAME;
+		r->info[i].bytes_deduped = r->src_length;
+	}
+	return 0;
+}
+
 /*
  * A phase on the in-memory hashfile, with a sink whose timer never commits and
  * a search pool that opens handles of its own: in memory an open behind another
@@ -958,6 +973,7 @@ struct dd_partial {
 	struct dedupe_driver	dd;
 	struct dedupe_sink_hashfile hs;
 	struct dedupe_sink_ops	sink;
+	struct dedupe_io_ops	io;
 	struct dedupe_phase	phase;
 	int64_t			id[6];
 	char			name[6][PATH_MAX];
@@ -1000,9 +1016,11 @@ static void dd_partial_begin(struct dd_partial *p, char *search_hashfile)
 	p->sink = dedupe_sink_hashfile(&p->hs, p->db);
 	p->hs.max_age_ns = UINT64_MAX;
 	p->dd.sink = &p->hs;
+	p->io = dedupe_io_sys;
+	p->io.ioctl = dd_ioctl;
 	extents_search_init(&sp);
-	dedupe_phase_begin(&p->phase, dedupe_advance_seq, &p->dd,
-			   &dedupe_io_sys, &p->sink, 1);
+	dedupe_phase_begin(&p->phase, dedupe_advance_seq, &p->dd, &p->io,
+			   &p->sink, 1);
 }
 
 /* The phase's end; the watermark it stored. */
