@@ -434,6 +434,9 @@ MU_TEST(test_report_stats_show_the_stored_scan_and_unused_block_hashes) {
 		 "              /data/e\\x1b[2Jvil\n"
 		 "  excludes    *.tmp\n", path);
 	mu_check(strstr(out[0], stored));
+	mu_check(strstr(out[0], "  (oans)\n  hashing "));
+	mu_check(strstr(out[0], "64.0 KiB blocks\n"));
+	mu_check(strstr(out[0], "\n  free space      "));
 	mu_check(strstr(out[0], "\n  tracked         4\n"
 				"  hashed          3\n"
 				"  unread          1   "));
