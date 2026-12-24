@@ -85,8 +85,8 @@ struct dbhandle {
  * Whole-file dedupe remaps their extents, and leaves the rows of some of them
  * in place for the day they have no copy (FILE_EXTENTS_KEPT), so both the extent
  * loader (GET_DUPLICATE_EXTENTS) and the pending-work byte count
- * (dbfile_count_dupe_work) must exclude them. Defined once so the loader and
- * the progress total can't silently drift.
+ * (dbfile_count_dupe_work) must exclude them (EXTENTS_LEFT_OUT, below). Defined
+ * once so the loader and the progress total can't silently drift.
  *
  * Deliberately a correlated exists probe (via idx_files_digest_size), NOT a
  * materialized membership set: a "select ... group by digest, size" CTE is a
@@ -102,6 +102,21 @@ struct dbhandle {
 "and exists (select 1 from files fdup "					\
 "	where fdup.digest = " F ".digest and fdup.size = " F ".size "	\
 "	and fdup.id <> " F ".id and not (fdup.flags & 1))) "
+
+/*
+ * Whether the extent rows of file F are in no extent group: it is a member of a
+ * whole-file group, or was one and nobody has looked at its rows since
+ * (FILE_EXTENTS_KEPT). The prune forgets the last copy of such a file after the
+ * scan, so that run finds it in no group and in an old generation. Read then, it
+ * can be the anchor new files are deduped onto; the next run gives it a new
+ * generation (rehash_lone_files()), moves it onto somebody else, and they stay
+ * behind on storage only a fresh hashfile finds. Every read of `extents` that
+ * looks for groups asks this, the loader and the estimate alike.
+ */
+_Static_assert(FILE_EXTENTS_KEPT == 2048,
+	       "EXTENTS_LEFT_OUT spells the flag as a number");
+#define EXTENTS_LEFT_OUT(F)						\
+"(" F ".flags & 2048 or " FILEDUP_MEMBER(F) ") "
 
 /*
  * How a whole-file group elects its dedupe target: the first row in this order.
@@ -121,8 +136,8 @@ _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
 
 /*
  * The extent rows that can be the older member of the group of extent W: same
- * (digest, len), from a generation at or below ?1, and not in a whole-file
- * group. For the loader (GET_DUPLICATE_EXTENTS) ?1 is the start of the pass,
+ * (digest, len), from a generation at or below ?1, and not left out
+ * (EXTENTS_LEFT_OUT). For the loader (GET_DUPLICATE_EXTENTS) ?1 is the start of the pass,
  * and it takes the first such row as the group's anchor. For the work estimate
  * (dbfile_count_dupe_work) ?1 is the start of the whole dedupe phase, and it
  * asks only whether one exists. Across the passes of one phase the two agree:
@@ -133,7 +148,7 @@ _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
 #define EXTENTS_OLDER_COPY(W)						\
 "from extents o join files wo on o.fileid = wo.id "			\
 "where o.digest = " W ".digest and o.len = " W ".len "			\
-"and wo.dedupe_seq <= ?1 and not " FILEDUP_MEMBER("wo")
+"and wo.dedupe_seq <= ?1 and not " EXTENTS_LEFT_OUT("wo")
 
 /* Shared between the src/dbfile_*.c, so not static; nothing else calls them. */
 int read_config(sqlite3 *db, struct dbfile_config *cfg);	/* dbfile_history.c */

@@ -85,10 +85,11 @@
 /*
  * A member of a deduped whole-file group whose extent hashes stayed, because the
  * dedupe did not move it: the group's target, and one member that was on its
- * storage already. Set with FILE_EXTENT_HASHES. No extent pass looks at a member
- * (FILEDUP_MEMBER), so once its copies are gone the scan puts the file in a new
- * generation, clears this, and the next pass matches its extents without the file
- * being read (rehash_lone_files()). What deletes the rows clears it; a scan of
+ * storage already. Set with FILE_EXTENT_HASHES. No extent pass looks at a file
+ * with this bit (EXTENTS_LEFT_OUT). Once its copies are gone the scan puts it in
+ * a new generation, forgets the rows' addresses, which nothing vouches for, and
+ * clears this: the next pass matches its extents without the file being read
+ * (rehash_lone_files()). What deletes the rows clears it; a scan of
  * the file rewrites all flags. An older oans deletes the rows and leaves the bit:
  * the file is then hashed again.
  */

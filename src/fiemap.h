@@ -134,16 +134,16 @@ void fiemap_data(const struct fiemap *fm, uint64_t off, uint64_t len,
 unsigned int fiemap_count_extents(int fd, uint64_t start, uint64_t length);
 
 /*
- * A digest of the (offset, address, length) of every record of `fm` the scan
- * stores a row for (not preallocated or inline ones): equal to that of a file's
- * rows (dbfile_rows_match_layout()), they still say where its extents are. False
+ * A digest of the (offset, length) of every record of `fm` the scan stores a row
+ * for (not preallocated or inline ones): equal to that of a file's rows
+ * (dbfile_rows_match_layout()), they still are its extents. Their addresses are
+ * left out: who reads such rows again does not trust them (unkeep_work()). False
  * without a map, or for one without such a record. Not a key for the layout
- * copy: it names no size and takes records fiemap_layout_key() refuses.
+ * copy: it names no storage and no size.
  */
 bool fiemap_layout_digest(const struct fiemap *fm, unsigned char *digest);
 /* One record's part of it. */
-void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t poff,
-		       uint64_t len);
+void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len);
 
 /*
  * Identity of a file's physical layout, for the snapshot-aware scan (#206).

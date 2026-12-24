@@ -4160,14 +4160,14 @@ static bool rs_hashes_are(unsigned int i, enum dedupe_sink_hashes hashes)
 	return i < rs.groups[0].n && rs.groups[0].rows[i].hashes == hashes;
 }
 
-/* It comes with the layout of a file with one extent of `len` at `poff`. */
-static bool rs_layout_is(unsigned int i, uint64_t poff, uint64_t len)
+/* It comes with the layout of a file with one extent of `len`. */
+static bool rs_layout_is(unsigned int i, uint64_t len)
 {
 	unsigned char digest[DIGEST_LEN];
 	struct running_checksum c;
 
 	running_checksum_init(&c);
-	layout_digest_add(&c, 0, poff, len);
+	layout_digest_add(&c, 0, len);
 	running_checksum_digest(&c, digest);
 	return !memcmp(digest, rs.groups[0].rows[i].layout, DIGEST_LEN);
 }
@@ -4180,7 +4180,6 @@ static bool rs_layout_is(unsigned int i, uint64_t poff, uint64_t len)
  */
 MU_TEST(test_dedupe_sink_is_told_whose_hashes_may_stay) {
 	const uint64_t len = 2 * FK_BS;
-	uint64_t poff;
 	int idx[6];
 
 	fk_copies(idx, 6, len);
@@ -4190,15 +4189,14 @@ MU_TEST(test_dedupe_sink_is_told_whose_hashes_may_stay) {
 		fk.files[idx[i]].may_keep = i != 2;
 	fk.files[idx[5]].fail_call = 1;
 	fk.files[idx[5]].fail_errno = EIO;
-	poff = fk.files[idx[0]].phys[0];
 	fk_dedupe_group(true, idx, 6, len);
 	mu_assert_int_eq(1, rs.ngroups);
 	mu_check(rs_hashes_are(0, SINK_HASHES_KEEP));
-	mu_check(rs_layout_is(0, poff, len));
+	mu_check(rs_layout_is(0, len));
 	mu_check(rs_hashes_are(1, SINK_HASHES_DROP));		/* moved */
 	mu_check(rs_hashes_are(2, SINK_HASHES_DROP));		/* a snapshot */
 	mu_check(rs_hashes_are(3, SINK_HASHES_KEEP_ONE));
-	mu_check(rs_layout_is(3, poff, len));
+	mu_check(rs_layout_is(3, len));
 	mu_check(rs_hashes_are(4, SINK_HASHES_DROP));		/* one is enough */
 	mu_check(rs_hashes_are(5, SINK_HASHES_DROP));		/* failed */
 

@@ -773,6 +773,55 @@ MU_TEST(test_every_window_takes_the_same_extent_target) {
 }
 
 /*
+ * A file that kept its extent rows as a member of a whole-file group, and whose
+ * last copy the prune has just forgotten, is in no extent group until the scan
+ * has given it a new generation (rehash_lone_files()). As the older member k
+ * would have n deduped onto it, and be moved to o by the next run. Neither the
+ * loader, nor the work estimate, nor the search for extents in no group may see
+ * it, whether it is new or old.
+ */
+MU_TEST(test_a_file_with_kept_extents_is_in_no_extent_group) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	const char *keep = "update files set flags = 2048 "
+			   "where filename = '/t279/k'";
+	const char *settle = "update files set flags = 0, dedupe_seq = 672 "
+			     "where filename = '/t279/k'";
+	uint64_t groups, bytes;
+	_cleanup_(freep) struct file_extent *got = NULL;
+	unsigned char dg[DIGEST_LEN];
+	unsigned int n;
+	int64_t k, o, w;
+
+	digest_of(dg, 280);
+	k = t279_put(db, "/t279/k", 0, 670);
+	o = t279_put(db, "/t279/o", 1, 671);
+	t279_extent(db, k, dg);
+	t279_extent(db, o, dg);
+	exec(db, keep);
+	mu_assert_string_eq("", extent_target(db, 669, 671, dg));
+	mu_assert_string_eq("", extent_target(db, 670, 671, dg));
+	dbfile_count_dupe_work(db, 670, false, &groups, &bytes);
+	mu_assert_int_eq(0, groups);
+	free_all_filerecs();
+	mu_check(!dbfile_load_nondupe_file_extents(db, o, 0, &got, &n));
+	mu_assert_int_eq(1, n);
+	freep(&got);
+	got = NULL;
+	mu_check(!dbfile_load_nondupe_file_extents(db, k, 0, &got, &n));
+	mu_assert_int_eq(0, n);
+
+	w = t279_put(db, "/t279/n", 2, 672);
+	t279_extent(db, w, dg);
+	mu_assert_string_eq("o", extent_target(db, 671, 672, dg));
+	exec(db, settle);
+	mu_assert_string_eq("o", extent_target(db, 671, 672, dg));
+	dbfile_count_dupe_work(db, 671, false, &groups, &bytes);
+	mu_assert_int_eq(1, groups);
+	mu_assert_int_eq(2 * 4096, bytes);
+	exec(db, "delete from files where filename like '/t279/%'");
+}
+
+/*
  * The extent loader also has to skip whole-file duplicates when it looks for
  * the older member: the whole-file pass deletes their extent rows, and may be
  * doing so while this load runs. So the fixture adds an older whole-file pair
@@ -1219,6 +1268,7 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts) {
 	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
 	struct sink_locked_probe probe;
 	unsigned int commits[4];
+	unsigned int none = 0;
 	int64_t id[3];
 	bool joined;
 
@@ -1245,7 +1295,7 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts) {
 	commits[2] = sink_commits;
 	/* Between two parts another worker can have begun one: committed. */
 	exec(db, "begin");
-	joined = sink_commit_members(&sink_hs, NULL, 0);
+	joined = sink_commit_members(&sink_hs, NULL, &none);
 	/* What the end finds waiting is written too. */
 	sink_commit(&sink, db, true, &(struct dedupe_sink_row){
 			.fileid = id[1] }, 1, &probe);
@@ -1263,6 +1313,31 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts) {
 	mu_assert_int_eq(4, commits[3]);
 	mu_check(joined && sink_hs.groups == 4 && sink_hs.commits == 6 &&
 		 !sink_hs.failed);
+	for (int i = 0; i < 3; i++)
+		mu_check(!sink_extents_of(db, id[i]) &&
+			 sink_row_is_true(db, id[i]));
+}
+
+/*
+ * A part also ends when it is max_age_ns old: a member has any number of extent
+ * rows. One member at least, or it would never end; and none is left out.
+ */
+MU_TEST(test_dedupe_sink_hashfile_ends_a_part_by_its_age) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	sink_hs.max_age_ns = 0;
+	exec(db, "update files set flags = 64 where filename like '/sink/%'");
+	sink_commits = 0;
+	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
+			{ .fileid = id[0] }, { .fileid = id[1] },
+			{ .fileid = id[2] } }, 3, &probe);
+	sink.flush(sink.arg);
+	mu_assert_int_eq(3, sink_commits);
+	mu_check(!sink_hs.failed);
 	for (int i = 0; i < 3; i++)
 		mu_check(!sink_extents_of(db, id[i]) &&
 			 sink_row_is_true(db, id[i]));
@@ -1312,18 +1387,19 @@ MU_TEST(test_dedupe_sink_hashfile_undoes_a_part_that_fails) {
 			 sink_row_is_true(db, id[i]));
 }
 
-/* The digest of the layout sink_fixture() stores, `off` further on the disk. */
-static void sink_layout(unsigned char *digest, uint64_t off)
+/* The digest of the layout sink_fixture() stores, the last extent `more` long. */
+static void sink_layout(unsigned char *digest, uint64_t more)
 {
 	struct running_checksum c;
 
 	running_checksum_init(&c);
-	layout_digest_add(&c, 0, 40960 + off, 8192);
-	layout_digest_add(&c, 8192, 49152 + off, 8192);
+	layout_digest_add(&c, 0, 8192);
+	layout_digest_add(&c, 8192, 8192 + more);
 	running_checksum_digest(&c, digest);
 }
 
-/* A row whose hashes may stay as `hashes` says; `stale`: the file moved. */
+/* A row whose hashes may stay as `hashes` says; `stale`: they
+ * are of other extents than the file has. */
 static struct dedupe_sink_row sink_row(int64_t fileid,
 				       enum dedupe_sink_hashes hashes,
 				       bool stale)
@@ -1392,6 +1468,25 @@ MU_TEST(test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group) {
 	mu_check(!sink_hs.failed);
 }
 
+/* An older binary deletes a file's rows and leaves the bit: no set of rows. */
+MU_TEST(test_dedupe_sink_hashfile_counts_no_set_without_rows) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	exec(db, "update files set flags = 64 | 2048 where filename = '/sink/b';"
+		 "delete from extents where fileid = "
+		 "(select id from files where filename = '/sink/b')");
+	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
+			sink_row(id[0], SINK_HASHES_KEEP, false),
+			sink_row(id[2], SINK_HASHES_KEEP_ONE, false) }, 2,
+		    &probe);
+	sink.flush(sink.arg);
+	mu_check(sink_kept(db, id[0]) && sink_kept(db, id[2]));
+}
+
 /* The rows a member loses are gone before another's turn, whatever the ids. */
 MU_TEST(test_dedupe_sink_hashfile_drops_before_it_keeps_one) {
 	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
@@ -1418,8 +1513,8 @@ MU_TEST(test_dedupe_sink_hashfile_drops_before_it_keeps_one) {
 }
 
 /*
- * Rows that do not name the layout the dedupe found are stale (a killed run
- * moved the file, or another program did): they go, whoever they belong to. So
+ * Rows of other extents than the dedupe found are stale (a killed run gave the
+ * file its target's, or another program did): they go, whoever they belong to. So
  * do those of a file one report wants dropped, whichever comes first.
  */
 MU_TEST(test_dedupe_sink_hashfile_keeps_no_stale_rows) {

@@ -607,10 +607,9 @@ bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 	return true;
 }
 
-void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t poff,
-		       uint64_t len)
+void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len)
 {
-	uint64_t rec[3] = { loff, poff, len };
+	uint64_t rec[2] = { loff, len };
 
 	add_to_running_checksum(c, (unsigned char *)rec, sizeof(rec));
 }
@@ -627,8 +626,7 @@ bool fiemap_layout_digest(const struct fiemap *fm, unsigned char *digest)
 		if (e->fe_flags & FIEMAP_SKIP_FLAGS)
 			continue;
 		any = true;
-		layout_digest_add(&c, e->fe_logical, e->fe_physical,
-				  e->fe_length);
+		layout_digest_add(&c, e->fe_logical, e->fe_length);
 	}
 	running_checksum_digest(&c, digest);
 	return any;

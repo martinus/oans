@@ -271,6 +271,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_block_groups_spanning_passes_load_with_their_older_member);
 	MU_RUN(test_a_new_whole_file_target_takes_the_older_copies_with_it);
 	MU_RUN(test_every_window_takes_the_same_extent_target);
+	MU_RUN(test_a_file_with_kept_extents_is_in_no_extent_group);
 	MU_RUN(test_extent_groups_spanning_passes_load_with_their_older_member);
 	MU_RUN(test_dbfile_extent_rows_come_anchor_first_in_the_elected_order);
 	MU_RUN(test_dbfile_block_rows_come_anchor_first_then_by_file);
@@ -599,8 +600,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts);
+	MU_RUN(test_dedupe_sink_hashfile_ends_a_part_by_its_age);
 	MU_RUN(test_dedupe_sink_hashfile_undoes_a_part_that_fails);
 	MU_RUN(test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group);
+	MU_RUN(test_dedupe_sink_hashfile_counts_no_set_without_rows);
 	MU_RUN(test_dedupe_sink_hashfile_drops_before_it_keeps_one);
 	MU_RUN(test_dedupe_sink_hashfile_keeps_no_stale_rows);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);

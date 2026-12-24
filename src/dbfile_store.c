@@ -185,7 +185,6 @@ int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
 	running_checksum_init(&c);
 	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW)
 		layout_digest_add(&c, sqlite3_column_int64(stmt, 0),
-				  sqlite3_column_int64(stmt, 1),
 				  sqlite3_column_int64(stmt, 2));
 	if (ret != SQLITE_DONE) {
 		perror_sqlite(ret, "reading a file's extent layout");

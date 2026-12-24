@@ -474,8 +474,8 @@ int dbfile_iter_files(struct dbhandle *db, iter_files_func func);
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid);
 /*
  * The other choice for a member of a deduped whole-file group: its extent rows
- * stay (FILE_EXTENTS_KEPT), if they match the layout the file had during the
- * dedupe (fiemap_layout_digest()). 1 when they do, 0 when they do not or there
+ * stay (FILE_EXTENTS_KEPT), if they are the extents the file had during the
+ * dedupe (fiemap_layout_digest()). 1 when they are, 0 when they are not or there
  * are none, negative on an error.
  */
 int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,

@@ -761,12 +761,18 @@ static int seq_work(struct dbhandle *wdb, void *arg)
 static const struct scanw_ops seq_ops = { .work = seq_work,
 					  .name = "resume-seq" };
 
-/* Have the next dedupe look at a file's extent hashes (rehash_lone_files()). */
+/*
+ * Have the next dedupe look at a file's extent hashes (rehash_lone_files()).
+ * Their addresses are of the last dedupe of its copies, and nothing vouches for
+ * them: a file moved since by another program would be culled as shared with
+ * whatever is there now.
+ */
 static int unkeep_work(struct dbhandle *wdb, void *arg)
 {
 	struct seq_unit *u = arg;
 
 	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq) ||
+	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0) ||
 	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
 }
 static const struct scanw_ops unkeep_ops = { .work = unkeep_work,

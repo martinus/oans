@@ -871,7 +871,8 @@ MU_TEST(test_an_older_binarys_deduped_file_is_treated_as_this_ones) {
 
 /*
  * A file that kept its extent rows needs no hashing once it is alone: a new
- * generation has the next dedupe look at them. With a copy it stays as it is,
+ * generation has the next dedupe look at them, without their addresses, which
+ * may be out of date. With a copy it stays as it is,
  * and one whose rows an older binary deleted is hashed again.
  */
 MU_TEST(test_a_lone_file_that_kept_its_extents_is_not_hashed) {
@@ -923,9 +924,11 @@ MU_TEST(test_a_lone_file_that_kept_its_extents_is_not_hashed) {
 	mu_check(fs.rows.rows[0].f.ino == ino + NO_ROWS);
 	scan_read_flush(&fs);
 	kept = "select dedupe_seq = 8 and flags & (64 | 2048) = 64 "
-	       "from files where ino = 911010";
+	       "from files where ino = 911010 and not exists (select 1 from "
+	       "extents where fileid = files.id and poff <> 0)";
 	pair = "select dedupe_seq < 8 and flags & (64 | 2048) = (64 | 2048) "
-	       "from files where ino = 911012";
+	       "from files where ino = 911012 and exists (select 1 from "
+	       "extents where fileid = files.id and poff <> 0)";
 	mu_check(dbfile_query_u64(db->db, kept) == 1);
 	mu_check(dbfile_query_u64(db->db, pair) == 1);
 }

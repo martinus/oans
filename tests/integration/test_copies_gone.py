@@ -7,13 +7,16 @@ with another file was never found. The target, and one member that was on its
 storage already, keep their rows and need no hashing.
 """
 
+import fcntl
 import os
+import struct
 import subprocess
 
 from harness import (DuperemoveTest, FILE_FLAGS, requires_btrfs,
                      requires_reflink)
 
 KiB, MiB = 1 << 10, 1 << 20
+FICLONERANGE = 0x4020940D
 EXTENTS = FILE_FLAGS["FILE_EXTENT_HASHES"]
 KIND_FLAGS = (EXTENTS | FILE_FLAGS["FILE_BLOCK_HASHES"] |
               FILE_FLAGS["FILE_HASH_KINDS_KNOWN"])
@@ -78,16 +81,15 @@ class CopiesGoneTest(DedupedPairTest):
         self.assertSettled()
 
     def one_left(self, gone, left):
-        """`gone` is deleted. The prune drops its row after the scan: a file left
-        that has its rows is in that run's extent pass, any other is hashed by
-        the next. Returns whether it was hashed."""
+        """`gone` is deleted. The prune drops its row after the scan, so the next
+        run finds the file left alone: it looks at the rows of one that has
+        them, and hashes any other. Returns whether it was hashed."""
         os.unlink(gone)
         c = self.copy("t/c", os.urandom(128 * KiB))
         self.sync()
         self.run_dedupe()
         before = self.rows()
-        kept = self.claims_extents(left)
-        (self.assertShared if kept else self.assertNotShared)(left, c)
+        self.assertNotShared(left, c)
         self.run_dedupe()
         self.assertTailShared(c, left)
         self.assertTrue(self.claims_extents(left))
@@ -129,6 +131,57 @@ class CopiesGoneTest(DedupedPairTest):
         self.run_dedupe()
         self.assertFalse(self.claims_extents(self.a))
         self.assertEqual(0, self.extent_rows()["a"])
+
+    def moved_away(self, path):
+        """Have `path` rewritten in place behind the first hole, with the same
+        bytes and its time put back, as a defragmentation does."""
+        st = os.stat(path)
+        with open(path, "r+b") as f:
+            f.seek(256 * KiB)
+            f.write(self.shared)
+        self.sync()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    def fresh_reclaims(self):
+        """What a run with a new hashfile frees: 0 if the others left nothing."""
+        self.drop_hashfile()
+        self.run_dedupe()
+        return self.reclaimed_bytes()
+
+    def test_nobody_is_left_on_a_kept_files_old_storage(self):
+        """In the run whose prune forgets b, a is alone, and in an old generation.
+        c must not be deduped onto it: the next run gives a its turn and moves it
+        to d."""
+        d = self.copy("t/d", os.urandom(128 * KiB))
+        self.sync()
+        self.run_dedupe()
+        os.unlink(self.b)
+        c = self.copy("t/c", os.urandom(128 * KiB))
+        self.sync()
+        for _ in range(3):
+            self.run_dedupe()
+        self.assertTailShared(c)
+        self.assertTailShared(d)
+        self.assertSettled()
+        self.assertEqual(0, self.fresh_reclaims())
+
+    def test_a_kept_file_moved_after_the_dedupe(self):
+        """Nothing looks at a again until b is gone. c is on the storage a's rows
+        name, so by them the two share it."""
+        c = self.copy("t/c", os.urandom(128 * KiB))
+        with open(self.a, "rb") as f, open(c, "r+b") as g:
+            fcntl.ioctl(g, FICLONERANGE, struct.pack(
+                "=qQQQ", f.fileno(), 256 * KiB, MiB, 256 * KiB))
+        self.sync()
+        self.assertTailShared(c)
+        self.moved_away(self.a)
+        self.assertNotShared(self.a, c)
+        os.unlink(self.b)
+        for _ in range(3):
+            self.run_dedupe()
+        self.assertTailShared(c)
+        self.assertSettled()
+        self.assertEqual(0, self.fresh_reclaims())
 
     def test_a_copy_is_rewritten(self):
         """With nothing of a's: what b kept, c would be deduped onto."""

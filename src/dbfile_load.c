@@ -326,7 +326,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "  select case when " OLD " then e.len * count(*) "			\
 "              when count(*) > 1 then e.len * (count(*) - 1) end as w "	\
 "  from files f cross join extents e on e.fileid = f.id "		\
-"  where not " FILEDUP_MEMBER("f") WINDOW				\
+"  where not " EXTENTS_LEFT_OUT("f") WINDOW				\
 "  group by e.digest, e.len)"
 
 #define COUNT_FILES_WORK_SINCE						\

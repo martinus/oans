@@ -75,13 +75,14 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
 
 /*
  * The members of whole-file groups wait in memory for the flush(), which writes
- * them sorted by file id, in transactions of this many, and lets go of the write
- * lock between two (0.02 s each on average). A group's members are far apart in
+ * them sorted by file id, in transactions of this many (of small files, 0.02 s
+ * each on average) or DEDUPE_COMMIT_AGE_NS, and lets go of the write lock
+ * between two. A group's members are far apart in
  * the files table, so written group by group they dirtied most pages of a window
  * many times over, under the lock. 200k small files in groups of 4, already
  * shared, 32 threads: phase 5.0 -> 3.5 s, lock held 2.6 -> 1.0 s, lock-wait
  * 13 -> 0 s. Nothing reads the rows before the flush: the extent loaders leave
- * members out (FILEDUP_MEMBER). A kill loses them before the watermark names
+ * members out (EXTENTS_LEFT_OUT). A kill loses them before the watermark names
  * their generations, so the next run loads the groups again.
  */
 #define	DEDUPE_COMMIT_FILES	4096U

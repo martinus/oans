@@ -301,9 +301,9 @@ static void sink_collect_members(struct dedupe_sink_hashfile *s,
 
 /*
  * Whether a member's extent rows stay: 1, 0, or negative on an error. They were
- * written by its scan. Everything since then that could have moved the file, a
- * killed run's dedupe or somebody else's, shows in the layout the dedupe just
- * found: rows that name another one are never kept.
+ * written by its scan. Since then a killed run's dedupe or another program can
+ * have given it other extents, which shows in the layout the dedupe just found:
+ * rows of extents it does not have would match no other file's.
  */
 static int sink_member_keeps(struct dbhandle *db, const struct sink_member *m)
 {
@@ -334,15 +334,18 @@ static int sink_settle_member(struct dbhandle *db, const struct sink_member *m)
 }
 
 /*
- * One transaction of members, under one hold of the write lock. False when it
- * failed: nothing of it is written then, and `failed` has the next run load
- * the groups again. (A transaction still open here is one whose COMMIT failed.)
+ * One transaction of members, under one hold of the write lock: the first of
+ * `*n`, up to max_age_ns, since a member can have any number of rows. `*n` is
+ * then how many it took. False when it failed: nothing of it is written then,
+ * and `failed` has the next run load the groups again. (A transaction still open
+ * here is one whose COMMIT failed.)
  */
 static bool sink_commit_members(struct dedupe_sink_hashfile *s,
-				const struct sink_member *m, unsigned int n)
+				const struct sink_member *m, unsigned int *n)
 {
 	struct dbhandle *db = s->db;
-	uint64_t t0;
+	uint64_t begun, t0;
+	unsigned int i = 0;
 	int ret;
 
 	dbfile_lock();
@@ -350,8 +353,13 @@ static bool sink_commit_members(struct dedupe_sink_hashfile *s,
 		sink_commit_locked(s);
 	ret = dbfile_group_begin(db);
 	if (!ret) {
-		for (unsigned int i = 0; !ret && i < n; i++)
-			ret = sink_settle_member(db, &m[i]);
+		begun = mono_ns();
+		while (!ret && i < *n) {
+			ret = sink_settle_member(db, &m[i++]);
+			if (mono_ns() - begun >= s->max_age_ns)
+				break;
+		}
+		*n = i;
 		t0 = mono_ns();
 		if (!ret)
 			ret = dbfile_group_commit(db);
@@ -376,6 +384,7 @@ static void sink_write_members(struct dedupe_sink_hashfile *s)
 {
 	GArray *members;
 	const struct sink_member *m;
+	unsigned int n;
 
 	g_mutex_lock(&s->mu);
 	members = s->members;
@@ -384,10 +393,11 @@ static void sink_write_members(struct dedupe_sink_hashfile *s)
 
 	g_array_sort(members, cmp_sink_member);
 	m = (const struct sink_member *)(const void *)members->data;
-	for (unsigned int i = 0; i < members->len; i += s->max_files)
-		if (!sink_commit_members(s, &m[i],
-					 MIN(members->len - i, s->max_files)))
+	for (unsigned int i = 0; i < members->len; i += n) {
+		n = MIN(members->len - i, s->max_files);
+		if (!sink_commit_members(s, &m[i], &n))
 			break;
+	}
 	g_array_free(members, TRUE);
 }
 
