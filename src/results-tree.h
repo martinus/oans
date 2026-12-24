@@ -33,21 +33,20 @@
  *   every group's de_node), num_dupes and num_extents. Every function below
  *   that changes them takes it itself, inserts and removes alike; no caller
  *   wraps a call in a lock of its own.
- * - de_mutex guards one group's members (de_extents, de_extents_root,
- *   de_num_dupes) while the group is being filled. Only the producer inserts
- *   today (the loaders, the partial-mode search), so it is uncontended.
- * - Once the producer pushes a group to a dedupe worker, that worker is the
- *   only thread that touches its members, and it does so without de_mutex:
- *   every insert into the tree happened before its first group was pushed
- *   (the loaders fill a tree completely, then dedupe_push() hands it out).
- *   The locks would let an insert into another group of the tree run beside
- *   the workers; an insert into a pushed group would race its worker.
+ * - One group's members (de_extents, de_extents_root, de_num_dupes) have no
+ *   lock. While the tree is filled they are the producer's, the only thread
+ *   that inserts (the loaders; the partial-mode search's matches, which it
+ *   settles after its threads are done). Once it pushes the group to a dedupe
+ *   worker, they are that worker's. Every insert into a tree happens before its
+ *   first group is pushed: the loaders fill a tree completely, then
+ *   dedupe_push() hands it out.
+ *   A second inserting thread would have to bring back a lock per group (or
+ *   take tree_mutex for the members too): two inserts into one group race on
+ *   all three. An insert into a pushed group would race its worker, which
+ *   takes no lock for them.
  *   Removing a member still changes the tree's counters and can erase the
  *   group from root, so results_tree_remove_extent() and
  *   results_tree_free_group() hold tree_mutex for the whole removal.
- * - Never both at once: inserts take tree_mutex to find or add the group,
- *   drop it, take de_mutex for the members, drop it, and take tree_mutex
- *   again for num_extents. A remove takes only tree_mutex.
  * - A plain read of root or a counter needs no lock only while no other
  *   thread can change the tree: on the producer before the tree's first
  *   push (print_dupes_table(), push_results()), or after every worker on it
@@ -73,7 +72,7 @@ enum dext_owner {
 };
 
 struct dupe_extents {
-	unsigned int	de_num_dupes;	/* de_mutex, then the owning worker */
+	unsigned int	de_num_dupes;	/* no lock: the group's owner */
 	/*
 	 * enum dext_owner. Present in every build, though only a checking
 	 * build writes it: it sits in the padding after de_num_dupes, so the
@@ -88,7 +87,6 @@ struct dupe_extents {
 	struct rb_root		de_extents_root;	/* as de_num_dupes */
 
 	struct rb_node		de_node;	/* in res->root: tree_mutex */
-	GMutex			de_mutex;
 };
 
 /*
@@ -134,8 +132,8 @@ struct extent {
 #define extent_shared_bytes(_e)	((_e)->e_shared_bytes)
 
 /*
- * insert_result and insert_one_result take the locks above and may run on
- * several threads at once, as long as no worker owns a group of the tree yet.
+ * Both insert under tree_mutex what the tree has, and without a lock what the
+ * group has: from one thread, the producer, before it pushes the first group.
  */
 int insert_result(struct results_tree *res, unsigned char *digest,
 		  struct filerec *recs[2], uint64_t startoff[2],

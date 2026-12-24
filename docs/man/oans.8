@@ -325,6 +325,9 @@ Two extents that differ in a few blocks share all the runs of equal
 blocks between them, and a run that several files have is stored once.
 For a block with very many copies, such as one of zeroes, only some of
 the copies are compared, so a few of them may stay.
+Of a large area of equal blocks, about 1/17 stays.
+Data that two groups of duplicates have in common keeps one copy per
+group.
 Powerful but CPU\-intensive and larger on disk.
 Default \f[B]off\f[R].
 (This path is under active development and its semantics may change.)
@@ -627,6 +630,9 @@ counts up to it; these drive the smooth dedupe progress bar and are
 emitted raw (never clamped backwards), so \f[CR]work_done_bytes\f[R] is
 non\-decreasing and reaches \f[CR]work_total_bytes\f[R] on the last
 dedupe line.
+\f[CR]reclaimed_bytes\f[R] is an estimate until the \f[CR]done\f[R]
+line, which has the final figure: it can go down slightly from one line
+to the next, when storage counted as freed turns out to be in use.
 A file whose hashes were taken over from one with the same extent layout
 counts in \f[CR]bytes\f[R] like one that was read, so a scan that ran to
 its end finishes with a hashing line whose \f[CR]bytes\f[R] equals
@@ -738,6 +744,11 @@ or compared either, unless it is short.
 If a file outside the group still does, a snapshot or a reflinked copy
 with other changes for instance, that storage is counted although it is
 freed only when the last such file lets go of it.
+\f[CR]oans\f[R] can leave such a file behind itself: when it moves a
+file onto a new identical copy, a third file that shared only a part of
+it stays on the old storage.
+With \f[B]\-\-dedupe\-options=partial\f[R] one run can do both, so the
+figure can be slightly too high there, with any number of threads.
 \f[B]Already shared\f[R] counts files skipped entirely because their
 storage was already shared.
 If some destinations could not be deduped (the file changed or was
@@ -1039,6 +1050,10 @@ Two logically identical files are not always deduped: \f[CR]oans\f[R]
 works on extent boundaries, so files with the same content but a
 different on\-disk extent layout may not match unless block\-level
 matching is enabled with \f[B]\-\-dedupe\-options=partial\f[R].
+Nor is an extent that a file has in common only with files that are
+identical to each other: those are deduplicated as whole files, and the
+file that differs keeps its own copy of the extent, unless
+\f[B]\-\-dedupe\-options=partial\f[R] is given.
 .PP
 Zeroes are zeroes, however a file stores them: a sparse file, a
 preallocated one and a copy with the zeroes written out have the same

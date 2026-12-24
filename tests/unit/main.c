@@ -291,8 +291,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_copies_looked_at_are_limited);
 	MU_RUN(test_equal_runs_with_two_sources_are_two_groups);
 	MU_RUN(test_a_short_final_block_shortens_the_recorded_run);
-	/* Before the next one: its search threads must have no handle yet. */
 	MU_RUN(test_dedupe_driver_a_failed_search_is_a_failed_window);
+	MU_RUN(test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction);
+	MU_RUN(test_dedupe_driver_no_search_behind_a_transaction_left_open);
 	MU_RUN(test_dedupe_driver_a_report_with_a_failed_load_fails);
 	MU_RUN(test_the_extent_search_driven_by_its_pool);
 	MU_RUN(test_the_interrupt_flag_and_its_test_hooks);
@@ -674,7 +675,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes);
-	MU_RUN(test_dedupe_driver_partial_mode_commits_each_group);
 	MU_RUN(test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
 	MU_RUN(test_scan_config_can_replay_asks_before_the_open);
@@ -684,6 +684,13 @@ int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
 	init_filerec();		/* this thread owns the filerec registry */
+	/*
+	 * No idle pool threads, as oans_tsan_init() does for a TSAN build: a
+	 * search thread keeps its hashfile handle in a thread-local, which its
+	 * pool's end closes. oans has one search pool; reused by the next
+	 * test's, such a thread would read the closed handle.
+	 */
+	g_thread_pool_set_max_unused_threads(0);
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);
 	MU_REPORT();

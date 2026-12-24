@@ -18,7 +18,8 @@
 #
 # Legs (parallel, then verify alone because the integration suite has
 # load-sensitive timing tests):
-#   gcc       WERROR build, make lint, lint-arch (LINT_ARCH_REQUIRED=1), unit tests
+#   gcc       WERROR build, make lint, lint-arch (LINT_ARCH_REQUIRED=1), unit tests,
+#             and those again on tmpfs, which cannot dedupe
 #   clang     WERROR=1 CC=clang, unit tests
 #   pie       CC="gcc -fPIE" WERROR + lint-arch: CI's Ubuntu gcc is PIE, nm differs
 #   debug     DEBUG=1 unit tests (ASAN, -O0, ownership checks)
@@ -154,6 +155,9 @@ export VERSION
 
 J=$(nproc)
 MK="make -j$J -l$J"
+# CI's valgrind and mutation jobs run the unit suite on ext4, which cannot dedupe
+# (#478: a test passed on btrfs here and failed four jobs there).
+NO_REFLINK_UNIT='d=$(mktemp -d /dev/shm/oans-unit.XXXXXX) && { DUPEREMOVE_TEST_DIR=$d OANS_UNIT_DIR=$PWD/tests/unit ./test; rc=$?; rm -rf $d; (exit $rc); }'
 CI_VALGRIND='OANS_PROPTEST_NO_JIT=1 valgrind -q --leak-check=full --error-exitcode=42 --suppressions=tests/valgrind.supp ./test'
 
 changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u)
@@ -174,7 +178,7 @@ mut_total=$(find scripts/mutate/bugs -name '*.txt' 2>/dev/null | wc -l)
 
 leg_cmd() {
 	case "$1" in
-	gcc) echo "$MK WERROR=1 oans test-build && make lint && LINT_ARCH_REQUIRED=1 make lint-arch && make test" ;;
+	gcc) echo "$MK WERROR=1 oans test-build && make lint && LINT_ARCH_REQUIRED=1 make lint-arch && make test && $NO_REFLINK_UNIT" ;;
 	clang) echo "$MK WERROR=1 CC=clang oans test-build && make WERROR=1 CC=clang test" ;;
 	pie) echo "$MK WERROR=1 CC='gcc -fPIE' oans && LINT_ARCH_REQUIRED=1 make CC='gcc -fPIE' lint-arch" ;;
 	debug) echo "$MK WERROR=1 DEBUG=1 test" ;;
