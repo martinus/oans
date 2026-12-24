@@ -77,3 +77,97 @@
 	cp->size = sqlite3_column_int64(stmt, 2);
 	cp->mtime = sqlite3_column_int64(stmt, 1);
 >>>
+
+# ------------------------------------------------- files to try again (not shipped)
+
+# a requeue that fails halfway keeps the transaction open
+# Every later write joins it, and other processes wait for the hashfile. Caught
+# by test_dedupe_driver_a_failed_requeue_moves_nothing.
+<<<
+	if (ret && dbfile_group_open(db))
+		dbfile_abort_trans(db->db);
+===
+>>>
+
+# the requeue leaves the watermark to somebody else
+# Stored in two steps, a kill in between forgets the files, or redoes the run.
+# Caught by test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	if (!ret)
+		ret = dbfile_sync_config(db, cfg);
+===
+>>>
+
+# every file to try again gets one generation
+# One window of the next run loads them all, however many, and Ctrl+C loses its
+# work. Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+			seq++;
+			in_seq = 0;
+===
+			in_seq = 0;
+>>>
+
+# a group is split where a generation is full
+# Each part settles on a copy of its own when the target fails again. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (i && files[i].group != files[i - 1].group &&
+		    in_seq >= per_generation) {
+===
+		if (i && in_seq >= per_generation) {
+>>>
+
+# a group reported in pieces is not put together
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+	qsort(files, m + 1, sizeof(*files), cmp_u64);
+===
+	(void)cmp_u64;
+>>>
+
+# a file reported twice fills a generation twice
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (files[i].fileid == files[m].fileid)
+===
+		if (0)
+>>>
+
+# a refusal is not recorded
+# The next run reads the file before the kernel refuses it again. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
+					 FILE_DEDUPE_REFUSED : 0);
+===
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 4, 0);
+>>>
+
+# a file to try again stays at the watermark
+# The next run starts above it, so it would not load the file. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	uint64_t seq = (uint64_t)cfg->dedupe_seq + 1;
+===
+	uint64_t seq = cfg->dedupe_seq;
+>>>
+
+# a file reported twice keeps only its first report's refusal
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+			files[m].refused |= files[i].refused;
+===
+			(void)0;
+>>>
+
+# a file goes with any of its groups, not the first
+# Two groups that share it are then split over it. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+	return x->fileid == y->fileid ? cmp_u64(&x->group, &y->group) :
+===
+	return x->fileid == y->fileid ? cmp_u64(&y->group, &x->group) :
+>>>

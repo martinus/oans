@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "debug.h"
 #include "filerec.h"
@@ -16,6 +17,7 @@
 #include "prune.h"
 #include "results-tree.h"
 #include "dbfile.h"
+#include "file_flags.h"
 #include "dedupe_sink.h"
 #include "dedupe_load.h"
 #include "util.h"
@@ -27,6 +29,8 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 	*file = filerec_new(row->filename, row->fileid, row->size);
 	if (!*file)
 		return ENOMEM;
+	(*file)->ino = row->ino;
+	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
 	return 0;
 }
 
@@ -119,11 +123,8 @@ static int load_file_row(const struct dbfile_file_row *row, void *priv)
 	struct filerec *file;
 
 	file = filerec_find(row->fileid);
-	if (!file) {
-		file = filerec_new(row->filename, row->fileid, row->size);
-		if (!file)
-			return ENOMEM;
-	}
+	if (!file && new_filerec_row(row, &file))
+		return ENOMEM;
 
 	/*
 	 * The order of these calls *is* the target election (#197).
@@ -151,24 +152,21 @@ int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 }
 
 /*
- * A gone member's files row: in the open transaction when there is one, else
- * committed by itself.
+ * Drop the files row of a member that is gone, or no longer what was scanned:
+ * in the open transaction when there is one, else committed by itself.
  */
-static void sink_remove_file(void *arg, const char *filename)
+static bool sink_remove_file(void *arg, const char *filename)
 {
 	struct dedupe_sink_hashfile *s = arg;
 
-	/*
-	 * On a stored root that is away: the row stays. This is the place to
-	 * hand the file to the next run as one to try again. Until it is, a
-	 * file that came in while the root was away is not matched with it
-	 * (hashfile-config-history.md).
-	 */
+	/* On a stored root that is away. */
 	if (s->keep && prune_keep_find(s->keep, filename))
-		return;
+		return false;
 	dbfile_lock();
-	dbfile_remove_file(s->db, filename);
+	if (dbfile_remove_file(s->db, filename))
+		s->failed = true;
 	dbfile_unlock();
+	return true;
 }
 
 /* The timer hears whether a transaction is open, and since when (0: none). */
@@ -189,7 +187,8 @@ static void sink_commit_locked(struct dedupe_sink_hashfile *s)
 {
 	uint64_t t0 = mono_ns();
 
-	dbfile_group_commit(s->db);
+	if (dbfile_group_commit(s->db))
+		s->failed = true;
 	s->commit_ns += mono_ns() - t0;
 	s->commits++;
 	s->pending = 0;
@@ -262,7 +261,8 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 	 * on their own until the count ran out.
 	 */
 	if (!dbfile_group_open(db)) {
-		dbfile_group_begin(db);
+		if (dbfile_group_begin(db))
+			s->failed = true;
 		s->pending = 0;
 		s->begun_ns = mono_ns();
 		if (!s->timer)
@@ -272,12 +272,18 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 	}
 	for (unsigned int i = 0; i < g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
+		int ret;
 
 		if (g->whole_file)
-			dbfile_remove_extent_hashes(db, r->fileid);
+			ret = dbfile_remove_extent_hashes(db, r->fileid);
 		else
-			dbfile_update_extent_poff(db, r->fileid, r->loff,
-						  r->poff);
+			ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
+							r->poff);
+		if (r->accepted && !ret)
+			ret = dbfile_clear_file_flags(db, r->fileid,
+						      FILE_DEDUPE_REFUSED);
+		if (ret)
+			s->failed = true;
 	}
 	s->groups++;
 	if (++s->pending >= s->max_groups)
@@ -295,6 +301,49 @@ static void sink_flush(void *arg)
 	dbfile_unlock();
 }
 
+static void sink_retry_files(void *arg, const unsigned char *digest,
+			     const struct dedupe_sink_retry *files,
+			     unsigned int n)
+{
+	struct dedupe_sink_hashfile *s = arg;
+	struct dbfile_requeue r = {0};
+
+	/* Two groups that agree in it only share a generation. */
+	memcpy(&r.group, digest, sizeof(r.group));
+	g_mutex_lock(&s->mu);
+	for (unsigned int i = 0; i < n; i++) {
+		r.fileid = files[i].fileid;
+		r.refused = files[i].refused;
+		g_array_append_val(s->retry, r);
+	}
+	g_mutex_unlock(&s->mu);
+}
+
+bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
+{
+	bool any;
+
+	g_mutex_lock(&s->mu);
+	any = s->retry->len > 0;
+	g_mutex_unlock(&s->mu);
+	return any;
+}
+
+int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
+				 unsigned int per_generation,
+				 struct dbfile_config *cfg)
+{
+	int ret;
+
+	sink_flush(s);
+	dbfile_lock();
+	ret = dbfile_requeue_files(s->db,
+				   (struct dbfile_requeue *)(void *)s->retry->data,
+				   s->retry->len, per_generation, cfg);
+	dbfile_unlock();
+	return ret;
+}
+
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db)
 {
@@ -302,12 +351,15 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.db		= db,
 		.max_groups	= DEDUPE_COMMIT_GROUPS,
 		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
+		.retry		= g_array_new(FALSE, FALSE,
+					      sizeof(struct dbfile_requeue)),
 	};
 	g_mutex_init(&s->mu);
 	g_cond_init(&s->cond);
 	return (struct dedupe_sink_ops){
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
+		.retry_files	= sink_retry_files,
 		.flush		= sink_flush,
 		.arg		= s,
 	};
@@ -324,6 +376,8 @@ void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s)
 		g_thread_join(s->timer);
 		s->timer = NULL;
 	}
+	g_array_free(s->retry, TRUE);
+	s->retry = NULL;
 	g_cond_clear(&s->cond);
 	g_mutex_clear(&s->mu);
 }

@@ -25,9 +25,7 @@ import sqlite3
 import unittest
 
 import hashfile_fixtures as fx
-from harness import DuperemoveTest, REPO_DIR
-
-OANS_APP_ID = 0x6F616E73  # ascii "oans"
+from harness import DuperemoveTest, OANS_APP_ID, REPO_DIR
 
 
 def file_scan_checked():

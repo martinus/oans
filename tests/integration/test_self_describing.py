@@ -306,8 +306,8 @@ class SelfDescribingReplayDedupeTest(DuperemoveTest):
 
     def test_an_unmounted_root_does_not_hold_the_dedupe_back(self):
         """While the root is away its copies do not open. Their rows stay, the
-        other copies are deduped, and the group is done: a root that is gone
-        for good must not make every run look at the same groups again."""
+        other copies are deduped and the watermark moves, and the copy that is
+        away waits above it for the next run."""
         def watermark():
             return self.hf_config("dedupe_sequence")
         data = os.urandom(100000)
@@ -327,16 +327,17 @@ class SelfDescribingReplayDedupeTest(DuperemoveTest):
         self.assertShared(self.path("here/new"), self.path("here/new2"))
         self.assertEqual(4, self.hf_count("files"))
         self.assertGreater(watermark(), before)
-        self.assertEqual(watermark(),
-                         self.hf_scalar("select max(dedupe_seq) from files"))
+        self.assertIn((self.path("disk/old"),), self.hf_query(
+            "select filename from files where dedupe_seq > ?", (watermark(),)))
 
-        # Back again, its old copy serves the next one that comes in.
+        # Back again, it is matched with what came in, though nothing changed.
         os.rmdir(self.path("disk"))
         os.rename(self.path("away"), self.path("disk"))
-        self.write("here/new3", data)
         self.dm()
         self.assertDmOk()
-        self.assertShared(self.path("here/new3"), self.path("disk/old"))
+        self.assertShared(self.path("here/new"), self.path("disk/old"))
+        self.assertEqual([], self.hf_query(
+            "select filename from files where dedupe_seq > ?", (watermark(),)))
 
     def test_replay_dedupes_new_duplicates(self):
         d = self.path("tree")

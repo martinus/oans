@@ -39,6 +39,8 @@ int dbfile_get_file_row(struct dbhandle *db, int64_t fileid,
 
 	row.filename = (const char *)sqlite3_column_text(stmt, 0);
 	row.size = sqlite3_column_int64(stmt, 1);
+	row.ino = sqlite3_column_int64(stmt, 2);
+	row.flags = sqlite3_column_int(stmt, 3);
 
 	return fn(&row, priv);
 }
@@ -196,6 +198,8 @@ int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
 		row.size = sqlite3_column_int64(stmt, 1);
 		row.digest = sqlite3_column_blob(stmt, 2);
 		row.filename = (const char *)sqlite3_column_text(stmt, 3);
+		row.ino = sqlite3_column_int64(stmt, 6);
+		row.flags = sqlite3_column_int(stmt, 7);
 
 		ret = fn(&row, priv);
 		if (ret)
@@ -221,6 +225,23 @@ unsigned int get_max_dedupe_seq(struct dbhandle *db)
 	}
 
 	return sqlite3_column_int64(stmt, 0);
+}
+
+int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
+			   unsigned int *next)
+{
+	char sql[80];
+	int64_t v;
+	int ret;
+
+	snprintf(sql, sizeof(sql),
+		 "select min(dedupe_seq) from files where dedupe_seq > %u;",
+		 seq);
+	ret = dbfile_query_i64(db->db, sql, &v);
+	if (ret)
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return ret;
 }
 
 /*

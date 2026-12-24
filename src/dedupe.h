@@ -118,7 +118,8 @@ unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
  * rather than bytes the kernel compared (#187). It must be measured against
  * the target (fiemap_unshared_bytes()); passing the full length credits the
  * whole range, which is that over-count, and is only right when the target
- * could not be mapped at all.
+ * could not be mapped at all. pop_one_dedupe_result() hands `tag` back, so the
+ * caller knows which destination a result is about.
  *
  * Returns:
  *  < 0: error
@@ -126,7 +127,7 @@ unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
  *  > 0: ok, can accept more extents
  */
 int add_extent_to_dedupe(struct dedupe_ctxt *ctxt, uint64_t loff,
-			 struct filerec *file, uint64_t unshared);
+			 struct filerec *file, uint64_t unshared, void *tag);
 int dedupe_extents(struct dedupe_ctxt *ctxt);
 /*
  * `bytes_freed` is the destination's `unshared` bytes, capped at what the
@@ -137,7 +138,18 @@ int dedupe_extents(struct dedupe_ctxt *ctxt);
  */
 int pop_one_dedupe_result(struct dedupe_ctxt *ctxt, int *status,
 			  uint64_t *bytes_freed, uint64_t *bytes_done,
-			  struct filerec **file);
+			  void **tag);
+
+/*
+ * Dedupe the first block of a `len`-byte range (all of a shorter one) into one
+ * destination, reading nothing ahead: the kernel turns a file down (EPERM, a
+ * NOCOW file and a normal one) before it reads any of it. The destination's
+ * status, or -errno when the call failed; 0 for a source range past EOF, which
+ * dedupe_extents() skips.
+ */
+int dedupe_ask_block(const struct dedupe_io_ops *io, int src_fd,
+		     uint64_t src_off, uint64_t len, int dest_fd,
+		     uint64_t dest_off);
 
 /* What a FIDEDUPERANGE probe learned about a filesystem (#224). */
 enum dedupe_support {

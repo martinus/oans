@@ -122,9 +122,15 @@ runs \f[B]incremental\f[R] and \f[B]resumable\f[R].
 .RS
 .PP
 If \f[I]FILE\f[R] does not exist it is created.
-A hashfile from \f[CR]duperemove\f[R] or an older \f[CR]oans\f[R] is
-rebuilt; any other existing database is refused and left untouched (exit
-status 1), since a mistyped path can name another program\(cqs data.
+A scan rebuilds a hashfile from \f[CR]duperemove\f[R] or an older
+\f[CR]oans\f[R], and one with a damaged block size or dedupe sequence:
+every file is hashed again.
+The stored scan configuration (see below) is kept, and so is the block
+size unless \f[B]\-b\f[R] is given.
+A rebuild that fails, on a full disk for example, leaves the old
+hashfile as it was (exit status 1).
+Any other existing database is refused and left untouched (exit status
+1), since a mistyped path can name another program\(cqs data.
 If it exists, \f[CR]oans\f[R] compares the stored size/mtime of each
 recorded path and re\-hashes only what changed.
 Paths that no longer exist on disk are pruned automatically (by
@@ -156,6 +162,8 @@ replay and prints the command to update it.
 If none of the stored paths still exist \f[CR]oans\f[R] refuses rather
 than prune every entry \(em guarding against, e.g., an unmounted drive
 \(em while individually missing paths are skipped with a warning.
+A hashfile without a stored configuration, such as one from
+\f[CR]duperemove\f[R], is refused and left as it is.
 .PP
 A replay also keeps the entries below a stored path that is missing or
 is an empty directory: it is probably a filesystem that is not mounted
@@ -168,6 +176,8 @@ while its directory is still there.
 .PP
 When deduping from a hashfile, files that have not changed since they
 were last deduped are skipped.
+Files that could not be deduped, because they could not be opened or the
+kernel refused, are tried again by the next run.
 .RE
 .SS Scan tuning
 .TP
@@ -481,6 +491,9 @@ A path the hashfile does not hold is reported, and the exit status is
 then 1.
 (Deleted files are also pruned automatically on the next scan;
 \f[B]\-R\f[R] is for removing paths that still exist.)
+Neither \f[B]\-R\f[R] nor \f[B]\-\-prune\-block\-hashes\f[R] rebuilds a
+hashfile: one that a scan would rebuild because of its version is
+refused.
 .SS Output and information
 .TP
 \f[B]\-\-skip\-readonly\-subvols\f[R], \f[B]\-\-no\-skip\-readonly\-subvols\f[R]
@@ -699,9 +712,13 @@ remainder, so a run over an already\-deduplicated tree reports
 \f[CR]0 B\f[R] rather than the volume it re\-examined.
 \f[B]Already shared\f[R] counts files skipped entirely because their
 storage was already shared.
-If some destinations could not be deduped (their data changed since the
-scan, or the kernel refused), a \f[B]Not deduped\f[R] row reports the
-counts; re\-run with \f[B]\-v\f[R] for detail.
+If some destinations could not be deduped (the file changed or was
+replaced since the scan, or the kernel refused), a \f[B]Not deduped\f[R]
+row reports the counts; re\-run with \f[B]\-v\f[R] for detail.
+The next run tries the failed ones again.
+The kernel shares nothing between files with and without data checksums
+(btrfs \f[B]nodatacow\f[R], \f[B]chattr +C\f[R]), so identical copies of
+both kinds are deduplicated within each kind.
 .PP
 When standard output is not a terminal, or under \f[B]\-q\f[R],
 \f[CR]oans\f[R] also prints a stable machine\-readable line:
@@ -816,13 +833,16 @@ walkthrough.
 Success.
 .TP
 \f[B]1\f[R]
-A fatal error: invalid options, a hashfile that could not be opened, a
-list on standard input that could not be read, a replay in which
-\f[I]none\f[R] of the stored paths still exist (\f[CR]oans\f[R] refuses
-that rather than let the prune empty the hashfile), or a write to the
-hashfile that failed during the scan and took the files hashed in the
-last few seconds with it.
+A fatal error: invalid options, a hashfile that could not be opened or
+written, a list on standard input that could not be read, a replay in
+which \f[I]none\f[R] of the stored paths still exist (\f[CR]oans\f[R]
+refuses that rather than let the prune empty the hashfile), or a write
+to the hashfile that failed during the scan and took the files hashed in
+the last few seconds with it.
 The next run hashes those files again.
+Also a write to the hashfile that failed while deduplicating: the run
+finishes, what it deduplicated stays so, and the next run checks those
+files again.
 Also when standard output could not be written (a full disk, a closed
 descriptor), so that a lost report is not taken for a good one; a scan
 or dedupe has done its work nevertheless.

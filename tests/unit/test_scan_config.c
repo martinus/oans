@@ -740,3 +740,48 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 	g_free(root);
 	g_free(path);
 }
+
+/*
+ * The question asked before the hashfile is opened, which may rebuild it: yes
+ * in silence with a stored configuration, no with the reason without one or
+ * with one that cannot be read.
+ */
+MU_TEST(test_scan_config_can_replay_asks_before_the_open) {
+	char dir[PATH_MAX], *path, *want, *out[3], *err[3];
+	struct scan_config sc = { .recurse = 1 };
+	struct dbhandle *db;
+	struct capture c;
+	bool can[3];
+
+	scratch_make(dir, "canreplay");
+	path = g_strdup_printf("%s/h.db", dir);
+	for (int i = 0; i < 3; i++) {
+		db = dbfile_open_handle(path);
+		if (!db || (i == 1 && dbfile_store_scan_config(db, &sc)))
+			abort();
+		if (i == 2)
+			exec(db, "drop table scan_roots");
+		dbfile_close_handle(db);
+		capture_start(&c);
+		can[i] = can_replay(path);
+		capture_stop(&c, &out[i], &err[i]);
+	}
+	scratch_remove(dir);
+	want = g_strdup_printf("  oans -dr --hashfile=%s <dir>...\n", path);
+
+	mu_check(!can[0]);
+	mu_check(g_str_has_prefix(err[0], "Error: no files given and the "
+				  "hashfile has no stored scan configuration"));
+	mu_check(g_str_has_suffix(err[0], want));
+	mu_check(can[1]);
+	mu_assert_string_eq("", err[1]);
+	mu_check(!can[2]);
+	mu_check(g_str_has_suffix(err[2], "Error: could not read the stored "
+			"scan configuration; refusing to replay it.\n"));
+	for (int i = 0; i < 3; i++) {
+		g_free(out[i]);
+		g_free(err[i]);
+	}
+	g_free(want);
+	g_free(path);
+}

@@ -941,7 +941,7 @@ struct cli_snap {
 	int		run_dedupe;
 	bool		recurse, skip_zeroes, skip_ro, whole, block_hash;
 	bool		same_file, progress_json, stdin_list, no_color;
-	bool		normal_priority;
+	bool		normal_priority, bs_given;
 	unsigned int	io_threads, walk_threads, hash_threads, dedupe_threads;
 	unsigned int	search_threads, batch_size, blocksize;
 	uint64_t	min_filesize, max_filesize;
@@ -971,6 +971,7 @@ static struct cli_snap cli_snap_of(const struct cli_run *r)
 		.whole = o->only_whole_files, .block_hash = o->do_block_hash,
 		.same_file = o->dedupe_same_file,
 		.progress_json = o->progress_json,
+		.bs_given = o->blocksize_given,
 		.normal_priority = r->req.normal_priority,
 		.stdin_list = r->req.stdin_list, .no_color = r->req.no_color,
 		.io_threads = o->io_threads, .walk_threads = o->walk_threads,
@@ -1005,6 +1006,7 @@ static const char *cli_snap_diff(const struct cli_snap *want,
 	CLI_SNAP_FIELD(same_file);
 	CLI_SNAP_FIELD(progress_json);
 	CLI_SNAP_FIELD(normal_priority);
+	CLI_SNAP_FIELD(bs_given);
 	CLI_SNAP_FIELD(stdin_list);
 	CLI_SNAP_FIELD(no_color);
 	CLI_SNAP_FIELD(io_threads);
@@ -1032,7 +1034,7 @@ static const char *cli_snap_diff(const struct cli_snap *want,
 static void w_none(struct cli_snap *s) { (void)s; }
 static void w_dedupe(struct cli_snap *s) { s->run_dedupe = 1; }
 static void w_recurse(struct cli_snap *s) { s->recurse = true; }
-static void w_bs64k(struct cli_snap *s) { s->blocksize = 64 * 1024; }
+static void w_bs64k(struct cli_snap *s) { s->blocksize = 64 * 1024; s->bs_given = true; }
 static void w_verbose(struct cli_snap *s) { s->verbose = 1; }
 static void w_debug(struct cli_snap *s) { s->debug = s->verbose = 1; }
 static void w_hashfile(struct cli_snap *s) { s->hashfile = "h.db"; }

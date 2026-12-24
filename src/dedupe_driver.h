@@ -59,11 +59,17 @@ struct dedupe_driver {
 	unsigned int		load_failed_at;
 	/*
 	 * The stored roots a replay found away (scan_config.h). The prune keeps
-	 * their rows. The watermark still advances past a group with a copy
-	 * there: held back, a root gone for good would make every run load the
-	 * same groups again.
+	 * their rows, and the dedupe phase gives a copy there to the next run
+	 * to try again.
 	 */
 	struct prune_keep	away;
+	/*
+	 * The dedupe phase's hashfile sink, NULL outside the phase:
+	 * dedupe_advance_seq() asks it for files to try again next run. Its
+	 * `failed` also covers the watermark's own write, and holds the
+	 * watermark where it is.
+	 */
+	struct dedupe_sink_hashfile *sink;
 	/* What the scan covered, latched at its end for the dedupe summary. */
 	struct scan_totals	scanned;
 };
@@ -92,7 +98,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
  * After the scan: prune deleted files, build the search indexes, then dedupe
  * (-d) or print the duplicates, a window of generations at a time. A run
  * that would print none of it (-q without -d or -v) stops after the prune. *report
- * is filled only when the dedupe phase ran. Answers 0, or -1 on a failed load.
+ * is filled only when the dedupe phase ran. Answers 0, or -1 when a load or a
+ * write of the dedupe phase failed.
  */
 int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		       const struct options *cfg, struct dbhandle *db,

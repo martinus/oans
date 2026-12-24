@@ -279,6 +279,32 @@ void persist_scan_config(const struct run_request *req,
 }
 
 /*
+ * Whether a replay is refused, having said why, going by the answer `have` of
+ * dbfile_load_scan_config().
+ */
+static bool replay_refused(int have, const char *hashfile)
+{
+	if (have < 0)
+		eprintf("Error: could not read the stored scan "
+			"configuration; refusing to replay it.\n");
+	else if (!have) {
+		_cleanup_(freep) char *hf = shell_quote(hashfile);
+
+		/* escape-ok: shell_quote() leaves no control byte. */
+		eprintf("Error: no files given and the hashfile has no "
+			"stored scan configuration to replay.\n"
+			"Run once with the paths to record it, e.g.:\n"
+			"  oans -dr --hashfile=%s <dir>...\n", hf);
+	}
+	return have <= 0;
+}
+
+bool can_replay(char *hashfile)
+{
+	return !replay_refused(dbfile_has_scan_config(hashfile), hashfile);
+}
+
+/*
  * A bare `oans --hashfile=X`: read the scan config (options + roots +
  * excludes) the last run stored into `replay`, apply its options to `o`, and
  * drop the roots that are gone (#146; `away` lists them and the empty ones).
@@ -291,21 +317,8 @@ int replay_scan_config(struct dbhandle *db, struct options *o,
 	int have = dbfile_load_scan_config(db, replay);
 	int live;
 
-	if (have < 0) {
-		eprintf("Error: could not read the stored scan "
-			"configuration; refusing to replay it.\n");
+	if (replay_refused(have, o->hashfile))
 		return 1;
-	}
-	if (!have) {
-		_cleanup_(freep) char *hf = shell_quote(o->hashfile);
-
-		/* escape-ok: shell_quote() leaves no control byte. */
-		eprintf("Error: no files given and the hashfile has no "
-			"stored scan configuration to replay.\n"
-			"Run once with the paths to record it, e.g.:\n"
-			"  oans -dr --hashfile=%s <dir>...\n", hf);
-		return 1;
-	}
 
 	if (apply_scan_config(o, replay))
 		return 1;

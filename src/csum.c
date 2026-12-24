@@ -201,11 +201,28 @@ int running_checksum_save(struct running_checksum *c, void *buf, size_t len)
 	return 0;
 }
 
+/*
+ * Whether `s`, read from a hashfile, is a state XXH3 can go on from. `fresh` is
+ * one just reset: oans uses neither a seed nor a secret of its own, so all but
+ * the counters and the hashed bytes are the same in both. XXH3 checks none of
+ * it, and a damaged count sends it past the ends of its buffer or its secret.
+ * What this cannot see (a flipped bit in the hashed bytes) costs a duplicate
+ * missed, no more.
+ */
+static bool state_is_sound(const XXH3_state_t *s, const XXH3_state_t *fresh)
+{
+	return s->bufferedSize <= XXH3_INTERNALBUFFER_SIZE &&
+	       s->nbStripesSoFar < fresh->nbStripesPerBlock &&
+	       s->nbStripesPerBlock == fresh->nbStripesPerBlock &&
+	       s->secretLimit == fresh->secretLimit &&
+	       s->useSeed == fresh->useSeed && s->seed == fresh->seed;
+}
+
 struct running_checksum *running_checksum_restore(const void *buf, size_t len)
 {
 	struct csum_state_hdr hdr;
 	struct running_checksum *c;
-	XXH3_state_t *state;
+	XXH3_state_t *state, saved;
 	const unsigned char *secret;
 
 	if (len != running_checksum_state_size())
@@ -219,6 +236,11 @@ struct running_checksum *running_checksum_restore(const void *buf, size_t len)
 
 	c = start_running_checksum();
 	state = xxh_state(c);
+	memcpy(&saved, (const char *)buf + sizeof(hdr), sizeof(saved));
+	if (!state_is_sound(&saved, state)) {
+		finish_running_checksum(c, NULL);
+		return NULL;
+	}
 
 	/*
 	 * The state holds a pointer to the library's static default secret, so

@@ -17,6 +17,7 @@
 #ifndef __RESULTS_TREE_
 #define __RESULTS_TREE_
 
+#include <stdbool.h>
 #include <glib.h>
 
 #include "csum.h"
@@ -117,6 +118,9 @@ struct extent {
 	uint64_t		e_poff;
 	uint64_t		e_plen;
 	uint64_t		e_shared_bytes;
+	/* Set by its worker: the kernel no longer refuses e_file
+	 * (struct dedupe_sink_row's `accepted`). */
+	bool			e_accepted;
 };
 #define extent_len(_e)	((_e)->e_parent->de_len)
 #define extent_poff(_e)	((_e)->e_poff)
