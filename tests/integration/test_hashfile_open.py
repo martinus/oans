@@ -68,7 +68,8 @@ class HashfileOpenTest(DuperemoveTest):
         """It called itself until the stack ran out, aborted, or left a file
         every later run refused, depending on how much still fitted."""
         failed = 0
-        for limit in range(0, 200 * 1024, 12 * 1024):
+        # Not 0: valgrind, which CI runs this under, needs files of its own.
+        for limit in range(4096, 200 * 1024, 12 * 1024):
             with self.subTest(limit=limit):
                 self.drop_hashfile()
                 self.limited(limit, "-r", self.tree)
