@@ -17,6 +17,8 @@ import contextlib
 import inspect
 import io
 import os
+import resource
+import subprocess
 import sys
 import types
 import unittest
@@ -211,6 +213,20 @@ class LaneMakeArgs(unittest.TestCase):
     def test_a_caller_werror_comes_later_and_wins(self):
         self.assertEqual(self.werror(["--make-arg=WERROR=1"]),
                          ["WERROR=", "WERROR=1"])
+
+
+class CrashReports(unittest.TestCase):
+    def test_a_mutant_runs_with_the_limit_that_starts_no_crash_handler(self):
+        # In a child: the limit would stay lowered for the other tests. Asked
+        # through the core's name, as run() and replay.py do.
+        code = ("import resource, mutate_core, mutate; "
+                "mutate_core.drop_core_dumps(); "
+                "print(resource.getrlimit(resource.RLIMIT_CORE)[0])")
+        here = os.path.dirname(os.path.abspath(mutate.__file__))
+        out = subprocess.run([sys.executable, "-c", code], cwd=here, text=True,
+                             stdout=subprocess.PIPE, check=True).stdout
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+        self.assertEqual(int(out), 0 if hard == 0 else 1)
 
 
 if __name__ == "__main__":
