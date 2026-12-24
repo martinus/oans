@@ -328,7 +328,7 @@ static void sc_store_and_replay(struct scan_config *sc, char *path,
 MU_TEST(test_scan_config_a_replay_without_d_prints_the_whole_command) {
 	char dir[PATH_MAX], root_a[PATH_MAX], root_b[PATH_MAX], *path, *want;
 	char *roots[] = { root_a, root_b };
-	char *excludes[] = { "*.tmp", "a b", "e\x1b" "c" };
+	char *excludes[] = { "*.tmp", "a b", "e\033c" };
 	struct scan_config sc = {
 		.recurse = 1, .min_filesize = 4096, .dedupe_same_file = 1,
 		.roots = roots, .nroots = 2,
