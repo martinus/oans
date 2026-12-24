@@ -204,3 +204,21 @@
 			"to fit source file size %llu\n",
 			ctxt->ioctl_file->filename,
 >>>
+
+# ------------------------------------------------- --debug
+
+# a call's destination is named after a request waiting for another call
+# The queued one keeps the index it had in an earlier call. Shipped, harmless as
+# long as every call asked every destination. Caught by
+# test_dedupe_io_debug_output_names_the_files_of_the_call.
+<<< additive
+	list_for_each_entry(req, &ctxt->in_progress, req_list) {
+		if (req->req_idx == idx)
+===
+	list_for_each_entry(req, &ctxt->queued, req_list) {
+		if (req->req_idx == idx)
+			return req;
+	}
+	list_for_each_entry(req, &ctxt->in_progress, req_list) {
+		if (req->req_idx == idx)
+>>>

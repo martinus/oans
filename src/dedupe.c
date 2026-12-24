@@ -77,19 +77,18 @@ static void free_dedupe_req(struct dedupe_req *req)
 	}
 }
 
+/*
+ * The request behind destination `idx` of the call just answered. Every one of
+ * them is in progress; a request waiting for another call, or done, still has
+ * the index of an earlier one.
+ */
 static struct dedupe_req *same_idx_to_request(struct dedupe_ctxt *ctxt, int idx)
 {
-	int i;
 	struct dedupe_req *req;
-	struct list_head *lists[3] = { &ctxt->queued,
-				      &ctxt->in_progress,
-				      &ctxt->completed, };
 
-	for (i = 0; i < 3; i++) {
-		list_for_each_entry(req, lists[i], req_list) {
-			if (req->req_idx == idx)
-				return req;
-		}
+	list_for_each_entry(req, &ctxt->in_progress, req_list) {
+		if (req->req_idx == idx)
+			return req;
 	}
 
 	return NULL;

@@ -2631,6 +2631,31 @@ MU_TEST(test_dedupe_io_debug_output_escapes_names) {
 }
 
 /*
+ * --debug names the file each destination of a call is in. A request waiting
+ * for a later call keeps its index of an earlier one, and was named instead:
+ * here /fk/1, first in the first call, got further than /fk/2, which the second
+ * call asks alone.
+ */
+MU_TEST(test_dedupe_io_debug_output_names_the_files_of_the_call) {
+	const uint64_t len = 8 * FK_BS;
+	int saved_debug = debug;
+	int idx[3];
+
+	fk_copies(idx, 3, len);
+	fk.files[idx[1]].call_max = 4 * FK_BS;
+	fk.files[idx[2]].call_max = 2 * FK_BS;
+	debug = 1;
+	fk_dedupe_group(true, idx, 3, len);
+	debug = saved_debug;
+
+	mu_check(fk_call_is(1, idx[0], 2 * FK_BS, 2 * FK_BS, idx + 2, 1));
+	mu_check(strstr(rd_log, "logical_offset: 8192, length: 8192, "
+			"dest_count: 1\n(dedupe) info[0]: name: \"/fk/2\"")
+		 != NULL);
+	mu_check(fk_all_closed());
+}
+
+/*
  * What the workers report for the hashfile (step 4.5), through the recording
  * sink rs. A whole-file group drops every member's extent hashes, whether or
  * not it was deduped: the kernel may have remapped them. The worker's line
