@@ -740,3 +740,11 @@
 ===
 	if (plan->target->e_loff || member->e_loff ||
 >>>
+
+# a file on the middle of its target has a hole before it
+# The target's map starts where the range does. Caught by the same test.
+<<<
+	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
+===
+	if (!plan->tgt_map || member->e_loff ||
+>>>

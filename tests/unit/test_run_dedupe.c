@@ -2036,7 +2036,10 @@ MU_TEST(test_dedupe_io_reports_the_holes_a_target_fills) {
  * either, and a target whose map is not known.
  */
 MU_TEST(test_dedupe_io_reports_no_hole_it_does_not_know_of) {
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	const uint64_t len = 8 * FK_BS;
+	struct dedupe_report r;
+	struct dedupe_batch *b;
 	int idx[2];
 
 	fk_copies(idx, 2, len);
@@ -2045,6 +2048,21 @@ MU_TEST(test_dedupe_io_reports_no_hole_it_does_not_know_of) {
 	fk_punch(idx[0], 2, 1);
 	fk_dedupe_group(false, idx, 2, 4 * FK_BS);
 	mu_check(fk_same_storage(idx[1], idx[0], 4 * FK_BS));
+	mu_check(rs_once_each(rs.hole, NULL, 0));
+
+	/* A whole file deduped against the middle of another, behind a hole. */
+	fk_reset();
+	idx[0] = fk_add(2 * len, 1);
+	idx[1] = fk_add(len, 1);
+	fk_punch(idx[0], 0, 4);
+	memcpy(fk.files[idx[1]].tok, fk.files[idx[0]].tok + 4,
+	       8 * sizeof(uint64_t));
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	fk_pair_at(b, idx, (uint64_t[]){ 4, 0 }, len);
+	fk_push_seal(b);
+	r = fk_end(&run);
+	mu_check(r.dest_deduped == 1);
 	mu_check(rs_once_each(rs.hole, NULL, 0));
 
 	fk_copies(idx, 2, len);
