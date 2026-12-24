@@ -181,8 +181,7 @@ static char *db_text(sqlite3 *db)
 	static const char *const queries[] = {
 		"PRAGMA application_id",
 		"select type, name, sql from sqlite_master order by name",
-		"select keyname, quote(keyval) from config where keyname <> "
-			"'fs_uuid' order by keyname",
+		"select keyname, quote(keyval) from config order by keyname",
 		"select id, filename, dedupe_seq from files order by id",
 		"select path from scan_roots order by rowid",
 		"select pattern from scan_excludes order by rowid",
