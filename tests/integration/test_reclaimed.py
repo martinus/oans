@@ -79,7 +79,10 @@ class ReclaimedTest(DuperemoveTest):
                 reported, freed = self._dedupe(
                     tree, "--dedupe-options=partial", "-b", "4K",
                     f"--dedupe-threads={threads}")
-                self.assertGreater(freed, 2 * MiB)
+                # 2.6 to 2.9 MiB as a rule. Where neighbouring extents of a
+                # file land next to each other they are one record, and each
+                # length found twice keeps a copy: 2 MiB with four of them.
+                self.assertGreater(freed, MiB)
                 # Not `freed`: a block counts though the target of an earlier
                 # group still has it (the man page, OUTPUT). But only once.
                 self.assertLessEqual(reported, held)
