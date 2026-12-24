@@ -98,6 +98,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_seen_files);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
+	MU_RUN(test_a_walk_that_never_ran_is_freed_with_the_scan);
 	MU_RUN(test_batched_rows_are_written_under_one_lock_and_queued_in_order);
 	MU_RUN(test_a_full_row_batch_is_written_at_once);
 	MU_RUN(test_a_batch_holding_a_big_file_is_written_at_once);

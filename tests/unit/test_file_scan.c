@@ -428,6 +428,23 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 }
 
 /*
+ * Seeding can fail after the walk began (a list on stdin that cannot be read),
+ * and then nothing runs it. The queues used to leak, with exit status 42 under
+ * valgrind.
+ */
+MU_TEST(test_a_walk_that_never_ran_is_freed_with_the_scan) {
+	struct filescan_params params = { .hash_threads = 1, .walk_threads = 1 };
+	struct filescan fs;
+
+	filescan_init(&fs, &params, 0);
+	filescan_walk_begin(&fs);
+	mu_check(fs.walk.dirq != NULL);
+	filescan_free(&fs);
+	mu_check(fs.walk.dirq == NULL);
+	scan_seen_free_files(&fs.seen);
+}
+
+/*
  * The listing read transaction is refreshed once COMMIT_INTERVAL_SEC is up,
  * but the consumer looks at the clock for it only every READ_TICK_FILES
  * files: a snapshot overdue since it opened is still the same one after the

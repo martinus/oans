@@ -77,8 +77,8 @@ class ReplayNoDedupeTest(DuperemoveTest):
         self.assertNotRegex(line, r"[\x00-\x1f\x7f]",
                             "a control byte reached the terminal")
         return subprocess.run(
-            ["bash", "-c", 'oans() { "$OANS_BIN" "$@"; }\n' + line],
-            cwd=cwd, env=dict(os.environ, OANS_BIN=DUPEREMOVE),
+            ["bash", "-c", 'oans() { "$PASTED_OANS" "$@"; }\n' + line],
+            cwd=cwd, env=dict(os.environ, PASTED_OANS=DUPEREMOVE),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     @requires_reflink
