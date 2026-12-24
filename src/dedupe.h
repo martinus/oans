@@ -121,8 +121,9 @@ uint64_t dedupe_shareable_len(const struct dedupe_io_ops *io, int fd,
 unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
 
 /*
- * Queue one destination. pop_one_dedupe_result() hands `tag` back, so the
- * caller knows which destination a result is about.
+ * Queue one destination, to be deduped from `from` bytes into the range on.
+ * pop_one_dedupe_result() hands `tag` back, so the caller knows which
+ * destination a result is about.
  *
  * Returns:
  *  < 0: error
@@ -130,7 +131,7 @@ unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
  *  > 0: ok, can accept more extents
  */
 int add_extent_to_dedupe(struct dedupe_ctxt *ctxt, uint64_t loff,
-			 struct filerec *file, void *tag);
+			 uint64_t from, struct filerec *file, void *tag);
 int dedupe_extents(struct dedupe_ctxt *ctxt);
 /*
  * The next destination's result; 1 when it is the last. `shared` is how far

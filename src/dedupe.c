@@ -252,7 +252,7 @@ struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
 }
 
 int add_extent_to_dedupe(struct dedupe_ctxt *ctxt, uint64_t loff,
-			 struct filerec *file, void *tag)
+			 uint64_t from, struct filerec *file, void *tag)
 {
 	struct dedupe_req *req = new_dedupe_req(file, loff, tag);
 
@@ -261,6 +261,7 @@ int add_extent_to_dedupe(struct dedupe_ctxt *ctxt, uint64_t loff,
 	if (req == NULL)
 		return -1;
 
+	req->req_pos = from;
 	list_add_tail(&req->req_list, &ctxt->queued);
 	ctxt->num_queued++;
 
@@ -386,7 +387,8 @@ static uint64_t queue_or_complete(struct dedupe_ctxt *ctxt,
 {
 	uint64_t from = req->req_pos;
 
-	if (!done)
+	/* It can start past the end of a source that shrank. */
+	if (!done && from < ctxt->orig_len)
 		req->req_pos = next_data(ctxt, from, NULL);
 	/* In whole blocks, less than one left only gets EINVAL. */
 	if (ctxt->aligned && ctxt->orig_len - req->req_pos <

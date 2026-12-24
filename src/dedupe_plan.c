@@ -212,6 +212,8 @@ struct batch_dest {
 	/* Its storage before its dedupe, in plan->storage. */
 	unsigned int		piece;
 	unsigned int		nr_pieces;
+	/* Where its request starts: 0 or plan->tgt_inline. */
+	uint64_t		from;
 	/* Bytes it shares now, a last partial block as a whole one. */
 	uint64_t		shared;
 };
@@ -230,14 +232,21 @@ struct group_plan {
 	 * The target's extent map, fetched for the first destination asked,
 	 * once the target is open; tgt_mapped says the attempt was made, so a
 	 * target we cannot fiemap is not retried for every remaining member.
-	 * cmp_len is what the check compares: all of `len` the kernel would
-	 * dedupe. store_len is how much storage that many bytes take: `len` in
-	 * whole blocks of `bs`.
+	 * store_len is how much storage `len` bytes take, in whole blocks of
+	 * `bs`.
+	 *
+	 * The first tgt_inline bytes of the target are inline (0: none are).
+	 * The kernel cannot share those: a dedupe gives the destination a new
+	 * block with the same data, each time. So they are no difference to a
+	 * member that shares the rest, and freeing them is not counted. Any
+	 * other member is asked for them, once, unless it has them inline too:
+	 * its first block can be all that is left of a long extent, which it
+	 * keeps on disk, and no map tells.
 	 */
 	struct fiemap			*tgt_map;
 	bool				tgt_mapped;
+	uint64_t			tgt_inline;
 	unsigned int			bs;
-	uint64_t			cmp_len;
 	uint64_t			store_len;
 
 	/*
@@ -357,6 +366,32 @@ static bool size_changed(const struct group_plan *plan,
 }
 
 /*
+ * Whether `member`, mapped by `map`, is on the target's storage already, but
+ * for a first block that one of the two has inline: that is in the way of
+ * nothing (plan->tgt_inline), and moving a member's own frees no data. A run
+ * without the last one's hashfile may elect the other one of a pair.
+ *
+ * Compares only what a dedupe would actually share, or the trailing partial
+ * block of an unaligned file - which the kernel never shares - makes the check
+ * unsatisfiable and every such file is resubmitted on every run.
+ */
+static bool shares_storage(const struct group_plan *plan,
+			   const struct extent *member,
+			   const struct fiemap *map)
+{
+	uint64_t skip = MAX(plan->tgt_inline,
+			    fiemap_inline_head(map, member->e_loff, plan->len,
+					       plan->bs));
+	uint64_t len = dedupe_shareable_len(plan->env->io,
+					    plan->target->e_file->fd,
+					    plan->len - skip);
+
+	return !len || fiemap_maps_share(plan->tgt_map,
+					 plan->target->e_loff + skip, map,
+					 member->e_loff + skip, len);
+}
+
+/*
  * Decide one member's fate, issuing no FIDEDUPERANGE: open it (once open, it
  * stays on plan->open_files whatever the verdict, until its batch closes),
  * check that it has not changed since the scan, and - once a target is
@@ -406,13 +441,6 @@ static struct member_plan plan_member(struct group_plan *plan,
 	 */
 	if (!plan->tgt_mapped) {
 		plan->tgt_mapped = true;
-		/* Compare only what a dedupe would actually share, or the
-		 * trailing partial block of an unaligned file - which the
-		 * kernel never shares - makes the check unsatisfiable and every
-		 * such file is resubmitted on every run. */
-		plan->cmp_len = dedupe_shareable_len(plan->env->io,
-						     plan->target->e_file->fd,
-						     plan->len);
 		plan->bs = dedupe_blocksize(plan->env->io,
 					    plan->target->e_file->fd);
 		plan->store_len = in_blocks(plan, plan->len);
@@ -420,12 +448,14 @@ static struct member_plan plan_member(struct group_plan *plan,
 						plan->target->e_file->fd,
 						plan->target->e_loff,
 						plan->len);
+		plan->tgt_inline = fiemap_inline_head(plan->tgt_map,
+						      plan->target->e_loff,
+						      plan->len, plan->bs);
 	}
 
 	p.map = do_fiemap_range(plan->env->io, file->fd, member->e_loff,
 				plan->len);
-	if (fiemap_maps_share(plan->tgt_map, plan->target->e_loff, p.map,
-			      member->e_loff, plan->cmp_len)) {
+	if (shares_storage(plan, member, p.map)) {
 		p.fate = MEMBER_SHARED;
 		free(p.map);
 		p.map = NULL;
@@ -697,6 +727,8 @@ static void batch_take(struct group_plan *plan, struct extent *member,
 	*dest = (struct batch_dest) {
 		.member = member,
 		.piece = plan->storage->len,
+		.from = fiemap_inline_head(map, member->e_loff, plan->len,
+					   plan->bs) ? plan->tgt_inline : 0,
 	};
 	fiemap_storage(map, member->e_loff, plan->store_len, plan->storage);
 	dest->nr_pieces = plan->storage->len - dest->piece;
@@ -733,9 +765,12 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 		if (member->e_file->refused)
 			rc = dedupe_ask_block(plan->env->io,
 					      plan->target->e_file->fd,
-					      plan->target->e_loff, plan->len,
+					      plan->target->e_loff +
+					      plan->tgt_inline,
+					      plan->len - plan->tgt_inline,
 					      member->e_file->fd,
-					      member->e_loff);
+					      member->e_loff +
+					      plan->tgt_inline);
 		if (!rc)
 			batch_take(plan, member, p.map);
 		free(p.map);
@@ -744,7 +779,9 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 			continue;
 		}
 
-		rc = add_extent_to_dedupe(ctxt, member->e_loff, member->e_file,
+		rc = add_extent_to_dedupe(ctxt, member->e_loff,
+					  plan->dest[plan->nr_dests - 1].from,
+					  member->e_file,
 					  &plan->dest[plan->nr_dests - 1]);
 		if (rc < 0) {
 			/* This can only be ENOMEM. */
@@ -759,6 +796,19 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 	return 0;
 }
 
+/* Cut a piece to what is in [from, to) of its range; false if nothing is. */
+static bool piece_within(struct storage_piece *p, uint64_t from, uint64_t to)
+{
+	uint64_t gone = from > p->off ? from - p->off : 0;
+
+	if (gone >= p->len || p->off + gone >= to)
+		return false;
+	p->off += gone;
+	p->addr += gone;
+	p->len = MIN(p->len - gone, to - p->off);
+	return true;
+}
+
 /* Add to `held` the storage of `n` pieces from `first` on, but for what is in
  * the first `from` bytes of their range. */
 static void list_held(const struct group_plan *plan, unsigned int first,
@@ -767,13 +817,10 @@ static void list_held(const struct group_plan *plan, unsigned int first,
 	for (unsigned int k = first; k < first + n; k++) {
 		struct storage_piece p = g_array_index(plan->storage,
 						       struct storage_piece, k);
-		uint64_t gone = from > p.off ? from - p.off : 0;
 		struct range r;
 
-		if (gone >= p.len)
+		if (!piece_within(&p, from, UINT64_MAX))
 			continue;
-		p.addr += gone;
-		p.len -= gone;
 		r = storage_held(&p);
 		g_array_append_val(held, r);
 	}
@@ -876,14 +923,14 @@ static void account_freed(struct group_plan *plan)
 		const struct batch_dest *d = &plan->dest[i];
 
 		for (unsigned int k = d->piece; k < d->piece + d->nr_pieces; k++) {
-			const struct storage_piece *p =
-				&g_array_index(plan->storage,
-					       struct storage_piece, k);
+			struct storage_piece p =
+				g_array_index(plan->storage,
+					      struct storage_piece, k);
 
-			if (p->off < d->shared)
-				added += range_set_add(&env->freed, p->addr,
-					p->addr + MIN(p->len,
-						      d->shared - p->off));
+			/* For the target's inline data it got a new block. */
+			if (piece_within(&p, plan->tgt_inline, d->shared))
+				added += range_set_add(&env->freed, p.addr,
+						       p.addr + p.len);
 		}
 	}
 	for (unsigned int i = 0; i < held->len; i++) {

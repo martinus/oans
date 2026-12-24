@@ -83,6 +83,15 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 		       const struct fiemap *dm, uint64_t dest_off, uint64_t len);
 
 /*
+ * How much of the start of [off, off+len) has inline data, in whole blocks of
+ * `bs`: btrfs keeps the first block of a file in its metadata if it was written
+ * alone and is small, or compresses well, and other data can follow it. 0
+ * without a map.
+ */
+uint64_t fiemap_inline_head(const struct fiemap *fm, uint64_t off, uint64_t len,
+			    unsigned int bs);
+
+/*
  * Where a piece of a range is stored. `addr` names the bytes: two pieces at one
  * address are the same storage, and it is the disk address of an uncompressed
  * extent. Only a reported figure may depend on it, never a decision to skip
