@@ -1,6 +1,6 @@
-#compdef oans duperemove
+#compdef oans
 
-_duperemove_options()
+_oans_options()
 {
 	declare -a dedupe_options
 	dedupe_options=(
@@ -8,22 +8,24 @@ _duperemove_options()
 		'(noonly_whole_files)only_whole_files[only work on whole files]'
 		'(partial)nopartial[compare only whole extents (default)]'
 		'(nopartial)partial[compare portions of extents]'
-		'(same)nosame[do not allow dedupe of extents within the same file (default)]'
-		'(nosame)same[allow dedupe of extents within the same file]'
+		'(same)nosame[do not allow dedupe of extents within the same file]'
+		'(nosame)same[allow dedupe of extents within the same file (default)]'
 	)
 	_values -s , option $dedupe_options
 }
 
-_duperemove() {
+_oans() {
 	declare -a args
 	args=(
 		'--hashfile=[store hashes in this file]:file:_files'
 		'-d[de-dupe the results (must run on a supported fs)]'
 		'(-B --batchsize)'{-B,--batchsize}'[Run deduplication in batches]:number of files: '
 		'(-m --min-filesize)'{-m,--min-filesize}'[skip files smaller than N bytes]:size: '
+		'--max-filesize=[skip files larger than N bytes]:size: '
 		'-r[enable recursive dir traversal]'
 		'-v[print extra information (verbose)]'
 		'(-q --quiet)'{-q,--quiet}'[only print errors and a short summary]'
+		'--progress=[stream machine-readable progress to standard error]:format:(json)'
 		'--no-color[disable colored output]'
 		'(-)'{-h,--help}'[print help text]'
 		'(-)--version[display version information and exit]'
@@ -32,6 +34,9 @@ _duperemove() {
 		'--stats[print a report about the hashfile and exit]'
 		'--history[print the run history recorded in the hashfile and exit]'
 		'--json[print machine-readable hashfile metrics as JSON and exit]'
+		'--prune-block-hashes[drop stored block hashes, compact the hashfile and exit]'
+		'(--no-skip-readonly-subvols)--skip-readonly-subvols[keep read-only subvolumes (snapshots) out of the scan]'
+		'(--skip-readonly-subvols)--no-skip-readonly-subvols[scan read-only subvolumes (default)]'
 		'--skip-zeroes[read data blocks and skip any zeroed blocks]'
 		'-b[use the specified block size]:block size: '
 		'--walk-threads=[use N directory walkers]:number of threads: '
@@ -41,7 +46,7 @@ _duperemove() {
 		'--io-threads=[set walk, hash and dedupe threads to N]:number of threads: '
 		'--cpu-threads=[old name of --search-threads]:number of threads: '
 		'--priority=[compete with other work at low (default) or normal priority]:priority:(low normal)'
-		'--dedupe-options=[comma separated list of options]:options:_duperemove_options'
+		'--dedupe-options=[comma separated list of options]:options:_oans_options'
 		'--debug[print debug messages]'
 		'--exclude=[Exclude files]:file:_files'
 		'*:file:_files'
