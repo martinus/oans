@@ -406,6 +406,29 @@ MU_TEST(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing) {
 	g_free(err);
 }
 
+/*
+ * Whether the run could use none of its roots, which is when it must not store
+ * them for a replay: a root failed, and none was seeded. With no root counted
+ * (the user's own filters dropped them all) the run did what it was asked.
+ */
+MU_TEST(test_fs_lock_none_usable_needs_a_root_that_failed) {
+	bool none, filtered, one_good;
+	char *err;
+
+	fl_begin();
+	filtered = fs_lock_none_usable(&fl_lock);
+	fs_lock_root_unusable(&fl_lock);
+	none = fs_lock_none_usable(&fl_lock);
+	fs_lock_root_seeded(&fl_lock);
+	one_good = fs_lock_none_usable(&fl_lock);
+	err = fl_end();
+	g_free(err);
+
+	mu_check(!filtered);
+	mu_check(none);
+	mu_check(!one_good);
+}
+
 /* Lock onto a filesystem oans does not know, as the settle tests need. */
 static void fl_lock_unknown(void)
 {

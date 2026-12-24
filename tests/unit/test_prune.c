@@ -289,3 +289,51 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 
 	unlink(present);
 }
+
+/*
+ * A stored root a replay found missing or empty is probably not mounted: the
+ * rows of it and below it stay, uncounted among the gone and without a stat(),
+ * and each root counts its own. A name that only starts like the root is no
+ * part of it, and a root the hashfile has no row of kept nothing.
+ */
+MU_TEST(test_prune_keeps_the_rows_of_a_root_that_is_away) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(prune_keep_free) struct prune_keep keep = {0}, none = {0};
+	struct prune_report pr = { .keep = &keep }, pr_none = { .keep = &none };
+	g_autoptr(GString) log = g_string_new("");
+	static const struct fake_path fs[] = {
+		{ "/mnt/x-other", ENOENT },
+	};
+
+	USE_FAKE_FS(fs);
+	put_file(db, "/absent/a/f", 1, 1);
+	put_file(db, "/absent/a/sub/g", 2, 1);
+	put_file(db, "/absent/b", 3, 1);		/* the root is a file */
+	put_file(db, "/absent/c/f", 4, 1);	/* no root: gone */
+	put_file(db, "/absent/a2/f", 5, 1);	/* not below /absent/a */
+	put_file(db, "/mnt/x-other", 6, 1);
+
+	prune_keep_add(&keep, "/mnt/x", false);
+	mu_check(!prune_keep_any(&keep));
+	prune_keep_add(&keep, "/absent/a", true);
+	prune_keep_add(&keep, "/absent/b", false);
+	stat_log = log;
+	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr) == 3);
+	stat_log = NULL;
+	mu_check(!strstr(log->str, "/absent/a/") &&
+		 !strstr(log->str, "/absent/b"));
+	mu_check(has_file(db, "/absent/a/f") && has_file(db, "/absent/a/sub/g"));
+	mu_check(has_file(db, "/absent/b"));
+	mu_check(rows(db, "files") == 3);
+	mu_check(keep.roots[0].rows == 0);
+	mu_check(keep.roots[1].rows == 2 && keep.roots[1].missing);
+	mu_check(keep.roots[2].rows == 1 && !keep.roots[2].missing);
+	mu_check(prune_keep_any(&keep));
+	mu_check(pr.in_gone_dirs == 2);
+	free(pr.gone_dir);
+
+	/* With no such root, an explicit run, they go. */
+	mu_check(prune_missing(db, NULL, NULL, fake_stat, &pr_none) == 3);
+	mu_check(rows(db, "files") == 0);
+	free(pr_none.gone_dir);
+}

@@ -234,3 +234,24 @@
 	if (interrupted() || lock->fs.dedupe == DEDUPE_SUPPORT_NO)
 		return false;
 >>>
+
+# ------------------------------------------------ the stored configuration
+
+# a run that could use no root still stores its own
+# One mistyped path stored an empty root list over the good one, and the next
+# replay had nothing to run. Caught by
+# test_fs_lock_none_usable_needs_a_root_that_failed.
+<<<
+	return lock->roots_unusable && lock->roots_seeded == 0;
+===
+	return false;
+>>>
+
+# one failed root among usable ones keeps the stored configuration
+# Not a shipped bug: a run with a usable root stores what it scanned. Caught by
+# test_fs_lock_none_usable_needs_a_root_that_failed.
+<<<
+	return lock->roots_unusable && lock->roots_seeded == 0;
+===
+	return lock->roots_unusable;
+>>>

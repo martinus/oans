@@ -487,6 +487,11 @@ unsigned int fs_lock_roots_unusable(const struct fs_lock *lock)
 	return lock->roots_unusable;
 }
 
+bool fs_lock_none_usable(const struct fs_lock *lock)
+{
+	return lock->roots_unusable && lock->roots_seeded == 0;
+}
+
 bool fs_lock_seed_failed(const struct fs_lock *lock)
 {
 	return lock->seed_failed && lock->roots_seeded == 0;

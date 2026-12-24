@@ -148,3 +148,34 @@
 		s->max_groups = 1;
 ===
 >>>
+
+# ---------------------------------------------------------------- unmounted roots
+
+# the watermark moves while a root is away
+# Not a shipped bug: before the prune kept the rows, the root was hashed again
+# and its groups came up by themselves. Caught by
+# test_dedupe_driver_the_watermark_holds_while_a_root_is_away.
+<<<
+	if (prune_keep_any(&dd->away))
+		return;
+===
+>>>
+
+# the prune is not told which roots are away
+# Caught by test_dedupe_driver_the_rows_of_a_root_that_is_away_stay.
+<<<
+		struct prune_report pr = { .keep = &dd->away };
+===
+		struct prune_report pr = {0};
+>>>
+
+# a scan that locked no filesystem stores a null one
+# One mistyped path, and the hashfile was no longer tied to its filesystem.
+# Caught by
+# test_dedupe_driver_a_scan_that_locked_nothing_keeps_the_stored_fs.
+<<<
+	if (fs_lock_pinned(lock))
+		uuid_copy(cfg->fs_uuid, fs_lock_get(lock)->uuid);
+===
+	uuid_copy(cfg->fs_uuid, fs_lock_get(lock)->uuid);
+>>>

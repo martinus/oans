@@ -241,3 +241,12 @@
 ===
 	sink_commit_locked(s);
 >>>
+
+# a member on a root that is away is deleted as gone
+# Not a shipped bug: the prune used to delete the row first. Caught by
+# test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away.
+<<<
+	if (s->keep && prune_keep_find(s->keep, filename))
+		return;
+===
+>>>

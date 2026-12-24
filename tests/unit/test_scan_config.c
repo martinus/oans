@@ -180,6 +180,7 @@ static void sc_roots(struct scan_config *sc, const char *const *roots, int n)
  * each survivor once. With every root gone, none survives.
  */
 MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0}, away2 = {0};
 	char dir[PATH_MAX], a_buf[PATH_MAX], b_buf[PATH_MAX];
 	char *a, *b, *gone, *also_gone, *want;
 	struct scan_config sc = {0}, all_gone = {0};
@@ -205,10 +206,10 @@ MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
 	}
 
 	capture_start(&c);
-	live = drop_missing_roots(&sc, &dropped);
+	live = drop_missing_roots(&sc, &dropped, &away);
 	capture_stop(&c, &out[0], &err[0]);
 	capture_start(&c);
-	live2 = drop_missing_roots(&all_gone, &dropped2);
+	live2 = drop_missing_roots(&all_gone, &dropped2, &away2);
 	capture_stop(&c, &out[1], &err[1]);
 	scratch_remove(dir);
 
@@ -219,6 +220,12 @@ MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
 	mu_assert_string_eq(b, sc.roots[1]);
 	mu_assert_string_eq(want, err[0]);
 	mu_assert_string_eq("", out[0]);
+
+	/* The dropped one, and only it, is away: the prune keeps its rows. */
+	mu_assert_int_eq(1, away.n);
+	mu_assert_string_eq(gone, away.roots[0].path);
+	mu_check(away.roots[0].missing);
+	mu_assert_int_eq(2, away2.n);
 
 	mu_assert_int_eq(0, live2);
 	mu_assert_int_eq(2, dropped2);
@@ -236,6 +243,49 @@ MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
 	}
 }
 
+/*
+ * An unmounted filesystem usually leaves its mount point, so an empty
+ * directory is away as well; it is still scanned, and not counted as missing
+ * (whether it is one the hashfile has files of shows at the prune). A
+ * directory with anything in it, or a root that is a file, is there.
+ */
+MU_TEST(test_scan_config_an_empty_root_is_away_but_scanned) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0};
+	char dir[PATH_MAX], file[PATH_MAX], *empty, *full;
+	struct scan_config sc = {0};
+	int live, dropped = -1;
+	struct capture c;
+	char *out, *err;
+
+	scratch_make(dir, "scancfg");
+	empty = g_strdup_printf("%s/empty", dir);
+	full = g_strdup_printf("%s/full", dir);
+	if (mkdir(empty, 0755) || mkdir(full, 0755))
+		abort();
+	scratch_file(dir, "full/.hidden", 0, 0, file);
+	{
+		const char *const r[] = { full, empty, file };
+
+		sc_roots(&sc, r, 3);
+	}
+	capture_start(&c);
+	live = drop_missing_roots(&sc, &dropped, &away);
+	capture_stop(&c, &out, &err);
+	scratch_remove(dir);
+
+	mu_assert_int_eq(3, live);
+	mu_assert_int_eq(0, dropped);
+	mu_assert_string_eq("", err);
+	mu_assert_int_eq(1, away.n);
+	mu_assert_string_eq(empty, away.roots[0].path);
+	mu_check(!away.roots[0].missing);
+	scan_config_free(&sc);
+	g_free(empty);
+	g_free(full);
+	g_free(out);
+	g_free(err);
+}
+
 /* What a stored config's replay leaves behind, for the hint's two tests. */
 struct sc_replayed {
 	struct options	o;
@@ -250,6 +300,7 @@ static void sc_store_and_replay(struct scan_config *sc, char *path,
 	struct scan_config replay = {0};
 	struct dbhandle *db = dbfile_open_handle(path);
 	struct capture c;
+	struct prune_keep away = {0};
 	int dropped = 0, saved_q = quiet;
 
 	if (!db || dbfile_store_scan_config(db, sc))
@@ -259,11 +310,12 @@ static void sc_store_and_replay(struct scan_config *sc, char *path,
 	quiet = 1;
 	exclude_free();
 	capture_start(&c);
-	r->ret = replay_scan_config(db, &r->o, &replay, &dropped);
+	r->ret = replay_scan_config(db, &r->o, &replay, &dropped, &away);
 	capture_stop(&c, &r->out, &r->err);
 	quiet = saved_q;
 	dbfile_close_handle(db);
 	scan_config_free(&replay);
+	prune_keep_free(&away);
 }
 
 /*
@@ -420,6 +472,7 @@ MU_TEST(test_scan_config_a_stored_pattern_that_no_longer_parses_stops) {
  * hashfile with nothing stored refuses with the command that records it.
  */
 MU_TEST(test_scan_config_store_then_replay) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0};
 	char dir[PATH_MAX], *path, *root, *root_dotted, *missing, *empty_path;
 	char *want, *roots[2];
 	char *excludes[] = { "*.o" };
@@ -458,21 +511,21 @@ MU_TEST(test_scan_config_store_then_replay) {
 
 	exclude_free();
 	capture_start(&c);
-	ret[0] = replay_scan_config(db, &o, &replay, &dropped);
+	ret[0] = replay_scan_config(db, &o, &replay, &dropped, &away);
 	capture_stop(&c, &out[1], &err[1]);
 	exclude_free();
 
 	if (rmdir(root))
 		abort();
 	capture_start(&c);
-	ret[1] = replay_scan_config(db, &o_gone, &gone, &dropped_gone);
+	ret[1] = replay_scan_config(db, &o_gone, &gone, &dropped_gone, &away);
 	capture_stop(&c, &out[2], &err[2]);
 	exclude_free();
 	dbfile_close_handle(db);
 
 	db = dbfile_open_handle(empty_path);
 	capture_start(&c);
-	ret[2] = replay_scan_config(db, &o_empty, &none, &dropped_none);
+	ret[2] = replay_scan_config(db, &o_empty, &none, &dropped_none, &away);
 	capture_stop(&c, &out[3], &err[3]);
 	exclude_free();
 	dbfile_close_handle(db);
@@ -541,6 +594,7 @@ MU_TEST(test_scan_config_store_then_replay) {
  * alone. A good one answers 0 with the root, printing nothing under -q.
  */
 MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0};
 	char dir[PATH_MAX], *path, *root, *roots[1];
 	char *excludes[] = { "*.ok", "[" };
 	const char *refusal = "Error: could not read the stored scan "
@@ -574,7 +628,7 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 
 	exclude_free();
 	capture_start(&c);
-	ret[0] = replay_scan_config(db, &o[0], &replay[0], &dropped[0]);
+	ret[0] = replay_scan_config(db, &o[0], &replay[0], &dropped[0], &away);
 	capture_stop(&c, &out[0], &err[0]);
 	exclude_free();
 
@@ -583,14 +637,14 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 		abort();
 	quiet = 1;
 	capture_start(&c);
-	ret[2] = replay_scan_config(db, &o[2], &replay[2], &dropped[2]);
+	ret[2] = replay_scan_config(db, &o[2], &replay[2], &dropped[2], &away);
 	capture_stop(&c, &out[2], &err[2]);
 	exclude_free();
 	quiet = 0;
 
 	exec(db, "DROP TABLE scan_excludes");
 	capture_start(&c);
-	ret[1] = replay_scan_config(db, &o[1], &replay[1], &dropped[1]);
+	ret[1] = replay_scan_config(db, &o[1], &replay[1], &dropped[1], &away);
 	capture_stop(&c, &out[1], &err[1]);
 	exclude_free();
 	dbfile_close_handle(db);

@@ -12,6 +12,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include <glib.h>
+
 #include "debug.h"
 #include "longpath.h"
 #include "dbfile.h"
@@ -45,6 +47,43 @@ static bool path_is_below(const char *path, const char *dir, size_t len)
 	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
 }
 
+void prune_keep_add(struct prune_keep *k, const char *path, bool missing)
+{
+	k->roots = g_renew(struct prune_keep_root, k->roots, k->n + 1);
+	k->roots[k->n++] = (struct prune_keep_root){
+		.path = g_strdup(path), .missing = missing,
+	};
+}
+
+void prune_keep_free(struct prune_keep *k)
+{
+	for (int i = 0; i < k->n; i++)
+		g_free(k->roots[i].path);
+	g_free(k->roots);
+	*k = (struct prune_keep){0};
+}
+
+struct prune_keep_root *prune_keep_find(const struct prune_keep *k,
+					const char *path)
+{
+	for (int i = 0; i < k->n; i++) {
+		struct prune_keep_root *r = &k->roots[i];
+
+		if (!strcmp(path, r->path) ||
+		    path_is_below(path, r->path, strlen(r->path)))
+			return r;
+	}
+	return NULL;
+}
+
+bool prune_keep_any(const struct prune_keep *k)
+{
+	for (int i = 0; i < k->n; i++)
+		if (k->roots[i].rows)
+			return true;
+	return false;
+}
+
 /*
  * The highest directory above path that is gone, or NULL if its parent is
  * still there. Climbing costs a stat() per level, once per deleted tree.
@@ -76,10 +115,18 @@ static int prune_row(const struct dbfile_path_row *row, void *priv)
 {
 	struct prune_walk *w = priv;
 	const char *fn = row->filename;
+	struct prune_keep_root *kept = NULL;
 	bool below;
 
 	if (!fn)
 		return 0;
+
+	if (w->report && w->report->keep)
+		kept = prune_keep_find(w->report->keep, fn);
+	if (kept) {
+		kept->rows++;
+		return 0;
+	}
 
 	/*
 	 * Rows come roughly in walk order, so a deleted tree's files are

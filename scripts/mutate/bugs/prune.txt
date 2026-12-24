@@ -59,3 +59,38 @@
 ===
 	return prune_missing(db, seen, NULL, longpath_stat, report);
 >>>
+
+# the rows of a stored root that is not mounted are pruned
+# A replay then dropped every file of the root as deleted, and the root was
+# hashed again once it was back. Caught by
+# test_prune_keeps_the_rows_of_a_root_that_is_away.
+<<<
+	if (kept) {
+		kept->rows++;
+		return 0;
+	}
+===
+	if (kept)
+		kept->rows++;
+>>>
+
+# a root that is a file itself is not kept
+# Not a shipped bug: written with prune_keep_find(). Caught by
+# test_prune_keeps_the_rows_of_a_root_that_is_away.
+<<<
+		if (!strcmp(path, r->path) ||
+		    path_is_below(path, r->path, strlen(r->path)))
+===
+		if (path_is_below(path, r->path, strlen(r->path)))
+>>>
+
+# a root away that kept no row counts as unmounted
+# Not a shipped bug. An empty directory the hashfile never had a file of would
+# make every replay exit 2. Caught by
+# test_prune_keeps_the_rows_of_a_root_that_is_away.
+<<<
+		if (k->roots[i].rows)
+			return true;
+===
+		return true;
+>>>

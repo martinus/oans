@@ -286,6 +286,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prune_asks_no_stat_for_what_the_walk_saw);
 	MU_RUN(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file);
 	MU_RUN(test_prune_grows_past_its_initial_capacity);
+	MU_RUN(test_prune_keeps_the_rows_of_a_root_that_is_away);
 	/* The report modes' queries (dbfile_report.c). Each stores its own rows
 	 * and closes its handle, so they come after every test that needs the
 	 * file empty. */
@@ -337,6 +338,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fs_lock_a_btrfs_root_on_another_filesystem_is_refused);
 	MU_RUN(test_fs_lock_the_hashfile_uuid_pins_the_filesystem);
 	MU_RUN(test_fs_lock_a_root_that_cannot_be_probed_locks_nothing);
+	MU_RUN(test_fs_lock_none_usable_needs_a_root_that_failed);
 	MU_RUN(test_fs_lock_a_files_answer_settles_the_filesystem);
 	MU_RUN(test_fs_lock_inconclusive_answers_stop_at_the_cap);
 	MU_RUN(test_fs_lock_unaskable_files_stop_at_their_own_cap);
@@ -426,6 +428,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_forgets_a_member_that_is_gone);
 	MU_RUN(test_dedupe_sink_is_flushed_before_the_watermark_moves);
 	MU_RUN(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush);
+	MU_RUN(test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away);
 	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
@@ -498,11 +501,15 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hashfile_admin_stdin_lines_have_no_length_limit);
 	MU_RUN(test_scan_config_options_spell_each_stored_setting);
 	MU_RUN(test_scan_config_missing_roots_are_dropped_and_counted);
+	MU_RUN(test_scan_config_an_empty_root_is_away_but_scanned);
 	MU_RUN(test_scan_config_a_replay_without_d_prints_the_whole_command);
 	MU_RUN(test_scan_config_the_printed_command_leaves_out_missing_roots);
 	MU_RUN(test_scan_config_a_stored_pattern_that_no_longer_parses_stops);
 	MU_RUN(test_scan_config_store_then_replay);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
+	MU_RUN(test_dedupe_driver_the_watermark_holds_while_a_root_is_away);
+	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
+	MU_RUN(test_dedupe_driver_a_scan_that_locked_nothing_keeps_the_stored_fs);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);

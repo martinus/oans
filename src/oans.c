@@ -147,8 +147,14 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	}
 
 	/* Remember this run so a later bare `oans --hashfile=X` replays it. */
-	if (!sr->replaying && !req->stdin_list && cfg->hashfile)
-		persist_scan_config(req, db, sr->roots, sr->n);
+	if (!sr->replaying && !req->stdin_list && cfg->hashfile) {
+		if (fs_lock_none_usable(filescan_fs_lock(&fs)))
+			eprintf("Warning: none of the given paths could be "
+				"scanned, so the scan configuration stored in "
+				"the hashfile stays as it was.\n");
+		else
+			persist_scan_config(req, db, sr->roots, sr->n);
+	}
 
 	/*
 	 * process_duplicates() does the post-scan prep (prune deleted files,
@@ -212,10 +218,12 @@ static int run(const struct run_request *req, struct dedupe_driver *dd,
 	 * A replayed root that has vanished counts too, and is the case that
 	 * matters most: a timer whose stored config lost one of three shares to
 	 * an unmount goes on narrowing every run, exiting 0 each time. Losing
-	 * *every* root already fails hard above, before any pruning.
+	 * *every* root already fails hard above, before any pruning. A root that
+	 * is an empty directory the hashfile has files of is the same case: an
+	 * unmount usually leaves the mount point behind.
 	 */
 	if (!ret && (fs_lock_roots_unusable(filescan_fs_lock(&fs)) ||
-		     sr->dropped)) {
+		     sr->dropped || prune_keep_any(&dd->away))) {
 		ret = EXIT_INCOMPLETE;
 		*incomplete = true;
 	}
@@ -260,7 +268,8 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	 * config (options + roots + excludes) the last run stored.
 	 */
 	if (sr->n == 0 && !req->stdin_list) {
-		if (replay_scan_config(*db, &req->opts, replay, &sr->dropped))
+		if (replay_scan_config(*db, &req->opts, replay, &sr->dropped,
+				       &dd->away))
 			return 1;
 		sr->n = replay->nroots;
 		sr->roots = replay->roots;
@@ -379,6 +388,7 @@ int main(int argc, char **argv)
 	}
 
 	scan_config_free(&replay);
+	prune_keep_free(&dd.away);
 	free_all_filerecs();
 
 #ifdef DEBUG_BUILD

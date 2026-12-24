@@ -13,6 +13,7 @@
 #include "debug.h"
 #include "filerec.h"
 #include "hash-tree.h"
+#include "prune.h"
 #include "results-tree.h"
 #include "dbfile.h"
 #include "dedupe_sink.h"
@@ -157,6 +158,8 @@ static void sink_remove_file(void *arg, const char *filename)
 {
 	struct dedupe_sink_hashfile *s = arg;
 
+	if (s->keep && prune_keep_find(s->keep, filename))
+		return;
 	dbfile_lock();
 	dbfile_remove_file(s->db, filename);
 	dbfile_unlock();

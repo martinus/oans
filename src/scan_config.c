@@ -130,13 +130,27 @@ static int apply_scan_config(struct options *o, const struct scan_config *sc)
 	return 0;
 }
 
+/* An unmounted filesystem's mount point; an unreadable directory is not. */
+static bool is_empty_dir(const char *path, const struct stat *st)
+{
+	GDir *d = S_ISDIR(st->st_mode) ? g_dir_open(path, 0, NULL) : NULL;
+	bool empty = d && !g_dir_read_name(d);
+
+	if (d)
+		g_dir_close(d);
+	return empty;
+}
+
 /*
  * Drop replayed roots that no longer exist (warn on each), compacting the
  * array in place. Returns the number that survive. Refusing to run when none
  * survive is the caller's job: scanning zero roots would let the stat-based
- * prune wipe the whole hashfile (e.g. an unmounted drive).
+ * prune wipe the whole hashfile (e.g. an unmounted drive). For the same reason
+ * `away` gets every dropped root, and each one left as an empty directory,
+ * which stays in the scan.
  */
-static int drop_missing_roots(struct scan_config *sc, int *dropped)
+static int drop_missing_roots(struct scan_config *sc, int *dropped,
+			      struct prune_keep *away)
 {
 	int i, live = 0;
 
@@ -148,12 +162,15 @@ static int drop_missing_roots(struct scan_config *sc, int *dropped)
 		/* longpath-ok: a stored scan root, which scan_file() already
 		 * required to fit PATH_MAX. */
 		if (stat(sc->roots[i], &st) == 0) {
+			if (is_empty_dir(sc->roots[i], &st))
+				prune_keep_add(away, sc->roots[i], false);
 			sc->roots[live++] = sc->roots[i];
 		} else {
 			declare_display_path(disp, sc->roots[i]);
 
 			eprintf("Warning: stored path \"%s\" no longer exists, "
 				"skipping.\n", disp);
+			prune_keep_add(away, sc->roots[i], true);
 			free(sc->roots[i]);
 			(*dropped)++;
 		}
@@ -280,12 +297,14 @@ void persist_scan_config(const struct run_request *req,
 /*
  * A bare `oans --hashfile=X`: read the scan config (options + roots +
  * excludes) the last run stored into `replay`, apply its options to `o`, and
- * drop the roots that are gone (*dropped counts them, #146). Answers 1, having
+ * drop the roots that are gone (*dropped counts them, #146; `away` lists them
+ * and the empty ones). Answers 1, having
  * said why, when there is nothing to replay or nothing left to scan; 0 with the
  * surviving roots in replay->roots.
  */
 int replay_scan_config(struct dbhandle *db, struct options *o,
-		       struct scan_config *replay, int *dropped)
+		       struct scan_config *replay, int *dropped,
+		       struct prune_keep *away)
 {
 	int have = dbfile_load_scan_config(db, replay);
 	int live;
@@ -308,7 +327,7 @@ int replay_scan_config(struct dbhandle *db, struct options *o,
 
 	if (apply_scan_config(o, replay))
 		return 1;
-	live = drop_missing_roots(replay, dropped);
+	live = drop_missing_roots(replay, dropped, away);
 	if (live == 0) {
 		eprintf("Error: none of the stored paths exist; refusing "
 			"to run (this would prune the whole hashfile).\n");

@@ -117,7 +117,7 @@ file is recorded once.
     Discovery is efficient and visits each file once, even ones already stored.
 
     Because the hashfile also records the run's options, paths, and **\--exclude**
-    patterns, you need not repeat them: **`oans --hashfile=FILE`** with no *file*
+    patterns (unless none of its paths could be scanned), you need not repeat them: **`oans --hashfile=FILE`** with no *file*
     arguments **replays the last run**. The stored settings - **-r**, **-d**,
     the size limits, **\--skip-zeroes**, **\--skip-readonly-subvols**,
     **\--dedupe-options** and the excludes - win over the command line. Options
@@ -129,6 +129,11 @@ file is recorded once.
     prints the command to update it. If none of the stored paths still exist `oans` refuses rather
     than prune every entry — guarding against, e.g., an unmounted drive — while
     individually missing paths are skipped with a warning.
+
+    A replay also keeps the entries below a stored path that is missing or is an
+    empty directory: it is probably a filesystem that is not mounted right now.
+    It says so and exits **2**. If the files are really gone, a run that names
+    its paths removes their entries.
 
     When deduping from a hashfile, files that have not changed since they were
     last deduped are skipped.
@@ -693,8 +698,9 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
   ~ The run completed, but covered **less than it was asked to**: a path named
     on the command line could not be resolved or stat'ed, lies on another
     filesystem than the first one (one run scans one filesystem) or on one
-    `oans` cannot identify, or a
-    replayed configuration had lost one of its stored roots. Everything else was still
+    `oans` cannot identify, or a replayed configuration had lost one of its
+    stored roots: missing, or an empty directory although the hashfile has files
+    below it. Everything else was still
     scanned and deduplicated. Typical causes are a typo, an unmounted path, a
     renamed share, or a shell glob that was quoted by accident.
 

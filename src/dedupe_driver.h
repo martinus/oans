@@ -21,6 +21,7 @@
 #include "dbfile.h"
 #include "file_scan.h"
 #include "opt.h"
+#include "prune.h"
 #include "run_dedupe.h"
 
 /*
@@ -56,6 +57,13 @@ struct dedupe_driver {
 	 */
 	bool			load_failed_any;
 	unsigned int		load_failed_at;
+	/*
+	 * The stored roots a replay found away (scan_config.h). The prune keeps
+	 * their rows, and while it kept any the watermark holds: a group with a
+	 * copy there is not done, and that copy's row will not change when it is
+	 * back, so nothing else would load the group again.
+	 */
+	struct prune_keep	away;
 	/* What the scan covered, latched at its end for the dedupe summary. */
 	struct scan_totals	scanned;
 };

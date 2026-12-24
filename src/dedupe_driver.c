@@ -126,6 +126,17 @@ static void release_scan_memory(void)
 #endif
 }
 
+/*
+ * The filesystem the hashfile is from now on locked to. A scan that could use
+ * none of its roots locked none, and leaves the stored one alone: a null UUID
+ * let the next run take the hashfile to another filesystem.
+ */
+static void config_take_fs(struct dbfile_config *cfg, const struct fs_lock *lock)
+{
+	if (fs_lock_pinned(lock))
+		uuid_copy(cfg->fs_uuid, fs_lock_get(lock)->uuid);
+}
+
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
@@ -236,7 +247,7 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 *
 	 * Sync the locked filesystem informations in the hashfile
 	 */
-	uuid_copy(dd->config.fs_uuid, fs_lock_get(filescan_fs_lock(fs))->uuid);
+	config_take_fs(&dd->config, filescan_fs_lock(fs));
 	ret = dbfile_sync_config(db, &dd->config);
 	if (ret)
 		return ret;
@@ -324,6 +335,8 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
+	if (prune_keep_any(&dd->away))
+		return;
 	if (seq_hi <= dd->config.dedupe_seq)
 		return;
 	dd->config.dedupe_seq = seq_hi;
@@ -535,6 +548,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_for_run(&hs, db, cfg);
+	hs.keep = &dd->away;
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
@@ -608,6 +622,26 @@ static int stream_duplicates(struct dedupe_driver *dd,
  */
 #define DEDUPE_FILES_PER_PASS	(64 * 1024)
 
+/* Say which stored roots look unmounted: rows below them, no files. */
+static void report_kept_rows(const struct prune_keep *away)
+{
+	for (int i = 0; i < away->n; i++) {
+		const struct prune_keep_root *r = &away->roots[i];
+
+		if (!r->rows)
+			continue;
+
+		declare_display_path(disp, r->path);
+
+		eprintf("Warning: stored path \"%s\" is %s, but the hashfile "
+			"holds %lld file%s of it. It is probably not mounted, "
+			"so this run removes nothing of it; one that names its "
+			"paths does.\n", disp,
+			r->missing ? "missing" : "empty", (long long)r->rows,
+			r->rows == 1 ? "" : "s");
+	}
+}
+
 /*
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
  * no -d, an interrupted scan, or a failed read handle dedupe nothing.
@@ -669,7 +703,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 
 	pdedupe_set_activity("checking for deleted files");
 	{
-		struct prune_report pr = {0};
+		struct prune_report pr = { .keep = &dd->away };
 		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 
 		if (pruned > 0)
@@ -690,6 +724,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 				(long long)pr.in_gone_dirs, dir);
 		}
 		free(pr.gone_dir);
+		report_kept_rows(&dd->away);
 	}
 
 	/*

@@ -89,6 +89,9 @@ struct dedupe_sink_hashfile {
 	uint64_t	commits;	/* COMMITs it ran */
 	uint64_t	commit_ns;	/* and how long they took */
 	uint64_t	aged;		/* of which the timer's */
+	/* Roots away in this run (prune.h): a member of one that does not open
+	 * is not deleted, so its row stays. NULL: none. Set before the phase. */
+	const struct prune_keep *keep;
 	/*
 	 * The timer thread (sink_timer()), started by the first transaction.
 	 * Under `mu`: open_since, the open transaction's begun_ns as the timer

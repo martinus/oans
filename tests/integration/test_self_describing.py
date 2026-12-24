@@ -125,6 +125,78 @@ class SelfDescribingConfigTest(DuperemoveTest):
         self.assertEqual(roots, sorted([os.path.realpath(self.path("one")),
                                         os.path.realpath(self.path("two"))]))
 
+    def test_a_run_that_used_no_root_keeps_the_stored_config(self):
+        """A mistyped path stored an empty root list, and a null filesystem
+        UUID with it: the next replay had nothing to run."""
+        self._seed_tree()
+        self.dm("-r", self.path("tree"))
+        self.assertDmOk()
+
+        def stored():
+            return (self.hf_query("select * from scan_roots"),
+                    self.hf_query("select * from config where "
+                                  "keyname like 'opt_%' or "
+                                  "keyname like '%uuid%' order by keyname"))
+        before = stored()
+        self.assertTrue(before[0] and before[1])
+        self.dm("-r", "--skip-zeroes", self.path("tree-typo"))
+        self.assertEqual(2, self.rc, self.out)
+        self.assertIn("stays as it was", self.out)
+        self.assertEqual(before, stored())
+        self.dm()
+        self.assertDmOk()
+
+        # One usable root is enough to store the run's configuration.
+        self.dm("-r", "--skip-zeroes", self.path("tree"), self.path("typo"))
+        self.assertEqual(2, self.rc, self.out)
+        self.assertEqual(before[0], stored()[0])
+        self.assertEqual(1, self._opt("opt_skip_zeroes"))
+
+    def test_a_replay_keeps_the_rows_of_an_unmounted_root(self):
+        """An unmount leaves the root missing or its mount point empty. The
+        prune then removed every row of it, and with the mount point left the
+        run exited 0."""
+        for leave_mount_point in (False, True):
+            with self.subTest(leave_mount_point=leave_mount_point):
+                self.drop_hashfile()
+                self._seed_tree("here")
+                self._seed_tree("disk")
+                self.write("here/deleted", b"d" * 4096)
+                self.dm("-r", self.path("here"), self.path("disk"))
+                self.assertDmOk()
+                rows = self.hf_count("files")
+                os.unlink(self.path("here/deleted"))
+                os.rename(self.path("disk"), self.path("away"))
+                if leave_mount_point:
+                    os.mkdir(self.path("disk"))
+
+                self.dm()
+                self.assertEqual(2, self.rc, self.out)
+                self.assertIn("probably not mounted", self.out)
+                self.assertEqual(rows - 1, self.hf_count("files"),
+                                 "only the deleted file's row goes")
+
+                # Named on the command line, it is pruned as ever.
+                self.dm("-r", self.path("here"), self.path("disk"))
+                self.assertEqual(0 if leave_mount_point else 2, self.rc)
+                self.assertNotIn("probably not mounted", self.out)
+                self.assertEqual(0, self.hf_scalar(
+                    "select count(*) from files where filename like "
+                    "'%/disk/%'"))
+                if leave_mount_point:
+                    os.rmdir(self.path("disk"))
+                shutil.rmtree(self.path("away"))
+                shutil.rmtree(self.path("here"))
+
+    def test_an_empty_root_the_hashfile_has_no_files_of_is_healthy(self):
+        self._seed_tree()
+        os.mkdir(self.path("empty"))
+        self.dm("-r", self.path("tree"), self.path("empty"))
+        self.assertDmOk()
+        self.dm()
+        self.assertDmOk()
+        self.assertNotIn("not mounted", self.out)
+
     def test_stats_shows_stored_config(self):
         os.makedirs(self.path("tree/skip"))
         self.write("tree/a", b"a" * 8192)
@@ -188,6 +260,35 @@ class SelfDescribingConfigTest(DuperemoveTest):
 
 @requires_reflink
 class SelfDescribingReplayDedupeTest(DuperemoveTest):
+    def test_a_copy_on_an_unmounted_root_is_deduped_once_it_is_back(self):
+        """While the root is away its copies do not open. The dedupe phase
+        must not delete their rows as gone, nor count the group as done: once
+        the root is back nothing about the copy has changed, so no scan would
+        bring the group up again."""
+        data = os.urandom(100000)
+        self.write("here/a", os.urandom(100000))
+        self.write("disk/old", data)
+        self.sync()
+        self.dm("-rd", self.path("here"), self.path("disk"))
+        self.assertDmOk()
+
+        os.rename(self.path("disk"), self.path("away"))
+        os.mkdir(self.path("disk"))
+        self.write("here/new", data)
+        self.write("here/new2", data)
+        self.dm()
+        self.assertEqual(2, self.rc, self.out)
+        self.assertShared(self.path("here/new"), self.path("here/new2"))
+        self.assertEqual(4, self.hf_count("files"))
+
+        os.rmdir(self.path("disk"))
+        os.rename(self.path("away"), self.path("disk"))
+        self.dm()
+        self.assertDmOk()
+        self.assertShared(self.path("here/new"), self.path("disk/old"))
+        self.dm(quiet=False)
+        self.assertReclaimedNothing()
+
     """A bare replay must actually re-scan the stored root and dedupe."""
 
     def test_replay_dedupes_new_duplicates(self):

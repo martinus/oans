@@ -92,12 +92,12 @@
 # the root. Caught by
 # test_scan_config_the_printed_command_leaves_out_missing_roots.
 <<<
-	live = drop_missing_roots(replay, dropped);
+	live = drop_missing_roots(replay, dropped, away);
 ===
 	if (!replay->run_dedupe)
 		print_rerun_hint(replay, o->hashfile, 0);
-	live = drop_missing_roots(replay,
-				  dropped);
+	live = drop_missing_roots(replay, dropped,
+				  away);
 >>>
 
 # the replay hint says nothing of the roots it leaves out
@@ -189,4 +189,32 @@
 			"A later replay of this hashfile will not cover it.\n",
 			root, strerror(errno));
 ===
+>>>
+
+# ---------------------------------------------------------------- unmounted roots
+
+# a missing root's rows are left to the prune
+# The replay said "skipping", and then every row of the root was pruned.
+# Caught by test_scan_config_missing_roots_are_dropped_and_counted.
+<<<
+			prune_keep_add(away, sc->roots[i], true);
+===
+>>>
+
+# a root that is an empty directory looks healthy
+# An unmount leaves the mount point: the replay pruned all of the root's rows
+# and exited 0. Caught by test_scan_config_an_empty_root_is_away_but_scanned.
+<<<
+			if (is_empty_dir(sc->roots[i], &st))
+				prune_keep_add(away, sc->roots[i], false);
+===
+>>>
+
+# every root that is a directory counts as empty
+# Not a shipped bug: the prune would then never remove a row on a replay.
+# Caught by test_scan_config_an_empty_root_is_away_but_scanned.
+<<<
+	bool empty = d && !g_dir_read_name(d);
+===
+	bool empty = d != NULL;
 >>>

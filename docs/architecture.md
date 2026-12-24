@@ -167,7 +167,8 @@ flowchart TD
    scan writer. Every file gets a *generation* number (see
    [the hashfile](#5-the-hashfile)).
 4. **Find duplicates.** `process_duplicates()` drops the rows of files that
-   are gone from disk ([`prune.c`](../src/prune.c)), builds the search indexes,
+   are gone from disk ([`prune.c`](../src/prune.c); a replay keeps those of a
+   stored root that looks unmounted), builds the search indexes,
    and estimates the work for the progress bar. Without `-d`, `-q` (and no
    `-v`) leaves nothing to print, so such a run stops after the prune. The SQL that groups
    identical files and extents is in [`dbfile_load.c`](../src/dbfile_load.c).

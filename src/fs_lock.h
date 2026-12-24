@@ -220,6 +220,13 @@ bool fs_lock_report_unusable(const struct fs_lock *lock);
 unsigned int fs_lock_roots_unusable(const struct fs_lock *lock);
 
 /*
+ * True when the run could use none of its roots, at least one of them not for a
+ * reason the user asked for (fs_lock_roots_unusable()): it scanned nothing, so
+ * it says nothing about what a replay should scan.
+ */
+bool fs_lock_none_usable(const struct fs_lock *lock);
+
+/*
  * True when no root could be seeded because none could be locked onto a
  * supported filesystem (e.g. XFS whose UUID could not be read without root on
  * an old kernel). Lets the caller fail loudly instead of reporting a silent,

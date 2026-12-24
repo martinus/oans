@@ -19,6 +19,7 @@
 #include "cli.h"
 #include "dbfile.h"
 #include "opt.h"
+#include "prune.h"
 
 /*
  * The options a stored scan config carries: a replay copies them into `o`, a
@@ -37,10 +38,12 @@ char *scan_config_options_str(const struct scan_config *sc);
  * stop, having said why: a stored config it cannot read, none stored, a
  * stored --exclude that no longer parses, or none of the roots left. On 0,
  * replay->roots holds the roots that still exist and *dropped how many did
- * not (#146).
+ * not (#146). `away` gets those, and the roots that are an empty directory:
+ * whatever the hashfile holds of them is not to be pruned (prune.h).
  */
 int replay_scan_config(struct dbhandle *db, struct options *o,
-		       struct scan_config *replay, int *dropped);
+		       struct scan_config *replay, int *dropped,
+		       struct prune_keep *away);
 
 /* Store this run's options, roots and --exclude patterns, for a later
  * replay. Best-effort: a failure is a warning. */
