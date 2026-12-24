@@ -179,7 +179,7 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 		return false;
 
 	/* Where the file lives is this file's business, not the donor's. */
-	u.flags = FILE_SCAN_CHECKED |
+	u.flags = FILE_SCAN_CHECKED | f->kinds |
 		(f->readonly_subvol(f->readonly_subvol_ctx, f->fd) ?
 		 FILE_RO_SUBVOL : 0);
 
@@ -188,11 +188,6 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 	if (scanw_unit(f->writer, &ops, &u))
 		return false;
 
-	/*
-	 * Credit the whole file: nothing was read, so pscan_finish_file() would
-	 * otherwise fake-fill it, and the per-file row would sit at 0%.
-	 */
-	f->tprogress->file_scanned_bytes = f->filesize;
 	atomic_fetch_add(&lc->copied_files, 1);
 	atomic_fetch_add(&lc->copied_bytes, f->filesize);
 	/* Not counted as hashed: it took no hash time, and the rate

@@ -45,9 +45,12 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	unsigned int seq[6], stored[6];
 	unsigned int saved_bs = blocksize, stored_bs;
+	struct dedupe_sink_hashfile hs;
 	struct dbfile_config cfg;
 
 	dd.write_db = db;
+	dedupe_sink_hashfile(&hs, db);
+	dd.sink = &hs;
 	dd.config.dedupe_seq = 0;		/* a first scan */
 	blocksize = 8192;
 
@@ -81,6 +84,7 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	stored[4] = dd_stored_seq(db);
 
 	blocksize = saved_bs;
+	dedupe_sink_hashfile_end(&hs);
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(path);
@@ -97,6 +101,483 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	mu_assert_int_eq(7, (int)stored[4]);	/* untouched since */
 }
 
+/*
+ * After a failed write the watermark stays where it was, in memory and in the
+ * file, for the rest of the phase: which generations lost rows is not known.
+ * Its own write failing is such a failure too, and leaves the value it had.
+ */
+MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_write) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dedupe_sink_hashfile hs;
+	unsigned int seq[4], stored[4];
+	bool failed[4];
+	struct capture c;
+
+	dd.write_db = db;
+	dedupe_sink_hashfile(&hs, db);
+	dd.sink = &hs;
+	capture_start(&c);
+	for (unsigned int i = 0; i < 4; i++) {
+		if (i == 1)
+			exec(db, "create trigger t before insert on config "
+				 "begin select raise(abort, 'full'); end");
+		if (i == 2)		/* the disk has room again */
+			exec(db, "drop trigger t");
+		if (i == 3)
+			hs.failed = false;
+		dedupe_advance_seq(&dd, 5 + i);
+		seq[i] = dd.config.dedupe_seq;
+		stored[i] = dd_stored_seq(db);
+		failed[i] = hs.failed;
+	}
+	dedupe_sink_hashfile_end(&hs);
+	capture_stop(&c, &out, &err);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_assert_int_eq(5, (int)seq[0]);
+	mu_assert_int_eq(5, (int)stored[0]);
+	mu_check(!failed[0]);
+	mu_assert_int_eq(5, (int)seq[1]);	/* its own write failed */
+	mu_assert_int_eq(5, (int)stored[1]);
+	mu_check(failed[1]);
+	mu_assert_int_eq(5, (int)seq[2]);
+	mu_assert_int_eq(5, (int)stored[2]);
+	mu_assert_int_eq(8, (int)seq[3]);
+	mu_assert_int_eq(8, (int)stored[3]);
+}
+
+/*
+ * The windows keep their grid from the first on, and those without a file are
+ * skipped: a hashfile whose highest generation is 2^31 - 1 has two million of
+ * them at the default stride.
+ */
+MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	unsigned int max = 2000000000;
+	/* From `from` on: the next window with a file, or none. */
+	static const struct { unsigned int from; int ret; unsigned int lo, hi; }
+		want[] = {
+		{ 0, 1, 0, 10 },
+		{ 10, 1, 20, 30 },
+		{ 30, 1, 1999999990, 2000000000 },
+		{ 2000000000, 0, 2000000000, 2000000000 },
+		{ 2000000010, 0, 2000000010, 2000000010 },
+		{ 3, 1, 3, 13 },		/* the grid is `from`'s */
+		{ 13, 1, 23, 33 },
+		{ 33, 1, 1999999993, 2000000000 },	/* cut off at max */
+	};
+	unsigned int lo[ARRAY_SIZE(want) + 1], hi[ARRAY_SIZE(want) + 1] = {0};
+	int ret[ARRAY_SIZE(want) + 1];
+
+	put_row(db, "/w/a", 1, 1, 4096, 10);
+	put_row(db, "/w/b", 2, 1, 4096, 24);
+	put_row(db, "/w/c", 3, 1, 4096, max);
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
+		hi[i] = want[i].from;
+		ret[i] = next_window(db, max, 10, &lo[i], &hi[i]);
+	}
+	exec(db, "delete from files");
+	ret[ARRAY_SIZE(want)] = next_window(db, max, 10, &lo[ARRAY_SIZE(want)],
+					    &hi[ARRAY_SIZE(want)]);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
+		mu_assert_int_eq(want[i].ret, ret[i]);
+		mu_assert_int_eq((int)want[i].lo, (int)lo[i]);
+		mu_assert_int_eq((int)want[i].hi, (int)hi[i]);
+	}
+	mu_assert_int_eq(0, ret[ARRAY_SIZE(want)]);	/* no file at all */
+}
+
+static int dd_connect_deny_min(sqlite3 *db, char **err, const void *api)
+{
+	(void)err, (void)api;
+	return sqlite3_set_authorizer(db, deny_min, NULL);
+}
+
+/*
+ * A hashfile that cannot say where the next window is ends the phase as a
+ * failed load does: the run fails, and the watermark stays before the files it
+ * did not get to. It read as "no more files", and the run exited 0.
+ */
+MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
+	int ret[2];
+	bool said[2], failed[2];
+	unsigned int failed_at[2], stored[2];
+
+	for (int dedupe = 0; dedupe < 2; dedupe++) {
+		char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+		struct dedupe_driver dd;
+		struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+		struct options cfg = { .batch_size = 1024, .hashfile = path,
+				       .run_dedupe = dedupe,
+				       .dedupe_threads = 1 };
+		struct dedupe_report report = {0};
+		struct filescan fs = {0};
+		int saved_q = quiet;
+		struct capture c;
+
+		scratch_file(dir, "f", 8192, 'a', f);
+		put_row(db, f, 1, 0, 8192, 9);
+		dd.config.dedupe_seq = 4;
+		if (dbfile_sync_config(db, &dd.config))
+			abort();
+		quiet = 0;
+		capture_start(&c);
+		/* The dedupe phase reads through a handle of its own. */
+		sqlite3_set_authorizer(db->db, deny_min, NULL);
+		sqlite3_auto_extension((void (*)(void))dd_connect_deny_min);
+		ret[dedupe] = process_duplicates(&dd, &fs, &cfg, db, &report);
+		sqlite3_cancel_auto_extension(
+			(void (*)(void))dd_connect_deny_min);
+		sqlite3_set_authorizer(db->db, NULL, NULL);
+		capture_stop(&c, &out, &err);
+		quiet = saved_q;
+		said[dedupe] = strstr(err, "Error: cannot tell which files are "
+				      "left to check") != NULL;
+		failed[dedupe] = dd.load_failed_any;
+		failed_at[dedupe] = dd.load_failed_at;
+		stored[dedupe] = dd_stored_seq(db);
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(path);
+		g_free(out);
+		g_free(err);
+	}
+	for (int i = 0; i < 2; i++) {
+		mu_check(ret[i] != 0);
+		mu_check(said[i]);
+		mu_assert_int_eq(4, (int)stored[i]);
+	}
+	mu_check(failed[1]);
+	mu_assert_int_eq(4, (int)failed_at[1]);
+}
+
+/*
+ * The files to try again that cannot be stored are a failed write of the
+ * phase: the run fails, and the watermark in the file stays below them. A group
+ * whose target was replaced is one to try again.
+ */
+MU_TEST(test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run) {
+	char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024, .hashfile = path,
+			       .run_dedupe = true, .dedupe_threads = 1 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	struct capture c;
+	unsigned int stored;
+	bool said;
+	int ret;
+
+	for (int i = 0; i < 3; i++) {
+		char name[2] = { (char)('a' + i), 0 };
+		struct stat st;
+
+		scratch_file(dir, name, 8192, 'x', f);
+		if (stat(f, &st))
+			abort();
+		/* The target, which has the fewest extents, was replaced. */
+		put_dupe(db, f, st.st_ino + (i ? 0 : 1000), 1, 8192, 9, 0,
+			 i ? 2 : 1);
+	}
+	dd.config.dedupe_seq = 4;
+	if (dbfile_sync_config(db, &dd.config))
+		abort();
+	exec(db, "create trigger t before update of dedupe_seq on files "
+		 "begin select raise(abort, 'full'); end");
+	capture_start(&c);
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	capture_stop(&c, &out, &err);
+	said = strstr(err, "a write to the hashfile failed while") != NULL;
+	stored = dd_stored_seq(db);
+	free_all_filerecs();
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(said);
+	mu_assert_int_eq(4, (int)stored);
+}
+
+/*
+ * A scan whose writer cannot open the hashfile - the disk filled up since the
+ * run opened it - fails the run, before it starts a thread. It aborted.
+ */
+MU_TEST(test_dedupe_driver_a_scan_without_a_writer_fails) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024 };
+	struct filescan fs = {0};
+	uint64_t scanned = 0, skips[SCAN_SKIP__COUNT] = {0};
+	char *roots[] = { dir };
+	struct capture c;
+	int ret;
+
+	cfg.hashfile = g_strdup_printf("%s/gone/h.db", dir);
+	capture_start(&c);
+	ret = scan_files(&dd, &fs, &cfg, false, roots, 1, db, &scanned, skips);
+	capture_stop(&c, &out, &err);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+
+	bool said = strstr(err, "Error: cannot open hashfile") != NULL;
+
+	g_free(cfg.hashfile);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+	mu_assert_int_eq(1, ret);
+	mu_check(said);
+}
+
+static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
+{
+	char sql[80];
+
+	snprintf(sql, sizeof(sql), "select dedupe_seq from files where id = %lld",
+		 (long long)id);
+	return (unsigned int)dbfile_query_u64(db->db, sql);
+}
+
+static void dd_locked(void *ctx [[maybe_unused]])
+{
+}
+
+static int dd_count_commit(void *n)
+{
+	++*(int *)n;
+	return 0;
+}
+
+/*
+ * Files an error kept from being deduped get, at the phase's end, a generation
+ * just above the final watermark, so the next run loads them as new. Until then
+ * the watermark moves in memory only (dedupe_advance_seq()). The end commits
+ * what the sink still holds, then writes both in one transaction. A file already
+ * above the watermark (Ctrl+C left its window undone) keeps its generation, a
+ * pruned one is no error, and a phase with nothing to try again stores the
+ * watermark as it moves.
+ */
+MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = {0};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops;
+	struct dedupe_sink_group group = { .locked = dd_locked };
+	const unsigned char digest[DIGEST_LEN] = { 1 };
+	int64_t failed, ok, above;
+	unsigned int stored[3], in_memory, seq[3];
+	bool none, some;
+	int ret, commits = 0;
+
+	failed = put_row(db, "/dd/failed", 1, 0, 8192, 2);
+	ok = put_row(db, "/dd/ok", 2, 0, 8192, 2);
+	above = put_row(db, "/dd/above", 3, 0, 8192, 9);
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 0;
+	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	dd.sink = &hs;
+	dedupe_advance_seq(&dd, 1);
+	stored[0] = dd_stored_seq(db);
+	none = dedupe_sink_hashfile_retries(&hs);
+
+	/* The second one is not to be read; an id may come twice. */
+	ops.retry_files(ops.arg, digest, (struct dedupe_sink_retry[]) {
+				{ .fileid = failed }, { .fileid = ok } }, 1);
+	some = dedupe_sink_hashfile_retries(&hs);
+	ops.retry_files(ops.arg, digest, (struct dedupe_sink_retry[]) {
+				{ .fileid = above }, { .fileid = above + 1000 },
+				{ .fileid = failed } }, 3);
+	dedupe_advance_seq(&dd, 5);
+	in_memory = dd.config.dedupe_seq;
+	stored[1] = dd_stored_seq(db);
+
+	hs.max_age_ns = UINT64_MAX;	/* not the timer's to commit */
+	ops.commit_group(ops.arg, &group);
+	sqlite3_commit_hook(db->db, dd_count_commit, &commits);
+	ret = dedupe_sink_hashfile_requeue(&hs, 1024, &dd.config);
+	sqlite3_commit_hook(db->db, NULL, NULL);
+	stored[2] = dd_stored_seq(db);
+	seq[0] = dd_file_seq(db, failed);
+	seq[1] = dd_file_seq(db, ok);
+	seq[2] = dd_file_seq(db, above);
+
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_check(!none && some);
+	mu_assert_int_eq(1, (int)stored[0]);
+	mu_assert_int_eq(5, (int)in_memory);
+	mu_assert_int_eq(1, (int)stored[1]);
+	mu_assert_int_eq(0, ret);
+	mu_assert_int_eq(1, commits);	/* the group's wrote nothing */
+	mu_assert_int_eq(5, (int)stored[2]);
+	mu_assert_int_eq(6, (int)seq[0]);
+	mu_assert_int_eq(2, (int)seq[1]);
+	mu_assert_int_eq(9, (int)seq[2]);
+}
+
+/*
+ * All failed files in one generation were one window of the next run, however
+ * many: millions of them loaded at once, and Ctrl+C lost all that work. They
+ * fill generations of about as many files as asked for, and a group is never
+ * split, though its windows report it in pieces and other groups in between: a
+ * target that fails again would leave each part on its own copy. A file that is
+ * in two groups goes with the first and is counted once, and the kernel's
+ * refusal is recorded whichever group it came from.
+ */
+#define FLAGGED	"select group_concat(id) from files where flags & 32"
+MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
+	enum { A = 0, B = 3, C = 4, D = 5, E = 7, N = 9 };
+	const unsigned int want[N] = { 6, 6, 6, 6, 7, 7, 7, 8, 8 };
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = {0};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops;
+	/* B sorts before A before C ... on every byte order. */
+	unsigned char dig[5][DIGEST_LEN] = {{0}};
+	struct dedupe_sink_retry f[N] = {{0}};
+	struct dedupe_sink_row rows[2] = {{0}};
+	struct dedupe_sink_group group = {
+		.whole_file = true, .n = 2, .rows = rows, .locked = dd_locked,
+	};
+	unsigned int seq[N], flagged, still, accepted;
+	int ret, written;
+	bool open;
+
+	for (int g = 0; g < 5; g++)
+		memset(dig[g], g + 1, DIGEST_LEN);
+	for (int i = 0; i < N; i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "/dd/%d", i);
+		f[i].fileid = put_dupe(db, name, 1 + i, i, 8192, 2, 4, 1);
+	}
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 5;
+	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	ops.retry_files(ops.arg, dig[4], f + E, 2);
+	ops.retry_files(ops.arg, dig[3], f + D, 2);
+	ops.retry_files(ops.arg, dig[1], f + A, 2);
+	ops.retry_files(ops.arg, dig[0], f + B, 1);
+	ops.retry_files(ops.arg, dig[2], (struct dedupe_sink_retry[]) {
+				f[C], { .fileid = f[A].fileid, .refused = true },
+				f[A + 1] }, 3);
+	ops.retry_files(ops.arg, dig[1], f + A + 1, 2);
+	ret = dedupe_sink_hashfile_requeue(&hs, 2, &dd.config);
+	for (int i = 0; i < N; i++)
+		seq[i] = dd_file_seq(db, f[i].fileid);
+	flagged = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+	/* The kernel takes A again. Its bit goes in the group's transaction, and
+	 * a row without the bit is not written. */
+	for (int i = 0; i < 2; i++)
+		rows[i].fileid = f[A + i].fileid;
+	hs.max_age_ns = UINT64_MAX;
+	ops.commit_group(ops.arg, &group);
+	still = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+	rows[A].accepted = rows[A + 1].accepted = true;
+	written = sqlite3_total_changes(db->db);
+	ops.commit_group(ops.arg, &group);
+	written = sqlite3_total_changes(db->db) - written;
+	open = dbfile_group_open(db);
+	accepted = (unsigned int)dbfile_query_u64(db->db,
+		"select count(*) from files where flags & 32 "
+		"or not flags & 4");
+
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_assert_int_eq(0, ret);
+	for (int i = 0; i < N; i++)
+		mu_assert_int_eq((int)want[i], (int)seq[i]);
+	mu_assert_int_eq((int)f[A].fileid, (int)flagged);
+	mu_assert_int_eq((int)f[A].fileid, (int)still);
+	mu_assert_int_eq(1, written);
+	mu_check(open);
+	mu_assert_int_eq(0, (int)accepted);
+}
+
+/*
+ * A write that fails rolls the whole thing back and says so: the files keep
+ * their generations under a watermark that stays below them.
+ */
+MU_TEST(test_dedupe_driver_a_failed_requeue_moves_nothing) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dbfile_requeue files[2] = {0};
+	int64_t ids[2];
+	unsigned int seq, stored, one[2];
+	struct capture c;
+	bool in_trans;
+	int ret, ret_one;
+
+	ids[0] = put_row(db, "/dd/a", 1, 0, 8192, 2);
+	ids[1] = put_row(db, "/dd/b", 2, 0, 8192, 2);
+	dd.config.dedupe_seq = 1;
+	dbfile_sync_config(db, &dd.config);
+	exec(db, "create temp trigger no_b before update on files "
+		 "when old.filename = '/dd/b' "
+		 "begin select raise(abort, 'planted'); end");
+	dd.config.dedupe_seq = 5;
+
+	capture_start(&c);
+	files[0].fileid = ids[0];
+	files[1].fileid = ids[1];
+	ret = dbfile_requeue_files(db, files, 2, 1024, &dd.config);
+	capture_stop(&c, &out, &err);
+	in_trans = !sqlite3_get_autocommit(db->db);
+	seq = dd_file_seq(db, ids[0]);
+	stored = dd_stored_seq(db);
+
+	/* Asked for the first only, it does not touch the second. */
+	exec(db, "drop trigger no_b");
+	ret_one = dbfile_requeue_files(db, files, 1, 1024, &dd.config);
+	one[0] = dd_file_seq(db, ids[0]);
+	one[1] = dd_file_seq(db, ids[1]);
+
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(!in_trans);
+	mu_assert_int_eq(2, (int)seq);
+	mu_assert_int_eq(1, (int)stored);
+	mu_assert_int_eq(0, ret_one);
+	mu_assert_int_eq(6, (int)one[0]);
+	mu_assert_int_eq(2, (int)one[1]);
+}
+
 /* A hashed file row of `size` bytes with whole-file digest `dig`'s. */
 static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 		    uint64_t size, unsigned int dig)
@@ -107,6 +588,61 @@ static void dd_file(struct dbhandle *db, const char *name, uint64_t ino,
 	digest_of(d, dig);
 	if (dbfile_update_scanned_file(db, id, d, 0, 1))
 		abort();
+}
+
+/*
+ * What process_duplicates() does with a root a replay found away: its rows
+ * stay, one line says how many and why, and other deleted files go as ever. A
+ * root with no row is not mentioned.
+ */
+MU_TEST(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay) {
+	char dir[PATH_MAX], *path, *want;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .hashfile = path, .batch_size = 1024 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	int saved_q = quiet, ret;
+	struct capture c;
+	uint64_t left, left_other;
+	char *out, *err;
+
+	dd_file(db, "/oans-away/m\x1b/a", 1, 4096, 1);
+	dd_file(db, "/oans-away/m\x1b/b", 2, 4096, 1);
+	dd_file(db, "/oans-gone/c", 3, 4096, 1);
+	dd_file(db, "/oans-gone2/d", 4, 4096, 1);
+	prune_keep_add(&dd.away, "/oans-away/m\x1b", false);
+	prune_keep_add(&dd.away, "/oans-gone", true);
+	prune_keep_add(&dd.away, "/oans-unknown", true);
+	quiet = 1;
+	capture_start(&c);
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	capture_stop(&c, &out, &err);
+	quiet = saved_q;
+	left = dbfile_query_u64(db->db, "select count(*) from files");
+	left_other = dbfile_query_u64(db->db, "select count(*) from files "
+				      "where filename = '/oans-gone2/d'");
+	prune_keep_free(&dd.away);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+
+	want = g_strdup("Warning: stored path \"/oans-away/m\\x1b\" is empty, "
+			"but the hashfile holds 2 files of it. It is probably "
+			"not mounted, so this run removes nothing of it; one "
+			"that names the paths still there does.\n"
+			"Warning: stored path \"/oans-gone\" is missing, "
+			"but the hashfile holds 1 file of it. It is probably "
+			"not mounted, so this run removes nothing of it; one "
+			"that names the paths still there does.\n");
+	mu_assert_int_eq(0, ret);
+	mu_check(left == 3);
+	mu_check(left_other == 0);
+	mu_check(g_str_has_suffix(err, want));
+	mu_check(!strstr(err, "oans-unknown"));
+	g_free(want);
+	g_free(path);
+	g_free(out);
+	g_free(err);
 }
 
 /*
@@ -397,6 +933,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	dd.write_db = db;
 	dd.config.dedupe_seq = 0;
 	sink = dedupe_sink_for_run(&hs, db, &cfg);
+	dd.sink = &hs;
 	extents_search_init(&sp);
 	capture_start(&c);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, &dd, &dedupe_io_sys,
@@ -485,4 +1022,16 @@ MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
 		g_free(out);
 		g_free(err);
 	}
+}
+
+/*
+ * The done event's file count: what was queued, or for a scan cut short the
+ * files that got their hashes. It said all of them were scanned.
+ */
+MU_TEST(test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed) {
+	const struct scan_totals scan = { .files = 50, .hashed_files = 7 };
+	const struct layout_copy_stats copied = { .files = 3, .bytes = 11 };
+
+	mu_check(files_done(40, &scan, &copied, false) == 40);
+	mu_check(files_done(40, &scan, &copied, true) == 10);
 }

@@ -103,13 +103,21 @@ file is recorded once.
     keeps the memory footprint modest and makes runs **incremental** and
     **resumable**.
 
-    If *FILE* does not exist it is created. A hashfile from `duperemove` or an
-    older `oans` is rebuilt; any other existing database is refused and left
-    untouched (exit status 1), since a mistyped path can name another
-    program's data. If it exists, `oans` compares the
+    If *FILE* does not exist it is created. A scan rebuilds a hashfile from
+    `duperemove` or an older `oans`, and one with a damaged block size or dedupe
+    sequence: every file is hashed again. The stored scan configuration (see
+    below) is kept, and so is the block size unless **-b** is given. A rebuild
+    that fails, on a full disk for example,
+    leaves the old hashfile as it was (exit status 1). Any other existing
+    database is refused and left untouched (exit status 1), since a mistyped
+    path can name another program's data. If it exists, `oans` compares the
     stored size/mtime of each recorded path and re-hashes only what changed.
     Paths that no longer exist on disk are pruned automatically (by existence,
-    so files merely outside the paths scanned this run are kept); the database
+    so files merely outside the paths scanned this run are kept). Files inside
+    those paths that this run's options leave out (**\--exclude**, the size
+    limits, **\--skip-readonly-subvols**), or that are no regular files any
+    more, are dropped as well, so they take no part in deduplication; a later
+    run that lets them in again re-hashes them. The database
     is compacted once enough of it is free.
 
     New files are added to the hashfile only when they are reachable from the
@@ -117,8 +125,8 @@ file is recorded once.
     Discovery is efficient and visits each file once, even ones already stored.
 
     Because the hashfile also records the run's options, paths, and **\--exclude**
-    patterns, you need not repeat them: **`oans --hashfile=FILE`** with no *file*
-    arguments **replays the last run**. The stored settings - **-r**, **-d**,
+    patterns (unless none of its paths could be scanned), you need not repeat
+    them: **`oans --hashfile=FILE`** with no *file* arguments **replays the last run**. The stored settings - **-r**, **-d**,
     the size limits, **\--skip-zeroes**, **\--skip-readonly-subvols**,
     **\--dedupe-options** and the excludes - win over the command line. Options
     that shape only this run (the thread options, **-B**,
@@ -128,10 +136,19 @@ file is recorded once.
     run replays as read-only forever, so `oans` warns on such a replay and
     prints the command to update it. If none of the stored paths still exist `oans` refuses rather
     than prune every entry — guarding against, e.g., an unmounted drive — while
-    individually missing paths are skipped with a warning.
+    individually missing paths are skipped with a warning. A hashfile without
+    a stored configuration, such as one from `duperemove`, is refused and left
+    as it is.
+
+    A replay also keeps the entries below a stored path that is missing or is an
+    empty directory: it is probably a filesystem that is not mounted right now.
+    It says so and exits **2**. If the files are really gone, a run that names
+    the paths still there removes their entries. A stored path that was a single
+    file is removed like any deleted file while its directory is still there.
 
     When deduping from a hashfile, files that have not changed since they were
-    last deduped are skipped.
+    last deduped are skipped. Files that could not be deduped, because they
+    could not be opened or the kernel refused, are tried again by the next run.
 
 ## Scan tuning
 
@@ -154,6 +171,8 @@ file is recorded once.
   ~ Skip regular files smaller than *SIZE* bytes (suffixes `K`/`M`/`G`
     accepted). Trees full of tiny files scan much faster this way, since such
     files rarely dedupe usefully. Default **1**, which skips only empty files.
+    Skipped files already in the hashfile are dropped from it, so lowering the
+    limit later means re-hashing them.
 
 <!-- Keep the blank line between this term and its `~` body below: without it
      pandoc >=3.9 collapses this multi-paragraph definition into a single block. -->
@@ -168,10 +187,9 @@ file is recorded once.
 
     <!-- -->
 
-    Like **\--min-filesize**, this shapes only what is *scanned*. A file hashed
-    by an earlier run and excluded by a later **\--max-filesize** keeps its rows
-    until it is deleted from disk — pruning is by existence, not by whether a
-    run covered the file — so it is simply not re-scanned, and never re-deduped.
+    Like **\--min-filesize**, this drops the skipped files an earlier run stored
+    in the hashfile, so they are never deduped; raising or removing the limit
+    later means re-hashing them.
 
 **\--skip-zeroes**
   ~ Detect and skip all-zero blocks while reading. Speeds up scanning of sparse
@@ -197,7 +215,9 @@ file is recorded once.
     - A **trailing `/`** restricts the pattern to directories, so
       `--exclude 'cache/'` skips directories named `cache` but keeps files of
       that name.
-    - `*` matches any run of characters **except `/`**, `?` matches one
+    - `*` matches any run of characters **except `/`** (at least one where it
+      stands for a whole directory or file name: `*/tmp` does not match
+      `/tmp`), `?` matches one
       non-`/` character, `[a-z]`, `[!a-z]` and POSIX classes such as
       `[[:digit:]]` match one non-`/` character, and `**` crosses directory
       boundaries. A name that is not valid UTF-8 (an old Latin-1 name, say) is
@@ -212,12 +232,25 @@ file is recorded once.
 
     Excluding a directory prunes the walk there, so naming a directory also
     skips everything inside it — there is no need to add a wildcard for its
-    contents. Negation (`!`) is not supported.
+    contents. A path given as an argument is scanned even when it lies inside
+    an excluded directory, since naming it is explicit; the patterns still
+    apply to that path itself and to everything below it. Negation (`!`) is
+    not supported.
 
     <!-- -->
 
-    A pattern that matches nothing during the scan is reported as a warning; a
-    malformed one (an unterminated `[`) is an error and `oans` refuses to run.
+    Files an earlier run stored in the hashfile and this run excludes are
+    dropped from it, so they are not deduped either. That includes a pattern
+    given only once, on top of a replay. Removing the pattern later means
+    re-hashing them.
+
+    <!-- -->
+
+    A pattern that matches nothing during the scan is reported as a warning
+    (when a very large number of paths is excluded, only if it was checked
+    against all of them); a
+    malformed one (an unterminated `[`, or a single pattern of tens of
+    thousands of characters) is an error and `oans` refuses to run.
 
     <!-- -->
 
@@ -245,12 +278,15 @@ file is recorded once.
         a few of them may stay. Powerful but CPU-intensive and
         larger on disk. Default
         **off**. (This path is under active development and its semantics may
-        change.)
+        change.) With a hashfile, the first run with it re-hashes every file an
+        earlier run hashed without it.
 
     **[no]only_whole_files**
       ~ Restrict dedupe to entire, byte-identical files, disabling both extent-
         and block-level matching. The hashfile is smaller and some steps are
-        faster, but less duplication is found. Default **off**.
+        faster, but less duplication is found. Default **off**. The first run
+        without it re-hashes the files hashed with it, whose extents were not
+        recorded.
 
 ## Threads
 
@@ -377,18 +413,21 @@ to, a replay included.
 
     **\--stats** flags them when the stored scan configuration no longer uses
     partial matching. Pruning is explicit rather than automatic because a later
-    **\--dedupe-options=partial** run must re-hash the tree to rebuild them.
+    **\--dedupe-options=partial** run re-hashes the tree, once, to rebuild
+    them.
 
 <!-- -->
 
 **-R** *file*...
-  ~ Remove the named paths from the hashfile and exit; a single **-** reads the
-    list from standard input. Requires **\--hashfile**, which must exist, and
+  ~ Remove the named paths from the hashfile and exit; a **-** as the only
+    operand reads the list from standard input, one path per line, and beside
+    other operands it is a file of that name. Requires **\--hashfile**, which must exist, and
     at least one path. A relative path is resolved against the current
     directory first. A path the hashfile does not
     hold is reported, and the exit status is then 1. (Deleted files are also
     pruned automatically on the next scan; **-R** is for removing paths that
-    still exist.)
+    still exist.) Neither **-R** nor **\--prune-block-hashes** rebuilds a
+    hashfile: one that a scan would rebuild because of its version is refused.
 
 ## Output and information
 
@@ -426,7 +465,9 @@ to, a replay included.
     Detection is by property (the subvolume's read-only flag), not by directory
     name, so it never fires on a writable directory that merely happens to be
     called `.snapshots`. The number skipped is reported in the run summary and
-    in **\--json**; the choice is stored in the hashfile and replayed.
+    in **\--json**; the choice is stored in the hashfile and replayed. Snapshot
+    files an earlier run stored in the hashfile are dropped from it, so nothing
+    is deduped against them; turning the option off later means re-hashing them.
 
     A whole-file group with a member in a read-only subvolume prefers it as the
     dedupe **target**, so the writable copies are rewritten to point at it rather
@@ -486,8 +527,18 @@ to, a replay included.
     (computed exactly up front) and `work_done_bytes` counts up to it; these
     drive the smooth dedupe progress bar and are emitted raw (never clamped
     backwards), so `work_done_bytes` is non-decreasing and reaches
-    `work_total_bytes` on the last dedupe line. The final line is
-    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...}`.
+    `work_total_bytes` on the last dedupe line. A file whose hashes were taken
+    over from one with the same extent layout counts in `bytes` like one that
+    was read, so a scan that ran to its end finishes with a hashing line whose
+    `bytes` equals `bytes_total`. The final line is
+    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...,"exit_status":...}`.
+    A scan or dedupe run ends with it also when it failed or was interrupted:
+    `exit_status` is what `oans` exits with (see *EXIT STATUS*), and the other
+    fields say what was done until then: `files_scanned` is the files that
+    needed hashing, or of a scan that was cut short the ones it had hashed. A
+    run killed outright prints none, by a second Ctrl-C or by **SIGPIPE** when
+    the reader of its output is gone; nor does a command line that `oans`
+    refuses, or a report mode such as **\--json**.
     Fields that are not yet known (an ETA, a rate) are omitted; a consumer
     reading a line at a time can ignore any line that is not valid JSON.
     Diagnostics share standard error with the stream (an unreadable file, a
@@ -572,9 +623,11 @@ duplicated counts towards it — a copy already sharing part of the target's
 storage contributes just the remainder, so a run over an already-deduplicated
 tree reports `0 B` rather than the volume it re-examined. **Already shared**
 counts files skipped entirely because their storage was already shared. If some
-destinations could not be deduped (their data changed since the scan, or the
-kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
-for detail.
+destinations could not be deduped (the file changed or was replaced since the
+scan, or the kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
+for detail. The next run tries the failed ones again. The kernel shares nothing
+between files with and without data checksums (btrfs **nodatacow**, **chattr
++C**), so identical copies of both kinds are deduplicated within each kind.
 
 When standard output is not a terminal, or under **-q**, `oans` also prints a
 stable machine-readable line:
@@ -679,18 +732,28 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
   ~ Success.
 
 **1**
-  ~ A fatal error: invalid options, a hashfile that could not be opened, a
+  ~ A fatal error: invalid options, a hashfile that could not be opened or
+    written, a list on standard input that could not be read, a
     replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
-    seconds with it. The next run hashes those files again.
+    seconds with it. The next run hashes those files again. Also a write to the
+    hashfile that failed while deduplicating: the run finishes, what it
+    deduplicated stays so, and the next run checks those files again. Also when
+    standard output could not be written (a full disk, a closed descriptor), so
+    that a lost report is not taken for a good one; a scan or dedupe has done its
+    work nevertheless. A reader that stops early, as in `oans ... | head`, is not
+    an error.
 
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named
     on the command line could not be resolved or stat'ed, lies on another
-    filesystem than the first one (one run scans one filesystem), or a
-    replayed configuration had lost one of its stored roots. Everything else was still
-    scanned and deduplicated. Typical causes are a typo, an unmounted path, a
+    filesystem than the first one (one run scans one filesystem) or on one
+    `oans` cannot identify, or a replayed configuration had lost one of its
+    stored roots: missing, or an empty directory although the hashfile has files
+    below it. Everything else was still
+    scanned and deduplicated; if *no* path could be scanned, the run stops
+    there and leaves the hashfile as it was. Typical causes are a typo, an unmounted path, a
     renamed share, or a shell glob that was quoted by accident.
 
     This is the status an unattended job should alarm on — the run looks
@@ -807,6 +870,9 @@ deliberately **not** added to **\--history**: it covered whatever part of the
 tree it reached, and recording it would make a partial scan read as a complete
 one.
 
+A checkpoint left by an older version is not used: the file is hashed from the
+start, once.
+
 A checkpoint is only used if the file's size and modification time are still
 what they were, which is the same test `oans` applies to every file in a
 hashfile to decide it need not be read again. A file whose contents change
@@ -825,7 +891,7 @@ may not match unless block-level matching is enabled with
 Files nested arbitrarily deep are supported: `oans` hashes and dedupes files
 whose absolute path exceeds the kernel's `PATH_MAX` (4096 bytes), reaching them
 by walking down from a reachable ancestor. The one limit is the **root you name
-on the command line** (or feed to **\--file-list**): its own absolute path must
+on the command line** (or in a list on standard input): its own absolute path must
 fit in `PATH_MAX`, since `oans` canonicalises it up front. A root over the limit
 is skipped with an explicit message — scan a shorter ancestor instead, or
 bind-mount the directory somewhere shorter. Everything *below* a reachable root

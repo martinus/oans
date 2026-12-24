@@ -67,17 +67,9 @@ int dedupe_driver_load_config(struct dedupe_driver *dd, struct dbhandle *db)
 	return dbfile_get_config(db, &dd->config);
 }
 
-/* The scan and the hashfile a stdin list seeds. */
-struct stdin_scan {
-	struct filescan	*fs;
-	struct dbhandle	*db;
-};
-
 static int add_one_stdin_file(char *path, void *arg)
 {
-	struct stdin_scan *s = arg;
-
-	if (scan_file(s->fs, path, s->db)) {
+	if (scan_file(arg, path)) {
 		declare_display_path(disp, path);
 
 		eprintf("Error: cannot add %s into the lookup list\n",
@@ -87,22 +79,20 @@ static int add_one_stdin_file(char *path, void *arg)
 	return 0;
 }
 
-static int add_files_from_stdin(struct filescan *fs, struct dbhandle *db)
+static int add_files_from_stdin(struct filescan *fs)
 {
-	struct stdin_scan s = { .fs = fs, .db = db };
-
-	return for_each_stdin_line(add_one_stdin_file, &s);
+	return for_each_stdin_line(add_one_stdin_file, fs);
 }
 
 static int scan_files_from_cmdline(struct filescan *fs, int numfiles,
-				   char **files, struct dbhandle *db)
+				   char **files)
 {
 	int i;
 
 	for (i = 0; i < numfiles; i++) {
 		char *name = files[i];
 
-		if (scan_file(fs, name, db)) {
+		if (scan_file(fs, name)) {
 			/* escape-ok: a command-line argument, typed by whoever runs oans. */
 			eprintf("Error: cannot scan %s\n", name);
 			return 1;
@@ -126,6 +116,17 @@ static void release_scan_memory(void)
 #endif
 }
 
+/*
+ * The run's file count: what was queued for hashing, or, for a scan cut short,
+ * the files that got their hashes, read or copied.
+ */
+static uint64_t files_done(uint64_t queued, const struct scan_totals *scan,
+			   const struct layout_copy_stats *copied,
+			   bool cut_short)
+{
+	return cut_short ? scan->hashed_files + copied->files : queued;
+}
+
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
@@ -138,16 +139,20 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 * the same thing, so decide once. */
 	bool want_progress = !quiet || cfg->progress_json;
 
-	filescan_init(fs, &params, dd->config.dedupe_seq);
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		return 1;
+	/* A hashfile stays on the filesystem it was written on. Pinned before
+	 * any root, so the UUID stored back below is it even when none locks. */
+	fs_lock_pin(&fs->lock, dd->config.fs_uuid);
 	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();
 
 	/* Seed the walk with the roots (this only queues them). */
 	if (stdin_list)
-		ret = add_files_from_stdin(fs, db);
+		ret = add_files_from_stdin(fs);
 	else
-		ret = scan_files_from_cmdline(fs, nroots, roots, db);
+		ret = scan_files_from_cmdline(fs, nroots, roots);
 
 	/* Run the parallel walk + scan over everything seeded above. */
 	if (!ret)
@@ -199,21 +204,30 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 		 * (process_duplicates returns before pdedupe_begin), so it must be
 		 * wiped here or the worker rows are stranded on screen - the #179
 		 * failure, which is what "a live block" and "a live printer" being
-		 * different things keeps producing.
+		 * different things keeps producing. So must one that could use
+		 * none of its roots, which run() ends after the scan.
 		 */
 		bool dedupe_live = cfg->run_dedupe && !verbose &&
 				   !cfg->progress_json && !interrupted() &&
-				   !ret && isatty(STDOUT_FILENO);
+				   !ret && isatty(STDOUT_FILENO) &&
+				   !fs_lock_none_usable(filescan_fs_lock(fs));
 
 		pscan_join(dedupe_live);
 	}
+
+	/* What the dedupe summary's first rows say the scan covered. */
+	filescan_get_totals(filescan_stats(fs), &dd->scanned);
 
 	/*
 	 * Latch the per-run file count here, while the scan owns the progress
 	 * counters: the dedupe phase reuses them, so a later read would be 0.
 	 */
-	if (files_scanned)
-		*files_scanned = pscan_files_scanned();
+	if (files_scanned) {
+		struct layout_copy_stats copied = filescan_layout_copied(fs);
+
+		*files_scanned = files_done(pscan_files_scanned(), &dd->scanned,
+					    &copied, ret || interrupted());
+	}
 
 	/*
 	 * Same latch point, same reason (#145): read the walk's skip counters
@@ -221,8 +235,6 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 */
 	if (skips)
 		filescan_get_skips(filescan_stats(fs), skips);
-	/* What the dedupe summary's first rows say the scan covered. */
-	filescan_get_totals(filescan_stats(fs), &dd->scanned);
 
 	report_scan_stats(fs, cfg->scan_stats);
 
@@ -313,19 +325,38 @@ static int report_duplicates(const struct options *cfg, struct dbhandle *db,
  * flush); a worker of a later batch may have opened the sink's transaction
  * again since, and then this write commits with that transaction: later, never
  * before the rows it covers.
+ *
+ * Nor does it move once a write of this phase failed: which groups' rows that
+ * took is not known here, so the next run does every group again from where the
+ * watermark stood, and finds shared what is.
+ *
+ * Once a file has to be tried again by the next run, the stored watermark
+ * stays where it is until the phase's end stores both (stream_duplicates()):
+ * moved past that file's generation, a run killed before its end, or one that
+ * cannot store them, would forget it, where now the next one goes over the
+ * generations since and finds them shared.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
 	struct dedupe_driver *dd = ctx;
+	bool in_memory;
 
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
 	if (seq_hi <= dd->config.dedupe_seq)
 		return;
-	dd->config.dedupe_seq = seq_hi;
-	dd->config.blocksize = blocksize;
+	in_memory = dedupe_sink_hashfile_retries(dd->sink);
 	dbfile_lock();
-	dbfile_sync_config(dd->write_db, &dd->config);
+	if (!dd->sink->failed) {
+		struct dbfile_config moved = dd->config;
+
+		moved.dedupe_seq = seq_hi;
+		moved.blocksize = blocksize;
+		if (!in_memory && dbfile_sync_config(dd->write_db, &moved))
+			dd->sink->failed = true;
+		else
+			dd->config = moved;
+	}
 	dbfile_unlock();
 }
 
@@ -512,6 +543,34 @@ static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s
 }
 
 /*
+ * The next window (*lo, *hi] of generations that has a file, from where the
+ * last one ended (*hi; the caller starts it at the first generation) up to
+ * `max`. Returns 1, 0 when no file is left, or -1 when the hashfile could not
+ * say: nothing after *lo is done then.
+ *
+ * The windows keep their grid; those without a file have nothing to load, and a
+ * hashfile whose highest generation is far off (many small runs, a damaged row)
+ * has millions.
+ */
+static int next_window(struct dbhandle *db, unsigned int max,
+		       unsigned int stride, unsigned int *lo, unsigned int *hi)
+{
+	unsigned int next = 0;
+
+	*lo = *hi;
+	if (*lo < max && dbfile_next_dedupe_seq(db, *lo, &next)) {
+		eprintf("Error: cannot tell which files are left to check for "
+			"duplicates; the next run checks them\n");
+		return -1;
+	}
+	if (!next)
+		return 0;
+	*lo += (next - 1 - *lo) / stride * stride;
+	*hi = *lo + stride < max ? *lo + stride : max;
+	return 1;
+}
+
+/*
  * Streaming dedupe: one persistent pool for the whole phase; the main thread is
  * a bounded producer that loads batch i+1 while batch i dedupes (at most two
  * batches in flight), so the pool never drains between generations or between
@@ -529,7 +588,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
-	unsigned int pass = 0;
+	unsigned int lo, hi = first_seq;
+	int more;
 
 	/*
 	 * Nothing is deduped without it, so the run fails (#284); and the
@@ -545,13 +605,20 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_for_run(&hs, db, cfg);
+	hs.keep = &dd->away;
+	dd->sink = &hs;
 	dedupe_stats_begin(&stats, cfg->scan_stats);
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
-	for (unsigned int i = first_seq; i < max; i += stride) {
-		unsigned int hi = i + stride < max ? i + stride : max;
+	for (;;) {
 		struct dedupe_batch *batch;
+
+		load_lock(inmem);
+		more = next_window(pdb, max, stride, &lo, &hi);
+		load_unlock(inmem);
+		if (more <= 0)
+			break;
 
 		/*
 		 * Interrupted: load no further batches. Groups already running
@@ -587,10 +654,10 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		if (cfg->do_block_hash)
 			dedupe_drain(&phase);
 
-		pdedupe_set_batch(++pass);
+		pdedupe_set_batch((lo - first_seq) / stride + 1);
 		/* The window is done with its last batch. */
-		batch = dedupe_begin_batch(&phase, cfg->do_block_hash ? i : hi);
-		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, i, hi,
+		batch = dedupe_begin_batch(&phase, cfg->do_block_hash ? lo : hi);
+		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, lo, hi,
 				  first_seq);
 		dedupe_seal_batch(&phase, batch);
 
@@ -606,15 +673,23 @@ static int stream_duplicates(struct dedupe_driver *dd,
 				break;
 			}
 			batch = dedupe_begin_batch(&phase, hi);
-			stream_search_blocks(dd, pdb, inmem, &phase, batch, i,
+			stream_search_blocks(dd, pdb, inmem, &phase, batch, lo,
 					     hi);
 			dedupe_seal_batch(&phase, batch);
 		}
 		interrupt_test_batch_tick();
 	}
+	if (more < 0)
+		load_failed(dd, lo);
 
 	*report = dedupe_phase_end(&phase);
+	/* On an error the next run gets to them too (dedupe_advance_seq()). */
+	if (dedupe_sink_hashfile_retries(&hs) &&
+	    dedupe_sink_hashfile_requeue(&hs, cfg->batch_size,
+					 &dd->config))
+		hs.failed = true;
 	dedupe_sink_hashfile_end(&hs);
+	dd->sink = NULL;
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, &dd->scanned, elapsed_seconds());
 	if (cfg->scan_stats)
@@ -622,8 +697,12 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	if (!inmem)
 		dbfile_close_handle(pdb);
-	/* A database error while loading is a failed run (#288). */
-	return dd->load_failed_any ? -1 : 0;
+	if (hs.failed)
+		eprintf("Error: a write to the hashfile failed while "
+			"deduplicating. What was deduplicated stays so; the "
+			"next run checks these files again.\n");
+	/* A database error is a failed run (#288). */
+	return dd->load_failed_any || hs.failed ? -1 : 0;
 }
 
 /*
@@ -635,6 +714,59 @@ static int stream_duplicates(struct dedupe_driver *dd,
  * the pool full; the cap keeps the per-pass filerec/results memory bounded.
  */
 #define DEDUPE_FILES_PER_PASS	(64 * 1024)
+
+/* Say which stored roots look unmounted: rows below them, no files. */
+static void report_kept_rows(const struct prune_keep *away)
+{
+	for (int i = 0; i < away->n; i++) {
+		const struct prune_keep_root *r = &away->roots[i];
+
+		if (!r->rows)
+			continue;
+
+		declare_display_path(disp, r->path);
+
+		eprintf("Warning: stored path \"%s\" is %s, but the hashfile "
+			"holds %lld file%s of it. It is probably not mounted, "
+			"so this run removes nothing of it; one that names the "
+			"paths still there does.\n", disp,
+			r->missing ? "missing" : "empty", (long long)r->rows,
+			r->rows == 1 ? "" : "s");
+	}
+}
+
+/* Drop the rows of files that are gone or left out by now, and say how many. */
+static void prune_and_report(struct dedupe_driver *dd, struct filescan *fs,
+			     struct dbhandle *db)
+{
+	struct prune_report pr = { .keep = &dd->away };
+	int64_t pruned = filescan_prune_deleted(fs, db, &pr);
+	int64_t deleted = pruned - pr.rejected;
+
+	if (pruned > 0 && deleted)
+		qprintf("Pruned %lld deleted file%s from the hashfile\n",
+			(long long)deleted, deleted == 1 ? "" : "s");
+	if (pruned > 0 && pr.rejected)
+		qprintf("Dropped %lld file%s from the hashfile that this scan "
+			"leaves out\n",
+			(long long)pr.rejected, pr.rejected == 1 ? "" : "s");
+	/*
+	 * Not only -v: the prune is by existence, so a filesystem that is not
+	 * mounted right now loses its rows, and they are hashed again once it
+	 * is back (#288).
+	 */
+	if (pr.in_gone_dirs && pr.gone_dir) {
+		declare_display_path(dir, pr.gone_dir);
+
+		eprintf("Note: %lld of them were in directories that are gone "
+			"too, such as %s. If that is a filesystem that is not "
+			"mounted right now, its files are hashed again once it "
+			"is back.\n",
+			(long long)pr.in_gone_dirs, dir);
+	}
+	free(pr.gone_dir);
+	report_kept_rows(&dd->away);
+}
 
 /*
  * `report` is left as the caller set it (zeroed) unless the dedupe phase runs:
@@ -696,29 +828,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		pdedupe_begin(passes, cfg->dedupe_threads);
 
 	pdedupe_set_activity("checking for deleted files");
-	{
-		struct prune_report pr = {0};
-		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
-
-		if (pruned > 0)
-			qprintf("Pruned %lld deleted file%s from the hashfile\n",
-				(long long)pruned, pruned == 1 ? "" : "s");
-		/*
-		 * Not only -v: the prune is by existence, so a filesystem that
-		 * is not mounted right now loses its rows, and they are hashed
-		 * again once it is back (#288).
-		 */
-		if (pr.in_gone_dirs && pr.gone_dir) {
-			declare_display_path(dir, pr.gone_dir);
-
-			eprintf("Note: %lld of them were in directories that are "
-				"gone too, such as %s. If that is a filesystem "
-				"that is not mounted right now, its files are "
-				"hashed again once it is back.\n",
-				(long long)pr.in_gone_dirs, dir);
-		}
-		free(pr.gone_dir);
-	}
+	prune_and_report(dd, fs, db);
 
 	/*
 	 * A run that looks for no duplicates stops after the prune: the indexes
@@ -766,18 +876,23 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		ret = stream_duplicates(dd, cfg, db, first_seq, max, stride,
 					report);
 	} else {
-		for (unsigned int i = first_seq; i < max; i += stride) {
-			unsigned int hi = i + stride < max ? i + stride : max;
+		unsigned int lo, hi = first_seq;
+		bool failed = false;
 
-			if (interrupted())
+		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
+			if (interrupted()) {
+				ret = 0;
 				break;
+			}
 
 			/* Report path is sequential; drop the previous window's
 			 * filerecs, which report_duplicates() recreates. */
 			free_all_filerecs();
-			if (report_duplicates(cfg, db, i, hi, first_seq))
-				ret = -1;
+			if (report_duplicates(cfg, db, lo, hi, first_seq))
+				failed = true;
 		}
+		if (failed)
+			ret = -1;
 	}
 
 	if (cfg->do_block_hash)

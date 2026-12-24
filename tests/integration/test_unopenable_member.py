@@ -28,10 +28,7 @@ class UnopenableMemberTest(DuperemoveTest):
         self.assertDmOk()
         os.chmod(c, 0)
 
-        # Dedupe from the hashfile as recorded: scan an unrelated empty dir.
-        empty = self.path("empty")
-        os.makedirs(empty)
-        self.dm("-d", "-r", empty)
+        self.dedupe_as_recorded()
         self.assertEqual(self.rc, 0, self.out)
 
         m = re.search(r"Not deduped: (.*) \(rerun", self.out)

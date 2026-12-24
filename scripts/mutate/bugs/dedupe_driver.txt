@@ -48,9 +48,9 @@
 # members are gone. Caught by
 # test_dedupe_driver_report_mode_prints_the_groups.
 <<<
-		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
+	int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 ===
-		int64_t pruned = 0;
+	int64_t pruned = 0;
 >>>
 
 # ---------------------------------------------------------------- a -q scan without -d
@@ -194,4 +194,157 @@
 				failed |= find_additional_dedupe(&res, seq_lo);
 ===
 				find_additional_dedupe(&res, seq_lo);
+>>>
+
+# ---------------------------------------------------------------- unmounted roots
+
+# the prune is not told which roots are away
+# Caught by test_dedupe_driver_the_rows_of_a_root_that_is_away_stay.
+<<<
+	struct prune_report pr = { .keep = &dd->away };
+===
+	struct prune_report pr = {0};
+>>>
+
+# ---------------------------------------------------------------- failed writes
+
+# the watermark moves past a failed write
+# Shipped up to 1.16.1: the rows of up to 256 groups were lost, and the next
+# run did not look at them again. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_write.
+<<<
+	if (!dd->sink->failed) {
+		struct dbfile_config moved
+===
+	if (true) {
+		struct dbfile_config moved
+>>>
+
+# the watermark's own failed write is not a failure
+# Shipped up to 1.16.1: the run exited 0. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_write.
+<<<
+		if (!in_memory && dbfile_sync_config(dd->write_db, &moved))
+			dd->sink->failed = true;
+		else
+===
+		if (in_memory || !dbfile_sync_config(dd->write_db, &moved))
+>>>
+
+# a watermark that could not be stored counts as moved
+# Not shipped by itself. The scan's next generation comes from it. Caught by
+# test_dedupe_driver_the_watermark_stops_at_a_failed_write.
+<<<
+			dd->sink->failed = true;
+		else
+			dd->config = moved;
+===
+			dd->sink->failed = true;
+		dd->config = moved;
+>>>
+
+# every window is loaded, also those without a file
+# Shipped up to 1.16.1: one file whose generation is far off, and the phase
+# walked there window by window, two million of them to 2^31. Caught by
+# test_dedupe_driver_the_next_window_is_one_with_a_file.
+<<<
+	*lo += (next - 1 - *lo) / stride * stride;
+===
+>>>
+
+# the next window starts at the file, off the grid
+# Not shipped: the window then ends elsewhere than the pass count and the
+# watermark of a run that loads them all. Caught by the same test.
+<<<
+	*lo += (next - 1 - *lo) / stride * stride;
+===
+	*lo = next - 1;
+>>>
+
+# the last window reaches past the last generation
+# Not shipped: the watermark then moves there, and the next run's files get
+# generations it never looks at. Caught by the same test.
+<<<
+	*hi = *lo + stride < max ? *lo + stride : max;
+===
+	*hi = *lo + stride;
+>>>
+
+# a window that cannot be looked up reads as "no more files"
+# Never shipped, as are the next two: the phase ended early and the run exited
+# 0. Caught by test_dedupe_driver_a_lost_window_fails_the_run.
+<<<
+			"duplicates; the next run checks them\n");
+		return -1;
+	}
+===
+			"duplicates; the next run checks them\n");
+		return 0;
+	}
+>>>
+
+# the dedupe phase does not fail for it
+<<<
+	if (more < 0)
+		load_failed(dd, lo);
+===
+>>>
+
+# the report does not fail for it
+<<<
+		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
+===
+		while ((ret = next_window(db, max, stride, &lo, &hi) > 0)) {
+>>>
+
+# a scan goes on without its writer
+# Shipped up to 1.16.1 as an abort in filescan_init(). Caught by
+# test_dedupe_driver_a_scan_without_a_writer_fails.
+<<<
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		return 1;
+===
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		abort();
+>>>
+
+# ------------------------------------------------- files to try again
+
+# the watermark is stored past a file that has to be tried again
+# A run killed before the phase ends then leaves the file below the watermark,
+# and no run loads it again. Not shipped: the files are only given a generation
+# since they are tried again at all. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	in_memory = dedupe_sink_hashfile_retries(dd->sink);
+===
+	in_memory = false;
+>>>
+
+# files to try again that cannot be stored do not fail the run
+# Not shipped. The next run repeats this one's dedupe, but nobody is told.
+# Caught by test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run.
+<<<
+					 &dd->config))
+		hs.failed = true;
+===
+					 &dd->config))
+		;
+>>>
+
+# an interrupted run says it scanned what it queued
+# Caught by test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed.
+<<<
+	return cut_short ? scan->hashed_files + copied->files : queued;
+===
+	return queued;
+>>>
+
+# a scan cut short forgets the copied files
+# Not a shipped bug: written with files_done(). Caught by
+# test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed.
+<<<
+	return cut_short ? scan->hashed_files + copied->files : queued;
+===
+	return cut_short ? scan->hashed_files : queued;
 >>>

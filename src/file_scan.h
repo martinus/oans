@@ -100,7 +100,6 @@ struct scan_consumer_stats {
 
 struct scan_row {
 	struct file	f;		/* the row; f.filename is the path, owned */
-	bool		renamed;	/* the stored row has another path */
 	int64_t		fileid;		/* out: 0 when it was not written */
 };
 
@@ -112,10 +111,11 @@ struct scan_row_batch {
 
 /*
  * One scan's state, owned by the caller: filescan_init() sets it up,
- * filescan_free() releases all but the seen-file set, which the prune after
- * the scan reads (filescan_prune_deleted()) and filescan_release() frees for
- * a run that ends before it. Zero it before filescan_init(); only the
- * functions below touch its fields.
+ * filescan_free() releases all but what the prune after the scan reads: the
+ * seen-file set and the walk's filter (the roots, the exclude set, the
+ * subvolume caches). filescan_prune_deleted() frees those, or
+ * filescan_release() for a run that ends before it. Zero it before
+ * filescan_init(); only the functions below touch its fields.
  *
  * Nothing here is locked (.claude/rules/scan-walk.md). The consumer thread
  * owns it all; other threads only read fields that do not change while they
@@ -169,6 +169,8 @@ struct filescan {
 	/* The one filesystem the scan covers; outlives the scan. */
 	struct fs_lock		lock;		/* fs_lock.h */
 	struct scan_rootset	roots;		/* scan_roots.h */
+	/* The filter is set up; filescan_release() has it to free. */
+	bool			filter_live;
 	/* The directory walk: walker threads and their queues. */
 	struct scan_walk	walk;		/* scan_walk.h */
 	struct scan_seen	seen;		/* scan_seen.h */
@@ -184,10 +186,11 @@ struct filescan {
  * Set up a scan with `p` (copied): the writer, the exclude set, the hashing
  * workers. `dedupe_seq` is the hashfile's dedupe watermark: generations at or
  * below it are deduped, and the scan stamps new files with the generation
- * after it.
+ * after it. Answers nonzero, with nothing set up, when the hashfile cannot be
+ * opened for writing.
  */
-void filescan_init(struct filescan *fs, const struct filescan_params *p,
-		   unsigned int dedupe_seq);
+int filescan_init(struct filescan *fs, const struct filescan_params *p,
+		  unsigned int dedupe_seq);
 void filescan_free(struct filescan *fs);
 
 /* Free what filescan_free() left for the prune. Safe to call twice. */
@@ -197,7 +200,7 @@ void filescan_release(struct filescan *fs);
  * Seed the walk with a root the user named. Returns nonzero on fatal errors
  * only.
  */
-int scan_file(struct filescan *fs, char *name, struct dbhandle *db);
+int scan_file(struct filescan *fs, char *name);
 
 /*
  * Parallel directory walk. Bracket the scan_file() seeding calls with
@@ -209,10 +212,12 @@ void filescan_walk_begin(struct filescan *fs);
 int filescan_walk_run(struct filescan *fs, struct dbhandle *db);
 
 /*
- * Remove hashfile rows for files deleted from disk since the last scan. Uses
- * the walk's seen-set (built during filescan_walk_run) to skip re-stat()ing
- * files it already confirmed, so call this after filescan_free(). Returns the
- * number of rows pruned, or -1 on error. Frees the seen-set.
+ * Remove hashfile rows for files deleted from disk since the last scan, and
+ * rows below this run's roots that it leaves out (scan_roots_reject_row()), so
+ * neither takes part in the dedupe phase. Uses the walk's seen-set (built
+ * during filescan_walk_run) to skip re-stat()ing files it already confirmed, so
+ * call this after filescan_free(). Returns the number of rows pruned, or -1 on
+ * error. Does filescan_release().
  */
 struct prune_report;
 int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,

@@ -15,6 +15,7 @@
 #ifndef	OANS_REPORT_H
 #define	OANS_REPORT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "opt.h"
@@ -28,6 +29,16 @@ int print_hashfile_stats(char *filename);	/* --stats */
 int print_hashfile_history(char *filename);	/* --history */
 int print_metrics_json(char *filename);		/* --json */
 int prune_block_hashes(char *filename);		/* --prune-block-hashes */
+
+/* If this process was started with stdin, stdout or stderr closed (`2>&-`), keep
+ * its number from being the next file opened. Call before anything opens one. */
+void std_fds_claim(void);
+
+/*
+ * Flush stdout; true, with a message on stderr, if any output of this process
+ * could not be written. Not for a reader that went away (`oans ... | head`).
+ */
+bool stdout_lost(void);
 
 void help(void);			/* -h, --help */
 void print_version(void);		/* --version */

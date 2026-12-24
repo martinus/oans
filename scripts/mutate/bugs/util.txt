@@ -27,3 +27,14 @@
 	if (errno == ERANGE) {
 >>>
 
+
+# ---------------------------------------------------------------- roots
+
+# a sibling that shares a root's prefix counts as below it
+# Not a shipped bug: /database is not below /data. Caught by
+# test_path_at_or_below.
+<<<
+	       (path[len] == '\0' || path[len] == '/' || !strcmp(dir, "/"));
+===
+	       true;
+>>>

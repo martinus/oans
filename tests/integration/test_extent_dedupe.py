@@ -32,10 +32,6 @@ from harness import DuperemoveTest, requires_btrfs, requires_reflink
 
 MiB = 1 << 20
 
-# Between the unique head and the shared tail: what puts the tail in an extent
-# of its own. Block-aligned, and generous, which costs nothing - it is a hole.
-HOLE = MiB
-
 
 class _ExtentFixtures:
     """Setup shared by both cases below.
@@ -44,10 +40,6 @@ class _ExtentFixtures:
     TestCase subclass, so a base holding tests as well as helpers would run
     those tests again for each case that inherits from it.
     """
-
-    def _mkfile(self, rel, head, tail):
-        """head, a punched hole, then the shared tail."""
-        return self.make_sparse(rel, head, HOLE, tail)
 
     def _layout(self, **files):
         """Physical extents per file, for a failure message worth reading."""
@@ -67,8 +59,8 @@ class ExtentDedupeTest(_ExtentFixtures, DuperemoveTest):
         # Distinct heads, identical tail -> not whole-file dupes, so only the
         # extent pass can share the tail.
         tail = os.urandom(4 * MiB)
-        a = self._mkfile("tree/a", os.urandom(64 * 1024), tail)
-        b = self._mkfile("tree/b", os.urandom(64 * 1024), tail)
+        a = self.head_and_tail("tree/a", os.urandom(64 * 1024), tail)
+        b = self.head_and_tail("tree/b", os.urandom(64 * 1024), tail)
         self.sync()
 
         self.assertNotShared(a, b, "independent before dedupe")
@@ -123,14 +115,13 @@ class ExtentDedupeCowTest(_ExtentFixtures, DuperemoveTest):
         provably lands in one group; writing four files independently and
         hoping writeback splits all four tails the same way does not survive a
         different allocator (it failed on CI's fresh 2 GiB image while passing
-        on a large aged filesystem). Only a1-vs-b1 still relies on two
-        head+hole+tail writes matching, and a punched hole puts that boundary
-        in the extent map by construction rather than leaving it to writeback.
+        on a large aged filesystem). a1 and b1 match because head_and_tail()
+        makes each tail one extent.
         """
         head = 64 * 1024        # block-aligned, so rewriting it spares the tail
         tail = os.urandom(4 * MiB)
-        a1 = self._mkfile("tree/a/1", os.urandom(head), tail)
-        b1 = self._mkfile("tree/b/1", os.urandom(head), tail)
+        a1 = self.head_and_tail("tree/a/1", os.urandom(head), tail)
+        b1 = self.head_and_tail("tree/b/1", os.urandom(head), tail)
         self.sync()
         # Same tail extents as the seed, different head - so same size but a
         # different file, which keeps all four out of the whole-file pass.

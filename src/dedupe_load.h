@@ -6,6 +6,7 @@
 
 #include <glib.h>
 
+struct dbfile_config;
 struct dbhandle;
 struct filerec;
 struct hash_tree;
@@ -89,6 +90,10 @@ struct dedupe_sink_hashfile {
 	uint64_t	commits;	/* COMMITs it ran */
 	uint64_t	commit_ns;	/* and how long they took */
 	uint64_t	aged;		/* of which the timer's */
+	bool		failed;		/* a write or a COMMIT did */
+	/* Roots away in this run (prune.h): a member of one that does not open
+	 * keeps its row and is tried again. NULL: none. Set before the phase. */
+	const struct prune_keep *keep;
 	/*
 	 * The timer thread (sink_timer()), started by the first transaction.
 	 * Under `mu`: open_since, the open transaction's begun_ns as the timer
@@ -99,20 +104,37 @@ struct dedupe_sink_hashfile {
 	GCond		cond;
 	uint64_t	open_since;
 	bool		stop;
+	/* Under `mu` too: the files to try again next run (retry_files()), as
+	 * struct dbfile_requeue. */
+	GArray		*retry;
 };
 
 /*
  * The workers' reports (struct dedupe_sink_ops, dedupe_sink.h) written to `db`,
  * the run's hashfile handle, each under dbfile_lock(): a gone member's files
  * row deleted; a group's rows in the open transaction, committed with the
- * groups around it (above). A failed statement is not reported back: the next
- * scan corrects the row. A transaction SQLite rolls back (disk full, I/O
- * error) or whose COMMIT fails loses the rows of every group in it, at most
- * DEDUPE_COMMIT_GROUPS; the next group begins a new one. `s` is set up here
+ * groups around it (above). A failed statement, BEGIN or COMMIT is not reported
+ * to the worker but sets `failed`, which stops the watermark and fails the run.
+ * A transaction SQLite rolls back (disk full, I/O error) or whose COMMIT fails
+ * loses the rows of every group in it, at most DEDUPE_COMMIT_GROUPS; the next
+ * group begins a new one. `s` is set up here
  * and must outlive the ops; end it with dedupe_sink_hashfile_end().
+ *
+ * Files to try again are only collected here: their generation decides what
+ * the phase's own windows load, so it may not change before the last of them.
+ * dedupe_sink_hashfile_retries() says whether there are any yet, and once the
+ * phase is over dedupe_sink_hashfile_requeue() writes them: generations just
+ * above cfg->dedupe_seq, of about `per_generation` files
+ * (dbfile_requeue_files()), stored together with `cfg` itself (why:
+ * dedupe_advance_seq(), dedupe_driver.c). 0, or the SQLite error, and then
+ * neither was written.
  */
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db);
+bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s);
+int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
+				 unsigned int per_generation,
+				 struct dbfile_config *cfg);
 /* Commit what is open, stop the timer, free what the sink holds. After the
  * last call through its ops (the phase's end). */
 void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s);

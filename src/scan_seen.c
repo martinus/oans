@@ -1,8 +1,7 @@
 /*
  * scan_seen.c
  *
- * The scan's seen-inode and seen-file sets, and the prune that reads the
- * second. Moved out of file_scan.c.
+ * The scan's seen-inode and seen-file sets. Moved out of file_scan.c.
  *
  * Copyright (C) 2014 SUSE.  All rights reserved.
  *
@@ -20,7 +19,6 @@
 #include <string.h>
 
 #include "debug.h"
-#include "prune.h"
 #include "u128set.h"
 
 #include "scan_seen.h"
@@ -99,7 +97,7 @@ bool scan_seen_first_link(struct scan_seen *s, uint64_t ino, uint64_t subvol)
  * no locking. It deliberately outlives filescan_free(): the prune writes to the
  * hashfile, so it has to run after the batched scan writer has committed and
  * released the WAL write lock (i.e. after filescan_free()), and it reads this
- * set. scan_seen_prune() consumes and frees it.
+ * set (filescan_prune_deleted()).
  */
 void scan_seen_mark_file(struct scan_seen *s, int64_t id)
 {
@@ -134,24 +132,9 @@ bool scan_seen_file(const struct scan_seen *s, int64_t id)
 	return (s->files[word] >> ((size_t)id % 64)) & 1;
 }
 
-/* The prune's seen-oracle. */
-static bool file_was_seen(int64_t id, void *ctx)
-{
-	return scan_seen_file(ctx, id);
-}
-
 void scan_seen_free_files(struct scan_seen *s)
 {
 	free(s->files);
 	s->files = NULL;
 	s->files_nwords = 0;
-}
-
-int64_t scan_seen_prune(struct scan_seen *s, struct dbhandle *db,
-			struct prune_report *report)
-{
-	int64_t pruned = prune_missing_files(db, file_was_seen, s, report);
-
-	scan_seen_free_files(s);
-	return pruned;
 }

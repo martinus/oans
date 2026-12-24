@@ -26,6 +26,7 @@ import sqlite3
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 
 # --------------------------------------------------------------------------
@@ -40,6 +41,8 @@ REPO_DIR = os.path.abspath(os.path.join(_HERE, "..", ".."))
 DUPEREMOVE = os.path.abspath(
     os.environ.get("DUPEREMOVE", os.path.join(REPO_DIR, "oans")))
 TEST_ROOT = os.environ.get("DUPEREMOVE_TEST_DIR", os.path.join(REPO_DIR, ".itest-scratch"))
+
+OANS_APP_ID = 0x6F616E73  # ascii "oans", a hashfile's application_id
 
 # oans exits 0 even after per-file failures, so we scan its output for
 # these signatures rather than trusting the exit code.
@@ -73,6 +76,38 @@ def sanitizer_findings(output):
     if isinstance(output, bytes):
         output = output.decode("utf-8", "replace")
     return [ln for ln in output.splitlines() if _SANITIZER_RE.search(ln)]
+
+
+def file_flags():
+    """The FILE_* bits of src/file_flags.h, FILE_SCAN_CHECKED being the OR of
+    the flags its #define names."""
+    with open(os.path.join(REPO_DIR, "src", "file_flags.h")) as f:
+        text = f.read().replace("\\\n", " ")
+    flags = {name: int(value, 0) for name, value in
+             re.findall(r"#define\s+(FILE_\w+)\s+(0x[0-9a-fA-F]+|\d+)\s*$",
+                        text, re.M)}
+    expr = re.search(r"#define\s+FILE_SCAN_CHECKED\s+\(([^)]*)\)", text).group(1)
+    flags["FILE_SCAN_CHECKED"] = 0
+    for name in expr.split("|"):
+        flags["FILE_SCAN_CHECKED"] |= flags[name.strip()]
+    return flags
+
+
+FILE_FLAGS = file_flags()
+
+
+def summary_rows(out):
+    """The Summary table's rows: label -> its figures, e.g. 'Files scanned'
+    -> ['4', '3.0 MiB']. A size or a time keeps its unit."""
+    rows = {}
+    lines = out.splitlines()
+    start = lines.index("Summary") + 1
+    for line in lines[start:]:
+        if not line.startswith("  "):
+            break
+        label, _, rest = line.strip().partition("  ")
+        rows[label] = re.findall(r"[\d.,]+(?: [A-Za-z]+)?", rest)
+    return rows
 
 
 # --------------------------------------------------------------------------
@@ -195,20 +230,16 @@ def physical_footprint(directory):
 
 def reflink_supported(directory=TEST_ROOT):
     os.makedirs(directory, exist_ok=True)
-    a = os.path.join(directory, ".reflink_probe_a")
-    b = os.path.join(directory, ".reflink_probe_b")
-    try:
+    # In a directory of its own: with fixed names, two suites sharing
+    # `directory` deleted each other's probe and skipped the dedupe tests.
+    with tempfile.TemporaryDirectory(prefix=".reflink_probe_",
+                                     dir=directory) as d:
+        a, b = os.path.join(d, "a"), os.path.join(d, "b")
         with open(a, "wb") as f:
             f.write(b"probe")
         rc = subprocess.run(["cp", "--reflink=always", a, b],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         return rc == 0
-    finally:
-        for p in (a, b):
-            try:
-                os.unlink(p)
-            except FileNotFoundError:
-                pass
 
 
 # Evaluated once; dedupe tests are decorated with @requires_reflink.
@@ -402,7 +433,7 @@ class DuperemoveTest(unittest.TestCase):
     # -- running oans ------------------------------------------------
 
     def dm(self, *args, hashfile=True, stdin=None, env=None, quiet=True,
-           text=True, timeout=None, settle=True):
+           text=True, timeout=None, settle=True, preexec_fn=None):
         """Run oans; capture combined output in self.out and code in self.rc.
 
         Pass stdin=<str> to feed the process on standard input (e.g. a "-"
@@ -419,6 +450,9 @@ class DuperemoveTest(unittest.TestCase):
 
         settle=False skips the syncfs() below, for a test about what oans
         does with data that is not on disk yet.
+
+        preexec_fn runs in the child before oans does, to set a limit, say. A
+        signal it ignores stays ignored: Python would restore SIGXFSZ.
         """
         skip_without_hooks(env)
         if settle:
@@ -434,7 +468,8 @@ class DuperemoveTest(unittest.TestCase):
             run_env = dict(os.environ, **env)
         proc = subprocess.run(cmd, input=stdin, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=text, env=run_env,
-                              timeout=timeout)
+                              timeout=timeout, preexec_fn=preexec_fn,
+                              restore_signals=preexec_fn is None)
         self.out = proc.stdout
         self.rc = proc.returncode
         self.assertNoSanitizerReport(self.out)
@@ -452,6 +487,13 @@ class DuperemoveTest(unittest.TestCase):
 
     def dedupe(self, path, *extra):
         return self.dm("-rd", path, *extra)
+
+    def dedupe_as_recorded(self, *extra, **dm_args):
+        """Dedupe the hashfile's rows as they are: the run scans only an empty
+        directory, so whatever happened to the tree since goes unnoticed."""
+        empty = self.path("empty")
+        os.makedirs(empty, exist_ok=True)
+        return self.dm("-rd", *extra, empty, **dm_args)
 
     def assertDmOk(self, msg=None):
         """Fail if the last run exited non-zero or printed an error signature.
@@ -512,6 +554,13 @@ class DuperemoveTest(unittest.TestCase):
         """
         return json.loads(self.dm("--json"))["reclaimed_total_bytes"]
 
+    def assertReclaimed(self, msg=None):
+        """The last run freed something."""
+        summary = self.reclaimed_summary()
+        self.assertTrue(summary and summary[0] != "0 B",
+                        (msg or "expected something to be reclaimed") +
+                        f", got {summary}")
+
     def assertReclaimedNothing(self, msg=None):
         """The last run freed nothing: the table's '0 B', or -q's 'Nothing to
         deduplicate (...)' line. No figure at all otherwise fails: a summary
@@ -565,6 +614,44 @@ class DuperemoveTest(unittest.TestCase):
         rows = self.hf_query(sql, params)
         return rows[0][0] if rows else None
 
+    def hf_config(self, name):
+        """A value of the hashfile's config table, None when there is none."""
+        return self.hf_scalar("select keyval from config where keyname = ?",
+                              (name,))
+
+    @staticmethod
+    def _wait_until_blocked_on(path, *procs, limit=20.0):
+        """True once as many processes as `procs` hold `path` open and sleep in
+        a retry - which is SQLite's busy handler, the lock having been met. Any
+        processes: under the valgrind wrapper oans is a child of a proc, not
+        the proc itself. False when one of them ends first. Bounded well inside
+        oans's 30 s busy timeout."""
+        def holds(pid):
+            try:
+                return any(os.readlink(f"/proc/{pid}/fd/{fd}") == path
+                           for fd in os.listdir(f"/proc/{pid}/fd"))
+            except OSError:
+                return False
+
+        def sleeping(pid):
+            try:
+                for tid in os.listdir(f"/proc/{pid}/task"):
+                    with open(f"/proc/{pid}/task/{tid}/wchan") as f:
+                        if "nanosleep" in f.read():
+                            return True
+            except OSError:
+                pass
+            return False
+
+        deadline = time.monotonic() + limit
+        while (time.monotonic() < deadline and
+               all(p.poll() is None for p in procs)):
+            if sum(holds(pid) and sleeping(pid) for pid in
+                   filter(str.isdigit, os.listdir("/proc"))) >= len(procs):
+                return True
+            time.sleep(0.02)
+        return False
+
     def files_fingerprint(self):
         """Stable digest over the files table identity columns."""
         rows = self.hf_query(
@@ -588,6 +675,19 @@ class DuperemoveTest(unittest.TestCase):
         """
         return (self.files_fingerprint(), self.extents_fingerprint(),
                 self.blocks_fingerprint())
+
+    def assertLikeAFreshScan(self, *args):
+        """The hashfile holds what a scan with `args` stores in a new one."""
+        got = self.fingerprints()
+        used, self.hf = self.hf, self.path("fresh.db")
+        try:
+            self.drop_hashfile()
+            self.dm(*args)
+            self.assertDmOk("scan into a fresh hashfile")
+            self.assertEqual(self.fingerprints(), got,
+                             "not what a fresh scan stores")
+        finally:
+            self.hf = used
 
     def drop_hashfile(self):
         """Delete the hashfile and its WAL sidecars, so the next run starts
@@ -648,6 +748,16 @@ class DuperemoveTest(unittest.TestCase):
         with open(p, "wb") as f:
             f.write(data)
         return p
+
+    def nocow(self, relpath, data):
+        """A file with the NOCOW flag, which btrfs never shares with a normal
+        one; it can only be set while the file is empty. One extent, since the
+        target of a group is the file with the fewest."""
+        p = self.write(relpath, b"")
+        if subprocess.run(["chattr", "+C", p],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest("chattr +C is not supported here")
+        return self.contiguous(relpath, data, max_extents=1)
 
     def mkrand(self, relpath, size):
         return self.write(relpath, os.urandom(size))
@@ -756,6 +866,34 @@ class DuperemoveTest(unittest.TestCase):
                 return p
         self.skipTest(f"free space too fragmented for a contiguous "
                       f"{len(content)}-byte file")
+
+    def head_and_tail(self, relpath, head, tail, hole=1 << 20):
+        """Write `head`, a hole, then `tail` as one extent of its own, or skip
+        the test.
+
+        For a tail that several files share and only the extent pass can match.
+        The hole puts a boundary in front of the tail on any filesystem.
+        Written plainly the tail itself can still be cut in two, by any sync on
+        the box that lands during the write, and then no two files have a
+        common extent; so preallocate it, as in contiguous().
+        """
+        p = relpath if os.path.isabs(relpath) else self.path(relpath)
+        start = len(head) + hole
+        for _ in range(3):
+            fd = os.open(p, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
+            try:
+                os.ftruncate(fd, start + len(tail))
+                os.pwrite(fd, head, 0)
+                os.posix_fallocate(fd, start, len(tail))
+                os.pwrite(fd, tail, start)
+                punch_hole(fd, len(head), hole)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if len(fiemap_extents(p)) == 2:
+                return p
+        self.skipTest(f"free space too fragmented for a {len(tail)}-byte tail "
+                      "in one extent")
 
     def fragment(self, relpath, content):
         """Write content, then rewrite alternate 4K blocks in place.

@@ -31,6 +31,7 @@
 
 #include "scan_walk.h"
 #include "debug.h"
+#include "dedupe_io.h"
 #include "interrupt.h"
 #include "longpath.h"
 #include "scan_stats.h"
@@ -79,14 +80,25 @@ struct walk_block {
 	char		data[];
 };
 
+/*
+ * A file's mtime as the hashfile stores it, in nanoseconds. Only ever compared
+ * for equality, so it is computed unsigned and may wrap: a time past 2262 or
+ * before 1677 does not fit a signed 64-bit count, and clamping would give
+ * every such file one mtime and hide its changes.
+ */
+static uint64_t mtime_ns(const struct statx *st)
+{
+	return (uint64_t)st->stx_mtime.tv_sec * 1000000000 +
+	       st->stx_mtime.tv_nsec;
+}
+
 /* What the scan reads of a listed file's statx (struct walk_stat). */
 static void walk_stat_of(struct walk_stat *ws, const struct statx *st)
 {
 	*ws = (struct walk_stat){
 		.ino = st->stx_ino,
 		.size = st->stx_size,
-		.mtime = st->stx_mtime.tv_sec * 1000000000 +
-			 st->stx_mtime.tv_nsec,
+		.mtime = mtime_ns(st),
 		.dev = makedev(st->stx_dev_major, st->stx_dev_minor),
 		.nlink = st->stx_nlink,
 		.uid = st->stx_uid,
@@ -274,6 +286,10 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 /*
  * Read one directory: queue subdirs, add regular files to the walker's chain
  * `c` for the consumer.
+ *
+ * It was a directory when it was listed, and may be a symlink by now:
+ * longpath_opendir() refuses that, or files outside the tree would be scanned
+ * under names inside it. A root never is one: scan_roots_add() resolves it.
  */
 static void process_dir(struct scan_walk *w, struct walk_chain *c,
 			const char *path)
@@ -642,18 +658,9 @@ void scan_walk_finish(struct scan_walk *w)
 }
 
 /*
- * Open for reading a file the walk listed as regular. Anything may have been
- * put at that name since the walker's statx, and opening a FIFO without
- * O_NONBLOCK waits for a writer that never comes: on the consumer thread that
- * stops the whole walk, on a csum worker it stops the run at its end, and
- * SA_RESTART restarts the open after the first Ctrl-C. So the open neither
- * blocks nor follows a symlink (#278), and what it opened must still be a
- * regular file.
- *
- * O_NOATIME: a scan reads every byte of every file, and must not stamp every
- * file as read, which also costs a metadata write per file on a relatime
- * mount. Only the owner (or CAP_FOWNER) may ask, and that is decided per file,
- * so an EPERM is retried without it rather than remembered.
+ * Open a file the walk listed as regular (dedupe_open_listed()): a FIFO that
+ * blocks the open stops the whole walk on the consumer thread, and the run at
+ * its end on a csum worker, and SA_RESTART restarts it after the first Ctrl-C.
  *
  * Returns the descriptor, back in blocking mode, or -1 with errno set. A name
  * that is no longer a regular file sets *not_regular instead of errno; the
@@ -663,23 +670,13 @@ void scan_walk_finish(struct scan_walk *w)
  */
 int open_listed(const char *path, int mode, bool *not_regular)
 {
-	const int flags = mode | O_NOFOLLOW | O_NONBLOCK;
-	int fd = longpath_open(path, flags | O_NOATIME);
 	struct stat st;
+	int fd = dedupe_open_listed(&dedupe_io_sys, path, mode, &st,
+				    not_regular);
 	int fl;
 
-	*not_regular = false;
-	if (fd == -1 && errno == EPERM)
-		fd = longpath_open(path, flags);
 	if (fd == -1)
 		return -1;
-	if (fstat(fd, &st) == -1)
-		goto fail;
-	if (!S_ISREG(st.st_mode)) {
-		*not_regular = true;
-		close(fd);
-		return -1;
-	}
 	/* Means nothing on a regular file, but no read should see it. */
 	fl = fcntl(fd, F_GETFL);
 	if (fl == -1 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) == -1)

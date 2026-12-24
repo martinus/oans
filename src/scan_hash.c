@@ -168,10 +168,9 @@ _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
  * worker reads it through test_hook() itself: main() set it before any thread.
  *
  * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
- * scan reads into the next extent's digest and saves version 1 checksum states
- * (running_checksum_save() reads it too): what binaries before
- * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the checkpoints such a
- * binary leaves and resume them with this one.
+ * scan reads into the next extent's digest: what binaries before
+ * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the rows and checkpoints
+ * such a binary leaves.
  */
 #define HASH_AWAIT_FRAME_MS	10000
 
@@ -193,6 +192,13 @@ static inline unsigned int checkpoint_pause_at(const struct scan_hash *sh)
 	(void)sh;
 	return 0;
 #endif
+}
+
+unsigned int scan_hash_kinds(const struct hash_params *p)
+{
+	return FILE_HASH_KINDS_KNOWN |
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+	       (p->block_hashes ? FILE_BLOCK_HASHES : 0);
 }
 
 void scan_resume_drop(struct scan_resume *resume)
@@ -265,9 +271,6 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 	if (cp.size == size && cp.mtime == mtime &&
 	    cp.loff > 0 && cp.loff < size) {
 		resume->csum = running_checksum_restore(cp.file_state, cap);
-		/* Every checkpoint has a file state, and one binary wrote both. */
-		resume->v1 = running_checksum_state_version(cp.file_state,
-							    cap) == 1;
 		if (cp.has_ext_state)
 			resume->ext_csum = running_checksum_restore(cp.ext_state,
 								    cap);
@@ -570,6 +573,7 @@ static void job_progress(void *arg, uint64_t bytes)
 struct checkpoint_unit {
 	struct hash_rows *rows;
 	int64_t fileid;
+	unsigned int kinds;	/* scan_hash_kinds() */
 	const struct scan_checkpoint *cp;
 };
 
@@ -583,6 +587,13 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
 		ret = store_block_batch(u->rows, u->fileid, wdb);
 	if (!ret)
 		ret = dbfile_store_checkpoint(wdb, u->fileid, u->cp);
+	/*
+	 * A run that needs a kind this one leaves out must not carry on from
+	 * here. Set, not added: a run that resumed one computing more did not
+	 * keep that up. No other flag means anything before the digest.
+	 */
+	if (!ret)
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
 	return ret;
 }
 
@@ -636,7 +647,9 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 	cp.has_ext_state = ext.saved;
 
 	return scanw_unit(w, &ops,
-			  &(struct checkpoint_unit){ &hc->rows, fileid, &cp });
+			  &(struct checkpoint_unit){ &hc->rows, fileid,
+						    scan_hash_kinds(&hc->p),
+						    &cp });
 }
 
 /*
@@ -799,31 +812,6 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 	struct scan_resume *r = file->resume;
 	struct fiemap_extent *e = get_extent(hc->fiemap, r->off,
 					     &hc->extent_cursor);
-
-	/*
-	 * A version 1 checkpoint was written by a binary that hashed a hole it
-	 * read into the next extent's digest. What it hashed before the offset
-	 * survives the resume - the extent rows it stored, which
-	 * dbfile_remove_hashes_from() keeps, and the digest in progress - and the
-	 * row this run finishes is marked as hashed by this binary, so a wrong
-	 * digest would stay for good. Refuse it if any data extent the old run
-	 * reached sits behind a hole it may have read. Only here: a checkpoint
-	 * saved again is version 2, and the evidence is gone.
-	 */
-	if (r->v1) {
-		for (unsigned int i = 0; i < hc->fiemap->fm_mapped_extents; i++) {
-			const struct fiemap_extent *x =
-				&hc->fiemap->fm_extents[i];
-
-			if (x->fe_logical >= r->off)
-				break;
-			if (!(x->fe_flags & FIEMAP_SKIP_FLAGS) &&
-			    hash_core_hole_read_before(hc->fiemap, i,
-						       hc->p.blocksize))
-				return decline_resume(w, hc, file, tprogress,
-					"an older binary's checkpoint follows a hole it may have hashed");
-		}
-	}
 
 	if (r->ext_csum) {
 		if (!e || e->fe_logical != r->ext_loff ||
@@ -1241,6 +1229,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 				.filesize = hc.filesize,
 				.fileid = file->fileid,
 				.fd = job.fd,
+				.kinds = scan_hash_kinds(&hc.p),
 				.readonly_subvol = cfg->readonly_subvol,
 				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
 				.tprogress = tprogress,
@@ -1276,6 +1265,9 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	case HASH_DONE:
 		break;
 	case HASH_STOPPED:
+		/* Neither a finished file nor its unread rest: the run stops
+		 * here, and the last hashing record must not read 100%. */
+		finish = NULL;
 		return;
 	case HASH_READ_FAILED: {
 		declare_display_path(disp, file->path);
@@ -1353,7 +1345,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.tprogress = tprogress,
 		.rows = hash_core_take_rows(&hc),
 		.fileid = file->fileid,
-		.flags = FILE_SCAN_CHECKED |
+		.flags = FILE_SCAN_CHECKED | scan_hash_kinds(&hc.p) |
 			 (inlined ? FILE_INLINED : 0) |
 			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
 		.nr_extents = hc.fiemap->fm_mapped_extents,

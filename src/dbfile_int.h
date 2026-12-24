@@ -17,6 +17,7 @@
 #include "debug.h"
 
 struct dbfile_config;
+struct scan_config;
 
 struct stmts {
 	sqlite3_stmt *insert_block;
@@ -39,12 +40,15 @@ struct stmts {
 	sqlite3_stmt *count_files;
 	sqlite3_stmt *get_max_dedupe_seq;
 	sqlite3_stmt *delete_unscanned_files;
-	sqlite3_stmt *rename_file;
 	sqlite3_stmt *write_checkpoint;
 	sqlite3_stmt *select_checkpoint;
 	sqlite3_stmt *delete_checkpoint;
 	sqlite3_stmt *update_dedupe_seq;
+	sqlite3_stmt *requeue_file;
 	sqlite3_stmt *add_file_flags;
+	sqlite3_stmt *set_file_flags;
+	sqlite3_stmt *stored_hash_kinds;
+	sqlite3_stmt *clear_file_flags;
 	sqlite3_stmt *select_layout;
 	sqlite3_stmt *copy_extent_hashes;
 	sqlite3_stmt *copy_block_hashes;
@@ -112,8 +116,13 @@ struct dbhandle {
 
 /* Shared between the src/dbfile_*.c, so not static; nothing else calls them. */
 int read_config(sqlite3 *db, struct dbfile_config *cfg);	/* dbfile_history.c */
+void dbfile_config_defaults(struct dbfile_config *cfg);		/* likewise */
 int load_string_rows(sqlite3 *db, const char *sql,
 		     char ***out, int *nout);			/* dbfile_history.c */
+/* dbfile_load_scan_config() and dbfile_store_scan_config() on a raw handle, the
+ * store in the caller's transaction (dbfile_history.c). */
+int read_scan_config(sqlite3 *db, struct scan_config *sc);
+int write_scan_config(sqlite3 *db, const struct scan_config *sc);
 /* Set when this run built the hashfile from scratch (dbfile_schema.c). */
 extern bool hashfile_rebuilt;
 
@@ -128,7 +137,7 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * each under SQLite's global memory mutex, and all of them under the write
  * lock (.claude/rules/hashfile-sqlite.md).
  *
- * Every dbfile_open_handle() connection gets HANDLE_LOOKASIDE_SLOTS for the
+ * Every other writing connection gets HANDLE_LOOKASIDE_SLOTS for the
  * same reason, about 300 KB each: the listing connection's lookup
  * (dbfile_describe_file()) took 4 mallocs per file, the report's and the
  * dedupe loader's queries and the search pool's lookups likewise. Sized by
@@ -144,6 +153,13 @@ struct dbhandle *dbfile_open_scan_writer(char *filename);
 
 /* Run a query returning one integer and return its value; 0 on error/no row. */
 uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
+
+/*
+ * The same into *out, 0 for no row; a failure is an SQLite error code rather
+ * than a 0: "no such table" and "file is not a database" must not read as
+ * "empty".
+ */
+int dbfile_query_i64(sqlite3 *db, const char *sql, int64_t *out);
 
 int dbfile_begin_trans(sqlite3 *db);
 int dbfile_exec(sqlite3 *db, const char *sql);

@@ -230,9 +230,11 @@ static int probe_fs(const struct fs_lock *lock, const char *path,
 		}
 
 		if (st.stx_dev_major == 0) {
-			dprintf("%s lives on an unsupported filesystem, skipping. "
-				"Please fill a bug if you think this is a mistake.\n",
-					dpath);
+			/* A pseudo or network filesystem. Only a root gets here:
+			 * the walkers ask with btrfs_only, or not at all. */
+			eprintf("Skipping %s: oans cannot identify its "
+				"filesystem (it has no UUID and no block "
+				"device)\n", dpath);
 			filescan_count_skip(lock->stats,
 					    SCAN_SKIP_UNSUPPORTED_FS);
 			return 1;
@@ -310,9 +312,9 @@ static bool seed_reject(struct fs_lock *lock)
 /*
  * `path` is not on the filesystem this run is locked to (#282). A root the user
  * named - on the command line or the stdin list - is then a root the run does
- * not cover: say so, and count it so the run exits 2. It used to be dropped
- * with no message and exit 0, and a replay kept dropping it. A filesystem
- * mounted below a root stays out as before, and -v says so.
+ * not cover: say so (lock_root() counts it). It used to be dropped with no
+ * message and exit 0, and a replay kept dropping it. A filesystem mounted
+ * below a root stays out as before, and -v says so.
  */
 static bool other_fs(struct fs_lock *lock, const char *path, bool root)
 {
@@ -321,7 +323,6 @@ static bool other_fs(struct fs_lock *lock, const char *path, bool root)
 
 		eprintf("Skipping %s: it is on another filesystem than the "
 			"first path, and one run scans one filesystem\n", disp);
-		lock->roots_unusable++;
 	} else if (verbose) {
 		declare_display_path(disp, path);
 
@@ -354,11 +355,8 @@ static bool same_fs(struct fs_lock *lock, fs_probe_fn probe_fn,
 	if (verified_dev_get(lock, dev))
 		return true;
 
-	if (probe_fn(lock, path, &probe, true)) {
-		if (root)
-			lock->roots_unusable++;
+	if (probe_fn(lock, path, &probe, true))
 		return false;
-	}
 
 	if (!probe.is_btrfs || uuid_compare(probe.uuid, lock->fs.uuid) != 0)
 		return other_fs(lock, path, root);
@@ -393,8 +391,8 @@ static void lock_onto(struct fs_lock *lock, const struct statx *st,
 					    : DEDUPE_SUPPORT_UNKNOWN;
 }
 
-static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
-		      const char *path, const struct statx *st)
+static bool lock_or_check_root(struct fs_lock *lock, fs_probe_fn probe_fn,
+			       const char *path, const struct statx *st)
 {
 	struct fs_probe probe = {0,};
 
@@ -427,7 +425,6 @@ static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
 				"on fs %s.\n", disp, found, locked);
 			filescan_count_skip(lock->stats,
 					    SCAN_SKIP_UNSUPPORTED_FS);
-			lock->roots_unusable++;
 			return seed_reject(lock);
 		}
 
@@ -438,9 +435,15 @@ static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
 	return same_fs(lock, probe_fn, path, st, true);
 }
 
-bool fs_lock_pinned(const struct fs_lock *lock)
+/* A root refused for whatever reason is one the run does not cover: counted
+ * here, once, so the run exits 2. */
+static bool lock_root(struct fs_lock *lock, fs_probe_fn probe_fn,
+		      const char *path, const struct statx *st)
 {
-	return !uuid_is_null(lock->fs.uuid);
+	if (lock_or_check_root(lock, probe_fn, path, st))
+		return true;
+	lock->roots_unusable++;
+	return false;
 }
 
 void fs_lock_pin(struct fs_lock *lock, const uuid_t uuid)
@@ -453,11 +456,6 @@ bool fs_lock_root(struct fs_lock *lock, const char *path,
 		  const struct statx *st)
 {
 	return lock_root(lock, probe_fs, path, st);
-}
-
-void fs_lock_root_unlocked(struct fs_lock *lock)
-{
-	seed_reject(lock);
 }
 
 void fs_lock_root_unusable(struct fs_lock *lock)
@@ -482,6 +480,11 @@ bool fs_lock_same_fs(struct fs_lock *lock, const char *path,
 unsigned int fs_lock_roots_unusable(const struct fs_lock *lock)
 {
 	return lock->roots_unusable;
+}
+
+bool fs_lock_none_usable(const struct fs_lock *lock)
+{
+	return lock->roots_unusable && lock->roots_seeded == 0;
 }
 
 bool fs_lock_seed_failed(const struct fs_lock *lock)

@@ -151,15 +151,13 @@ static bool fits_one_syscall(const char *abspath)
 	return strnlen(abspath, PATH_MAX) <= LONGPATH_MAXLEN || abspath[0] != '/';
 }
 
-/*
- * Open the final component of an over-PATH_MAX absolute path relative to its
- * parent directory. Shared by longpath_open() and longpath_opendir(); only
- * called once the fast path has been ruled out.
- */
-static int openat_leaf(const char *abspath, int flags)
+int longpath_open(const char *abspath, int flags)
 {
 	const char *base;
 	int dfd, fd;
+
+	if (fits_one_syscall(abspath))
+		return open(abspath, flags);
 
 	dfd = open_parent_dir(abspath, &base);
 	if (dfd < 0)
@@ -169,23 +167,12 @@ static int openat_leaf(const char *abspath, int flags)
 	return fd;
 }
 
-int longpath_open(const char *abspath, int flags)
-{
-	if (fits_one_syscall(abspath))
-		return open(abspath, flags);
-
-	return openat_leaf(abspath, flags);
-}
-
 DIR *longpath_opendir(const char *abspath)
 {
+	int fd = longpath_open(abspath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+				       O_NONBLOCK | O_CLOEXEC);
 	DIR *dirp;
-	int fd;
 
-	if (fits_one_syscall(abspath))
-		return opendir(abspath);
-
-	fd = openat_leaf(abspath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0)
 		return NULL;
 	dirp = fdopendir(fd);

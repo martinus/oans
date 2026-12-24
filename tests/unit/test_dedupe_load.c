@@ -40,7 +40,7 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	 * a claim about the election rather than about insertion order. */
 	put_dupe(db, "/tree/a", 1, 7, 8192, 1, 0, 4);
 	put_dupe(db, "/tree/b", 2, 7, 8192, 1, 0, 1);
-	put_dupe(db, "/tree/c", 3, 7, 8192, 1, 0, 6);
+	put_dupe(db, "/tree/c", 3, 7, 8192, 1, FILE_DEDUPE_REFUSED, 6);
 	/* A file of the same size but a different digest is not a duplicate. */
 	put_dupe(db, "/tree/d", 4, 8, 8192, 1, 0, 1);
 	/* ...and neither is one of the same digest at a different size. */
@@ -57,6 +57,11 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	list_for_each_entry(e, &d->de_extents, e_list) {
 		mu_check(e->e_loff == 0);
 		mu_check(e->e_poff == 0);	/* no fiemap here, and #186 */
+		/* /tree/a, b and c are inodes 1, 2 and 3: the open compares. */
+		mu_check(e->e_file->ino ==
+			 (uint64_t)(e->e_file->filename[6] - 'a') + 1);
+		mu_check(e->e_file->refused ==
+			 (e->e_file->filename[6] == 'c'));
 		n++;
 	}
 	mu_check(n == 3);
@@ -243,13 +248,16 @@ MU_TEST(test_loading_one_filerec_treats_a_missing_id_as_success) {
 	int64_t id;
 
 	free_all_filerecs();
-	id = put_dupe(db, "/tree/only", 1, 7, 12288, 1, 0, 1);
+	id = put_dupe(db, "/tree/only", 31, 7, 12288, 1, FILE_DEDUPE_REFUSED,
+		      1);
 
 	mu_check(dedupe_load_one_filerec(db, id, &f) == 0);
 	mu_check(f != NULL);
 	mu_assert_string_eq("/tree/only", f->filename);
 	mu_check(f->fileid == id);
 	mu_check(f->size == 12288);		/* the row's size, not a default */
+	mu_check(f->ino == 31);			/* and its inode */
+	mu_check(f->refused);
 
 	/* Absent: success, and the caller's pointer cleared rather than left
 	 * holding whatever it had. */
@@ -1009,6 +1017,29 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
 }
 
 /*
+ * A member that does not open because its root is away (prune.h) is not
+ * deleted: the prune kept its row, and so does the phase. Any other gone
+ * member's row still goes.
+ */
+MU_TEST(test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	static struct prune_keep_root root = { .path = "/sink/a" };
+	static const struct prune_keep keep = { .roots = &root, .n = 1 };
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	sink_hs.keep = &keep;
+	mu_check(!sink.remove_file(sink.arg, "/sink/a"));
+	mu_check(sink.remove_file(sink.arg, "/sink/b"));
+	mu_check(sink_lock_released());
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/a'") == 1);
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/b'") == 0);
+}
+
+/*
  * Groups share a transaction: it is committed by the group that fills it to
  * max_groups and by flush(); a flush with nothing open commits nothing. (A
  * gone member's removal, which joins it, is the test above's.)
@@ -1216,4 +1247,99 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
 	mu_check(sink_poff(db, id[0], 8192) == 1056768);
+}
+
+/* A group of `id`'s two rows through a sink of its own; whether it failed. */
+static bool sink_fails(struct dbhandle *db, int64_t id, bool whole_file)
+{
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+
+	sink_commit(&sink, db, whole_file, (struct dedupe_sink_row[]){
+			{ .fileid = id, .loff = 0, .poff = 1048576 },
+			{ .fileid = id, .loff = 8192, .poff = 1056768 },
+		    }, 2, &probe);
+	sink.flush(sink.arg);
+	sink_stop();
+	return sink_hs.failed;
+}
+
+static int sink_refuse_commit(void *arg [[maybe_unused]])
+{
+	return 1;
+}
+
+static int sink_deny_begin(void *arg, int action, const char *a, const char *b,
+			   const char *c, const char *d)
+{
+	(void)arg, (void)b, (void)c, (void)d;
+	return action == SQLITE_TRANSACTION && !strcmp(a, "BEGIN") ?
+		SQLITE_DENY : SQLITE_OK;
+}
+
+/*
+ * Every write of a worker's report that fails - its BEGIN, a row, the COMMIT,
+ * a gone member's removal - is on record in `failed`, which stops the
+ * watermark and fails the run. They were dropped: a full disk during the
+ * dedupe phase exited 0 with the watermark past rows that never landed. A
+ * sink whose writes worked says so.
+ */
+MU_TEST(test_dedupe_sink_hashfile_records_every_failed_write) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	bool good, good_whole, row, whole, commit, begin, removal, removed;
+	bool released;
+	struct dedupe_sink_ops sink;
+	struct sink_locked_probe probe;
+	int64_t id[3];
+	struct capture c;
+	char *out, *err;
+
+	sink_fixture(db, id);
+	capture_start(&c);
+	good = sink_fails(db, id[0], false);
+	good_whole = sink_fails(db, id[2], true);
+
+	/* The first of two rows: the second one's success must not hide it. */
+	exec(db, "create temp trigger sink_t before update on main.extents "
+		 "when old.loff = 0 begin select raise(abort, 'full'); end");
+	row = sink_fails(db, id[0], false);
+	exec(db, "drop trigger sink_t; create temp trigger sink_t before "
+		 "delete on main.extents begin select raise(abort, 'full'); end");
+	whole = sink_fails(db, id[0], true);
+	exec(db, "drop trigger sink_t");
+
+	sqlite3_commit_hook(db->db, sink_refuse_commit, NULL);
+	commit = sink_fails(db, id[0], false);
+	sqlite3_commit_hook(db->db, NULL, NULL);
+
+	/* BEGIN alone: refused by the authorizer, as SQLITE_BUSY would. */
+	sqlite3_set_authorizer(db->db, sink_deny_begin, NULL);
+	sink = sink_start(db, UINT64_MAX);
+	sink_commit(&sink, db, false, NULL, 0, &probe);
+	sqlite3_set_authorizer(db->db, NULL, NULL);
+	sink_stop();
+	begin = sink_hs.failed;
+
+	sink = sink_start(db, UINT64_MAX);
+	sink.remove_file(sink.arg, "/sink/b");
+	released = sink_lock_released();
+	removed = !sink_hs.failed;
+	exec(db, "create temp trigger sink_t before delete on main.files begin "
+		 "select raise(abort, 'full'); end");
+	sink.remove_file(sink.arg, "/sink/a");
+	released &= sink_lock_released();
+	exec(db, "drop trigger sink_t");
+	sink_stop();
+	removal = sink_hs.failed;
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+
+	mu_check(released);
+	mu_check(!good && !good_whole && removed);
+	mu_check(row);
+	mu_check(whole);
+	mu_check(commit);
+	mu_check(begin);
+	mu_check(removal);
 }

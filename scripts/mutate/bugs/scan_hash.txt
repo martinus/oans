@@ -166,3 +166,65 @@
 	pscan_files_done(wk->slot, b->n);
 ===
 >>>
+
+# a checkpoint does not say which hashes its run computed
+# A partial run resumes an ordinary one's checkpoint and leaves everything before
+# it without block hashes. Caught by
+# test_a_checkpoint_says_which_hashes_its_run_computed.
+<<<
+	if (!ret)
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
+	return ret;
+===
+	return ret;
+>>>
+
+# a checkpoint keeps the kinds of the run it carried on from
+# Not a shipped bug: an ordinary run resuming a partial one claims block hashes
+# for the part it hashed without them. Caught by the same test.
+<<<
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
+===
+		ret = dbfile_add_file_flags(wdb, u->fileid, u->kinds);
+>>>
+
+# a run claims extent hashes it does not compute
+# Not a shipped bug: an ordinary run after an only_whole_files one takes every
+# file for up to date. Caught by test_scan_hash_kinds_follow_the_parameters.
+<<<
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+===
+	       FILE_EXTENT_HASHES |
+>>>
+
+# a checkpoint without extent state is resumed inside a data extent
+# #281: the extent's digest covered only the part from the offset on, for good.
+# Caught by test_a_resume_needs_the_extents_before_it.
+<<<
+		   e->fe_logical < r->off &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+===
+		   e->fe_logical < r->off && r->ext_len &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+>>>
+
+# a run's rows do not say that they know their hashes
+# Not a shipped bug: every later run asks the stored rows, which for a file
+# without any (zeroes under --skip-zeroes) means hashing it again each time.
+# Caught by test_scan_hash_kinds_follow_the_parameters.
+<<<
+	return FILE_HASH_KINDS_KNOWN |
+===
+	return
+>>>
+
+# a file stopped midway is credited whole
+# The cleanup for a finished file topped up what the run gave up on, so an
+# interrupted scan's last hashing record read 100%. Caught by
+# test_a_file_stopped_midway_credits_only_what_was_read.
+<<<
+		finish = NULL;
+		return;
+===
+		return;
+>>>

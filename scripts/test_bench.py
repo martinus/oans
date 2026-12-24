@@ -15,7 +15,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -169,12 +168,13 @@ class OansArgs(unittest.TestCase):
                 bench.oans_options(args)
 
     def test_the_long_table_matches_cli_c(self):
+        spec = importlib.util.spec_from_file_location(
+            "lint_options", HERE / "lint-options.py")
+        lint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lint)
         cli = (HERE.parent / "src" / "cli.c").read_text()
-        table = cli[cli.index("long_ops[] = {"):]
-        table = table[:table.index("};")]
-        got = {m[0]: m[1] == "1" for m in re.findall(r'\{ "([\w-]+)", (\d),', table)}
-        self.assertEqual(got, bench.OANS_LONG)
-        self.assertIn(f'"{bench.OANS_SHORT}"', cli)
+        self.assertEqual((bench.OANS_LONG, bench.OANS_SHORT),
+                         lint.option_table(cli))
 
 
 class DedupeGuard(unittest.TestCase):

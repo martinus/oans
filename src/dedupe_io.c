@@ -4,6 +4,8 @@
  * The real system calls behind struct dedupe_io_ops; see dedupe_io.h.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
@@ -45,3 +47,25 @@ const struct dedupe_io_ops dedupe_io_sys = {
 	.ioctl		= sys_ioctl,
 	.pread		= sys_pread,
 };
+
+int dedupe_open_listed(const struct dedupe_io_ops *io, const char *path,
+		       int mode, struct stat *st, bool *not_regular)
+{
+	const int flags = mode | O_NOFOLLOW | O_NONBLOCK;
+	int fd = io->longpath_open(path, flags | O_NOATIME);
+	int err;
+
+	*not_regular = false;
+	if (fd == -1 && errno == EPERM)
+		fd = io->longpath_open(path, flags);
+	if (fd == -1)
+		return -1;
+	err = io->fstat(fd, st) ? errno : 0;
+	*not_regular = !err && !S_ISREG(st->st_mode);
+	if (err || *not_regular) {
+		io->close(fd);
+		errno = err;
+		return -1;
+	}
+	return fd;
+}

@@ -24,10 +24,18 @@ struct dbfile_config;
 #define DB_FILE_MINOR	0
 
 /*
+ * The highest scan generation (files.dedupe_seq, config dedupe_sequence) a scan
+ * starts from: a hashfile with one past it, or below 0, is damaged and is
+ * rebuilt when a scan opens it. dbfile_store_file_info() stores a signed int;
+ * the other half of its range is room for the generations of one run, up to one
+ * per file (-B 1).
+ */
+#define DEDUPE_SEQ_MAX	(INT32_MAX / 2)
+
+/*
  * SQLite application_id stamped into every oans hashfile ("oans" in ASCII).
- * oans requires this brand: dbfile_check() refuses any hashfile that does not
- * carry it (a foreign file, or a pre-brand/duperemove one). A brand-new empty
- * hashfile is stamped before the check; existing files must already carry it.
+ * oans works only on a file that carries it: dbfile_identify() sorts out what
+ * else a file can be, and only an empty one or one a scan rebuilds gets it.
  */
 #define OANS_APP_ID	0x6f616e73
 
@@ -94,10 +102,31 @@ int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
  * the first open (sqlite3_config(); a later call keeps SQLite's defaults).
  */
 void dbfile_sqlite_config(void);
+/*
+ * Open the hashfile to write to it (NULL: the in-memory one), creating or
+ * upgrading it. One that would have to be rebuilt is refused and left as it is:
+ * that is dbfile_open_scan_handle()'s.
+ */
 struct dbhandle *dbfile_open_handle(char *filename);
+/*
+ * A scan's first open of its hashfile. It alone may start the file over, when
+ * this binary cannot use what is in it: another version's, duperemove's, or
+ * damaged. The rebuilt file keeps the stored scan configuration and the block
+ * size, or takes `blocksize` when -b set it (@blocksize_given).
+ */
+struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given);
 /* Read-only open for report modes: no writes, safe to run while another oans
- * is deduping the same hashfile. NULL if missing or not an oans hashfile. */
+ * is deduping the same hashfile, and every read until the close sees the same
+ * snapshot. NULL if missing or not an oans hashfile. */
 struct dbhandle *dbfile_open_handle_ro(char *filename);
+/*
+ * Whether a bare `oans --hashfile=X` finds a scan configuration in `filename`
+ * to replay: 1, 0 for none, < 0 when it could not be read (and why was
+ * printed). Asked before dbfile_open_scan_handle(), which creates, upgrades or
+ * rebuilds the file: a replay that has to be refused must leave it alone. 1
+ * also for a file that open refuses, which then says why.
+ */
+int dbfile_has_scan_config(char *filename);
 void dbfile_close_handle(struct dbhandle *db);
 
 /*
@@ -326,14 +355,16 @@ struct dbfile_extent_row {
 };
 
 /*
- * A files row. GET_DUPLICATE_FILES fills all four; dbfile_get_file_row() reads
- * no digest and leaves it NULL. The query's is_target column is left out on
+ * A files row. GET_DUPLICATE_FILES fills every field; dbfile_get_file_row()
+ * reads no digest and leaves it NULL. The query's is_target column is left out on
  * purpose: the target is the group's first row, and a reader of a flag would
  * restore the per-window election #197 removed (#237).
  */
 struct dbfile_file_row {
 	int64_t			fileid;
 	uint64_t		size;
+	uint64_t		ino;
+	unsigned int		flags;		/* FILE_*, file_flags.h */
 	const unsigned char	*digest;
 	const char		*filename;
 };
@@ -435,7 +466,6 @@ int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 				struct file *dbfile);
-int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path);
 
 /* A _cleanup_ handler for a `struct dbhandle *` that may be NULL. */
 static inline void dbfile_close_cleanup(struct dbhandle **db)
@@ -493,11 +523,57 @@ int dbfile_load_checkpointed_paths(struct dbhandle *db, char ***out, int *nout);
 /* Put a resumed file in this run's dedupe generation, leaving its row (and so
  * its checkpoint and stored hashes) otherwise intact. */
 int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq);
-/* Set FILE_* bits on a row, leaving the others as they are. */
+/* A file the next run tries again. */
+struct dbfile_requeue {
+	uint64_t	group;		/* files of one group have one value;
+					 * first, for cmp_u64() */
+	int64_t		fileid;
+	bool		refused;	/* set FILE_DEDUPE_REFUSED */
+};
+/*
+ * At the end of a dedupe phase: give each file that is at or below the
+ * watermark cfg->dedupe_seq a generation above it, so the next run loads it as
+ * new, and store cfg. One transaction, rolled back on an error, which is
+ * returned. A file already above the watermark keeps its generation. The caller
+ * holds dbfile_lock(), with no transaction open.
+ *
+ * A generation is what the next run loads and finishes at a time, so they get
+ * several: the next one starts once `per_generation` files are in the last. It
+ * starts between two groups, never inside one, since the windows of a group
+ * whose target fails again each settle on another. A file repeated, in one
+ * group or in several, goes with the first, refused if any of them says so.
+ * Sorts and compacts `files`.
+ */
+int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
+			 unsigned int n, unsigned int per_generation,
+			 struct dbfile_config *cfg);
+/* Set or clear FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
+/* The same, replacing whatever the row had (NULL on one not hashed yet). */
+int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
+			  unsigned int flags);
+
+/*
+ * The kinds of hashes a file has, as FILE_EXTENT_HASHES and FILE_BLOCK_HASHES,
+ * read from its rows: for a row without FILE_HASH_KINDS_KNOWN. An inlined file
+ * has both, as no run stores rows for it. So does a member of a whole-file
+ * group have its extent hashes: the dedupe phase deleted the rows. 0 on error,
+ * which costs hashing the file again.
+ */
+unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
+
+int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
+			    unsigned int flags);
 
 unsigned int get_max_dedupe_seq(struct dbhandle *db);
+
+/*
+ * The lowest generation above `seq` that has a file, into *next, 0 when none
+ * has. An SQLite error (printed) is no answer: 0 would read as "no more files".
+ */
+int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
+			   unsigned int *next);
 
 /*
  * What the dedupe phase is about to do, for the progress bar and ETA, counting
@@ -523,6 +599,8 @@ int dbfile_prune_unscanned_files(struct dbhandle *db);
 struct dbfile_path_row {
 	int64_t		fileid;
 	const char	*filename;
+	uint64_t	ino;
+	uint64_t	subvol;
 };
 typedef int (*dbfile_path_row_fn)(const struct dbfile_path_row *row,
 				  void *priv);

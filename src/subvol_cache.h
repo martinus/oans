@@ -72,7 +72,8 @@ bool ro_subvol_lookup(struct subvol_cache *c, int fd, dev_t dev,
 		      struct scan_stats *count_in);
 bool dev_is_readonly_subvol(struct subvol_cache *c, dev_t dev,
 			    const char *path, struct scan_stats *count_in);
-/* filescan_free(), once the walkers and csum workers that ask are gone. */
+/* filescan_release(), once the walkers, csum workers and prune that ask are
+ * done. */
 void ro_subvol_cache_free(struct subvol_cache *c);
 
 #endif	/* __SUBVOL_CACHE_H__ */

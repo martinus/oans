@@ -6,38 +6,28 @@
  */
 
 /*
- * A state saved by a binary whose extent digests took in the hole before their
- * extent still restores, and says so: the scan refuses such an extent state
- * only where a hole was read, so it has to be able to tell.
+ * Only this binary's own states restore. One of "OANSCSM1" is from a binary
+ * whose extent digests took in the hole before their extent.
  */
-MU_TEST(test_running_checksum_state_version) {
+MU_TEST(test_running_checksum_refuses_another_generation) {
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) unsigned char *blob = malloc(len);
-	unsigned char data[1000], want[DIGEST_LEN], got[DIGEST_LEN];
 	struct running_checksum *c = start_running_checksum();
 	/* The magic's last character is its low byte. */
 	unsigned char *gen = blob + (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 7 : 0);
 
-	for (unsigned int i = 0; i < sizeof(data); i++)
-		data[i] = (unsigned char)(i * 13 + 5);
-	add_to_running_checksum(c, data, sizeof(data));
 	mu_check(running_checksum_save(c, blob, len) == 0);
-	finish_running_checksum(c, want);
-	mu_check(running_checksum_state_version(blob, len) == 2);
-
-	/* "OANSCSM2" -> "OANSCSM1": the magic is the only difference. */
+	finish_running_checksum(c, NULL);
 	mu_check(*gen == '2');
 	*gen = '1';
-	mu_check(running_checksum_state_version(blob, len) == 1);
+	mu_check(running_checksum_restore(blob, len) == NULL);
+	*gen = '3';
+	mu_check(running_checksum_restore(blob, len) == NULL);
+	*gen = '2';
+	mu_check(running_checksum_restore(blob, len - 1) == NULL);
 	c = running_checksum_restore(blob, len);
 	mu_check(c != NULL);
-	finish_running_checksum(c, got);
-	mu_check(memcmp(want, got, DIGEST_LEN) == 0);
-
-	mu_check(running_checksum_state_version(blob, len - 1) == 0);
-	*gen = '3';
-	mu_check(running_checksum_state_version(blob, len) == 0);
-	mu_check(running_checksum_restore(blob, len) == NULL);
+	finish_running_checksum(c, NULL);
 }
 
 /*
@@ -77,6 +67,55 @@ MU_TEST(test_running_checksum_repoints_the_secret_on_restore) {
 	add_to_running_checksum(c, data + 300, sizeof(data) - 300);
 	finish_running_checksum(c, resumed);
 	mu_check(memcmp(whole, resumed, DIGEST_LEN) == 0);
+}
+
+/*
+ * A state with a field XXH3 never writes is refused: a buffer fill or a stripe
+ * count past its bound makes the next update read or write past an end.
+ */
+MU_TEST(test_running_checksum_refuses_a_damaged_state) {
+	size_t len = running_checksum_state_size();
+	_cleanup_(freep) unsigned char *good = malloc(len);
+	_cleanup_(freep) unsigned char *bad = malloc(len);
+	unsigned char data[3000];
+	struct running_checksum *c = start_running_checksum();
+	XXH3_state_t s;
+	bool taken[10];
+	unsigned int n = 0;
+
+	memset(data, 'x', sizeof(data));
+	add_to_running_checksum(c, data, sizeof(data));
+	if (running_checksum_save(c, good, len))
+		abort();
+	finish_running_checksum(c, NULL);
+
+	/* Each on its own: the first two are the ones that read past an end. */
+#define TRY(change) do {						\
+	struct running_checksum *r;					\
+									\
+	memcpy(&s, good + sizeof(struct csum_state_hdr), sizeof(s));	\
+	change;								\
+	memcpy(bad, good, len);						\
+	memcpy(bad + sizeof(struct csum_state_hdr), &s, sizeof(s));	\
+	r = running_checksum_restore(bad, len);				\
+	taken[n++] = r != NULL;						\
+	if (r)								\
+		finish_running_checksum(r, NULL);			\
+} while (0)
+	TRY(s.bufferedSize = XXH3_INTERNALBUFFER_SIZE + 1);
+	TRY(s.nbStripesSoFar = s.nbStripesPerBlock);
+	TRY(s.nbStripesPerBlock++);
+	TRY(s.secretLimit++);
+	TRY(s.useSeed = !s.useSeed);
+	TRY(s.seed++);
+	/* The bounds themselves are states XXH3 gets into. */
+	TRY((void)0);
+	TRY(s.bufferedSize = XXH3_INTERNALBUFFER_SIZE);
+	TRY(s.nbStripesSoFar = s.nbStripesPerBlock - 1);
+#undef TRY
+	mu_assert_int_eq(9, (int)n);
+	for (unsigned int i = 0; i < n; i++)
+		mu_check(taken[i] == (i >= 6));
 }
 
 /*

@@ -168,6 +168,14 @@ int increase_limits(void) {
 	return 0;
 }
 
+bool path_at_or_below(const char *path, const char *dir)
+{
+	size_t len = strlen(dir);
+
+	return strncmp(path, dir, len) == 0 &&
+	       (path[len] == '\0' || path[len] == '/' || !strcmp(dir, "/"));
+}
+
 char *absolute_path(const char *path)
 {
 	/* longpath-ok: an argument the user typed, never a walked name. */
