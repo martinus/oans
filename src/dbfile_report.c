@@ -21,7 +21,7 @@
 static int query_figure(struct dbhandle *db, const char *sql, uint64_t *out)
 {
 	int64_t v;
-	int ret = query_i64(db->db, sql, &v);
+	int ret = dbfile_query_i64(db->db, sql, &v);
 
 	*out = v;
 	if (ret)
@@ -31,15 +31,10 @@ static int query_figure(struct dbhandle *db, const char *sql, uint64_t *out)
 
 int dbfile_get_identity(struct dbhandle *db, struct dbfile_identity *id)
 {
-	int ret = query_figure(db, "PRAGMA application_id", &id->app_id);
-
-	if (!ret)
-		ret = query_figure(db, "PRAGMA page_size", &id->page_size);
-	if (!ret)
-		ret = query_figure(db, "PRAGMA page_count", &id->page_count);
-	if (!ret)
-		ret = query_figure(db, "PRAGMA freelist_count", &id->freelist);
-	return ret;
+	return query_figure(db, "PRAGMA application_id", &id->app_id) ||
+	       query_figure(db, "PRAGMA page_size", &id->page_size) ||
+	       query_figure(db, "PRAGMA page_count", &id->page_count) ||
+	       query_figure(db, "PRAGMA freelist_count", &id->freelist);
 }
 
 /* The size summary out of memory: a query per figure, the median sorted in
@@ -47,16 +42,12 @@ int dbfile_get_identity(struct dbhandle *db, struct dbfile_identity *id)
 static int size_summary_by_query(struct dbhandle *db,
 				 struct dbfile_size_summary *out)
 {
-	int ret = dbfile_get_file_totals(db, &out->logical, &out->hashed);
-
-	if (!ret)
-		ret = query_figure(db, "select ifnull(max(size),0) from files",
-				   &out->largest);
-	if (!ret)
-		ret = query_figure(db, "select size from files order by size "
+	return dbfile_get_file_totals(db, &out->logical, &out->hashed) ||
+	       query_figure(db, "select ifnull(max(size),0) from files",
+			    &out->largest) ||
+	       query_figure(db, "select size from files order by size "
 			"limit 1 offset (select (count(*)-1)/2 from files)",
 			&out->median);
-	return ret;
 }
 
 /*
@@ -103,13 +94,10 @@ out:
 int dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
 			   uint64_t *hashed)
 {
-	int ret = query_figure(db, "select ifnull(sum(size),0) from files",
-			       logical);
-
-	if (!ret)
-		ret = query_figure(db, "select count(*) from files "
-				   "where digest is not null", hashed);
-	return ret;
+	return query_figure(db, "select ifnull(sum(size),0) from files",
+			    logical) ||
+	       query_figure(db, "select count(*) from files "
+			    "where digest is not null", hashed);
 }
 
 /*
@@ -163,8 +151,6 @@ int dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
 		return 0;
 err:
 	perror_sqlite(ret, "summing up the duplicates");
-	while (top && *ntop)
-		free(top[--*ntop].path);
 	return ret;
 }
 

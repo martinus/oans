@@ -155,7 +155,7 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	int ret;
 
 	*kind = HASHFILE_FOREIGN;
-	ret = query_i64(db, "PRAGMA application_id;", app_id);
+	ret = dbfile_query_i64(db, "PRAGMA application_id;", app_id);
 	if (ret)
 		return ret == SQLITE_NOTADB ? 0 : ret;
 	if (*app_id == OANS_APP_ID) {
@@ -165,18 +165,18 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	if (*app_id != 0)
 		return 0;
 
-	ret = query_i64(db, "select count(*) from sqlite_master;", &v);
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master;", &v);
 	if (ret || v == 0) {
 		if (!ret)
 			*kind = HASHFILE_NEW;
 		return ret;
 	}
 
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type = 'table' and name = 'config';", &v);
 	if (ret || v == 0)
 		return ret;
-	ret = query_i64(db, "select count(*) from config where "
+	ret = dbfile_query_i64(db, "select count(*) from config where "
 			"keyname = 'version_major';", &v);
 	if (!ret && v)
 		*kind = HASHFILE_OLD;
@@ -202,7 +202,7 @@ static int shadow_run_history(sqlite3 *db)
 	unsigned int missing = 0;
 	int ret;
 
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type = 'table' and name = 'run_history';", &table);
 	if (ret)
 		return ret;
@@ -215,7 +215,7 @@ static int shadow_run_history(sqlite3 *db)
 			"pragma_table_info('run_history') where name = %Q;",
 			cols[i]);
 
-		ret = q ? query_i64(db, q, &have) : SQLITE_NOMEM;
+		ret = q ? dbfile_query_i64(db, q, &have) : SQLITE_NOMEM;
 		sqlite3_free(q);
 		if (ret)
 			goto out;

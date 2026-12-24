@@ -669,6 +669,11 @@ static long long rp_num(const char *out, const char *key)
 	return p ? strtoll(p + strlen(key), NULL, 10) : -1;
 }
 
+/* The reports that read everything before they print. */
+static int (*const rp_reports[3])(char *) = {
+	print_metrics_json, print_hashfile_stats, print_hashfile_history,
+};
+
 /*
  * The figures of one report are one snapshot, whatever commits meanwhile: read
  * by a statement each, --json reported more files hashed than tracked. rp_fill()
@@ -677,9 +682,6 @@ static long long rp_num(const char *out, const char *key)
  */
 MU_TEST(test_report_figures_are_one_snapshot_while_a_scan_commits) {
 	void (*ext)(void) = (void (*)(void))rp_meddle_open;
-	int (*const report[3])(char *) = {
-		print_metrics_json, print_hashfile_stats, print_hashfile_history,
-	};
 	char dir[PATH_MAX], *path, *out[3], *err[3];
 	unsigned int commits[3];
 	const char *newest;
@@ -693,7 +695,7 @@ MU_TEST(test_report_figures_are_one_snapshot_while_a_scan_commits) {
 		rp_commits = 0;
 		sqlite3_auto_extension(ext);
 		capture_start(&c);
-		ret[i] = report[i](path);
+		ret[i] = rp_reports[i](path);
 		capture_stop(&c, &out[i], &err[i]);
 		sqlite3_cancel_auto_extension(ext);
 		commits[i] = rp_commits;
@@ -739,9 +741,6 @@ MU_TEST(test_report_figures_are_one_snapshot_while_a_scan_commits) {
  * reusing its WAL for as long.
  */
 MU_TEST(test_report_the_hashfile_is_closed_before_the_first_line) {
-	int (*const report[3])(char *) = {
-		print_metrics_json, print_hashfile_stats, print_hashfile_history,
-	};
 	char dir[PATH_MAX], *path, *out[3], *err[3];
 	struct dbhandle *db = rp_hashfile(dir, "paused.db", &path);
 	struct capture c;
@@ -754,7 +753,7 @@ MU_TEST(test_report_the_hashfile_is_closed_before_the_first_line) {
 	for (int i = 0; i < 3; i++) {
 		rp_printed_at_close = -1;
 		capture_start(&c);
-		ret[i] = report[i](path);
+		ret[i] = rp_reports[i](path);
 		capture_stop(&c, &out[i], &err[i]);
 		printed[i] = rp_printed_at_close;
 	}
@@ -809,9 +808,6 @@ static char *rp_figures(char *out)
  */
 MU_TEST(test_report_a_query_that_fails_is_an_error_and_not_a_zero) {
 	void (*ext)(void) = (void (*)(void))rp_fail_open;
-	int (*const report[3])(char *) = {
-		print_metrics_json, print_hashfile_stats, print_hashfile_history,
-	};
 	/* The queries of its own each report has; opening the hashfile and
 	 * loading the stored config are more. */
 	static const unsigned int queries[3] = { 8, 5, 3 };
@@ -826,7 +822,7 @@ MU_TEST(test_report_a_query_that_fails_is_an_error_and_not_a_zero) {
 	dbfile_close_handle(db);
 	for (int i = 0; i < 3; i++) {
 		capture_start(&c);
-		if (report[i](path))
+		if (rp_reports[i](path))
 			abort();
 		capture_stop(&c, &want, &err);
 		g_free(err);
@@ -837,7 +833,7 @@ MU_TEST(test_report_a_query_that_fails_is_an_error_and_not_a_zero) {
 			rp_statements = 0;
 			sqlite3_auto_extension(ext);
 			capture_start(&c);
-			ret = report[i](path);
+			ret = rp_reports[i](path);
 			capture_stop(&c, &out, &err);
 			sqlite3_cancel_auto_extension(ext);
 			if (ret)

@@ -59,8 +59,8 @@ struct dbfile_dup_group {
  * duplicate totals - groups, files in them, and reclaimable logical bytes.
  * When top != NULL it also fills the top `top_cap` groups by reclaimable bytes
  * (example path = the group's shortest filename) and sets *ntop. Callers
- * wanting only the totals pass top = NULL. Shared by --stats and --json. After
- * a failure there is no path to free.
+ * wanting only the totals pass top = NULL. Shared by --stats and --json. The
+ * caller frees the *ntop paths, after a failure too.
  */
 int dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
 		       uint64_t *dupfiles, uint64_t *reclaim,

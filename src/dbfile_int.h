@@ -150,7 +150,7 @@ uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
  * than a 0: "no such table" and "file is not a database" must not read as
  * "empty".
  */
-int query_i64(sqlite3 *db, const char *sql, int64_t *out);
+int dbfile_query_i64(sqlite3 *db, const char *sql, int64_t *out);
 
 int dbfile_begin_trans(sqlite3 *db);
 int dbfile_exec(sqlite3 *db, const char *sql);

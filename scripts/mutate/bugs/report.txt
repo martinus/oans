@@ -29,9 +29,9 @@
 # what a job seeded without -d reports, the case the key exists to catch.
 # Caught by test_report_json_metrics_of_a_hashfile.
 <<<
-	       have_sc == 0 ? "null" : sc.run_dedupe ? "true" : "false");
+	       r.have_sc == 0 ? "null" : r.sc.run_dedupe ? "true" : "false");
 ===
-	       sc.run_dedupe ? "true" : "false");
+	       r.sc.run_dedupe ? "true" : "false");
 >>>
 
 # ---------------------------------------------------------------- #202
@@ -136,22 +136,18 @@
 # With exit 0, so an alarm on the figures never fired. Caught by
 # test_report_a_query_that_fails_is_an_error_and_not_a_zero.
 <<<
-	    dbfile_get_stats(db, &st) ||
+	    dbfile_get_stats(db, &r->st) ||
 ===
-	    (dbfile_get_stats(db, &st), false) ||
+	    (dbfile_get_stats(db, &r->st), false) ||
 >>>
 
 # --stats prints zeros for counts it could not read
 # As --json did. Caught by
 # test_report_a_query_that_fails_is_an_error_and_not_a_zero.
 <<<
-	ret = dbfile_get_stats(db, &r->st);
-	if (!ret)
-		ret = dbfile_get_size_summary
+	if (dbfile_get_stats(db, &r->st) ||
 ===
-	dbfile_get_stats(db, &r->st);
-	if (!ret)
-		ret = dbfile_get_size_summary
+	if ((dbfile_get_stats(db, &r->st), false) ||
 >>>
 
 # ---------------------------------------------------------------- not shipped
@@ -175,43 +171,15 @@
 	for (int fd = STDOUT_FILENO; fd <= STDOUT_FILENO; fd++)
 >>>
 
-# --json prints with its read transaction open
+# a report prints with its read transaction open
 # Not a shipped bug: written with the one transaction per report. A pager left
-# open kept a running scan from reusing its WAL. The next two are the same.
-# Caught by test_report_the_hashfile_is_closed_before_the_first_line.
-<<<
-	/* See open_report(). */
-	dbfile_close_handle(db);
-	db = NULL;
-===
->>>
-
-# --stats prints with its read transaction open
-# Not a shipped bug, see above. Caught by
+# open kept a running scan from reusing its WAL. Caught by
 # test_report_the_hashfile_is_closed_before_the_first_line.
 <<<
-	if (!db || stats_report_read(db, &r))
-		return -1;
-	/* Before the first line: see open_report(). */
+	ret = gather(db, r);
 	dbfile_close_handle(db);
-	db = NULL;
 ===
-	if (!db || stats_report_read(db, &r))
-		return -1;
->>>
-
-# --history prints with its read transaction open
-# Not a shipped bug, see above. Caught by
-# test_report_the_hashfile_is_closed_before_the_first_line.
-<<<
-	    dbfile_get_recent_runs(db, rows, ARRAY_SIZE(rows), &nrows))
-		return -1;
-	/* Before the first line: see open_report(). */
-	dbfile_close_handle(db);
-	db = NULL;
-===
-	    dbfile_get_recent_runs(db, rows, ARRAY_SIZE(rows), &nrows))
-		return -1;
+	ret = gather(db, r);
 >>>
 
 # The summary credits the copied bytes to the wrong count
