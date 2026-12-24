@@ -280,12 +280,31 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	return 0;
 }
 
+/*
+ * The exit status of a scan run that ended with `ret`; after the last print.
+ *
+ * Output nobody got, or a real error, is 1, as EXIT STATUS says: `ret` is
+ * whatever the error's source returned - a SQLite code, an errno - and
+ * SQLITE_INTERNAL is 2, which reads as EXIT_INCOMPLETE. Then what a shell
+ * reports for a signalled child, so a wrapper sees "interrupted". It comes
+ * second because an error found on the way out is the more useful status and
+ * not the signal's doing, but replaces an incomplete run's (#284: a replay that
+ * had lost a root exited 2 when interrupted).
+ */
+static int final_status(int ret, bool incomplete)
+{
+	if (stdout_lost() || (ret && !incomplete))
+		return 1;
+	if (interrupted())
+		return 128 + interrupt_signo();
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
 	int ret;
 	struct scan_roots sr = {0};
 	struct run_result res = {0};
-	bool signalled = false;
 	struct scan_config replay = {0};
 	struct dedupe_driver dd = {0};
 	_cleanup_(run_request_free) struct run_request req = {0};
@@ -381,31 +400,7 @@ int main(int argc, char **argv)
 		show_mem_stats();
 #endif
 
-	/* After the last print: a report nobody got is a failed run. */
-	if (stdout_lost()) {
-		ret = 1;
-		res.incomplete = false;
-	}
-
-	/*
-	 * What a shell reports for a signalled child, so a wrapper sees
-	 * "interrupted" rather than a distinct oans failure. Last, and only over
-	 * a success or an incomplete run (#284: a replay that had lost a root
-	 * exited 2 when interrupted): a real error found on the way out is the
-	 * more useful status, and it is not the signal's doing.
-	 */
-	if (interrupted() && (!ret || res.incomplete)) {
-		ret = 128 + interrupt_signo();
-		signalled = true;
-	}
-
-	/*
-	 * Every other failure carries whatever its source returned - a SQLite
-	 * code, an errno - and SQLITE_INTERNAL is 2, which reads as
-	 * EXIT_INCOMPLETE. EXIT STATUS says 1 for all of them.
-	 */
-	if (ret && !res.incomplete && !signalled)
-		ret = 1;
+	ret = final_status(ret, res.incomplete);
 
 	/* Here and nowhere else, so that a run that failed or was interrupted
 	 * ends its --progress=json stream like any other (a no-op without). */
