@@ -354,3 +354,14 @@
 ===
 	return open_handle(filename, false, 0);
 >>>
+
+# a report's figures come from several snapshots
+# Each statement of --json, --stats and --history read its own, so a scan that
+# committed between two of them made a report count more files hashed than
+# tracked. Caught by
+# test_report_figures_are_one_snapshot_while_a_scan_commits.
+<<<
+	if (db && dbfile_snapshot_begin(db)) {
+===
+	if (false && dbfile_snapshot_begin(db)) {
+>>>

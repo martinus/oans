@@ -18,13 +18,16 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <glib.h>
 
@@ -84,6 +87,87 @@ static void fmt_localtime(int64_t ts, const char *fmt, char *buf, size_t n)
 	strftime(buf, n, fmt, &tm);
 }
 
+/* Open the hashfile for a report mode; NULL once it said why not. */
+static struct dbhandle *open_report(char *filename)
+{
+	struct dbhandle *db = dbfile_open_handle_ro(filename);
+
+	if (!db)
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+	return db;
+}
+
+/*
+ * Have `gather` read all of a report into `r`; nonzero once it was said why it
+ * could not. A report prints after this, so a failure leaves no half of one.
+ *
+ * What is read through the handle is one transaction, and while that is open a
+ * running scan cannot reuse its WAL. Printing can block for as long as somebody
+ * looks at a pager, or for good after a Ctrl-Z, so no report holds a handle
+ * while it prints. -L has to: it is a line per file.
+ */
+static int read_report(char *filename,
+		       int (*gather)(struct dbhandle *db, void *r), void *r)
+{
+	struct dbhandle *db = open_report(filename);
+	int ret;
+
+	if (!db)
+		return -1;
+	ret = gather(db, r);
+	dbfile_close_handle(db);
+	return ret;
+}
+
+/* Everything --stats prints, read before the first line of it. */
+struct stats_report {
+	struct dbfile_config		cfg;
+	struct dbfile_identity		id;
+	struct scan_config		sc;
+	int				have_sc;
+	struct dbfile_stats		st;
+	struct dbfile_size_summary	sz;
+	uint64_t			groups, dupfiles, reclaim;
+	struct dbfile_dup_group		top[10];
+	int				ntop;
+	double				t_load, t_analysis;
+};
+
+static void stats_report_free(struct stats_report *r)
+{
+	scan_config_free(&r->sc);
+	while (r->ntop)
+		free(r->top[--r->ntop].path);
+}
+
+static int stats_report_read(struct dbhandle *db, void *arg)
+{
+	struct stats_report *r = arg;
+	double t0;
+
+	if (dbfile_get_config(db, &r->cfg) || dbfile_get_identity(db, &r->id))
+		return -1;
+	r->have_sc = dbfile_load_scan_config(db, &r->sc);
+	if (r->have_sc < 0)
+		return -1;
+
+	/* files: count/hashed/logical/largest/median, one scan of the sizes. */
+	t0 = g_get_monotonic_time() / 1e6;
+	if (dbfile_get_stats(db, &r->st) ||
+	    dbfile_get_size_summary(db, r->st.num_files, &r->sz))
+		return -1;
+	r->t_load = g_get_monotonic_time() / 1e6 - t0;
+
+	/* whole-file duplicates: one group-by feeds every figure. */
+	t0 = g_get_monotonic_time() / 1e6;
+	if (dbfile_dup_summary(db, &r->groups, &r->dupfiles, &r->reclaim,
+			       r->top, ARRAY_SIZE(r->top), &r->ntop))
+		return -1;
+	r->t_analysis = g_get_monotonic_time() / 1e6 - t0;
+	return 0;
+}
+
 /*
  * Print a human-readable report about a hashfile (folds in the old hashstats
  * tool): identity, contents, how much whole-file duplication it records, and
@@ -91,39 +175,23 @@ static void fmt_localtime(int64_t ts, const char *fmt, char *buf, size_t n)
  */
 int print_hashfile_stats(char *filename)
 {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
-	struct dbfile_config cfg;
-	struct dbfile_stats st = {0};
-	struct dbfile_identity id;
-	struct dbfile_size_summary sz;
+	_cleanup_(stats_report_free) struct stats_report r = {0};
+	const struct dbfile_config *cfg = &r.cfg;
+	const struct dbfile_identity *id = &r.id;
+	const struct scan_config *sc = &r.sc;
 	struct stat sb;
-	struct dbfile_dup_group top[10];
 	char uuid_str[37] = "";
 	char htype[9] = "", b1[16], b2[16];
-	int k, ntop = 0, i;
+	int k, i;
 	uint64_t files, hashed, unhashed, logical;
-	uint64_t groups = 0, dupfiles = 0, reclaim = 0;
-	double t0, t_load, t_analysis;
 
-	db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
-		return -1;
-	}
-	if (dbfile_get_config(db, &cfg))
+	if (read_report(filename, stats_report_read, &r))
 		return -1;
 
-	/*
-	 * Print each section as its data becomes ready, so on a large hashfile
-	 * the identity shows instantly instead of after the whole (seconds-long)
-	 * analysis. --- identity: config + a few pragmas, effectively free. ---
-	 */
-	uuid_unparse(cfg.fs_uuid, uuid_str);
-	memcpy(htype, cfg.hash_type, 8);
+	uuid_unparse(cfg->fs_uuid, uuid_str);
+	memcpy(htype, cfg->hash_type, 8);
 	for (k = 7; k >= 0 && (htype[k] == ' ' || htype[k] == '\0'); k--)
 		htype[k] = '\0';
-	dbfile_get_identity(db, &id);
 
 	/* escape-ok: oans's own --hashfile argument. */
 	printf("%s%soans hashfile%s  %s", col_bold, col_blue, col_reset, filename);
@@ -131,62 +199,46 @@ int print_hashfile_stats(char *filename)
 	if (stat(filename, &sb) == 0)
 		printf("  %s(%s on disk)%s", col_dim, human_size(sb.st_size), col_reset);
 	printf("\n");
-	printf("  %sformat%s          %d.%d%s\n", col_dim, col_reset, cfg.major,
-	       cfg.minor, id.app_id == OANS_APP_ID ? "  (oans)" : "");
+	printf("  %sformat%s          %d.%d%s\n", col_dim, col_reset, cfg->major,
+	       cfg->minor, id->app_id == OANS_APP_ID ? "  (oans)" : "");
 	printf("  %shashing%s         %s, %s blocks\n", col_dim, col_reset,
-	       htype, human_size(cfg.blocksize));
+	       htype, human_size(cfg->blocksize));
 	printf("  %sfilesystem%s      %s\n", col_dim, col_reset, uuid_str);
-	if (id.page_count > 0)
+	if (id->page_count > 0)
 		printf("  %sfree space%s      %s   %s(%.1f%% of the file, reclaimed by a VACUUM)%s\n",
-		       col_dim, col_reset, human_size(id.freelist * id.page_size),
-		       col_dim, 100.0 * id.freelist / id.page_count, col_reset);
-	fflush(stdout);
+		       col_dim, col_reset, human_size(id->freelist * id->page_size),
+		       col_dim, 100.0 * id->freelist / id->page_count, col_reset);
 
 	/* --- stored scan config (self-describing hashfile), if any --- */
-	{
-		struct scan_config sc;
-		int have = dbfile_load_scan_config(db, &sc);
+	if (r.have_sc) {
+		char *opts = scan_config_options_str(sc);
+		_cleanup_(freep) char *hf = shell_quote(filename);
 
-		/* The load printed why; a report must not read it as "none". */
-		if (have < 0)
-			return -1;
-		if (have > 0) {
-			char *opts = scan_config_options_str(&sc);
-			_cleanup_(freep) char *hf = shell_quote(filename);
+		/* escape-ok: shell_quote() leaves no control byte. */
+		printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
+		       col_bold, col_blue, col_reset, col_dim, hf, col_reset);
+		printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
+		free(opts);
+		for (i = 0; i < sc->nroots; i++) {
+			declare_display_path(disp, sc->roots[i]);
 
-			/* escape-ok: shell_quote() leaves no control byte. */
-			printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
-			       col_bold, col_blue, col_reset, col_dim, hf, col_reset);
-			printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
-			free(opts);
-			for (i = 0; i < sc.nroots; i++) {
-				declare_display_path(disp, sc.roots[i]);
+			printf("  %s%s%s %s\n", col_dim,
+			       i == 0 ? "paths      " : "           ",
+			       col_reset, disp);
+		}
+		for (i = 0; i < sc->nexcludes; i++) {
+			declare_display_path(disp, sc->excludes[i]);
 
-				printf("  %s%s%s %s\n", col_dim,
-				       i == 0 ? "paths      " : "           ",
-				       col_reset, disp);
-			}
-			for (i = 0; i < sc.nexcludes; i++) {
-				declare_display_path(disp, sc.excludes[i]);
-
-				printf("  %s%s%s %s\n", col_dim,
-				       i == 0 ? "excludes   " : "           ",
-				       col_reset, disp);
-			}
-			fflush(stdout);
-			scan_config_free(&sc);
+			printf("  %s%s%s %s\n", col_dim,
+			       i == 0 ? "excludes   " : "           ",
+			       col_reset, disp);
 		}
 	}
 
-	/* files: count/hashed/logical/largest/median, one scan of the sizes. */
-	t0 = g_get_monotonic_time() / 1e6;
-	dbfile_get_stats(db, &st);
-	files = st.num_files;
-	dbfile_get_size_summary(db, files, &sz);
-	hashed = sz.hashed;
-	logical = sz.logical;
+	files = r.st.num_files;
+	hashed = r.sz.hashed;
+	logical = r.sz.logical;
 	unhashed = files - hashed;
-	t_load = g_get_monotonic_time() / 1e6 - t0;
 
 	printf("\n%s%sfiles%s\n", col_bold, col_blue, col_reset);
 	printf("  %stracked%s         %"PRIu64"\n", col_dim, col_reset, files);
@@ -194,8 +246,8 @@ int print_hashfile_stats(char *filename)
 	if (unhashed)
 		printf("  %sunread%s          %"PRIu64"   %s(no file digest: unique size, or hashing not finished)%s\n",
 		       col_dim, col_reset, unhashed, col_dim, col_reset);
-	printf("  %sextent hashes%s   %"PRIu64"\n", col_dim, col_reset, st.num_e_hashes);
-	printf("  %sblock hashes%s    %"PRIu64, col_dim, col_reset, st.num_b_hashes);
+	printf("  %sextent hashes%s   %"PRIu64"\n", col_dim, col_reset, r.st.num_e_hashes);
+	printf("  %sblock hashes%s    %"PRIu64, col_dim, col_reset, r.st.num_b_hashes);
 	/*
 	 * Block hashes only serve --dedupe-options=partial. If the stored scan
 	 * config no longer uses it they are dead weight that no future run will
@@ -203,62 +255,45 @@ int print_hashfile_stats(char *filename)
 	 * file is re-hashed, which on a stable tree never happens (#160). Say so
 	 * here, where the user is already looking at what the hashfile costs.
 	 */
-	if (st.num_b_hashes) {
-		struct scan_config sc = {0};
-		int have = dbfile_load_scan_config(db, &sc);
-
-		/* >0 means a config was loaded, 0 that none is stored. */
-		if (have < 0)
-			return -1;
-		if (have > 0 && !sc.do_block_hash)
-			printf("   %s(unused by the stored config; "
-			       "--prune-block-hashes reclaims them)%s",
-			       col_yellow, col_reset);
-		scan_config_free(&sc);
-	}
+	if (r.st.num_b_hashes && r.have_sc && !sc->do_block_hash)
+		printf("   %s(unused by the stored config; "
+		       "--prune-block-hashes reclaims them)%s",
+		       col_yellow, col_reset);
 	printf("\n");
 	printf("  %slogical data%s    %s\n", col_dim, col_reset, human_size(logical));
 	printf("  %sfile sizes%s      avg %s", col_dim, col_reset,
 	       human_size(files ? logical / files : 0));
-	printf(" %s·%s median %s", col_dim, col_reset, human_size(sz.median));
-	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(sz.largest));
-	fflush(stdout);
-
-	/* --- whole-file duplicates: ONE group-by feeds every figure below --- */
-	t0 = g_get_monotonic_time() / 1e6;
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 10, &ntop);
-	t_analysis = g_get_monotonic_time() / 1e6 - t0;
+	printf(" %s·%s median %s", col_dim, col_reset, human_size(r.sz.median));
+	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(r.sz.largest));
 
 	printf("\n%s%swhole-file duplicates%s\n", col_bold, col_blue, col_reset);
-	printf("  %sgroups%s          %"PRIu64"\n", col_dim, col_reset, groups);
-	printf("  %sfiles in groups%s %"PRIu64"\n", col_dim, col_reset, dupfiles);
+	printf("  %sgroups%s          %"PRIu64"\n", col_dim, col_reset, r.groups);
+	printf("  %sfiles in groups%s %"PRIu64"\n", col_dim, col_reset, r.dupfiles);
 	printf("  %sduplicated%s      %s%s%s   %s(%.1f%% of tracked data; logical - already"
 	       " freed if deduped, see --history)%s\n",
-	       col_dim, col_reset, col_green, human_size(reclaim), col_reset,
-	       col_dim, logical ? 100.0 * reclaim / logical : 0.0, col_reset);
-	if (ntop)
+	       col_dim, col_reset, col_green, human_size(r.reclaim), col_reset,
+	       col_dim, logical ? 100.0 * r.reclaim / logical : 0.0, col_reset);
+	if (r.ntop)
 		printf("  %stop groups%s      %ssize x copies · duplicated · example%s\n",
 		       col_dim, col_reset, col_dim, col_reset);
-	for (i = 0; i < ntop; i++) {
+	for (i = 0; i < r.ntop; i++) {
 		char szb[48], wb[32];
 
-		snprintf(szb, sizeof(szb), "%s x %"PRIu64, human_size(top[i].size),
-			 top[i].count);
-		snprintf(wb, sizeof(wb), "%s", human_size(top[i].waste));
-		const char *raw = top[i].path ? top[i].path : "";
+		snprintf(szb, sizeof(szb), "%s x %"PRIu64, human_size(r.top[i].size),
+			 r.top[i].count);
+		snprintf(wb, sizeof(wb), "%s", human_size(r.top[i].waste));
+		const char *raw = r.top[i].path ? r.top[i].path : "";
 		declare_display_path(example, raw);
 
 		printf("    %-18s %s%10s%s  %s\n", szb, col_dim, wb, col_reset,
 		       example);
-		free(top[i].path);
 	}
-	fflush(stdout);
 
 	printf("\n%s%stiming%s\n", col_bold, col_blue, col_reset);
 	printf("  %sload%s            %s\n", col_dim, col_reset,
-	       fmt_dur(b1, sizeof(b1), t_load));
+	       fmt_dur(b1, sizeof(b1), r.t_load));
 	printf("  %sdup analysis%s    %s   %s(the group-by over %"PRIu64" files)%s\n",
-	       col_dim, col_reset, fmt_dur(b2, sizeof(b2), t_analysis),
+	       col_dim, col_reset, fmt_dur(b2, sizeof(b2), r.t_analysis),
 	       col_dim, hashed, col_reset);
 	return 0;
 }
@@ -299,8 +334,7 @@ static void print_json_str(const char *s)
 }
 
 /* One --history timeline row. */
-static void print_history_row(const struct dbfile_run_row *row,
-			      void *arg [[maybe_unused]])
+static void print_history_row(const struct dbfile_run_row *row)
 {
 	char when[32];
 
@@ -319,97 +353,114 @@ static void print_history_row(const struct dbfile_run_row *row,
 	printf("\n");
 }
 
+/* Everything --history prints. */
+struct history_report {
+	struct run_summary	sum;
+	struct dbfile_run_row	rows[20];
+	int			nrows;
+};
+
+static int history_report_read(struct dbhandle *db, void *arg)
+{
+	struct history_report *r = arg;
+
+	return dbfile_get_run_summary(db, &r->sum) ||
+	       dbfile_get_recent_runs(db, r->rows, ARRAY_SIZE(r->rows),
+				      &r->nrows);
+}
+
 int print_hashfile_history(char *filename)
 {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
-	struct run_summary sum;
+	struct history_report r;
+	const struct run_summary *sum = &r.sum;
 	char since[32];
 
-	db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
-		return -1;
-	}
-	if (dbfile_get_run_summary(db, &sum))
+	if (read_report(filename, history_report_read, &r))
 		return -1;
 
 	/* escape-ok: oans's own --hashfile argument. */
 	printf("%s%soans history%s  %s\n", col_bold, col_blue, col_reset, filename);
-	if (sum.runs == 0) {
+	if (sum->runs == 0) {
 		printf("  %sno runs recorded yet%s\n", col_dim, col_reset);
 		return 0;
 	}
 
-	fmt_localtime(sum.first_ts, "%Y-%m-%d", since, sizeof(since));
+	fmt_localtime(sum->first_ts, "%Y-%m-%d", since, sizeof(since));
 	printf("  %ssince%s        %s  %s(%"PRIu64" run%s)%s\n", col_dim, col_reset,
-	       since, col_dim, sum.runs, sum.runs == 1 ? "" : "s", col_reset);
+	       since, col_dim, sum->runs, sum->runs == 1 ? "" : "s", col_reset);
 	printf("  %sreclaimed%s    %s%s%s total\n", col_dim, col_reset, col_green,
-	       human_size(sum.total_reclaimed), col_reset);
+	       human_size(sum->total_reclaimed), col_reset);
 	printf("  %sfiles hashed%s %"PRIu64" %s(cumulative)%s\n", col_dim, col_reset,
-	       sum.total_files, col_dim, col_reset);
+	       sum->total_files, col_dim, col_reset);
 
 	printf("\n  %srecent%s   %sdate · reclaimed · elapsed · files · mode%s\n",
 	       col_dim, col_reset, col_dim, col_reset);
-	dbfile_iter_recent_runs(db, print_history_row, NULL);
+	for (int i = 0; i < r.nrows; i++)
+		print_history_row(&r.rows[i]);
 	return 0;
+}
+
+/* Everything --json prints. */
+struct metrics_report {
+	struct dbfile_config	cfg;
+	struct dbfile_stats	st;
+	struct run_summary	sum;
+	struct scan_config	sc;
+	int			have_sc;
+	uint64_t		logical, hashed, groups, dupfiles, reclaimable;
+};
+
+static int metrics_report_read(struct dbhandle *db, void *arg)
+{
+	struct metrics_report *r = arg;
+
+	if (dbfile_get_config(db, &r->cfg) ||
+	    dbfile_get_run_summary(db, &r->sum) ||
+	    dbfile_get_stats(db, &r->st) ||
+	    dbfile_get_file_totals(db, &r->logical, &r->hashed) ||
+	    dbfile_dup_summary(db, &r->groups, &r->dupfiles, &r->reclaimable,
+			       NULL, 0, NULL))
+		return -1;
+	r->have_sc = dbfile_load_scan_config(db, &r->sc);
+	return r->have_sc < 0 ? -1 : 0;
 }
 
 int print_metrics_json(char *filename)
 {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
-	struct dbfile_config cfg;
-	struct dbfile_stats st = {0};
-	struct run_summary sum;
-	struct scan_config sc = {0};
-	uint64_t logical, hashed, groups, dupfiles, reclaimable;
-	int have_sc;
+	struct metrics_report r = {0};
+	const struct run_summary *sum = &r.sum;
 
-	db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
+	if (read_report(filename, metrics_report_read, &r))
 		return -1;
-	}
-	if (dbfile_get_config(db, &cfg) || dbfile_get_run_summary(db, &sum))
-		return -1;
-	/* Before the first byte of output, so a failure leaves no half object. */
-	have_sc = dbfile_load_scan_config(db, &sc);
-	if (have_sc < 0)
-		return -1;
-	dbfile_get_stats(db, &st);
-
-	dbfile_get_file_totals(db, &logical, &hashed);
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaimable, NULL, 0, NULL);
 
 	printf("{\n  \"hashfile\": ");
 	print_json_str(filename);
 	printf(",\n");
-	printf("  \"format\": \"%d.%d\",\n", cfg.major, cfg.minor);
-	printf("  \"block_size\": %u,\n", cfg.blocksize);
-	printf("  \"files_tracked\": %"PRIu64",\n", st.num_files);
-	printf("  \"files_hashed\": %"PRIu64",\n", hashed);
-	printf("  \"extent_hashes\": %"PRIu64",\n", st.num_e_hashes);
-	printf("  \"block_hashes\": %"PRIu64",\n", st.num_b_hashes);
-	printf("  \"logical_bytes\": %"PRIu64",\n", logical);
-	printf("  \"dup_groups\": %"PRIu64",\n", groups);
-	printf("  \"dup_files\": %"PRIu64",\n", dupfiles);
+	printf("  \"format\": \"%d.%d\",\n", r.cfg.major, r.cfg.minor);
+	printf("  \"block_size\": %u,\n", r.cfg.blocksize);
+	printf("  \"files_tracked\": %"PRIu64",\n", r.st.num_files);
+	printf("  \"files_hashed\": %"PRIu64",\n", r.hashed);
+	printf("  \"extent_hashes\": %"PRIu64",\n", r.st.num_e_hashes);
+	printf("  \"block_hashes\": %"PRIu64",\n", r.st.num_b_hashes);
+	printf("  \"logical_bytes\": %"PRIu64",\n", r.logical);
+	printf("  \"dup_groups\": %"PRIu64",\n", r.groups);
+	printf("  \"dup_files\": %"PRIu64",\n", r.dupfiles);
 	/* Logical upper bound; real disk freed is smaller on compressed fs. */
-	printf("  \"reclaimable_logical_bytes\": %"PRIu64",\n", reclaimable);
-	printf("  \"runs\": %"PRIu64",\n", sum.runs);
-	printf("  \"reclaimed_total_bytes\": %"PRIu64",\n", sum.total_reclaimed);
+	printf("  \"reclaimable_logical_bytes\": %"PRIu64",\n", r.reclaimable);
+	printf("  \"runs\": %"PRIu64",\n", sum->runs);
+	printf("  \"reclaimed_total_bytes\": %"PRIu64",\n", sum->total_reclaimed);
 	/*
 	 * Split so a dashboard can alarm on the latest run rather than on a
 	 * lifetime total, which only ever grows and so cannot distinguish "last
 	 * night lost a subtree" from "one run did, months ago" (#145).
 	 */
 	printf("  \"scan_skipped_last_run\": {\n");
-	printf("    \"permission\": %"PRIu64",\n", sum.last_skip_permission);
-	printf("    \"unreadable\": %"PRIu64",\n", sum.last_skip_unreadable);
-	printf("    \"path_too_long\": %"PRIu64",\n", sum.last_skip_path_too_long);
-	printf("    \"unsupported_fs\": %"PRIu64"\n", sum.last_skip_unsupported_fs);
+	printf("    \"permission\": %"PRIu64",\n", sum->last_skip_permission);
+	printf("    \"unreadable\": %"PRIu64",\n", sum->last_skip_unreadable);
+	printf("    \"path_too_long\": %"PRIu64",\n", sum->last_skip_path_too_long);
+	printf("    \"unsupported_fs\": %"PRIu64"\n", sum->last_skip_unsupported_fs);
 	printf("  },\n");
-	printf("  \"scan_skipped_errors_total\": %"PRIu64",\n", sum.total_skip_errors);
+	printf("  \"scan_skipped_errors_total\": %"PRIu64",\n", sum->total_skip_errors);
 	/*
 	 * Whether the stored config deduplicates at all. A job seeded without -d
 	 * reports 0 reclaimed forever, which is also what a healthy job on a
@@ -418,15 +469,15 @@ int print_metrics_json(char *filename)
 	 * the key without guarding for it.
 	 */
 	printf("  \"scan_configured_dedupe\": %s,\n",
-	       have_sc == 0 ? "null" : sc.run_dedupe ? "true" : "false");
-	scan_config_free(&sc);
+	       r.have_sc == 0 ? "null" : r.sc.run_dedupe ? "true" : "false");
+	scan_config_free(&r.sc);
 	/*
 	 * Deliberately outside the error object: a skipped snapshot is a saving,
 	 * not a fault, but it does mean the run covered less than the tree (#156).
 	 */
 	printf("  \"readonly_subvols_skipped_last_run\": %"PRIu64",\n",
-	       sum.last_readonly_subvols);
-	printf("  \"last_run_ts\": %"PRId64"\n", sum.last_ts);
+	       sum->last_readonly_subvols);
+	printf("  \"last_run_ts\": %"PRId64"\n", sum->last_ts);
 	printf("}\n");
 	return 0;
 }
@@ -513,17 +564,45 @@ int prune_block_hashes(char *filename)
 
 int list_db_files(char *filename)
 {
-	int ret;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = open_report(filename);
 
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
-		return -1;
-	}
+	/* Prints as it reads, see read_report(). */
+	return db ? dbfile_iter_files(db, &print_file) : -1;
+}
 
-	ret = dbfile_iter_files(db, &print_file);
-	return ret;
+/*
+ * The next open() would otherwise become the closed one of 0, 1 and 2 and take
+ * what is printed: the filesystem probe opens a scanned file for writing.
+ * The root directory is always there, and neither a read nor a write of it
+ * succeeds, so stdout_lost() and a file list on stdin fail as on a closed one.
+ */
+void std_fds_claim(void)
+{
+	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+		/* The lowest free number is fd: those below it are taken. */
+		if (fcntl(fd, F_GETFD) == -1)
+			/* longpath-ok: a fixed name, never a scanned file. */
+			(void)!open("/", O_RDONLY | O_DIRECTORY);
+}
+
+/*
+ * stdio keeps an error flag for a failed write but not its errno, so a reader
+ * that is gone is told by poll(): POLLERR on a pipe nobody reads. It usually
+ * kills the run with SIGPIPE; where the signal is ignored (a systemd unit's
+ * default) the run goes on and ends as if it had been read.
+ */
+bool stdout_lost(void)
+{
+	struct pollfd out = { .fd = STDOUT_FILENO };
+
+	fflush(stdout);
+	if (!ferror(stdout))
+		return false;
+	if (poll(&out, 1, 0) > 0 && (out.revents & (POLLERR | POLLHUP)))
+		return false;
+	eprintf("Error: the output is incomplete, writing to standard output "
+		"failed\n");
+	return true;
 }
 
 void print_version(void)

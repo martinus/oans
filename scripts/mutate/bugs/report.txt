@@ -29,9 +29,9 @@
 # what a job seeded without -d reports, the case the key exists to catch.
 # Caught by test_report_json_metrics_of_a_hashfile.
 <<<
-	       have_sc == 0 ? "null" : sc.run_dedupe ? "true" : "false");
+	       r.have_sc == 0 ? "null" : r.sc.run_dedupe ? "true" : "false");
 ===
-	       sc.run_dedupe ? "true" : "false");
+	       r.sc.run_dedupe ? "true" : "false");
 >>>
 
 # ---------------------------------------------------------------- #202
@@ -76,9 +76,9 @@
 # job's, it tells the user to throw away what the next run needs. Caught by
 # test_report_stats_show_the_stored_scan_and_unused_block_hashes.
 <<<
-		if (have > 0 && !sc.do_block_hash)
+	if (r.st.num_b_hashes && r.have_sc && !sc->do_block_hash)
 ===
-		if (have > 0)
+	if (r.st.num_b_hashes && r.have_sc)
 >>>
 
 # --prune-block-hashes measures before closing
@@ -109,7 +109,78 @@
 ===
 >>>
 
+# ---------------------------------------------------------------- lost output
+
+# output that could not be written is no error
+# A report sent to a full disk was lost with exit 0 and no message. Caught by
+# test_report_lost_output_is_noticed_but_not_a_gone_reader.
+<<<
+	if (!ferror(stdout))
+		return false;
+===
+	return false;
+>>>
+
+# a closed standard descriptor is the next file opened
+# Whatever oans opened first took the number, and with it what is printed.
+# Caught by test_report_a_closed_standard_fd_is_not_the_next_file_opened.
+<<<
+			(void)!open("/", O_RDONLY | O_DIRECTORY);
+===
+			;
+>>>
+
+# ---------------------------------------------------------------- queries
+
+# --json prints zeros for counts it could not read
+# With exit 0, so an alarm on the figures never fired. Caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+<<<
+	    dbfile_get_stats(db, &r->st) ||
+===
+	    (dbfile_get_stats(db, &r->st), false) ||
+>>>
+
+# --stats prints zeros for counts it could not read
+# As --json did. Caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+<<<
+	if (dbfile_get_stats(db, &r->st) ||
+===
+	if ((dbfile_get_stats(db, &r->st), false) ||
+>>>
+
 # ---------------------------------------------------------------- not shipped
+
+# A reader that went away is reported as lost output
+# Not a shipped bug: written with stdout_lost(). `oans --stats | head` with
+# SIGPIPE ignored, as in a systemd unit, would exit 1 with a message. Caught by
+# test_report_lost_output_is_noticed_but_not_a_gone_reader.
+<<<
+	if (poll(&out, 1, 0) > 0 && (out.revents & (POLLERR | POLLHUP)))
+		return false;
+===
+>>>
+
+# Only a closed stdout is claimed
+# Not a shipped bug: the first version of std_fds_claim(). Caught by
+# test_report_a_closed_standard_fd_is_not_the_next_file_opened.
+<<<
+	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+===
+	for (int fd = STDOUT_FILENO; fd <= STDOUT_FILENO; fd++)
+>>>
+
+# a report prints with its read transaction open
+# Not a shipped bug: written with the one transaction per report. A pager left
+# open kept a running scan from reusing its WAL. Caught by
+# test_report_the_hashfile_is_closed_before_the_first_line.
+<<<
+	ret = gather(db, r);
+	dbfile_close_handle(db);
+===
+	ret = gather(db, r);
+>>>
 
 # The summary credits the copied bytes to the wrong count
 # Not a shipped bug: written for #373, when the copy counters moved into
@@ -128,7 +199,7 @@
 # A space in its name, and the pasted command named another file. Caught by
 # test_report_stats_show_the_stored_scan_and_unused_block_hashes.
 <<<
-			_cleanup_(freep) char *hf = shell_quote(filename);
+		_cleanup_(freep) char *hf = shell_quote(filename);
 ===
-			_cleanup_(freep) char *hf = strdup(filename);
+		_cleanup_(freep) char *hf = strdup(filename);
 >>>

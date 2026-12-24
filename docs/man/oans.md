@@ -497,8 +497,18 @@ to, a replay included.
     (computed exactly up front) and `work_done_bytes` counts up to it; these
     drive the smooth dedupe progress bar and are emitted raw (never clamped
     backwards), so `work_done_bytes` is non-decreasing and reaches
-    `work_total_bytes` on the last dedupe line. The final line is
-    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...}`.
+    `work_total_bytes` on the last dedupe line. A file whose hashes were taken
+    over from one with the same extent layout counts in `bytes` like one that
+    was read, so a scan that ran to its end finishes with a hashing line whose
+    `bytes` equals `bytes_total`. The final line is
+    `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...,"exit_status":...}`.
+    A scan or dedupe run ends with it also when it failed or was interrupted:
+    `exit_status` is what `oans` exits with (see *EXIT STATUS*), and the other
+    fields say what was done until then: `files_scanned` is the files that
+    needed hashing, or of a scan that was cut short the ones it had hashed. A
+    run killed outright prints none, by a second Ctrl-C or by **SIGPIPE** when
+    the reader of its output is gone; nor does a command line that `oans`
+    refuses, or a report mode such as **\--json**.
     Fields that are not yet known (an ETA, a rate) are omitted; a consumer
     reading a line at a time can ignore any line that is not valid JSON.
     Diagnostics share standard error with the stream (an unreadable file, a
@@ -695,7 +705,11 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
     replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
-    seconds with it. The next run hashes those files again.
+    seconds with it. The next run hashes those files again. Also when standard
+    output could not be written (a full disk, a closed descriptor), so that a
+    lost report is not taken for a good one; a scan or dedupe has done its work
+    nevertheless. A reader that stops early, as in `oans ... | head`, is not an
+    error.
 
 **2**
   ~ The run completed, but covered **less than it was asked to**: a path named

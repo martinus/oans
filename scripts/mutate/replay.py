@@ -20,7 +20,8 @@ Verdicts are mutate_core's own (`evaluate`, `baseline`, `report`), through
 mutate.py's wrappers: a survivor whose run skipped a test the baseline ran is
 rerun, and `error` if it never runs without a skip that comes and goes. Only
 the scheduling is oans's. The run fails when a block survives, when the tool
-could not score one (`error`), or when a target is not compiled into ./test.
+could not score one (`error`), when only the compiler refused one
+(`compiler`), or when a target is not compiled into ./test.
 
 Lanes default to twice the cores: a caught mutant often sleeps rather than
 computes (a walk that never ends waits out its test's alarm, a lock never
@@ -110,7 +111,12 @@ def usable_cores():
 
 
 def probe(lane, args):
-    """mutate_core.check_target_is_built, for whichever target the lane holds."""
+    """mutate_core.check_target_is_built, for whichever target the lane holds,
+    and the pre-filter's own check."""
+    try:
+        mutate.check_syntax_filter(lane, args)
+    except RuntimeError as e:
+        return str(e)
     with open(lane.target, encoding="utf-8") as f:
         original = f.read()
     lane.write_target("%s\n#error %s\n" % (original, mutate_core.PROBE_MARKER))
@@ -262,7 +268,10 @@ def main(argv=None):
         original = next(o for p, _, o, _ in jobs if p == path)
         print("\n=== %s ===" % path, end="")
         counts = mutate_core.report(mine, a, original, harness)
-        failed |= bool(counts["survived"] or counts["error"])
+        failed |= bool(counts["survived"] or counts["error"] or
+                       counts["compiler"])
+    mutate.report_compiler([r["name"] for r in results
+                            if r["verdict"] == "compiler"])
     for p in problems:
         print("\nreplay: %s" % p)
     print("\nreplay: %d blocks in %.0fs%s"

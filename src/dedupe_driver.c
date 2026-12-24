@@ -116,6 +116,17 @@ static void release_scan_memory(void)
 #endif
 }
 
+/*
+ * The run's file count: what was queued for hashing, or, for a scan cut short,
+ * the files that got their hashes, read or copied.
+ */
+static uint64_t files_done(uint64_t queued, const struct scan_totals *scan,
+			   const struct layout_copy_stats *copied,
+			   bool cut_short)
+{
+	return cut_short ? scan->hashed_files + copied->files : queued;
+}
+
 int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	       const struct options *cfg,
 	       bool stdin_list, char **roots, int nroots, struct dbhandle *db,
@@ -203,12 +214,19 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 		pscan_join(dedupe_live);
 	}
 
+	/* What the dedupe summary's first rows say the scan covered. */
+	filescan_get_totals(filescan_stats(fs), &dd->scanned);
+
 	/*
 	 * Latch the per-run file count here, while the scan owns the progress
 	 * counters: the dedupe phase reuses them, so a later read would be 0.
 	 */
-	if (files_scanned)
-		*files_scanned = pscan_files_scanned();
+	if (files_scanned) {
+		struct layout_copy_stats copied = filescan_layout_copied(fs);
+
+		*files_scanned = files_done(pscan_files_scanned(), &dd->scanned,
+					    &copied, ret || interrupted());
+	}
 
 	/*
 	 * Same latch point, same reason (#145): read the walk's skip counters
@@ -216,8 +234,6 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 */
 	if (skips)
 		filescan_get_skips(filescan_stats(fs), skips);
-	/* What the dedupe summary's first rows say the scan covered. */
-	filescan_get_totals(filescan_stats(fs), &dd->scanned);
 
 	report_scan_stats(fs, cfg->scan_stats);
 

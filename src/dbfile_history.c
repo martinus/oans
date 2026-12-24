@@ -387,13 +387,17 @@ int dbfile_get_run_summary(struct dbhandle *dbh, struct run_summary *s)
 		perror_sqlite(ret, "reading run summary");
 		return ret;
 	}
-	if (sqlite3_step(stmt) == SQLITE_ROW) {
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_ROW) {
 		s->runs = sqlite3_column_int64(stmt, 0);
 		s->total_reclaimed = sqlite3_column_int64(stmt, 1);
 		s->total_files = sqlite3_column_int64(stmt, 2);
 		s->first_ts = sqlite3_column_int64(stmt, 3);
 		s->last_ts = sqlite3_column_int64(stmt, 4);
 		s->total_skip_errors = sqlite3_column_int64(stmt, 5);
+	} else if (ret != SQLITE_DONE) {
+		perror_sqlite(ret, "reading run summary");
+		return ret;
 	}
 
 	/*
@@ -412,12 +416,16 @@ int dbfile_get_run_summary(struct dbhandle *dbh, struct run_summary *s)
 		perror_sqlite(ret, "reading last run skips");
 		return ret;
 	}
-	if (sqlite3_step(stmt) == SQLITE_ROW) {
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_ROW) {
 		s->last_skip_permission = sqlite3_column_int64(stmt, 0);
 		s->last_skip_unreadable = sqlite3_column_int64(stmt, 1);
 		s->last_skip_path_too_long = sqlite3_column_int64(stmt, 2);
 		s->last_skip_unsupported_fs = sqlite3_column_int64(stmt, 3);
 		s->last_readonly_subvols = sqlite3_column_int64(stmt, 4);
+	} else if (ret != SQLITE_DONE) {	/* done: no run yet */
+		perror_sqlite(ret, "reading last run skips");
+		return ret;
 	}
 	return 0;
 }

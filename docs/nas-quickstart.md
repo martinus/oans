@@ -142,7 +142,8 @@ never change the exit status; they are reported in the summary and in `--json`.
 For **live** progress of a run in flight — to feed a dashboard or a health
 check rather than watch the terminal — run it with `--progress=json`. oans then
 streams one JSON object per phase (about once a second) to **stderr**, ending
-with a `{"event":"done", ...}` line, and leaves stdout alone:
+with a `{"event":"done", ...}` line whose `exit_status` says how the run went,
+and leaves stdout alone:
 
 ```sh
 oans -qd --progress=json --hashfile=/var/cache/oans/media.hash \

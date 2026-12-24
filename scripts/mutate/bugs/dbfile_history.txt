@@ -90,3 +90,22 @@
 ===
 		memcpy(val, local ? (const void *)local : "", len);
 >>>
+
+# a run summary that could not be read is an empty one
+# --json and --history said "no runs" with exit 0. Caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+<<<
+		s->total_skip_errors = sqlite3_column_int64(stmt, 5);
+	} else if (ret != SQLITE_DONE) {
+===
+		s->total_skip_errors = sqlite3_column_int64(stmt, 5);
+	} else if (false) {
+>>>
+
+# the last run's skips that could not be read are none
+# Caught by test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+<<<
+	} else if (ret != SQLITE_DONE) {	/* done: no run yet */
+===
+	} else if (false) {
+>>>
