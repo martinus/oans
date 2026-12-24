@@ -546,7 +546,7 @@ static char *file_text(const char *path)
  * Only a scan's first open starts a file over. -R, --prune-block-hashes and the
  * run's later handles use dbfile_open_handle(): with a damaged value they work
  * on the rows as they are, and a file only a rebuild makes usable is refused
- * with every row in it. -R used to empty both.
+ * with every row in it. -R used to empty both. A report answers the same.
  */
 MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 	static const struct { const char *sql, *why; } cases[] = {
@@ -561,12 +561,13 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		  "rebuilds it\n" },
 	};
 	bool opened[ARRAY_SIZE(cases)], same[ARRAY_SIZE(cases)];
-	bool said[ARRAY_SIZE(cases)];
+	bool said[ARRAY_SIZE(cases)], reported[ARRAY_SIZE(cases)];
 	bool saved_rebuilt = hashfile_rebuilt;
 	unsigned int saved_bs = blocksize;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		char dir[PATH_MAX], *path, *out, *err, *before, *after;
+		char *ro_out, *ro_err;
 		struct dbhandle *db;
 		struct capture c;
 
@@ -581,6 +582,12 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		opened[i] = db != NULL;
 		if (db)
 			dbfile_close_handle(db);
+		capture_start(&c);
+		db = dbfile_open_handle_ro(path);
+		capture_stop(&c, &ro_out, &ro_err);
+		reported[i] = db != NULL;
+		if (db)
+			dbfile_close_handle(db);
 		after = file_text(path);
 		same[i] = !strcmp(before, after);
 		said[i] = cases[i].why ? g_str_has_suffix(err, cases[i].why) &&
@@ -590,6 +597,8 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		g_free(before);
 		g_free(after);
 		g_free(path);
+		g_free(ro_out);
+		g_free(ro_err);
 		g_free(out);
 		g_free(err);
 	}
@@ -598,6 +607,7 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		mu_assert(opened[i] == !cases[i].why, cases[i].sql);
+		mu_assert(reported[i] == !cases[i].why, cases[i].sql);
 		mu_assert(same[i], cases[i].sql);
 		mu_assert(said[i], cases[i].sql);
 	}
