@@ -168,6 +168,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_scan_hash_kinds_follow_the_parameters);
 	MU_RUN(test_a_checkpoint_says_which_hashes_its_run_computed);
+	MU_RUN(test_a_resume_needs_the_extents_before_it);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);

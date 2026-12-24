@@ -197,3 +197,14 @@
 ===
 	return FILE_EXTENT_HASHES |
 >>>
+
+# a checkpoint whose run hashed no extents is resumed at an extent's end
+# The extents before it stay without a digest for good. Caught by
+# test_a_resume_needs_the_extents_before_it.
+<<<
+		   (r->no_extents ||
+		    (e && e->fe_logical < r->off &&
+===
+		   (
+		    (e && e->fe_logical < r->off &&
+>>>

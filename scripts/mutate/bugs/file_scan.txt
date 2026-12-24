@@ -360,3 +360,23 @@
 ===
 	return !(missing & ~dbfile_stored_hash_kinds(db, row->id));
 >>>
+
+# an older whole-file checkpoint at an extent's end passes for a run with extents
+# Nothing is half hashed there, so the resume went through: the extents before it
+# never got a digest, and the row claimed them. Caught by
+# test_an_older_row_is_asked_for_its_hashes_once.
+<<<
+	return !resume->ext_csum && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
+	       !(dbfile_stored_hash_kinds(db, row->id) & FILE_EXTENT_HASHES);
+===
+	return false && resume && row && db;
+>>>
+
+# a large file's older checkpoint inside its only extent starts over
+# Not a shipped bug: it has no extent row before its end, but the digest in
+# progress shows that the run hashed extents. Caught by the same test.
+<<<
+	return !resume->ext_csum && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
+===
+	return resume && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
+>>>

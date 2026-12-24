@@ -48,6 +48,7 @@ struct scan_resume {
 	uint64_t ext_loff;
 	uint64_t ext_len;
 	bool v1;		/* saved by a binary that hashed holes into extents */
+	bool no_extents;	/* nothing stored says its run hashed extents */
 };
 
 /*

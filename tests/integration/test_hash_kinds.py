@@ -185,6 +185,32 @@ class HashKindsTest(DuperemoveTest):
         self.check_resume((PARTIAL,), (PARTIAL,), resumes=True, old=True)
         self.assertHoldsWhatAFreshRunDoes(PARTIAL)
 
+    def check_old_resume_at_an_extents_end(self, first, resumes):
+        """The checkpoint is at 1 MiB, where a hole ends the first extent, so
+        no extent is half hashed there, whatever run wrote it."""
+        path = self.write("t/big", b"")
+        with open(path, "r+b") as f:
+            f.write(os.urandom(MiB))
+            f.seek(2 * MiB)
+            f.write(os.urandom(4 * MiB))
+        self.sync()
+        self.interrupted(*first)
+        self.assertEqual([(MiB, None)], self.hf_query(
+            "select loff, ext_state from scan_checkpoints"))
+        self.hf_exec("update files set flags = null")
+        self.run_scan("-v", quiet=False)
+        self.assertIn("Resuming ", self.out)
+        self.assertEqual(not resumes, "hashing from the start" in self.out)
+        self.assertHoldsWhatAFreshRunDoes()
+
+    def test_an_older_whole_file_checkpoint_at_an_extents_end(self):
+        """Resumed, the extents before it never got a row, and the row then
+        claimed them."""
+        self.check_old_resume_at_an_extents_end((WHOLE,), resumes=False)
+
+    def test_an_older_ordinary_checkpoint_at_an_extents_end(self):
+        self.check_old_resume_at_an_extents_end((), resumes=True)
+
     def test_an_ordinary_run_resumes_a_partial_one(self):
         """... and leaves the rest without block hashes, so the next partial
         run hashes the file again."""

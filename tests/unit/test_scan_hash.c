@@ -547,3 +547,45 @@ MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from scan_checkpoints") == 1);
 }
+
+/*
+ * A checkpoint without an extent digest in progress is resumed by a run that
+ * hashes extents only if its own run hashed them too: not inside a data extent
+ * (#281), nor at an extent's end with none stored.
+ */
+MU_TEST(test_a_resume_needs_the_extents_before_it) {
+	static const struct {
+		uint64_t off;
+		bool no_extents, extent_hashes, adopted;
+	} cases[] = {
+		{ 4096, false, true, true },
+		{ 4096, true, true, false },
+		{ 4096, true, false, true },
+		{ 12288, false, true, false },
+	};
+	const struct fm_rec recs[] = {
+		{ 0, 1 << 20, 4096, 0 },
+		{ 8192, 2 << 20, 8192, FIEMAP_EXTENT_LAST },
+	};
+	_cleanup_(freep) struct fiemap *map = mkmap(recs, ARRAY_SIZE(recs));
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct pscan_thread slot = {0};
+	int64_t ids[ARRAY_SIZE(cases)];
+
+	hb_init(&fs, &wk, ids, ARRAY_SIZE(cases), 930800, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct scan_resume r = { .off = cases[i].off,
+					 .csum = start_running_checksum(),
+					 .no_extents = cases[i].no_extents };
+		struct file_to_scan file = { .path = "/hb/resumed",
+					     .fileid = ids[i], .resume = &r };
+		struct hash_core hc = { .fiemap = map,
+				.p.extent_hashes = cases[i].extent_hashes };
+
+		mu_check(adopt_resume(fs.writer, &hc, &file, &slot) ==
+			 cases[i].adopted);
+		mu_check(r.csum == NULL);
+		mu_check(hc.off == (cases[i].adopted ? cases[i].off : 0));
+	}
+}

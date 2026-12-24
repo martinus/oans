@@ -697,8 +697,9 @@ static bool row_is_current(struct filescan *fs, struct dbhandle *db,
  * Whether this run may carry on from the row's checkpoint: the interrupted run
  * computed every kind of hash this one needs, or the part before the checkpoint
  * would be left without. Of an older binary's checkpoint only the block hashes
- * are asked for here; adopt_resume() (scan_hash.c) sees whether it lacks an
- * extent digest, and extent rows may be missing because none was complete.
+ * are asked for here: extent rows may be missing because no extent was complete
+ * yet, which checkpoint_shows_no_extents() and adopt_resume() (scan_hash.c)
+ * tell from a run that hashed none.
  */
 static bool checkpoint_has_kinds(const struct filescan *fs, struct dbhandle *db,
 				 const struct file *row)
@@ -711,6 +712,19 @@ static bool checkpoint_has_kinds(const struct filescan *fs, struct dbhandle *db,
 		return false;
 	return !(missing & FILE_BLOCK_HASHES &
 		 ~dbfile_stored_hash_kinds(db, row->id));
+}
+
+/*
+ * Whether an older binary's checkpoint has neither an extent digest in progress
+ * nor a finished one. A run that hashed extents leaves one or the other as soon
+ * as it is past the first data; an only_whole_files run leaves neither.
+ */
+static bool checkpoint_shows_no_extents(struct dbhandle *db,
+					const struct file *row,
+					const struct scan_resume *resume)
+{
+	return !resume->ext_csum && !(row->flags & FILE_HASH_KINDS_KNOWN) &&
+	       !(dbfile_stored_hash_kinds(db, row->id) & FILE_EXTENT_HASHES);
 }
 
 struct seq_unit {
@@ -883,6 +897,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 		row_batch_add(fs, &dbfile);
 		return 0;
 	}
+	resume.no_extents = checkpoint_shows_no_extents(db, &dbfile, &resume);
 
 	/*
 	 * Resuming keeps the existing row - replacing it would cascade away the

@@ -762,8 +762,20 @@ MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	mu_assert_int_eq(0, __scan_file(&fs, bare.filename, db, &none));
 	mu_assert_int_eq(1, fs.rows.n);
 
-	/* A checkpoint may have no extent row yet: adopt_resume() decides. */
+	/*
+	 * A checkpoint may have no extent row yet: an extent digest in progress
+	 * shows that its run hashed them, and so does a row that says so.
+	 */
+	struct scan_resume at_end = {0};
+	struct scan_resume inside = { .ext_csum = (void *)&at_end };
+
 	mu_check(checkpoint_has_kinds(&fs, db, &bare));
+	mu_check(checkpoint_shows_no_extents(db, &bare, &at_end));
+	mu_check(!checkpoint_shows_no_extents(db, &bare, &inside));
+	mu_check(!checkpoint_shows_no_extents(db, &row, &at_end));
+	bare.flags |= FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES;
+	mu_check(!checkpoint_shows_no_extents(db, &bare, &at_end));
+	bare.flags = FILE_SCAN_CHECKED;
 	fs.params.hash.block_hashes = true;
 	mu_check(!checkpoint_has_kinds(&fs, db, &bare));
 }

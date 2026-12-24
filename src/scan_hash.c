@@ -856,15 +856,19 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 		if (e->fe_logical >= r->off)
 			return decline_resume(w, hc, file, tprogress,
 				"the checkpoint's extent state covers a hole");
-	} else if (hc->p.extent_hashes && e &&
-		   e->fe_logical < r->off &&
-		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+	} else if (hc->p.extent_hashes &&
+		   (r->no_extents ||
+		    (e && e->fe_logical < r->off &&
+		     !(e->fe_flags & FIEMAP_SKIP_FLAGS)))) {
 		/*
 		 * No extent digest in progress, yet the offset is inside a data
 		 * extent: an only_whole_files run wrote this checkpoint, and it
 		 * kept no extent state (#281). Resumed, the extent's digest
 		 * would cover only the part from here on - wrong for good, and
-		 * silently, since a digest cannot be checked.
+		 * silently, since a digest cannot be checked. At an extent's
+		 * end the offset does not show it, but no finished extent is
+		 * stored either (no_extents), and those before would stay
+		 * without a digest.
 		 */
 		return decline_resume(w, hc, file, tprogress,
 			"the checkpoint carries no extent state");
