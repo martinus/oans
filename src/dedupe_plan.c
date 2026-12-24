@@ -760,22 +760,77 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 	return 0;
 }
 
-/* Piece `k` of the batch's storage is in use from `from` on, in its range: take
- * it out of the freed storage. Returns how much of it was in there. */
-static uint64_t still_held(struct dedupe_env *env, const struct group_plan *plan,
-			   unsigned int k, uint64_t from)
+/* Add to `held` the storage of `n` pieces from `first` on, but for what is in
+ * the first `from` bytes of their range. */
+static void list_held(const struct group_plan *plan, unsigned int first,
+		      unsigned int n, uint64_t from, GArray *held)
 {
-	struct storage_piece p = g_array_index(plan->storage,
-					       struct storage_piece, k);
-	uint64_t gone = from > p.off ? from - p.off : 0;
-	struct range held;
+	for (unsigned int k = first; k < first + n; k++) {
+		struct storage_piece p = g_array_index(plan->storage,
+						       struct storage_piece, k);
+		uint64_t gone = from > p.off ? from - p.off : 0;
+		struct range r;
 
-	if (gone >= p.len)
-		return 0;
-	p.addr += gone;
-	p.len -= gone;
-	held = storage_held(&p);
-	return range_set_remove(&env->freed, held.start, held.end);
+		if (gone >= p.len)
+			continue;
+		p.addr += gone;
+		p.len -= gone;
+		r = storage_held(&p);
+		g_array_append_val(held, r);
+	}
+}
+
+/* The same for the part `fm` maps of a file of the group, at `loff`. */
+static void list_mapped(struct group_plan *plan, const struct fiemap *fm,
+			uint64_t loff, GArray *held)
+{
+	unsigned int first = plan->storage->len;
+
+	fiemap_storage(fm, loff, plan->cmp_len, plan->storage);
+	list_held(plan, first, plan->storage->len - first, 0, held);
+	g_array_set_size(plan->storage, first);
+}
+
+/* What the batch's files are on, by the maps made before it: all the target
+ * was, and what each destination was not moved off. */
+static void held_as_planned(struct group_plan *plan, GArray *held)
+{
+	list_mapped(plan, plan->tgt_map, plan->target->e_loff, held);
+	for (unsigned int i = 0; i < plan->nr_dests; i++) {
+		const struct batch_dest *d = &plan->dest[i];
+
+		list_held(plan, d->piece, d->nr_pieces, d->shared, held);
+	}
+}
+
+/* What they are on now. */
+static void held_now(struct group_plan *plan, GArray *held)
+{
+	g_array_set_size(held, 0);
+	for (unsigned int i = 0; i <= plan->nr_dests; i++) {
+		const struct extent *e = i ? plan->dest[i - 1].member :
+					     plan->target;
+		struct fiemap *fm = do_fiemap_range(plan->env->io,
+						    e->e_file->fd, e->e_loff,
+						    plan->len);
+
+		list_mapped(plan, fm, e->e_loff, held);
+		free(fm);
+	}
+}
+
+/* Whether the run counts any of it as freed. */
+static bool any_freed(const struct dedupe_env *env, const GArray *held)
+{
+	for (unsigned int i = 0; i < held->len; i++) {
+		const struct range *h = &g_array_index(held, struct range, i);
+		struct range r;
+
+		if (range_set_next(&env->freed, h->start, &r) &&
+		    r.start < h->end)
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -783,17 +838,34 @@ static uint64_t still_held(struct dedupe_env *env, const struct group_plan *plan
  * that. What each destination was on before is free as far as it was moved to
  * the target's, unless the target is on it too, or a destination that was not
  * moved. That a file outside the batch holds it is not known: it counts.
+ *
+ * The maps are from before the batch's compare. Where they name storage the run
+ * has freed since, either a file not moved is still on it, or another thread's
+ * batch moved ours off it (an overlapping group of partial mode), and only a
+ * new map tells. It is made without the lock, so it is made again if the freed
+ * storage changed meanwhile; a move that is not in there yet is counted by its
+ * own batch, after this one.
  */
 static void account_freed(struct group_plan *plan)
 {
 	struct dedupe_env *env = plan->env;
-	unsigned int tgt = plan->storage->len;
 	uint64_t added = 0, removed = 0;
+	GArray *held = g_array_new(FALSE, FALSE, sizeof(struct range));
 
-	fiemap_storage(plan->tgt_map, plan->target->e_loff, plan->cmp_len,
-		       plan->storage);
+	held_as_planned(plan, held);
 
 	g_mutex_lock(&env->freed_lock);
+	if (any_freed(env, held)) {
+		uint64_t seen;
+
+		do {
+			seen = env->freed_changes;
+			g_mutex_unlock(&env->freed_lock);
+			held_now(plan, held);
+			g_mutex_lock(&env->freed_lock);
+		} while (seen != env->freed_changes);
+	}
+
 	for (unsigned int i = 0; i < plan->nr_dests; i++) {
 		const struct batch_dest *d = &plan->dest[i];
 
@@ -808,18 +880,17 @@ static void account_freed(struct group_plan *plan)
 						      d->shared - p->off));
 		}
 	}
-	for (unsigned int i = 0; i < plan->nr_dests; i++) {
-		const struct batch_dest *d = &plan->dest[i];
+	for (unsigned int i = 0; i < held->len; i++) {
+		const struct range *h = &g_array_index(held, struct range, i);
 
-		for (unsigned int k = d->piece; k < d->piece + d->nr_pieces; k++)
-			removed += still_held(env, plan, k, d->shared);
+		removed += range_set_remove(&env->freed, h->start, h->end);
 	}
-	for (unsigned int k = tgt; k < plan->storage->len; k++)
-		removed += still_held(env, plan, k, 0);
+	env->freed_changes++;
 	/* Under the lock: the figure never misses what another thread added
 	 * and this one took back, which would leave it below zero. */
 	pdedupe_add_reclaimed(added, removed);
 	g_mutex_unlock(&env->freed_lock);
+	g_array_free(held, TRUE);
 }
 
 static void process_dedupe_results(struct group_plan *plan,

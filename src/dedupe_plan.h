@@ -96,6 +96,9 @@ struct dedupe_env {
 	 */
 	GMutex				freed_lock;
 	struct range_set		freed;
+	/* Counts the changes of `freed`, for one who reads extent maps without
+	 * the lock (account_freed()). */
+	uint64_t			freed_changes;
 };
 
 /*

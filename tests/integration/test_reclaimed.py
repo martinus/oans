@@ -50,7 +50,7 @@ class ReclaimedTest(DuperemoveTest):
         # The figure is the hashfile's total over all its runs.
         earlier = (self.reclaimed_bytes()
                    if os.path.exists(self.hf) else 0)
-        self.dm("-rd", *args, tree)
+        self.dm("-rd", *args, tree, timeout=60)
         self.assertDmOk()
         self.sync()
         return self.reclaimed_bytes() - earlier, before - physical_footprint(tree)
@@ -66,35 +66,47 @@ class ReclaimedTest(DuperemoveTest):
 
     def test_overlapping_groups_count_storage_once(self):
         # Partial mode finds the block at every offset, in groups that have
-        # most of their bytes in common. Each counted its own: several times
-        # what the whole tree held.
+        # most of their bytes in common. Each counted its own: up to several
+        # times what the whole tree held, but only on some layouts of the
+        # blocks, so what pins this is test_run_dedupe.c.
         for threads in ("1", "8"):
             with self.subTest(threads=threads):
                 self.drop_hashfile()
                 tree = self.path(f"similar{threads}")
                 self._self_similar(tree)
+                self.sync()
+                held = physical_footprint(tree)
                 reported, freed = self._dedupe(
                     tree, "--dedupe-options=partial", "-b", "4K",
                     f"--dedupe-threads={threads}")
                 self.assertGreater(freed, 2 * MiB)
-                self.assertLessEqual(reported, freed)
+                # Not `freed`: a block counts though the target of an earlier
+                # group still has it (the man page, OUTPUT). But only once.
+                self.assertLessEqual(reported, held)
                 self.assertGreater(reported, freed // 2)
 
     def test_a_group_inside_another_counts_once(self):
         # b is a copy of a; c only starts like it. b's first half is in both
-        # groups, and with several threads they run at once.
+        # groups, and with several threads they run at once. Scanned by a run
+        # of its own: one that also dedupes queues the two groups apart, and
+        # never counted twice. Four such sets, as it is a race.
         for threads in ("1", "4"):
             with self.subTest(threads=threads):
                 self.drop_hashfile()
                 tree = self.path(f"inside{threads}")
-                half, rest = os.urandom(MiB), os.urandom(MiB)
-                self._write_synced(f"{tree}/a", half + rest)
-                self._write_synced(f"{tree}/b", half + rest)
-                self._write_synced(f"{tree}/c", half + os.urandom(MiB))
+                for i in range(4):
+                    half = os.urandom(2 * MiB)
+                    rest = os.urandom(2 * MiB)
+                    self._write_synced(f"{tree}/a{i}", half + rest)
+                    self._write_synced(f"{tree}/b{i}", half + rest)
+                    self._write_synced(f"{tree}/c{i}",
+                                       half + os.urandom(2 * MiB))
+                self.scan(tree, "--dedupe-options=partial")
+                self.assertDmOk()
                 reported, freed = self._dedupe(
                     tree, "--dedupe-options=partial",
                     f"--dedupe-threads={threads}")
-                self.assertEqual(3 * MiB, freed)
+                self.assertEqual(4 * 6 * MiB, freed)
                 self.assertEqual(freed, reported)
 
     # -- sparse files -------------------------------------------------------

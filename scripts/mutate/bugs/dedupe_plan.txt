@@ -508,9 +508,11 @@
 # test_dedupe_io_counts_storage_once_across_groups.
 <<< additive
 	g_mutex_lock(&env->freed_lock);
+	if (any_freed(env, held)) {
 ===
 	g_mutex_lock(&env->freed_lock);
 	range_set_free(&env->freed);
+	if (any_freed(env, held)) {
 >>>
 
 # storage the target is on counts as freed
@@ -518,19 +520,47 @@
 # the target's side). Caught by
 # test_dedupe_io_counts_no_storage_the_target_is_on.
 <<<
-	for (unsigned int k = tgt; k < plan->storage->len; k++)
-		removed += still_held(env, plan, k, 0);
+	list_mapped(plan, plan->tgt_map, plan->target->e_loff, held);
+	for (unsigned int i = 0; i < plan->nr_dests; i++) {
 ===
-	(void)tgt;
+	for (unsigned int i = 0; i < plan->nr_dests; i++) {
 >>>
 
 # storage a failed destination is still on counts as freed
 # Its reflink in the same batch left it, which freed nothing. Caught by
 # test_dedupe_io_counts_no_storage_a_failed_destination_is_on.
 <<<
-			removed += still_held(env, plan, k, d->shared);
+		list_held(plan, d->piece, d->nr_pieces, d->shared, held);
 ===
-			(void)still_held;
+		(void)d;
+>>>
+
+# storage another batch freed during the compare is taken back
+# (not shipped.) The target had been moved off it by an overlapping group; with
+# 8 threads up to a third of what was freed went missing. Caught by
+# test_account_freed_follows_files_another_batch_moved.
+<<<
+	if (any_freed(env, held)) {
+===
+	if (false && any_freed(env, held)) {
+>>>
+
+# a file moved while the maps are read again is booked where it was
+# (not shipped.) Caught by
+# test_account_freed_follows_files_another_batch_moved.
+<<<
+		} while (seen != env->freed_changes);
+===
+		} while (seen == UINT64_MAX);
+>>>
+
+# a second look asks only where the target is
+# (not shipped.) A destination that failed is still on its own storage. Caught
+# by test_dedupe_io_takes_back_storage_a_failed_member_kept.
+<<<
+	for (unsigned int i = 0; i <= plan->nr_dests; i++) {
+===
+	for (unsigned int i = 0; i < 1; i++) {
 >>>
 
 # a target that shrank to nothing in common ends the group for good

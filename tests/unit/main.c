@@ -448,6 +448,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_counts_storage_once_across_groups);
 	MU_RUN(test_dedupe_io_takes_back_storage_a_later_target_is_on);
 	MU_RUN(test_dedupe_io_counts_no_storage_a_failed_destination_is_on);
+	MU_RUN(test_dedupe_io_takes_back_storage_a_failed_member_kept);
+	MU_RUN(test_account_freed_follows_files_another_batch_moved);
 	MU_RUN(test_dedupe_io_counts_no_tail_a_shrunk_target_lost);
 	MU_RUN(test_dedupe_io_asks_nothing_past_the_end_of_a_shrunk_target);
 	MU_RUN(test_dedupe_io_passes_over_a_hole_of_all_files);

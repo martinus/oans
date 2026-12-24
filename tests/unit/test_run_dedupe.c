@@ -487,6 +487,8 @@ struct fk_file {
 	bool		nocow;		/* -EINVAL against a file that is not */
 	int		dev;		/* -EXDEV against another one's */
 	bool		fiemap_fails;	/* FS_IOC_FIEMAP: EOPNOTSUPP */
+	unsigned int	maps;		/* FS_IOC_FIEMAP calls */
+	unsigned int	leave_at;	/* fk_leave() after this one; 0 never */
 	unsigned int	fstats;
 	unsigned int	shrink_at;	/* this fstat() on, it has shrunk; */
 	uint64_t	shrink_to;	/* 0 never */
@@ -517,8 +519,12 @@ static struct {
 					 * aligns to; a multiple of FK_BS */
 } fk;
 
+/* The phase of a test that drives a plan itself (pl_plan()). */
+static struct dedupe_env pl_env;
+
 static void fk_reset(void)
 {
+	range_set_free(&pl_env.freed);
 	for (unsigned int i = 0; i < fk.nfiles; i++) {
 		free(fk.files[i].tok);
 		free(fk.files[i].phys);
@@ -832,6 +838,25 @@ static int fk_dedupe(const struct fk_file *s, struct file_dedupe_range *same)
 	return 0;
 }
 
+/*
+ * A batch of another thread, all of it at once: `f` moves to storage of its
+ * own, and what it was on counts as freed in pl_env. Aborts when that set is
+ * locked: no map is made, and nothing compared, under its lock.
+ */
+static void fk_leave(struct fk_file *f)
+{
+	if (!g_mutex_trylock(&pl_env.freed_lock))
+		abort();
+	for (uint64_t b = 0; b < f->nblocks; b++) {
+		range_set_add(&pl_env.freed, f->phys[b], f->phys[b] + FK_BS);
+		f->phys[b] = fk.next_phys;
+		fk.next_phys += FK_BS;
+	}
+	fk.next_phys += FK_BS;	/* the next file's is not adjacent */
+	pl_env.freed_changes++;
+	g_mutex_unlock(&pl_env.freed_lock);
+}
+
 static int fk_ioctl(int fd, unsigned long request, void *arg)
 {
 	struct fk_file *f;
@@ -847,6 +872,8 @@ static int fk_ioctl(int fd, unsigned long request, void *arg)
 	} else if (request == FS_IOC_FIEMAP) {
 		fk.fiemaps++;
 		fk_fiemap(f, arg);
+		if (++f->maps == f->leave_at)
+			fk_leave(f);
 		ret = 0;
 	} else if (request == FIDEDUPERANGE) {
 		ret = fk_dedupe(f, arg);
@@ -3037,6 +3064,91 @@ MU_TEST(test_dedupe_io_counts_no_storage_a_failed_destination_is_on) {
 		mu_check(r.reclaimed == (fail_call - 1) * round);
 		mu_check(fk_all_closed());
 	}
+}
+
+/*
+ * The same for a later group's destination that is on such storage and fails.
+ */
+MU_TEST(test_dedupe_io_takes_back_storage_a_failed_member_kept) {
+	const uint64_t len = 4 * FK_BS;
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+	int idx[5];
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+
+	fk_copies(idx, 5, len);
+	fk_reflink(idx[4], idx[1]);
+	fk.files[idx[4]].fail_call = 1;
+	fk.files[idx[4]].fail_errno = EIO;
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	fk_group(b, true, 1, idx, 3, len);
+	fk_group(b, true, 2, idx + 3, 2, len);
+	fk_push_seal(b);
+	r = fk_end(&run);
+	mu_check(r.dest_deduped == 2 && r.dest_errors == 1);
+	mu_check(r.reclaimed == len);	/* file 2 */
+	mu_check(fk_all_closed());
+}
+
+/*
+ * Another thread's group moves this one's files too (partial mode's groups
+ * overlap), while the kernel compares: the maps made before name storage they
+ * have left. The target is moved during the compare, a destination that fails
+ * as the maps are read again, right after its own. All that the two and the
+ * destination that was shared were on is free.
+ */
+MU_TEST(test_account_freed_follows_files_another_batch_moved) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[3];
+	_cleanup_(pl_free) struct pl_group g = {0};
+	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
+	struct pscan_thread slot = {0};
+	struct group_progress gp = { .slot = &slot, .work = 2 * len };
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+	struct extent *next;
+	uint64_t was[3];
+	struct fk_file *failing;
+
+	fk_copies(idx, 3, len);
+	for (int i = 0; i < 3; i++)
+		was[i] = fk.files[idx[i]].phys[0];
+	failing = &fk.files[idx[2]];
+	failing->fail_call = 1;
+	failing->fail_errno = EIO;
+	pl_fk_group(&g, true, idx, 3, len);
+	plan = pl_plan(&open_files, true, len);
+	next = pl_member(&g, 0);
+	plan.target = elect_target(&plan, g.dext, &next, &gp);
+	ctxt = new_batch(&plan, g.dext->de_num_dupes, &gp);
+	mu_check(ctxt != NULL);
+	mu_assert_int_eq(0, fill_batch(&plan, ctxt, g.dext, &next, &gp));
+	mu_assert_int_eq(2, plan.nr_dests);
+
+	fk_leave(&fk.files[idx[0]]);
+	failing->leave_at = failing->maps + 2;	/* count, then read */
+	run_batch(&plan, ctxt, g.dext);
+
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(failing->maps >= failing->leave_at);
+	for (int i = 0; i < 3; i++) {
+		struct range r;
+
+		mu_check(range_set_next(&pl_env.freed, was[i], &r));
+		mu_check(r.start <= was[i] && r.end >= was[i] + len);
+	}
+	/* And nothing that is in use. */
+	for (int i = 0; i < 3; i++) {
+		uint64_t now = fk.files[idx[i]].phys[0];
+		struct range r;
+
+		mu_check(!range_set_next(&pl_env.freed, now, &r) ||
+			 r.start >= now + len);
+	}
+	dedupe_ctxt_end(&ctxt);
+	pl_plan_end(&plan);
+	mu_check(fk_all_closed());
 }
 
 /*
