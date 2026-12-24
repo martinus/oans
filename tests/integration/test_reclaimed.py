@@ -116,7 +116,7 @@ class ReclaimedTest(DuperemoveTest):
         self.assertEqual((0, 0), self._dedupe(tree))
 
     def test_files_past_a_pebibyte_do_not_stop_the_run(self):
-        # Legal sizes, up to 8 EiB, and more than 2^64 bytes of copies. The
+        # Legal sizes, up to 8 EiB, and more than 2^63 bytes of copies. The
         # check on a group's work aborted before the small pair's turn.
         tree = self.path("huge")
         small, data = os.urandom(70000), os.urandom(64 * KiB)
@@ -131,7 +131,14 @@ class ReclaimedTest(DuperemoveTest):
         self.sync()
         self.assertTrue(files_share(f"{tree}/small_a", f"{tree}/small_b"))
         self.assertTrue(files_share(f"{tree}/data_a", f"{tree}/data_c"))
-        self.assertEqual((0, 0), self._dedupe(tree))
+        # Not _dedupe(): --json adds the sizes up, and SQLite's sum() of
+        # these overflows.
+        before = physical_footprint(tree)
+        self.dm("-rd", tree, timeout=60)
+        self.assertDmOk()
+        self.assertReclaimedNothing()
+        self.sync()
+        self.assertEqual(before, physical_footprint(tree))
 
     def test_zeros_on_disk_go_to_a_hole(self):
         # a is the target, and has no extent to compare: every run counted
