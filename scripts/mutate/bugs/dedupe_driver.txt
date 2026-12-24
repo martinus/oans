@@ -266,7 +266,7 @@
 
 # files to try again that cannot be stored do not fail the run
 # Not shipped. The next run repeats this one's dedupe, but nobody is told.
-# Caught by test_hashfile_open.py (test_the_files_to_try_again).
+# Caught by test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run.
 <<<
 					 &dd->config))
 		hs.failed = true;

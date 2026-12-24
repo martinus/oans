@@ -265,6 +265,57 @@ MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
 }
 
 /*
+ * The files to try again that cannot be stored are a failed write of the
+ * phase: the run fails, and the watermark in the file stays below them. A group
+ * whose target is gone is one to try again.
+ */
+MU_TEST(test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run) {
+	char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .batch_size = 1024, .hashfile = path,
+			       .run_dedupe = true, .dedupe_threads = 1 };
+	struct dedupe_report report = {0};
+	struct filescan fs = {0};
+	struct capture c;
+	unsigned int stored;
+	bool said;
+	int ret;
+
+	for (int i = 0; i < 3; i++) {
+		char name[2] = { (char)('a' + i), 0 };
+		struct stat st;
+
+		scratch_file(dir, name, 8192, 'x', f);
+		if (stat(f, &st))
+			abort();
+		put_dupe(db, f, st.st_ino, 1, 8192, 9, 0, i ? 2 : 1);
+		if (!i && unlink(f))		/* the fewest extents: the target */
+			abort();
+	}
+	dd.config.dedupe_seq = 4;
+	if (dbfile_sync_config(db, &dd.config))
+		abort();
+	exec(db, "create trigger t before update of dedupe_seq on files "
+		 "begin select raise(abort, 'full'); end");
+	capture_start(&c);
+	ret = process_duplicates(&dd, &fs, &cfg, db, &report);
+	capture_stop(&c, &out, &err);
+	said = strstr(err, "a write to the hashfile failed while") != NULL;
+	stored = dd_stored_seq(db);
+	free_all_filerecs();
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(said);
+	mu_assert_int_eq(4, (int)stored);
+}
+
+/*
  * A scan whose writer cannot open the hashfile - the disk filled up since the
  * run opened it - fails the run, before it starts a thread. It aborted.
  */
