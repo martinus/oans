@@ -751,14 +751,13 @@ class DuperemoveTest(unittest.TestCase):
 
     def nocow(self, relpath, data):
         """A file with the NOCOW flag, which btrfs never shares with a normal
-        one; it can only be set while the file is empty."""
+        one; it can only be set while the file is empty. One extent, since the
+        target of a group is the file with the fewest."""
         p = self.write(relpath, b"")
         if subprocess.run(["chattr", "+C", p],
                           stderr=subprocess.DEVNULL).returncode:
             self.skipTest("chattr +C is not supported here")
-        with open(p, "wb") as f:
-            f.write(data)
-        return p
+        return self.contiguous(relpath, data, max_extents=1)
 
     def mkrand(self, relpath, size):
         return self.write(relpath, os.urandom(size))
