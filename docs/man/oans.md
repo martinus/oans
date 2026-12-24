@@ -275,7 +275,9 @@ file is recorded once.
         few blocks share all the runs of equal blocks between them, and a run
         that several files have is stored once. For a block with very many
         copies, such as one of zeroes, only some of the copies are compared, so
-        a few of them may stay. Powerful but CPU-intensive and
+        a few of them may stay. Of a large area of equal blocks, about 1/17
+        stays. Data that two groups of duplicates have in common keeps one copy
+        per group. Powerful but CPU-intensive and
         larger on disk. Default
         **off**. (This path is under active development and its semantics may
         change.) With a hashfile, the first run with it re-hashes every file an
@@ -527,7 +529,10 @@ to, a replay included.
     (computed exactly up front) and `work_done_bytes` counts up to it; these
     drive the smooth dedupe progress bar and are emitted raw (never clamped
     backwards), so `work_done_bytes` is non-decreasing and reaches
-    `work_total_bytes` on the last dedupe line. A file whose hashes were taken
+    `work_total_bytes` on the last dedupe line. `reclaimed_bytes` is an estimate
+    until the `done` line, which has the final figure: it can go down slightly
+    from one line to the next, when storage counted as freed turns out to be in
+    use. A file whose hashes were taken
     over from one with the same extent layout counts in `bytes` like one that
     was read, so a scan that ran to its end finishes with a hashing line whose
     `bytes` equals `bytes_total`. The final line is
@@ -627,7 +632,11 @@ hole in a sparse file holds nothing and adds nothing; it is not read or compared
 either, unless it is short. `oans` does not know who else uses the storage a
 file leaves. If a file outside the group still does, a snapshot or a reflinked
 copy with other changes for instance, that storage is counted although it is
-freed only when the last such file lets go of it. **Already shared**
+freed only when the last such file lets go of it. `oans` can leave such a file
+behind itself: when it moves a file onto a new identical copy, a third file that
+shared only a part of it stays on the old storage. With
+**\--dedupe-options=partial** one run can do both, so the figure can be slightly
+too high there, with any number of threads. **Already shared**
 counts files skipped entirely because their storage was already shared. If some
 destinations could not be deduped (the file changed or was replaced since the
 scan, or the kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
@@ -892,7 +901,10 @@ that does not match.
 Two logically identical files are not always deduped: `oans` works on extent
 boundaries, so files with the same content but a different on-disk extent layout
 may not match unless block-level matching is enabled with
-**\--dedupe-options=partial**.
+**\--dedupe-options=partial**. Nor is an extent that a file has in common only
+with files that are identical to each other: those are deduplicated as whole
+files, and the file that differs keeps its own copy of the extent, unless
+**\--dedupe-options=partial** is given.
 
 Zeroes are zeroes, however a file stores them: a sparse file, a preallocated one
 and a copy with the zeroes written out have the same hash and are deduplicated
