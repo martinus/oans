@@ -246,3 +246,21 @@
 	list_for_each_entry(req, &ctxt->in_progress, req_list) {
 		if (req->req_idx == idx)
 >>>
+
+# ------------------------------------------------- the stack limit
+
+# the prefetch reads into a thread-local buffer
+# A thread's thread-locals come out of its stack, so 1 MiB of them kept every
+# thread from starting at `ulimit -s 1024`, and oans crashed. Caught by
+# test_a_thread_starts_with_a_small_stack.
+<<<
+	while (len) {
+		size_t chunk = len < PREFETCH_BUF_LEN ? len : PREFETCH_BUF_LEN;
+		ssize_t r = ctxt->io->pread(fd, ctxt->prefetch_buf, chunk, off);
+===
+	static __thread char buf[PREFETCH_BUF_LEN];
+
+	while (len) {
+		size_t chunk = len < PREFETCH_BUF_LEN ? len : PREFETCH_BUF_LEN;
+		ssize_t r = ctxt->io->pread(fd, buf, chunk, off);
+>>>

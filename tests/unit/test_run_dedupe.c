@@ -994,6 +994,32 @@ static void fk_copies(int *idx, unsigned int n, uint64_t size)
 
 #define	FK_PER_CALL	(MAX_DEDUPES_PER_IOCTL - 1)	/* destinations */
 
+static void *small_stack_body(void *arg)
+{
+	return arg;
+}
+
+/*
+ * A thread's stack holds every thread-local variable of the program, and
+ * `ulimit -s` sizes it: with a 1 MiB read buffer among them no worker started
+ * at 1 MiB or less. The runner links the workers' objects, so their
+ * thread-locals are in its threads too.
+ */
+MU_TEST(test_a_thread_starts_with_a_small_stack) {
+	pthread_attr_t attr;
+	pthread_t thread;
+	void *ret = NULL;
+	int arg, rc;
+
+	mu_assert_int_eq(0, pthread_attr_init(&attr));
+	mu_assert_int_eq(0, pthread_attr_setstacksize(&attr, 256 * 1024));
+	rc = pthread_create(&thread, &attr, small_stack_body, &arg);
+	pthread_attr_destroy(&attr);
+	mu_assert_int_eq(0, rc);
+	mu_assert_int_eq(0, pthread_join(thread, &ret));
+	mu_check(ret == &arg);
+}
+
 /*
  * A group larger than one FIDEDUPERANGE takes is split by destinations: the
  * target and 119 members per call (the kernel takes a page of arguments, and

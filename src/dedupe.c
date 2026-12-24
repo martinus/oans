@@ -149,8 +149,8 @@ void free_dedupe_ctxt(struct dedupe_ctxt *ctxt)
 {
 	if (ctxt) {
 		clear_lists(ctxt);
-		if (ctxt->same)
-			free(ctxt->same);
+		free(ctxt->same);
+		free(ctxt->prefetch_buf);
 		free(ctxt);
 	}
 }
@@ -482,15 +482,18 @@ static void clamp_len_to_ioctl_file(struct dedupe_ctxt *ctxt)
  * set is (1 + dest_count) * <=32 MiB, independent of file size. When the data is
  * already resident (the common case, since the scan just hashed it) these reads
  * are cheap page-cache hits.
+ *
+ * The buffer is the request's, on the heap. Thread-local, it came out of every
+ * thread's stack, which `ulimit -s` sizes: at 1 MiB no thread could start.
  */
-static void prefetch_range(const struct dedupe_io_ops *io, int fd,
+#define PREFETCH_BUF_LEN	((size_t)1 << 20)
+
+static void prefetch_range(const struct dedupe_ctxt *ctxt, int fd,
 			   uint64_t off, uint64_t len)
 {
-	static __thread char buf[1 << 20];
-
 	while (len) {
-		size_t chunk = len < sizeof(buf) ? len : sizeof(buf);
-		ssize_t r = io->pread(fd, buf, chunk, off);
+		size_t chunk = len < PREFETCH_BUF_LEN ? len : PREFETCH_BUF_LEN;
+		ssize_t r = ctxt->io->pread(fd, ctxt->prefetch_buf, chunk, off);
 
 		if (r <= 0)
 			return;	/* unreadable range: let the ioctl take the cold path */
@@ -502,10 +505,18 @@ static void prefetch_range(const struct dedupe_io_ops *io, int fd,
 static void prefetch_dedupe_round(struct dedupe_ctxt *ctxt,
 				  struct file_dedupe_range *same)
 {
-	prefetch_range(ctxt->io, ctxt->ioctl_file->fd, same->src_offset,
+	/* No round is longer than the request. Without a buffer the ioctl
+	 * reads the ranges itself. */
+	if (!ctxt->prefetch_buf)
+		ctxt->prefetch_buf = malloc(ctxt->orig_len < PREFETCH_BUF_LEN ?
+					    ctxt->orig_len : PREFETCH_BUF_LEN);
+	if (!ctxt->prefetch_buf)
+		return;
+
+	prefetch_range(ctxt, ctxt->ioctl_file->fd, same->src_offset,
 		       same->src_length);
 	for (unsigned int i = 0; i < same->dest_count; i++)
-		prefetch_range(ctxt->io, same->info[i].dest_fd,
+		prefetch_range(ctxt, same->info[i].dest_fd,
 			       same->info[i].dest_offset, same->src_length);
 }
 

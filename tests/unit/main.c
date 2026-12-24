@@ -392,6 +392,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_summary_apportion_sums_to_n_by_largest_remainder);
 
 	/* The dedupe workers against an in-memory filesystem (dedupe_io.h). */
+	MU_RUN(test_a_thread_starts_with_a_small_stack);
 	MU_RUN(test_dedupe_io_splits_a_large_group_by_destinations);
 	MU_RUN(test_dedupe_io_splits_a_long_extent_into_32m_rounds);
 	MU_RUN(test_dedupe_io_closes_the_target_when_the_last_member_is_skipped);

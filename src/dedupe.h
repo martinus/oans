@@ -84,6 +84,9 @@ struct dedupe_ctxt {
 	void			*progress_arg;
 
 	struct file_dedupe_range *same;
+
+	/* What a round's ranges are read into, allocated by the first one. */
+	char			*prefetch_buf;
 };
 
 struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
