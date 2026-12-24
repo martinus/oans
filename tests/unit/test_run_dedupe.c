@@ -471,6 +471,7 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
 struct fk_file {
 	char		path[16];
 	uint64_t	size;
+	uint64_t	scanned;	/* its size at the scan */
 	uint64_t	nblocks;
 	uint64_t	*tok;		/* content of each block */
 	uint64_t	*phys;		/* storage of each block; 0 a hole */
@@ -487,11 +488,13 @@ struct fk_file {
 	int		fail_errno;
 	bool		nodatasum;	/* -EINVAL whatever is asked */
 	uint64_t	call_max;	/* a call shares at most this; 0 all */
+	bool		takes_none;	/* as a destination: 0 bytes, no error */
 	bool		nocow;		/* -EINVAL against a file that is not */
 	int		dev;		/* -EXDEV against another one's */
 	bool		fiemap_fails;	/* FS_IOC_FIEMAP: EOPNOTSUPP */
 	unsigned int	maps;		/* FS_IOC_FIEMAP calls */
 	unsigned int	leave_at;	/* fk_leave() after this one; 0 never */
+	bool		busy;		/* other batches end at every one */
 	unsigned int	fstats;
 	unsigned int	shrink_at;	/* this fstat() on, it has shrunk; */
 	uint64_t	shrink_to;	/* 0 never */
@@ -556,7 +559,7 @@ static int fk_add(uint64_t size, uint64_t content)
 	if (i >= FK_MAX_FILES)
 		abort();	/* the fixture, not a finding */
 	snprintf(f->path, sizeof(f->path), "/fk/%d", i);
-	f->size = size;
+	f->size = f->scanned = size;
 	f->ino = fk_scanned_ino(i);
 	f->nblocks = (size + FK_BS - 1) / FK_BS;
 	f->tok = calloc(f->nblocks, sizeof(*f->tok));
@@ -786,6 +789,10 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 		info->status = -EINVAL;
 		return;
 	}
+	if (d->takes_none) {
+		info->status = FILE_DEDUPE_RANGE_SAME;
+		return;
+	}
 	if (d->call_max && len > d->call_max)
 		asked = len = d->call_max;
 	if (len % fk.bs && (soff + len != s->size ||
@@ -860,6 +867,19 @@ static void fk_leave(struct fk_file *f)
 	g_mutex_unlock(&pl_env.freed_lock);
 }
 
+/* Another thread's batch ends, one that has nothing to do with this one's
+ * files. It stops some day, or a loop that waits for that would hang the
+ * test. */
+static void fk_other_batch(unsigned int maps)
+{
+	if (maps > 100)
+		return;
+	if (!g_mutex_trylock(&pl_env.freed_lock))
+		abort();
+	pl_env.freed_changes++;
+	g_mutex_unlock(&pl_env.freed_lock);
+}
+
 static int fk_ioctl(int fd, unsigned long request, void *arg)
 {
 	struct fk_file *f;
@@ -877,6 +897,8 @@ static int fk_ioctl(int fd, unsigned long request, void *arg)
 		fk_fiemap(f, arg);
 		if (++f->maps == f->leave_at)
 			fk_leave(f);
+		if (f->busy)
+			fk_other_batch(f->maps);
 		ret = 0;
 	} else if (request == FIDEDUPERANGE) {
 		ret = fk_dedupe(f, arg);
@@ -962,7 +984,7 @@ static struct filerec *fk_rec(int i)
 	struct filerec *rec = filerec_find(FK_FILEID + i);
 
 	if (!rec)
-		rec = filerec_new(f->path, FK_FILEID + i, f->size);
+		rec = filerec_new(f->path, FK_FILEID + i, f->scanned);
 	if (!rec)
 		abort();
 	rec->ino = fk_scanned_ino(i);
@@ -972,7 +994,8 @@ static struct filerec *fk_rec(int i)
 
 /*
  * Load fake files idx[0..n) into batch `b` as one group, idx[0] first (the
- * target): whole-file with poff 0 as GET_DUPLICATE_FILES loads them, or an
+ * target): whole-file with poff 0 and of `len` bytes at the scan, as
+ * GET_DUPLICATE_FILES loads them, or an
  * extent at offset 0 with each member's first physical address, as the scan
  * stored it. `tag` keeps groups of one length apart.
  */
@@ -987,6 +1010,8 @@ static void fk_group(struct dedupe_batch *b, bool whole_file,
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
 
+		if (whole_file)
+			f->scanned = len;
 		if (insert_one_result(res, digest, fk_rec(idx[i]), 0, len,
 				      whole_file ? 0 : f->phys[0]))
 			abort();
@@ -1002,7 +1027,7 @@ static void fk_pair_at(struct dedupe_batch *b, const int *idx,
 	for (int i = 0; i < 2; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
 		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
-						  f->size);
+						  f->scanned);
 
 		if (!rec || insert_one_result(dedupe_batch_extents(b), digest,
 					      rec, at[i] * FK_BS, len,
@@ -1143,9 +1168,8 @@ MU_TEST(test_dedupe_io_splits_a_long_extent_into_32m_rounds) {
 	mu_check(fk_call_is(2, 0, 2 * round, 5000, idx + 1, 2));
 	mu_check(fk_same_storage(1, 0, len));
 	mu_check(fk_same_storage(2, 0, len));
-	/* Space freed counts whole blocks; the tail's 904 bytes are not
-	 * claimed (dedupe_shareable_len). */
-	mu_check(r.reclaimed == 2 * (2 * round + FK_BS));
+	/* The tail's second block is freed too, though 904 bytes long. */
+	mu_check(r.reclaimed == 2 * (2 * round + 2 * FK_BS));
 	mu_check(r.dest_errors == 0);
 	mu_check(fk_all_closed());
 }
@@ -1339,8 +1363,8 @@ MU_TEST(test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later) {
 	mu_check(r.dest_errors == 1);
 	/* File 2 failed, though partly shared: not counted as deduped. */
 	mu_check(r.dest_deduped == 1);
-	/* All of file 1's whole blocks, and file 2's first round. */
-	mu_check(r.reclaimed == (2 * round + FK_BS) + round);
+	/* All of file 1's blocks, and file 2's first round. */
+	mu_check(r.reclaimed == (2 * round + 2 * FK_BS) + round);
 	mu_check(fk_same_storage(2, 0, round));
 	mu_check(!fk_same_storage(2, 0, 2 * round));
 	mu_check(fk_all_closed());
@@ -1445,7 +1469,7 @@ MU_TEST(test_dedupe_io_asks_each_fake_for_its_block_size) {
 	mu_check(fk_call_is(2, b[0], 0, len, b + 1, 1));
 	mu_check(fk_same_storage(b[1], b[0], len));	/* the tail block too */
 	mu_check(r.dest_errors == 0);
-	mu_check(r.reclaimed == 2 * bs);
+	mu_check(r.reclaimed == 10 * FK_BS);	/* what the fake stores it in */
 	mu_check(fk_all_closed());
 }
 
@@ -2156,8 +2180,11 @@ static void pl_fk_group(struct pl_group *g, bool whole_file, const int *idx,
 		poff[i] = whole_file ? 0 : fk.files[idx[i]].phys[0];
 	}
 	pl_group_of(g, names, poff, n, len);
-	for (unsigned int i = 0; i < n; i++)
+	for (unsigned int i = 0; i < n; i++) {
 		g->rec[i]->ino = fk_scanned_ino(idx[i]);
+		g->rec[i]->size = whole_file ? len : fk.files[idx[i]].scanned;
+		g->rec[i]->refused = fk.files[idx[i]].refused;
+	}
 }
 
 /* Member i (0-based, list order) of the group, or NULL past its end. */
@@ -2191,8 +2218,7 @@ static struct dedupe_env pl_env = {
 
 /* A plan on the fake, as dedupe_extent_list() sets one up; the log sink keeps
  * a failed open's message out of the suite's output. */
-static struct group_plan pl_plan(struct open_once *open_files,
-				 bool whole_file, uint64_t len)
+static struct group_plan pl_plan(struct open_once *open_files, uint64_t len)
 {
 	rd_log_len = 0;
 	rd_log[0] = '\0';
@@ -2201,19 +2227,23 @@ static struct group_plan pl_plan(struct open_once *open_files,
 		.env		= &pl_env,
 		.open_files	= open_files,
 		.len		= len,
-		.whole_file	= whole_file,
 		.storage	= g_array_new(FALSE, FALSE,
 					      sizeof(struct storage_piece)),
 	};
 }
 
-/* How many bytes of its own storage the last planned destination has. */
-static uint64_t pl_stored(const struct group_plan *plan,
-			  const struct member_plan *p)
+/* Take READY member `p` into the batch and free its map: how many bytes of
+ * storage of its own it brings. */
+static uint64_t pl_stored(struct group_plan *plan, struct extent *member,
+			  struct member_plan *p)
 {
+	const struct batch_dest *d = &plan->dest[plan->nr_dests];
 	uint64_t bytes = 0;
 
-	for (unsigned int i = p->piece; i < p->piece + p->nr_pieces; i++)
+	batch_take(plan, member, p->map);
+	free(p->map);
+	p->map = NULL;
+	for (unsigned int i = d->piece; i < d->piece + d->nr_pieces; i++)
 		bytes += g_array_index(plan->storage, struct storage_piece,
 				       i).len;
 	return bytes;
@@ -2300,9 +2330,8 @@ MU_TEST(test_cull_by_poff_removes_what_it_drops) {
 /*
  * One member's fate, with no FIDEDUPERANGE: gone (ENOENT), unopenable (any
  * other error), changed since the scan (with its size now), already on the
- * target's storage, or ready with the bytes it does not share - the whole
- * range here, cut to whole blocks: the kernel never shares the partial tail
- * of a file it does not end both ranges at. Before a target is elected nothing
+ * target's storage, or ready with its map - of the whole range here, the
+ * partial block at the end stored as a whole one. Before a target is elected nothing
  * is compared. Every member opened stays open for its batch to close.
  */
 MU_TEST(test_plan_member_decides_each_fate) {
@@ -2325,7 +2354,7 @@ MU_TEST(test_plan_member_decides_each_fate) {
 	fk.files[idx[2]].open_fail_from = 1;
 	fk.files[idx[2]].open_errno = EACCES;
 	pl_fk_group(&g, true, idx, 6, len);
-	plan = pl_plan(&open_files, true, len);
+	plan = pl_plan(&open_files, len);
 
 	p = plan_member(&plan, pl_member(&g, 0));
 	mu_check(p.fate == MEMBER_READY);
@@ -2340,7 +2369,7 @@ MU_TEST(test_plan_member_decides_each_fate) {
 	mu_check(plan_member(&plan, pl_member(&g, 4)).fate == MEMBER_SHARED);
 	p = plan_member(&plan, pl_member(&g, 5));
 	mu_check(p.fate == MEMBER_READY);
-	mu_check(pl_stored(&plan, &p) == 4 * FK_BS);
+	mu_check(pl_stored(&plan, pl_member(&g, 5), &p) == 5 * FK_BS);
 
 	mu_assert_int_eq(0, fk.ncalls);
 	mu_check(fk.files[idx[0]].open && fk.files[idx[3]].open &&
@@ -2351,42 +2380,44 @@ MU_TEST(test_plan_member_decides_each_fate) {
 }
 
 /*
- * "Changed since the scan". An extent's length is fiemap's, rounded up to a
- * block, so it may pass EOF by up to a block less one byte; a whole block
- * short means the file shrank. The allowance used to be 4095 bytes, which on
- * 16 KiB blocks called most shared tails changed (#280). A whole-file member
- * must match its scanned size exactly. The target is held to it too.
+ * "Changed since the scan", of an extent: a range that reaches the scanned end
+ * needs the scanned size, though its length, fiemap's in whole blocks, passes
+ * it by up to a block less one byte (4095 allowed on 16 KiB blocks called most
+ * shared tails changed, #280). One that ends before it needs only itself.
  */
-MU_TEST(test_plan_member_allows_a_block_of_overshoot) {
-	const uint64_t bs = 4 * FK_BS, len = 4 * bs;
-	int idx[3];
+MU_TEST(test_plan_member_holds_a_last_block_to_the_scanned_size) {
+	const uint64_t bs = 4 * FK_BS, len = 4 * bs, more = 3 * bs;
+	const struct { uint64_t scanned, now; enum member_fate fate; } c[] = {
+		{ len - (bs - 1), len - (bs - 1), MEMBER_READY },
+		{ len, len, MEMBER_READY },
+		{ len - 100, len - 101, MEMBER_CHANGED },
+		{ len - 100, len - 99, MEMBER_CHANGED },
+		{ len, len - 1, MEMBER_CHANGED },
+		{ len, len + 1, MEMBER_CHANGED },
+		{ len + 1, len, MEMBER_READY },
+		{ len + more, len + more + 1, MEMBER_READY },
+		{ len + more, len - 1, MEMBER_CHANGED },
+	};
+	int idx[ARRAY_SIZE(c)];
 	_cleanup_(pl_free) struct pl_group g = {0};
-	struct member_plan p;
 	OPEN_ONCE(open_files, &fk_io);
-	OPEN_ONCE(open_whole, &fk_io);
 	_cleanup_(pl_plan_end) struct group_plan plan = {0};
 
 	fk_reset();
 	fk.bs = bs;
-	idx[0] = fk_add(len - (bs - 1), 1);
-	idx[1] = fk_add(len - bs, 1);
-	idx[2] = fk_add(len, 1);
-	pl_fk_group(&g, false, idx, 3, len);
+	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
+		idx[i] = fk_add(c[i].now, 1);
+		fk.files[idx[i]].scanned = c[i].scanned;
+	}
+	pl_fk_group(&g, false, idx, ARRAY_SIZE(c), len);
+	plan = pl_plan(&open_files, len);
+	for (unsigned int i = 0; i < ARRAY_SIZE(c); i++) {
+		struct member_plan p = plan_member(&plan, pl_member(&g, i));
 
-	plan = pl_plan(&open_files, false, len);
-	mu_check(plan_member(&plan, pl_member(&g, 0)).fate == MEMBER_READY);
-	p = plan_member(&plan, pl_member(&g, 1));
-	mu_check(p.fate == MEMBER_CHANGED);
-	mu_check(p.size == len - bs);
-	mu_check(plan_member(&plan, pl_member(&g, 2)).fate == MEMBER_READY);
+		mu_check(p.fate == c[i].fate);
+		mu_check(p.fate != MEMBER_CHANGED || p.size == c[i].now);
+	}
 	pl_plan_end(&plan);
-
-	plan = pl_plan(&open_whole, true, len);
-	mu_check(plan_member(&plan, pl_member(&g, 0)).fate == MEMBER_CHANGED);
-	mu_check(plan_member(&plan, pl_member(&g, 1)).fate == MEMBER_CHANGED);
-	mu_check(plan_member(&plan, pl_member(&g, 2)).fate == MEMBER_READY);
-	pl_plan_end(&plan);
-
 	mu_check(fk_all_closed());
 	fk.bs = FK_BS;
 }
@@ -2406,20 +2437,17 @@ MU_TEST(test_plan_member_lists_the_storage_of_each_destination) {
 	fk_two_classes(idx, len);
 	idx[3] = fk_add(len, 1);
 	pl_fk_group(&g, false, idx, 4, len);
-	plan = pl_plan(&open_files, false, len);
+	plan = pl_plan(&open_files, len);
 
 	mu_check(plan_member(&plan, pl_member(&g, 0)).fate == MEMBER_READY);
 	plan.target = pl_member(&g, 0);
-	p = plan_member(&plan, pl_member(&g, 1));
-	mu_check(p.fate == MEMBER_READY);
-	mu_check(pl_stored(&plan, &p) == len);
-	p = plan_member(&plan, pl_member(&g, 2));
-	mu_check(p.fate == MEMBER_READY);
-	mu_check(pl_stored(&plan, &p) == len);
-	p = plan_member(&plan, pl_member(&g, 3));
-	mu_check(p.fate == MEMBER_READY);
-	mu_check(pl_stored(&plan, &p) == len);
-	mu_assert_int_eq(2, p.piece);
+	for (unsigned int i = 1; i < 4; i++) {
+		p = plan_member(&plan, pl_member(&g, i));
+		mu_check(p.fate == MEMBER_READY);
+		mu_check(pl_stored(&plan, pl_member(&g, i), &p) == len);
+	}
+	mu_assert_int_eq(3, plan.nr_dests);
+	mu_assert_int_eq(2, plan.dest[2].piece);
 	mu_check(g_array_index(plan.storage, struct storage_piece, 2).addr ==
 		 fk.files[idx[3]].phys[0]);
 
@@ -2458,7 +2486,7 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 
 	fk_copies(idx, N, len);
 	pl_fk_group(&g, true, idx, N, len);
-	plan = pl_plan(&open_files, true, len);
+	plan = pl_plan(&open_files, len);
 
 	next = pl_member(&g, 0);
 	plan.target = elect_target(&plan, g.dext, &next, &gp);
@@ -2486,6 +2514,49 @@ MU_TEST(test_fill_batch_takes_one_call_of_destinations) {
 	mu_assert_int_eq(0, fk.ncalls);
 	pl_plan_end(&plan);
 	mu_check(fk_all_closed());
+}
+
+/*
+ * A member the kernel refuses again leaves nothing in the batch, neither its
+ * extents, which filled it up (one destination per call, or gigabytes kept),
+ * nor its data, which had the others' holes compared.
+ */
+MU_TEST(test_fill_batch_keeps_nothing_of_a_refused_member) {
+	const uint64_t blocks = BATCH_MAX_PIECES + 1, len = blocks * FK_BS;
+	int idx[5];
+	_cleanup_(pl_free) struct pl_group g = {0};
+	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
+	struct group_progress gp = { 0 };
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+	struct extent *next;
+	struct range r;
+
+	fk_copies(idx, 5, len);
+	for (int i = 1; i < 3; i++) {
+		struct fk_file *f = &fk.files[idx[i]];
+
+		f->nocow = f->refused = true;
+		for (uint64_t b = 0; b < blocks; b++)
+			f->phys[b] = (i * 4 * blocks + 2 * b) * FK_BS;
+	}
+	for (int i = 0; i < 5; i++)
+		if (i == 0 || i > 2)
+			fk_punch(idx[i], 1, blocks - 1);
+	pl_fk_group(&g, true, idx, 5, len);
+	plan = pl_plan(&open_files, len);
+	next = pl_member(&g, 0);
+	plan.target = elect_target(&plan, g.dext, &next, &gp);
+	ctxt = new_batch(&plan, g.dext->de_num_dupes, &gp);
+	mu_check(ctxt != NULL);
+	mu_assert_int_eq(0, fill_batch(&plan, ctxt, g.dext, &next, &gp));
+	mu_check(next == NULL);
+	mu_assert_int_eq(2, plan.nr_dests);
+	mu_check(plan.dest[0].member == pl_member(&g, 3));
+	mu_assert_int_eq(2, plan.storage->len);
+	mu_check(range_set_next(&plan.data, 0, &r));
+	mu_check(r.start == 0 && r.end == FK_BS);
+	mu_check(!range_set_next(&plan.data, FK_BS, &r));
 }
 
 /*
@@ -2934,16 +3005,15 @@ MU_TEST(test_plan_member_queues_every_member_when_the_target_cannot_be_mapped) {
 	idx[2] = fk_add(len, 1);
 	fk.files[idx[0]].fiemap_fails = true;
 	pl_fk_group(&g, true, idx, 3, len);
-	plan = pl_plan(&open_files, true, len);
+	plan = pl_plan(&open_files, len);
 
 	mu_check(plan_member(&plan, pl_member(&g, 0)).fate == MEMBER_READY);
 	plan.target = pl_member(&g, 0);
-	p = plan_member(&plan, pl_member(&g, 1));
-	mu_check(p.fate == MEMBER_READY);
-	mu_check(pl_stored(&plan, &p) == 4 * FK_BS);
-	p = plan_member(&plan, pl_member(&g, 2));
-	mu_check(p.fate == MEMBER_READY);
-	mu_check(pl_stored(&plan, &p) == 4 * FK_BS);
+	for (unsigned int i = 1; i < 3; i++) {
+		p = plan_member(&plan, pl_member(&g, i));
+		mu_check(p.fate == MEMBER_READY);
+		mu_check(pl_stored(&plan, pl_member(&g, i), &p) == 5 * FK_BS);
+	}
 	mu_check(plan.tgt_mapped && plan.tgt_map == NULL);
 	mu_check(range_set_next(&plan.data, 0, &data) && data.start == 0 &&
 		 data.end == len);
@@ -3105,7 +3175,8 @@ static bool pl_is_freed(uint64_t was, uint64_t len, bool all)
 	return all ? r.start <= was && r.end >= was + len : r.start < was + len;
 }
 
-enum af_moves { AF_NOBODY, AF_DEST, AF_TARGET_THEN_DEST, AF_CASES };
+enum af_moves { AF_NOBODY, AF_DEST, AF_DEST_AMID_OTHERS, AF_TARGET_THEN_DEST,
+		AF_CASES };
 
 /* A target, a destination that is shared and one that fails, while `moves`. */
 static void af_run(enum af_moves moves)
@@ -3131,7 +3202,7 @@ static void af_run(enum af_moves moves)
 	failing->fail_call = 1;
 	failing->fail_errno = EIO;
 	pl_fk_group(&g, true, idx, 3, len);
-	plan = pl_plan(&open_files, true, len);
+	plan = pl_plan(&open_files, len);
 	next = pl_member(&g, 0);
 	plan.target = elect_target(&plan, g.dext, &next, &gp);
 	ctxt = new_batch(&plan, g.dext->de_num_dupes, &gp);
@@ -3139,8 +3210,9 @@ static void af_run(enum af_moves moves)
 	mu_check(fill_batch(&plan, ctxt, g.dext, &next, &gp) == 0);
 	mu_check(plan.nr_dests == 2);
 
-	if (moves == AF_DEST)
+	if (moves == AF_DEST || moves == AF_DEST_AMID_OTHERS)
 		fk_leave(failing);
+	target->busy = moves == AF_DEST_AMID_OTHERS;
 	if (moves == AF_TARGET_THEN_DEST) {
 		fk_leave(target);
 		failing->leave_at = failing->maps + 2;	/* count, then read */
@@ -3151,6 +3223,9 @@ static void af_run(enum af_moves moves)
 
 	/* The look at where the files are now is for this case only. */
 	mu_check((target->maps == maps) == (moves == AF_NOBODY));
+	/* Each look maps it once, in two calls. */
+	mu_check(moves != AF_DEST_AMID_OTHERS ||
+		 target->maps == maps + 2 * MAX_HELD_LOOKS);
 	mu_check(pl_env.freed_changes > changes);
 	mu_check(fk_same_storage(idx[1], idx[0], len));
 	/* Free is what they left, and nothing that they are on. */
@@ -3166,7 +3241,9 @@ static void af_run(enum af_moves moves)
  * Another thread's group moves this one's files too (partial mode's groups
  * overlap), while the kernel compares: the maps made before name storage they
  * have left. Either a destination that fails is moved, or the target, and then
- * that destination while the maps are read again, right after its own.
+ * that destination while the maps are read again, right after its own. Batches
+ * that end elsewhere all the time do not have them read without end: 22 times,
+ * most of a run's time, for one large group beside thousands of small ones.
  */
 MU_TEST(test_account_freed_follows_files_another_batch_moved) {
 	for (int m = 0; m < AF_CASES; m++) {
@@ -3198,6 +3275,8 @@ MU_TEST(test_dedupe_io_counts_no_tail_a_shrunk_target_lost) {
 	mu_check(r.dest_deduped == 0 && r.dest_errors == 0);
 	mu_check(r.dest_changed == 1);
 	mu_check(rs_retries_are(idx, 2));
+	mu_assert_int_eq(1, rs.ngone);
+	mu_assert_string_eq("/fk/0", rs.gone[0]);
 
 	fk_copies(idx, 2, len);
 	fk.files[idx[0]].shrink_at = 3;
@@ -3206,6 +3285,78 @@ MU_TEST(test_dedupe_io_counts_no_tail_a_shrunk_target_lost) {
 	mu_check(r.reclaimed == 2 * FK_BS);
 	mu_check(r.dest_deduped == 1 && r.dest_changed == 0);
 	mu_check(fk_all_closed());
+}
+
+/*
+ * Copies of a last block, one of which changed its size within that block since
+ * the scan. The kernel shares nothing with that one, nor says so, and with its
+ * row kept the group came back on every run that did not look at the tree. It
+ * is dropped, target or not, and the others are deduped with each other.
+ */
+MU_TEST(test_dedupe_io_drops_a_file_that_changed_within_its_last_block) {
+	const uint64_t size = 3000;
+	const int by[] = { -400, 400 };
+	int idx[3];
+
+	for (unsigned int k = 0; k < 6; k++) {
+		unsigned int c = k / 2;
+		int left[2] = { c == 0, c == 2 ? 1 : 2 };
+		struct dedupe_report r;
+
+		fk_copies(idx, 3, size);
+		fk.files[idx[c]].size += by[k % 2];
+		r = fk_dedupe_group(false, idx, 3, FK_BS);
+		mu_assert_int_eq(1, fk.ncalls);
+		mu_check(fk_call_is(0, idx[left[0]], 0, size, idx + left[1], 1));
+		mu_check(fk_same_storage(idx[left[1]], idx[left[0]], FK_BS));
+		mu_check(r.dest_deduped == 1 && r.dest_changed == 1);
+		mu_check(r.reclaimed == FK_BS);
+		mu_assert_int_eq(1, rs.ngone);
+		mu_assert_string_eq(fk.files[idx[c]].path, rs.gone[0]);
+		mu_check(fk_all_closed());
+	}
+}
+
+/*
+ * A destination that nothing is shared with, and no error, is not a reason to
+ * try the group again on every run: only a changed target is, once its row is
+ * gone. One that changed itself (after it was planned) loses its row too.
+ */
+MU_TEST(test_dedupe_io_does_not_retry_what_the_next_run_cannot_change) {
+	const uint64_t size = 3000;
+	int idx[3];
+	struct dedupe_report r;
+	_cleanup_(pl_free) struct pl_group g = {0};
+	OPEN_ONCE(open_files, &fk_io);
+	_cleanup_(pl_plan_end) struct group_plan plan = {0};
+	struct pscan_thread slot = {0};
+	struct group_progress gp = { .slot = &slot, .work = 2 * FK_BS };
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+	struct extent *next;
+
+	fk_copies(idx, 3, size);
+	fk.files[idx[1]].takes_none = true;
+	r = fk_dedupe_group(true, idx, 3, size);
+	mu_check(r.dest_deduped == 1 && r.dest_changed == 1);
+	mu_check(r.dest_errors == 0 && r.reclaimed == FK_BS);
+	mu_assert_int_eq(0, rs.ngone);
+	mu_assert_int_eq(0, rs.retry_calls);
+	mu_check(fk_all_closed());
+
+	fk_copies(idx, 2, size);
+	pl_fk_group(&g, false, idx, 2, FK_BS);
+	plan = pl_plan(&open_files, FK_BS);
+	next = pl_member(&g, 0);
+	plan.target = elect_target(&plan, g.dext, &next, &gp);
+	ctxt = new_batch(&plan, g.dext->de_num_dupes, &gp);
+	mu_check(ctxt != NULL);
+	mu_check(fill_batch(&plan, ctxt, g.dext, &next, &gp) == 0);
+	fk.files[idx[1]].size += 100;
+	run_batch(&plan, ctxt, g.dext);
+	mu_check(!fk_same_storage(idx[1], idx[0], FK_BS));
+	mu_assert_int_eq(1, rs.ngone);
+	mu_assert_string_eq("/fk/1", rs.gone[0]);
+	mu_check(!plan.retry_all);
 }
 
 /*
@@ -3270,6 +3421,24 @@ MU_TEST(test_dedupe_io_passes_over_a_hole_of_all_files) {
 	r = fk_dedupe_group(true, idx, 3, len);
 	mu_assert_int_eq(3, fk.ncalls);
 	mu_check(r.dest_already_shared == 2 && r.reclaimed == 0);
+	mu_check(fk_all_closed());
+}
+
+/* A hole of every destination that faces zeros the target has on disk is asked
+ * about: passed over, it never comes to share them, and no run is the last. */
+MU_TEST(test_dedupe_io_asks_about_a_hole_the_target_has_data_for) {
+	const uint64_t len = 8 * FK_BS;
+	int idx[3];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, len);
+	fk_zero(idx[0], 0, 8);
+	fk_punch(idx[1], 0, 8);
+	fk_punch(idx[2], 0, 8);
+	r = fk_dedupe_group(true, idx, 3, len);
+	mu_check(r.dest_deduped == 2 && r.reclaimed == 0);
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(fk_same_storage(idx[2], idx[0], len));
 	mu_check(fk_all_closed());
 }
 
@@ -3488,7 +3657,7 @@ MU_TEST(test_a_groups_work_has_a_limit) {
 
 /*
  * Under -v each skip says why, naming the member and, for a changed one, its
- * size now and what the range needs; the call names the group. A member that
+ * size then and now; the call names the group. A member that
  * changed since the scan is "changed" even when it still shares the target's
  * storage: the size check decides before any map is read.
  */
@@ -3519,8 +3688,8 @@ MU_TEST(test_dedupe_io_reports_each_skip_under_verbose) {
 	mu_check(r.dest_changed == 1);
 	mu_check(r.dest_already_shared == 1);
 	mu_check(strstr(rd_log, "/fk/1: Skipping dedupe.\n") != NULL);
-	mu_check(strstr(rd_log, "/fk/2: size changed since the scan (now 20480 "
-			"bytes, needs at least 16384). Skipped") != NULL);
+	mu_check(strstr(rd_log, "/fk/2: size changed since the scan (from 16384 "
+			"to 20480 bytes). Skipped") != NULL);
 	mu_check(strstr(rd_log, " /fk/3 already shares the target's extents; "
 			"skipping.\n") != NULL);
 	mu_check(strstr(rd_log, "Dedupe 1 extents (id: 0100") != NULL);

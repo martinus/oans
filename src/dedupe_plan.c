@@ -223,9 +223,9 @@ enum member_fate {
 
 struct member_plan {
 	enum member_fate	fate;
-	/* A READY destination's storage before its dedupe, in plan->storage. */
-	unsigned int		piece;
-	unsigned int		nr_pieces;
+	/* A READY destination's extents before its dedupe, for the caller to
+	 * free; NULL when they are not known. */
+	struct fiemap		*map;
 	/* CHANGED: its size now. */
 	uint64_t		size;
 };
@@ -233,9 +233,11 @@ struct member_plan {
 /* A queued destination, the tag of its request. */
 struct batch_dest {
 	struct extent		*member;
-	unsigned int		piece;		/* struct member_plan */
+	/* Its storage before its dedupe, in plan->storage. */
+	unsigned int		piece;
 	unsigned int		nr_pieces;
-	uint64_t		shared;		/* pop_one_dedupe_result() */
+	/* Bytes it shares now, a last partial block as a whole one. */
+	uint64_t		shared;
 };
 
 /* One group's plan: what plan_member() is given and keeps across members. */
@@ -245,7 +247,6 @@ struct group_plan {
 	/* Every member opened, until its batch closes them all. */
 	struct open_once		*open_files;
 	uint64_t			len;		/* the group's de_len */
-	bool				whole_file;
 	/* NULL until elect_target() picks one; from then on plan_member()
 	 * also asks whether a member already shares the target's storage. */
 	struct extent			*target;
@@ -254,11 +255,14 @@ struct group_plan {
 	 * once the target is open; tgt_mapped says the attempt was made, so a
 	 * target we cannot fiemap is not retried for every remaining member.
 	 * cmp_len is what the check compares: all of `len` the kernel would
-	 * dedupe.
+	 * dedupe. store_len is how much storage that many bytes take: `len` in
+	 * whole blocks of `bs`.
 	 */
 	struct fiemap			*tgt_map;
 	bool				tgt_mapped;
+	unsigned int			bs;
 	uint64_t			cmp_len;
+	uint64_t			store_len;
 
 	/*
 	 * The current batch: its destinations, their storage before it (struct
@@ -345,12 +349,43 @@ static enum member_fate open_failed_fate(int err)
 	       err == FILEREC_REPLACED ? MEMBER_REPLACED : MEMBER_UNOPENABLE;
 }
 
+/* `len` bytes from the start of a range, in whole blocks. */
+static uint64_t in_blocks(const struct group_plan *plan, uint64_t len)
+{
+	return len % plan->bs ? len - len % plan->bs + plan->bs : len;
+}
+
+/*
+ * Whether the file was rewritten since it was scanned, as far as its size, put
+ * in *now, tells. A range past the current EOF makes the kernel fail the whole
+ * destination with EINVAL, and the last, partial block of one is shared only
+ * if both files end there.
+ *
+ * So a range that reaches the scanned end needs the scanned size, to the byte.
+ * An extent's length comes from fiemap in whole blocks, so it usually passes
+ * that end (and is clamped before the ioctl). A size that is off by less than a
+ * block used to pass: a group of such last blocks shared nothing, and was tried
+ * again by every run.
+ */
+static bool size_changed(const struct group_plan *plan,
+			 const struct extent *member, uint64_t *now)
+{
+	const struct filerec *file = member->e_file;
+	uint64_t end = member->e_loff + plan->len;
+	struct stat st;
+
+	if (plan->env->io->fstat(file->fd, &st))
+		return false;
+	*now = st.st_size;
+	return end < file->size ? *now < end : *now != file->size;
+}
+
 /*
  * Decide one member's fate, issuing no FIDEDUPERANGE: open it (once open, it
  * stays on plan->open_files whatever the verdict, until its batch closes),
  * check that it has not changed since the scan, and - once a target is
- * elected - whether it already shares the target's storage, adding what is
- * known of its own to the batch. Counts nothing; the caller accounts a member
+ * elected - whether it already shares the target's storage, handing over the
+ * map of one that does not. Counts nothing; the caller accounts a member
  * it does not queue (account_skip()). Prints the -v "Add extent" line, and
  * filerec_open() prints an open error ("Error N ... while opening") at any
  * verbosity, but not for a file gone or replaced.
@@ -360,8 +395,6 @@ static struct member_plan plan_member(struct group_plan *plan,
 {
 	struct member_plan p = { .fate = MEMBER_READY };
 	struct filerec *file = member->e_file;
-	struct fiemap *dest_map;
-	struct stat st;
 	int err;
 
 	err = filerec_open_once(file, plan->open_files);
@@ -370,27 +403,8 @@ static struct member_plan plan_member(struct group_plan *plan,
 		return p;
 	}
 
-	/*
-	 * The file may have been rewritten since it was scanned. A range past
-	 * the current EOF makes the kernel fail the whole destination with
-	 * EINVAL, as does an unaligned length that no longer ends exactly at
-	 * EOF (whole-file dedupe of odd-sized files relies on that). Either way
-	 * the content changed - skip the member and let the next scan re-hash
-	 * it, and count it with the "changed since scan" results.
-	 *
-	 * Whole-file groups carry the exact scanned size, so any size change
-	 * disqualifies. Extent lengths come from fiemap and are rounded up to
-	 * the next block, so a final extent legitimately overshoots EOF by up
-	 * to a block (clamped before the ioctl) - only a shortfall of a whole
-	 * block or more means the file really shrank.
-	 */
-	if (plan->env->io->fstat(file->fd, &st) == 0 &&
-	    (plan->whole_file ?
-	     (uint64_t)st.st_size != plan->len :
-	     (uint64_t)st.st_size + dedupe_blocksize(plan->env->io, file->fd) - 1 <
-	     member->e_loff + plan->len)) {
+	if (size_changed(plan, member, &p.size)) {
 		p.fate = MEMBER_CHANGED;
-		p.size = (uint64_t)st.st_size;
 		return p;
 	}
 
@@ -411,7 +425,8 @@ static struct member_plan plan_member(struct group_plan *plan,
 	 * on the target's extents, so deduping it would be a byte-for-byte
 	 * no-op the kernel would still read and compare in full (upstream
 	 * #331); if not, which storage does it leave, which is all the run may
-	 * claim it freed (#187); and where are its holes.
+	 * claim it freed (#187); and where are its holes. The last two are
+	 * asked once it is in a batch (batch_take()).
 	 */
 	if (!plan->tgt_mapped) {
 		plan->tgt_mapped = true;
@@ -422,31 +437,23 @@ static struct member_plan plan_member(struct group_plan *plan,
 		plan->cmp_len = dedupe_shareable_len(plan->env->io,
 						     plan->target->e_file->fd,
 						     plan->len);
+		plan->bs = dedupe_blocksize(plan->env->io,
+					    plan->target->e_file->fd);
+		plan->store_len = in_blocks(plan, plan->len);
 		plan->tgt_map = do_fiemap_range(plan->env->io,
 						plan->target->e_file->fd,
 						plan->target->e_loff,
 						plan->len);
 	}
 
-	dest_map = do_fiemap_range(plan->env->io, file->fd, member->e_loff,
-				   plan->len);
-	if (fiemap_maps_share(plan->tgt_map, plan->target->e_loff, dest_map,
+	p.map = do_fiemap_range(plan->env->io, file->fd, member->e_loff,
+				plan->len);
+	if (fiemap_maps_share(plan->tgt_map, plan->target->e_loff, p.map,
 			      member->e_loff, plan->cmp_len)) {
 		p.fate = MEMBER_SHARED;
-	} else {
-		unsigned int bs = dedupe_blocksize(plan->env->io, file->fd);
-
-		if (range_set_empty(&plan->data))
-			fiemap_data(plan->tgt_map, plan->target->e_loff,
-				    plan->len, bs, &plan->data);
-		fiemap_data(dest_map, member->e_loff, plan->len, bs,
-			    &plan->data);
-		p.piece = plan->storage->len;
-		fiemap_storage(dest_map, member->e_loff, plan->cmp_len,
-			       plan->storage);
-		p.nr_pieces = plan->storage->len - p.piece;
+		free(p.map);
+		p.map = NULL;
 	}
-	free(dest_map);
 	return p;
 }
 
@@ -541,11 +548,11 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 		declare_display_path(disp, file->filename);
 
 		if (p->fate == MEMBER_CHANGED)
-			vprintf("%s: size changed since the scan (now %llu "
-				"bytes, needs at least %llu). Skipped - the "
-				"next scan will re-hash it.\n", disp,
-				(unsigned long long)p->size,
-				(unsigned long long)(member->e_loff + plan->len));
+			vprintf("%s: size changed since the scan (from %llu "
+				"to %llu bytes). Skipped - the next scan will "
+				"re-hash it.\n", disp,
+				(unsigned long long)file->size,
+				(unsigned long long)p->size);
 		else if (p->fate == MEMBER_REPLACED)
 			vprintf("%s: no longer the file that was scanned. "
 				"Skipped - the next scan will look at it "
@@ -579,7 +586,7 @@ static struct extent *next_member(const struct group_plan *plan,
  * The member iterator: plan members from *next on until one is READY and
  * return it, accounting each one that is not; NULL once the group runs out.
  * *next moves past every member planned. `ready`, if given, gets the READY
- * member's plan.
+ * member's plan, and with it the map to free.
  */
 static struct extent *next_ready(struct group_plan *plan,
 				 struct dupe_extents *dext,
@@ -704,13 +711,34 @@ static void account_failure(struct group_plan *plan, struct extent *member,
 	}
 }
 
+/* Add a destination's storage and data to the batch, and the target's data to
+ * its first one's. */
+static void batch_take(struct group_plan *plan, struct extent *member,
+		       const struct fiemap *map)
+{
+	struct batch_dest *dest = &plan->dest[plan->nr_dests];
+
+	*dest = (struct batch_dest) {
+		.member = member,
+		.piece = plan->storage->len,
+	};
+	fiemap_storage(map, member->e_loff, plan->store_len, plan->storage);
+	dest->nr_pieces = plan->storage->len - dest->piece;
+
+	if (!plan->nr_dests)
+		fiemap_data(plan->tgt_map, plan->target->e_loff, plan->len,
+			    plan->bs, &plan->data);
+	fiemap_data(map, member->e_loff, plan->len, plan->bs, &plan->data);
+	plan->nr_dests++;
+}
+
 /*
  * Queue READY members from *next on until `ctxt` holds as many destinations as
  * one call takes (MAX_DEDUPES_PER_IOCTL - 1: add_extent_to_dedupe() says when)
  * or the group runs out; *next is then where the next batch starts, or NULL.
  * One the kernel refused in an earlier run is asked for a block first: refused
- * again, it is not queued, and so not read (up to 32 MiB, on every run). ENOMEM
- * when a destination could not be queued.
+ * again, it is not queued, and so not read (up to 32 MiB, on every run), and
+ * nothing of it is kept. ENOMEM when a destination could not be queued.
  */
 static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 		      struct dupe_extents *dext, struct extent **next,
@@ -724,7 +752,6 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 	range_set_free(&plan->data);
 
 	while ((member = next_ready(plan, dext, next, gp, &p))) {
-		struct batch_dest *dest = &plan->dest[plan->nr_dests];
 		int rc = 0;
 
 		if (member->e_file->refused)
@@ -733,18 +760,16 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 					      plan->target->e_loff, plan->len,
 					      member->e_file->fd,
 					      member->e_loff);
+		if (!rc)
+			batch_take(plan, member, p.map);
+		free(p.map);
 		if (rc) {
 			account_failure(plan, member, rc, 0);
 			continue;
 		}
 
-		*dest = (struct batch_dest) {
-			.member = member,
-			.piece = p.piece,
-			.nr_pieces = p.nr_pieces,
-		};
 		rc = add_extent_to_dedupe(ctxt, member->e_loff, member->e_file,
-					  dest);
+					  &plan->dest[plan->nr_dests - 1]);
 		if (rc < 0) {
 			/* This can only be ENOMEM. */
 			declare_display_path(disp, member->e_file->filename);
@@ -752,7 +777,6 @@ static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
 			eprintf("%s: Request not queued.\n", disp);
 			return ENOMEM;
 		}
-		plan->nr_dests++;
 		if (rc == 0 || plan->storage->len >= BATCH_MAX_PIECES)
 			break;	/* full */
 	}
@@ -785,7 +809,7 @@ static void list_mapped(struct group_plan *plan, const struct fiemap *fm,
 {
 	unsigned int first = plan->storage->len;
 
-	fiemap_storage(fm, loff, plan->cmp_len, plan->storage);
+	fiemap_storage(fm, loff, plan->store_len, plan->storage);
 	list_held(plan, first, plan->storage->len - first, 0, held);
 	g_array_set_size(plan->storage, first);
 }
@@ -832,6 +856,9 @@ static bool any_freed(const struct dedupe_env *env, const GArray *held)
 	return false;
 }
 
+/* How often account_freed() maps a batch's files again. */
+#define	MAX_HELD_LOOKS	3
+
 /*
  * Bring the run's freed storage up to date with a batch, and "Reclaimed" with
  * that. What each destination was on before is free as far as it was moved to
@@ -843,7 +870,9 @@ static bool any_freed(const struct dedupe_env *env, const GArray *held)
  * batch moved ours off it (an overlapping group of partial mode), and only a
  * new map tells. It is made without the lock, so it is made again if the freed
  * storage changed meanwhile; a move that is not in there yet is counted by its
- * own batch, after this one.
+ * own batch, after this one. Every other batch that ends changes it, and with a
+ * thread busy on small groups one always does, so the third map is final:
+ * storage a file left since then stays uncounted.
  */
 static void account_freed(struct group_plan *plan)
 {
@@ -856,13 +885,15 @@ static void account_freed(struct group_plan *plan)
 	g_mutex_lock(&env->freed_lock);
 	if (any_freed(env, held)) {
 		uint64_t seen;
+		int looks = 0;
 
 		do {
 			seen = env->freed_changes;
 			g_mutex_unlock(&env->freed_lock);
 			held_now(plan, held);
 			g_mutex_lock(&env->freed_lock);
-		} while (seen != env->freed_changes);
+		} while (seen != env->freed_changes &&
+			 ++looks < MAX_HELD_LOOKS);
 	}
 
 	for (unsigned int i = 0; i < plan->nr_dests; i++) {
@@ -892,9 +923,24 @@ static void account_freed(struct group_plan *plan)
 	g_array_free(held, TRUE);
 }
 
+/* Forget the row of a file whose size is no longer the scanned one, as
+ * account_skip() does. False when it is. */
+static bool drop_if_changed(struct group_plan *plan, struct extent *member)
+{
+	const struct dedupe_sink_ops *sink = plan->env->sink;
+	uint64_t size;
+
+	if (!size_changed(plan, member, &size))
+		return false;
+	if (!sink->remove_file(sink->arg, member->e_file->filename))
+		plan_retry(plan, member->e_file, false);
+	return true;
+}
+
 static void process_dedupe_results(struct group_plan *plan,
 				   struct dedupe_ctxt *ctxt)
 {
+	bool none_shared = false;
 	int done = 0;
 	int status;
 	uint64_t shared;
@@ -905,23 +951,29 @@ static void process_dedupe_results(struct group_plan *plan,
 
 		done = pop_one_dedupe_result(ctxt, &status, &shared, &tag);
 		dest = tag;
-		dest->shared = shared;
+		dest->shared = in_blocks(plan, shared);
 
 		/*
 		 * The summary's "Files deduped": a destination whose every
 		 * call succeeded and got bytes through; a partial DIFFERS is a
 		 * content mismatch, an error a failure. No error and nothing
-		 * shared: the target changed its size since it was planned.
+		 * shared: it or the target changed its size since it was
+		 * planned.
 		 */
 		if (status == 0 && shared) {
 			atomic_fetch_add(&plan->env->tally.dest_deduped, 1);
 			plan_took(plan, dest->member);
 		} else if (status == 0) {
 			atomic_fetch_add(&plan->env->tally.dest_changed, 1);
-			plan->retry_all = true;
+			drop_if_changed(plan, dest->member);
+			none_shared = true;
 		}
 		account_failure(plan, dest->member, status, shared);
 	}
+	/* Tried again only without the row that was in the way: a pair that
+	 * shares nothing for another reason would come back on every run. */
+	if (none_shared && drop_if_changed(plan, plan->target))
+		plan->retry_all = true;
 	account_freed(plan);
 }
 
@@ -1067,7 +1119,7 @@ static void report_retries(struct group_plan *plan, struct dupe_extents *dext)
  * freed the group.
  */
 int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
-		       struct group_progress *gp, bool whole_file_dedup,
+		       struct group_progress *gp,
 		       struct results_tree *res,
 		       uint64_t *fiemap_bytes, unsigned long long passno)
 {
@@ -1081,7 +1133,6 @@ int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
 		.env		= env,
 		.open_files	= &open_files,
 		.len		= dext->de_len,
-		.whole_file	= whole_file_dedup,
 		.storage	= g_array_new(FALSE, FALSE,
 					      sizeof(struct storage_piece)),
 	};

@@ -3,7 +3,7 @@
 test_convergence.py holds the figure to the disk for one tree of many layouts.
 These are the shapes it does not have: groups that overlap (partial mode), run
 by one thread and by many; sparse files far larger than any disk; and a target
-that shrank after the scan.
+whose last block changed its length after the scan.
 """
 
 import os
@@ -143,14 +143,8 @@ class ReclaimedTest(DuperemoveTest):
         self.sync()
         self.assertTrue(files_share(f"{tree}/small_a", f"{tree}/small_b"))
         self.assertTrue(files_share(f"{tree}/data_a", f"{tree}/data_c"))
-        # Not _dedupe(): --json adds the sizes up, and SQLite's sum() of
-        # these overflows.
-        before = physical_footprint(tree)
-        self.dm("-rd", tree, timeout=60)
-        self.assertDmOk()
-        self.assertReclaimedNothing()
-        self.sync()
-        self.assertEqual(before, physical_footprint(tree))
+        # Reads --json too, which adds the sizes up.
+        self.assertEqual((0, 0), self._dedupe(tree))
 
     def test_zeros_on_disk_go_to_a_hole(self):
         # a is the target, and has no extent to compare: every run counted
@@ -169,40 +163,63 @@ class ReclaimedTest(DuperemoveTest):
             self.assertEqual(expect, self._dedupe(tree)[0])
             self.assertEqual(0, os.stat(f"{tree}/b").st_blocks)
 
-    # -- a target that shrank -----------------------------------------------
+    # -- a last block that changed its length ------------------------------
 
-    def test_a_tail_the_kernel_left_out_is_not_counted(self):
-        # The four share only their last extent, which is less than a block.
-        # The target loses a few bytes, so its range ends at EOF and the
-        # others' do not: the kernel shares nothing and reports it all.
+    def _tails(self, tree):
+        """Four files with only their last extent in common, less than a block
+        long, scanned; their paths, the target (the lowest id) first."""
         tail = os.urandom(3005)
-        os.makedirs(self.path("shrunk"))
         for name in "abcd":
-            # The hole: written after a sync, the tail often lands right
-            # behind the head, and the two map as one extent.
-            self.make_sparse(f"shrunk/{name}", os.urandom(16 * KiB),
-                             64 * KiB, tail)
-        self.scan(self.path("shrunk"))
+            self.head_and_tail(f"{tree}/{name}", os.urandom(16 * KiB), tail)
+        self.scan(self.path(tree))
         self.assertDmOk()
-        # The target is the one with the lowest id.
-        target, *rest = (row[0] for row in self.hf_query(
-            "select filename from files order by id"))
-        os.truncate(target, os.path.getsize(target) - 400)
-        empty = self.path("empty")
-        os.makedirs(empty)
-        self.sync()
-        self.dm("-rd", empty)	# the stored groups, without a rescan
-        self.assertDmOk()
-        self.sync()
-        self.assertNoNewSharing()
-        self.assertEqual(0, self.reclaimed_bytes())
+        return [row[0] for row in self.hf_query(
+            "select filename from files order by id")]
 
-        # Not done with, either: the next run dedupes the rest.
-        self.dm("-rd", self.path("shrunk"))
+    def _dedupe_stored(self):
+        """Dedupe the stored groups, without a look at their tree."""
+        empty = self.path("empty")
+        os.makedirs(empty, exist_ok=True)
+        self.sync()
+        self.dm("-rd", empty, timeout=60)
         self.assertDmOk()
         self.sync()
-        self.assertTrue(files_share(rest[0], rest[1]))
-        self.assertTrue(files_share(rest[0], rest[2]))
+
+    def test_a_target_that_shrank_is_left_out(self):
+        # Its range ends at EOF and the others' do not: the kernel shares
+        # nothing and reports it all, on this run and every later one.
+        target, *rest = self._tails("shrunk")
+        os.truncate(target, os.path.getsize(target) - 400)
+        self._dedupe_stored()
+        for path in rest[1:]:
+            self.assertTrue(files_share(rest[0], path), path)
+        self.assertFalse(files_share(target, rest[0]))
+        self.assertEqual(2 * 4 * KiB, self.reclaimed_bytes())
+
+    def test_a_destination_that_grew_is_settled_by_one_run(self):
+        first, *rest = self._tails("grown")
+        with open(rest[2], "ab") as f:
+            f.write(bytes(400))
+        self._dedupe_stored()
+        self.assertTrue(files_share(first, rest[0]))
+        self.assertTrue(files_share(first, rest[1]))
+        self.assertEqual(2 * 4 * KiB, self.reclaimed_bytes())
+        self.assertEqual([(0,)], self.hf_query(
+            "select count(*) from files where filename = ?", (rest[2],)))
+        # Tried again, it would be in a group once more.
+        self._dedupe_stored()
+        self.assertReclaimedNothing()
+        self.assertEqual(2 * 4 * KiB, self.reclaimed_bytes())
+
+    def test_a_last_partial_block_counts_as_a_block(self):
+        tree = self.path("small")
+        for i in range(50):
+            data = os.urandom(5000)
+            self.write(f"small/a{i}", data)
+            self.write(f"small/b{i}", data)
+        reported, freed = self._dedupe(tree)
+        self.assertEqual(50 * 8 * KiB, freed)
+        self.assertEqual(freed, reported)
 
 
 if __name__ == "__main__":

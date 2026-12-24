@@ -13,7 +13,7 @@
 # dedupe_queue.txt, the phase's push in run_dedupe.txt.
 #
 # Since step 4.4 the group is planned in three pieces: plan_cull_by_poff()
-# (#186), plan_member() (one member's fate, #191, the overshoot), and the
+# (#186), plan_member() (one member's fate, the last block), and the
 # batch loop in dedupe_extent_list() (#218, #317, #280). The blocks were
 # re-derived against that shape: the same bugs, spelled as they would be now.
 #
@@ -134,11 +134,32 @@
 # fiemap rounds an extent's length up to a whole block, so the last one may
 # pass EOF by up to a block less one byte. The allowance was 4095 bytes, which
 # on 16K and 64K blocks skipped most shared tails as "changed since the scan".
-# Caught by test_plan_member_allows_a_block_of_overshoot.
+# As it would be now. Caught by
+# test_plan_member_holds_a_last_block_to_the_scanned_size.
 <<<
-	     (uint64_t)st.st_size + dedupe_blocksize(plan->env->io, file->fd) - 1 <
+	return end < file->size ? *now < end : *now != file->size;
 ===
-	     (uint64_t)st.st_size + 4095 <
+	return *now + 4095 < end;
+>>>
+
+# a file that changed its size within its last block counts as unchanged
+# The kernel shares no partial block that does not end both files, and says
+# nothing, so the group was tried again on every run that did not look at the
+# file's tree. Caught by
+# test_dedupe_io_drops_a_file_that_changed_within_its_last_block.
+<<<
+	return end < file->size ? *now < end : *now != file->size;
+===
+	return *now + dedupe_blocksize(plan->env->io, file->fd) - 1 < end;
+>>>
+
+# a file that lost its end counts as changed for a range before it
+# (not shipped.) Caught by
+# test_plan_member_holds_a_last_block_to_the_scanned_size.
+<<<
+	return end < file->size ? *now < end : *now != file->size;
+===
+	return *now != file->size;
 >>>
 
 # an ioctl that fails outright drops what its earlier rounds shared
@@ -559,9 +580,20 @@
 # (not shipped.) Caught by
 # test_account_freed_follows_files_another_batch_moved.
 <<<
-		} while (seen != env->freed_changes);
+		} while (seen != env->freed_changes &&
 ===
-		} while (seen == UINT64_MAX);
+		} while (seen == UINT64_MAX &&
+>>>
+
+# files are mapped again until every other group is done
+# Each batch that ends anywhere changes the freed storage: 22 passes, 2.1 s of a
+# 3.1 s phase, for 119 copies of 400 extents beside 6,000 small pairs. Caught by
+# test_account_freed_follows_files_another_batch_moved.
+<<<
+		} while (seen != env->freed_changes &&
+			 ++looks < MAX_HELD_LOOKS);
+===
+		} while (seen != env->freed_changes);
 >>>
 
 # a second look asks only where the target is
@@ -578,12 +610,67 @@
 # past them, and no later run looked at them again. Caught by
 # test_dedupe_io_counts_no_tail_a_shrunk_target_lost.
 <<<
-			atomic_fetch_add(&plan->env->tally.dest_changed, 1);
-			plan->retry_all = true;
-		}
+	if (none_shared && drop_if_changed(plan, plan->target))
+		plan->retry_all = true;
 ===
-			atomic_fetch_add(&plan->env->tally.dest_changed, 1);
-		}
+>>>
+
+# a group nothing was shared in is tried again whatever the reason
+# With the row still there and no size changed, on every later run. Caught by
+# test_dedupe_io_does_not_retry_what_the_next_run_cannot_change.
+<<<
+	if (none_shared && drop_if_changed(plan, plan->target))
+===
+	if (none_shared)
+>>>
+
+# a destination that changed after it was planned keeps its row
+# (not shipped.) Caught by
+# test_dedupe_io_does_not_retry_what_the_next_run_cannot_change.
+<<<
+			drop_if_changed(plan, dest->member);
+===
+>>>
+
+# a refused member's extents stay in the batch
+# 40 refused copies of a fragmented file and a new one: 20,500 extents kept, and
+# one destination per call. As it would be now. Caught by
+# test_fill_batch_keeps_nothing_of_a_refused_member.
+<<<
+		if (!rc)
+			batch_take(plan, member, p.map);
+===
+		batch_take(plan, member, p.map);
+		if (rc)
+			plan->nr_dests--;
+>>>
+
+# the last, partial block of a file is not counted
+# 50 pairs of 5,000 bytes reported 200 KiB of the 400 KiB they freed. Caught by
+# test_dedupe_io_splits_a_long_extent_into_32m_rounds.
+<<<
+		dest->shared = in_blocks(plan, shared);
+===
+		dest->shared = shared - shared % plan->bs;
+>>>
+
+# the storage of a last, partial block is not listed
+# The other half of that. Caught by
+# test_dedupe_io_splits_a_long_extent_into_32m_rounds.
+<<<
+		plan->store_len = in_blocks(plan, plan->len);
+===
+		plan->store_len = plan->cmp_len;
+>>>
+
+# a batch knows nothing of the target's data
+# (not shipped.) Holes that face it are passed over. Caught by
+# test_dedupe_io_asks_about_a_hole_the_target_has_data_for.
+<<<
+	if (!plan->nr_dests)
+		fiemap_data(plan->tgt_map, plan->target->e_loff, plan->len,
+			    plan->bs, &plan->data);
+===
 >>>
 
 # the holes of one batch are taken for the next one's data

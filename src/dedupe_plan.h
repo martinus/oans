@@ -123,7 +123,7 @@ const char *dext_first_path(struct dupe_extents *dext);
 
 #define	DEDUPE_EXTENTS_CLEANED	(-1)
 int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
-		       struct group_progress *gp, bool whole_file_dedup,
+		       struct group_progress *gp,
 		       struct results_tree *res,
 		       uint64_t *fiemap_bytes, unsigned long long passno);
 

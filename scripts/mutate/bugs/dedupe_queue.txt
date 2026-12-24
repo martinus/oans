@@ -21,8 +21,7 @@
 # registry's owner check in the first test whose worker runs on the pool,
 # test_dedupe_push_reads_no_group_after_pushing_it among them.
 <<< additive
-	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
-				 fiemap_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
 ===
 	{
 		struct extent *pin;
@@ -30,8 +29,7 @@
 		list_for_each_entry(pin, &dext->de_extents, e_list)
 			filerec_get(pin->e_file);
 	}
-	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
-				 fiemap_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
 >>>
 
 # ---------------------------------------------------------------- the sink (step 4.5)

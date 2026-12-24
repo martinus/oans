@@ -506,9 +506,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_plan_cull_by_poff_drops_only_what_shares_the_target);
 	MU_RUN(test_cull_by_poff_removes_what_it_drops);
 	MU_RUN(test_plan_member_decides_each_fate);
-	MU_RUN(test_plan_member_allows_a_block_of_overshoot);
+	MU_RUN(test_plan_member_holds_a_last_block_to_the_scanned_size);
 	MU_RUN(test_plan_member_lists_the_storage_of_each_destination);
 	MU_RUN(test_fill_batch_takes_one_call_of_destinations);
+	MU_RUN(test_fill_batch_keeps_nothing_of_a_refused_member);
 	MU_RUN(test_dedupe_round_next_splits_a_request_by_length);
 	MU_RUN(test_dedupe_round_next_asks_one_call_of_destinations);
 	MU_RUN(test_dedupe_round_next_retries_einval_in_whole_blocks);
@@ -539,8 +540,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_takes_back_storage_a_failed_member_kept);
 	MU_RUN(test_account_freed_follows_files_another_batch_moved);
 	MU_RUN(test_dedupe_io_counts_no_tail_a_shrunk_target_lost);
+	MU_RUN(test_dedupe_io_drops_a_file_that_changed_within_its_last_block);
+	MU_RUN(test_dedupe_io_does_not_retry_what_the_next_run_cannot_change);
 	MU_RUN(test_dedupe_io_asks_nothing_past_the_end_of_a_shrunk_target);
 	MU_RUN(test_dedupe_io_passes_over_a_hole_of_all_files);
+	MU_RUN(test_dedupe_io_asks_about_a_hole_the_target_has_data_for);
 	MU_RUN(test_dedupe_io_finds_holes_and_storage_inside_the_files);
 	MU_RUN(test_dedupe_io_dedupes_zeros_against_an_all_hole_target);
 	MU_RUN(test_dedupe_io_finds_the_holes_of_each_batch);

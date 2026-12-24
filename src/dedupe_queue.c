@@ -85,8 +85,7 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	struct dedupe_sink_row *rows;
 	unsigned int members = 0, n = 0;
 
-	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
-				 fiemap_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
 	if (ret) {
 		if (ret == DEDUPE_EXTENTS_CLEANED)
 			return 0;
