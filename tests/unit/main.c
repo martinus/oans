@@ -476,6 +476,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_report_a_history_row_shows_a_degraded_run);
 	MU_RUN(test_report_json_metrics_of_a_hashfile);
 	MU_RUN(test_report_history_of_a_hashfile);
+	MU_RUN(test_report_figures_are_one_snapshot_while_a_scan_commits);
 	MU_RUN(test_report_list_escapes_the_names);
 	MU_RUN(test_report_stats_show_the_stored_scan_and_unused_block_hashes);
 	MU_RUN(test_report_a_missing_hashfile_is_not_created);

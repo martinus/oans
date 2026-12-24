@@ -613,3 +613,107 @@ MU_TEST(test_report_scan_skips_error_buckets_always_the_rest_with_v) {
 		g_free(err[i]);
 	}
 }
+
+/*
+ * A scan that commits after every statement a report runs: one hashed file, a
+ * copy of /data/c, and one run whose files_scanned is the number of runs then
+ * recorded. rp_meddle_open() is SQLite's auto extension, called for every
+ * connection opened while it is registered, so it reaches the one the report
+ * opens for itself; the scan's own is open before.
+ */
+static struct dbhandle *rp_scan;
+static unsigned int rp_commits;
+
+static int rp_meddle(unsigned int type [[maybe_unused]],
+		     void *ctx [[maybe_unused]], void *stmt [[maybe_unused]],
+		     void *ns [[maybe_unused]])
+{
+	struct run_record rec = { .ts = 3000, .reclaimed = 1000 };
+	char name[32];
+
+	rp_commits++;
+	snprintf(name, sizeof(name), "/new/%u", rp_commits);
+	rp_file(rp_scan, name, 100 + rp_commits, 1000, 3);
+	rec.files_scanned = 2 + rp_commits;
+	if (dbfile_record_run(rp_scan, &rec))
+		abort();
+	return 0;
+}
+
+static int rp_meddle_open(sqlite3 *db, char **err [[maybe_unused]],
+			  const void *api [[maybe_unused]])
+{
+	return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, rp_meddle, NULL);
+}
+
+/* The number after `key` in a report, or -1. */
+static long long rp_num(const char *out, const char *key)
+{
+	const char *p = strstr(out, key);
+
+	return p ? strtoll(p + strlen(key), NULL, 10) : -1;
+}
+
+/*
+ * The figures of one report are one snapshot, whatever commits meanwhile: read
+ * by a statement each, --json reported more files hashed than tracked. rp_fill()
+ * leaves 4 files, 3 hashed, 2 in a group, and 2 runs of 150 bytes; `k` commits
+ * later all of them have moved by k, or by 1000 k bytes.
+ */
+MU_TEST(test_report_figures_are_one_snapshot_while_a_scan_commits) {
+	void (*ext)(void) = (void (*)(void))rp_meddle_open;
+	int (*const report[3])(char *) = {
+		print_metrics_json, print_hashfile_stats, print_hashfile_history,
+	};
+	char dir[PATH_MAX], *path, *out[3], *err[3];
+	unsigned int commits[3];
+	const char *newest;
+	struct capture c;
+	int ret[3];
+	long long k;
+
+	for (int i = 0; i < 3; i++) {
+		rp_scan = rp_hashfile(dir, "busy.db", &path);
+		rp_fill(rp_scan);
+		rp_commits = 0;
+		sqlite3_auto_extension(ext);
+		capture_start(&c);
+		ret[i] = report[i](path);
+		capture_stop(&c, &out[i], &err[i]);
+		sqlite3_cancel_auto_extension(ext);
+		commits[i] = rp_commits;
+		dbfile_close_handle(rp_scan);
+		scratch_remove(dir);
+		g_free(path);
+	}
+
+	for (int i = 0; i < 3; i++) {
+		mu_assert_int_eq(0, ret[i]);
+		mu_assert_string_eq("", err[i]);
+		mu_check(commits[i] > 2);	/* or nothing was tested */
+	}
+
+	k = rp_num(out[0], "\"files_tracked\": ") - 4;
+	mu_check(k > 0);
+	mu_check(rp_num(out[0], "\"files_hashed\": ") == 3 + k);
+	mu_check(rp_num(out[0], "\"logical_bytes\": ") == 13288 + 1000 * k);
+	mu_check(rp_num(out[0], "\"dup_files\": ") == 3 + k);
+	mu_check(rp_num(out[0], "\"runs\": ") == 2 + k);
+	mu_check(rp_num(out[0], "\"reclaimed_total_bytes\": ") == 150 + 1000 * k);
+
+	k = rp_num(out[1], "  tracked ") - 4;
+	mu_check(k > 0);
+	mu_check(rp_num(out[1], "  hashed ") == 3 + k);
+	mu_check(rp_num(out[1], "  files in groups ") == 3 + k);
+
+	k = rp_num(out[2], "  (") - 2;		/* "since <date>  (N runs)" */
+	mu_check(k > 0);
+	newest = strstr(out[2], " 0.0s ");
+	mu_check(newest != NULL);
+	mu_check(rp_num(newest, " 0.0s ") == 2 + k);
+
+	for (int i = 0; i < 3; i++) {
+		g_free(out[i]);
+		g_free(err[i]);
+	}
+}

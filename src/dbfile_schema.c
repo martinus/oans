@@ -1292,10 +1292,20 @@ struct dbhandle *dbfile_open_scan_writer(char *filename)
  * run concurrently with a deduping oans (no WAL write-lock contention) and
  * never modifies or recreates the file. Returns NULL if the file is missing or
  * is not an oans hashfile.
+ *
+ * Everything read through the handle is one snapshot: a report's figures come
+ * from several statements, and a scan committing between two of them made --json
+ * report more files hashed than tracked. The transaction ends with the handle.
  */
 struct dbhandle *dbfile_open_handle_ro(char *filename)
 {
-	return open_handle(filename, true, 0);
+	struct dbhandle *db = open_handle(filename, true, 0);
+
+	if (db && dbfile_snapshot_begin(db)) {
+		dbfile_close_handle(db);
+		return NULL;
+	}
+	return db;
 }
 
 /*
