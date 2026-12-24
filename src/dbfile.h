@@ -549,6 +549,15 @@ struct dbfile_requeue {
 int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 			 unsigned int n, unsigned int per_generation,
 			 struct dbfile_config *cfg);
+/* A file whose dedupe gave it a hole, or took its holes. */
+struct dbfile_has_hole {
+	int64_t		fileid;
+	bool		has_hole;
+};
+/* At the end of a dedupe phase: set or clear each file's FILE_HAS_HOLE, in the
+ * order given. One transaction, as dbfile_requeue_files()'s. */
+int dbfile_set_has_hole(struct dbhandle *db, const struct dbfile_has_hole *files,
+			unsigned int n);
 /* Set or clear FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);

@@ -698,3 +698,45 @@
 	bytes = MIN(bytes, gp->work - gp->ticked);
 ===
 >>>
+
+# ---------------------------------------------------------------- #475
+
+# a file made sparse by its dedupe is not reported
+# Shipped with FILE_HAS_HOLE: its row said dense, so once the sparse original was
+# gone a tidier dense copy became the target and filled it with its zeroes.
+# Caught by test_dedupe_io_reports_the_hole_a_target_gives.
+<<<
+	if (has_hole != file->has_hole)
+===
+	if (!has_hole && file->has_hole)
+>>>
+
+# a file whose holes were filled by its dedupe is not reported
+# Not shipped, as are the rest: written with the fix. Such a file is preferred to
+# one that still has its holes. Caught by
+# test_dedupe_io_reports_the_holes_a_target_fills.
+<<<
+	if (has_hole != file->has_hole)
+===
+	if (has_hole && !file->has_hole)
+>>>
+
+# a dedupe of a part of a file says what the file has
+# Caught by test_dedupe_io_reports_no_hole_it_does_not_know_of.
+<<<
+	    plan->len != file->size)
+		return;
+	has_hole
+===
+	    plan->len > file->size)
+		return;
+	has_hole
+>>>
+
+# a target that cannot be mapped is asked for its holes
+# Caught by the same test, as a crash.
+<<<
+	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
+===
+	if (plan->target->e_loff || member->e_loff ||
+>>>

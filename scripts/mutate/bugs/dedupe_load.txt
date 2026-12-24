@@ -366,3 +366,63 @@
 ===
 		if (!ret)
 >>>
+
+# ---------------------------------------------------------------- #475
+#
+# Not shipped: written with the fix.
+
+# the holes files got are written at every flush
+# A flush is each batch's reap, so the next window elects another target than the
+# last one did (#197). Caught by
+# test_dedupe_sink_hashfile_writes_the_holes_at_the_end.
+<<<
+static void sink_flush(void *arg)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	dbfile_lock();
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+	dbfile_unlock();
+}
+===
+static void sink_write_holes(struct dedupe_sink_hashfile *s);
+
+static void sink_flush(void *arg)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	dbfile_lock();
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+	dbfile_unlock();
+	sink_write_holes(s);
+}
+>>>
+
+# the holes files got are not written
+# Caught by the same test.
+<<<
+	sink_write_holes(s);
+	g_array_free(s->retry, TRUE);
+===
+	g_array_free(s->retry, TRUE);
+>>>
+
+# a failure to write them is no failure of the run
+# Caught by test_dedupe_sink_hashfile_records_holes_it_could_not_write.
+<<<
+				s->holes->len))
+		s->failed = true;
+===
+				s->holes->len))
+		s->failed |= false;
+>>>
+
+# a loaded file never has a hole
+# Then every copy with one is reported, and one that lost it is not. Caught by
+# test_whole_file_dupes_load_at_poff_zero.
+<<<
+	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
+===
+>>>

@@ -534,6 +534,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_reads_nothing_of_a_member_refused_again);
 	MU_RUN(test_dedupe_io_forgives_a_member_the_kernel_takes_again);
 	MU_RUN(test_dedupe_io_does_not_forgive_a_member_another_target_took);
+	MU_RUN(test_dedupe_io_reports_the_hole_a_target_gives);
+	MU_RUN(test_dedupe_io_reports_the_holes_a_target_fills);
+	MU_RUN(test_dedupe_io_reports_no_hole_it_does_not_know_of);
 	MU_RUN(test_dedupe_io_tells_two_extents_of_one_refused_file_apart);
 	MU_RUN(test_dedupe_io_culls_members_on_the_targets_extent_unopened);
 	MU_RUN(test_dedupe_io_does_not_prefetch_a_retry_again);
@@ -572,6 +575,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
 	MU_RUN(test_dedupe_sink_hashfile_records_every_failed_write);
+	MU_RUN(test_dedupe_sink_hashfile_writes_the_holes_at_the_end);
+	MU_RUN(test_dedupe_sink_hashfile_records_holes_it_could_not_write);
 	MU_RUN(test_dedupe_sink_reports_each_members_own_offsets);
 	MU_RUN(test_a_results_tree_changes_only_under_its_own_lock);
 	MU_RUN(test_results_tree_inserts_and_removes_run_concurrently);

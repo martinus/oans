@@ -75,6 +75,10 @@
  * (FILES_TARGET_ORDER, dbfile_int.h): deduped the other way round, the holes
  * would be filled with references to zeroes on disk. Stored for the same
  * reason as FILE_RO_SUBVOL. No recheck bit: FILE_ZERO_RUN_CHECKED came with it.
+ *
+ * A dedupe changes it without the file being scanned again: at the end of the
+ * phase a file deduped whole says what its target has (set_has_hole(),
+ * dedupe_sink.h).
  */
 #define FILE_HAS_HOLE		0x0400
 

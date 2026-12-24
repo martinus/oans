@@ -83,6 +83,13 @@ struct dedupe_sink_ops {
 			       const struct dedupe_sink_retry *files,
 			       unsigned int n);
 	/*
+	 * A file deduped whole took over its target's layout, and with it a
+	 * hole it did not have, or lost its holes to a target without: its row
+	 * says the opposite. Called only for such a file. The hashfile sink
+	 * keeps it until the phase is over.
+	 */
+	void	(*set_has_hole)(void *arg, int64_t fileid, bool has_hole);
+	/*
 	 * Commit whatever commit_group() and remove_file() left waiting. The
 	 * phase calls it as it reaps each batch, before the batch's generations
 	 * may move the watermark: a batch's rows are committed before the

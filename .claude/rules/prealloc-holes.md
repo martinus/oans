@@ -38,7 +38,7 @@ paths:
   - `FILE_EOF_EXTENT_CHECKED` (`& 8`), same fiemap (`scan_row_ok()`): the EOF extent runs past the size and is not always `FIEMAP_EXTENT_LAST`; `process_extents()` must allow the overshoot on any extent (`fallocate -n`). `FILE_SCAN_CHECKED` = every bit.
   - `FILE_HOLE_EXTENT_CHECKED` (`& 16`): rehash when a data extent follows a gap unaligned to the hash block, or a preallocated extent; deliberately wider than exact (`hole_read_before()`).
   - `FILE_ZERO_RUN_CHECKED` (`& 512`): rehash when a run has a hole; in a file past `HASH_ZERO_MAX`, where a hole alone changed nothing, when a run has a preallocated extent or `-b` does not divide `READ_BUF_LEN`; in any file when an inline extent ends before EOF (`hash_core_zero_runs_changed()`); preallocated-only and dense files keep their digests.
-  - `FILE_HAS_HOLE` (`& 1024`) is no recheck bit: it says the file is sparse, for the target election (`dedupe-seq.md`).
+  - `FILE_HAS_HOLE` (`& 1024`) is no recheck bit: it says the file is sparse, for the target election, and is the one bit a dedupe changes to follow the layout it gave a file (#475, `dedupe-seq.md`).
   - The hash kinds (`& 64` extents, `& 128` blocks, `& 256` known) are repaired the same way but judged by the stored rows, not a fiemap (`hashfile-schema.md`). `row_is_current()` does both in one look: a row lacking a kind is rehashed without a fiemap, any other gets all its marks in one unit.
   - Build a row's flags with `hash_core_row_flags()` (hashed, copied, checkpointed) or add `hash_core_map_flags()` (rechecked), so no writer forgets one set.
 

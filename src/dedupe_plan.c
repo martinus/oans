@@ -480,6 +480,28 @@ static void plan_retry(struct group_plan *plan, const struct filerec *file,
 }
 
 /*
+ * A member that is on the target's storage from end to end has a hole exactly
+ * if the target has one, whatever the scan found: the kernel gives back written
+ * zeroes for a hole, and fills a hole with references to written ones. Say so
+ * if its row does not, or the next election of a target goes by the layout it
+ * no longer has (#475).
+ */
+static void report_holes(const struct group_plan *plan,
+			 const struct extent *member)
+{
+	const struct dedupe_sink_ops *sink = plan->env->sink;
+	const struct filerec *file = member->e_file;
+	bool has_hole;
+
+	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
+	    plan->len != file->size)
+		return;
+	has_hole = fiemap_has_hole(plan->tgt_map, plan->len);
+	if (has_hole != file->has_hole)
+		sink->set_has_hole(sink->arg, file->fileid, has_hole);
+}
+
+/*
  * `member` is on the current target's storage. One the kernel refused in an
  * earlier run is forgiven, unless an earlier target of this group was refused
  * for it just now.
@@ -490,6 +512,7 @@ static void plan_took(struct group_plan *plan, struct extent *member)
 	plan->copy = member;
 	if (member->e_file->refused && !plan->only)
 		member->e_accepted = true;
+	report_holes(plan, member);
 }
 
 /*

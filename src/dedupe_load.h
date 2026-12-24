@@ -107,6 +107,9 @@ struct dedupe_sink_hashfile {
 	/* Under `mu` too: the files to try again next run (retry_files()), as
 	 * struct dbfile_requeue. */
 	GArray		*retry;
+	/* And the files whose FILE_HAS_HOLE is to change (set_has_hole()), as
+	 * struct dbfile_has_hole, in the order they were reported. */
+	GArray		*holes;
 };
 
 /*
@@ -128,6 +131,14 @@ struct dedupe_sink_hashfile {
  * (dbfile_requeue_files()), stored together with `cfg` itself (why:
  * dedupe_advance_seq(), dedupe_driver.c). 0, or the SQLite error, and then
  * neither was written.
+ *
+ * Which files have a hole now is also only collected: the order of a group's
+ * targets goes by it (FILES_TARGET_ORDER), and every window has to elect the
+ * same one (#197). dedupe_sink_hashfile_end() writes it, in one transaction. A
+ * run killed before that loses it, and the generations it finished are not
+ * loaded again. The rows then say what the scan found, as they did before
+ * anything was reported: a dense copy that comes later can become the target
+ * and fill the holes. That costs their space, never data.
  */
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db);
@@ -135,8 +146,8 @@ bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s);
 int dedupe_sink_hashfile_requeue(struct dedupe_sink_hashfile *s,
 				 unsigned int per_generation,
 				 struct dbfile_config *cfg);
-/* Commit what is open, stop the timer, free what the sink holds. After the
- * last call through its ops (the phase's end). */
+/* Commit what is open, stop the timer, write which files have a hole now, free
+ * what the sink holds. After the last call through its ops (the phase's end). */
 void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s);
 
 #endif	/* __DEDUPE_LOAD_H__ */

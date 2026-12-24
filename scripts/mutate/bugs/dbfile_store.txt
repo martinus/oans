@@ -82,7 +82,8 @@
 
 # a requeue that fails halfway keeps the transaction open
 # Every later write joins it, and other processes wait for the hashfile. Caught
-# by test_dedupe_driver_a_failed_requeue_moves_nothing.
+# by test_dedupe_driver_a_failed_requeue_moves_nothing, and for the holes files
+# got by test_dedupe_sink_hashfile_records_holes_it_could_not_write.
 <<<
 	if (ret && dbfile_group_open(db))
 		dbfile_abort_trans(db->db);
@@ -205,4 +206,16 @@ int dbfile_clear_file_flags(
 }
 
 int dbfile_clear_file_flags(
+>>>
+
+# ---------------------------------------------------------------- #475
+#
+# Not shipped: written with the fix.
+
+# a file that lost its holes gets the flag as well
+# Caught by test_dedupe_sink_hashfile_writes_the_holes_at_the_end.
+<<<
+		ret = files[i].has_hole ?
+===
+		ret = files[i].has_hole || files[i].fileid ?
 >>>

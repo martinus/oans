@@ -39,7 +39,7 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	 * tidiest is deliberately not the first inserted, so "target first" is
 	 * a claim about the election rather than about insertion order. */
 	put_dupe(db, "/tree/a", 1, 7, 8192, 1, 0, 4);
-	put_dupe(db, "/tree/b", 2, 7, 8192, 1, 0, 1);
+	put_dupe(db, "/tree/b", 2, 7, 8192, 1, FILE_HAS_HOLE, 1);
 	put_dupe(db, "/tree/c", 3, 7, 8192, 1, FILE_DEDUPE_REFUSED, 6);
 	/* A file of the same size but a different digest is not a duplicate. */
 	put_dupe(db, "/tree/d", 4, 8, 8192, 1, 0, 1);
@@ -62,6 +62,8 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 			 (uint64_t)(e->e_file->filename[6] - 'a') + 1);
 		mu_check(e->e_file->refused ==
 			 (e->e_file->filename[6] == 'c'));
+		mu_check(e->e_file->has_hole ==
+			 (e->e_file->filename[6] == 'b'));
 		n++;
 	}
 	mu_check(n == 3);
@@ -1297,6 +1299,90 @@ static bool sink_fails(struct dbhandle *db, int64_t id, bool whole_file)
 	sink.flush(sink.arg);
 	sink_stop();
 	return sink_hs.failed;
+}
+
+static unsigned int sink_flags_of(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+
+	if (sqlite3_prepare_v2(db->db, "select flags from files where id = ?1",
+			       -1, &stmt, NULL) ||
+	    sqlite3_bind_int64(stmt, 1, fileid) ||
+	    sqlite3_step(stmt) != SQLITE_ROW)
+		abort();
+	return sqlite3_column_int(stmt, 0);
+}
+
+/*
+ * #475: the holes files got or lost are written when the phase is over, not
+ * before: every window elects its targets by them. In one transaction, the last
+ * report of a file winning, and nothing else of a row changes.
+ */
+MU_TEST(test_dedupe_sink_hashfile_writes_the_holes_at_the_end) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	unsigned int before[3], commits_flushed;
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	mu_check(!dbfile_set_file_flags(db, id[0], FILE_SCAN_CHECKED));
+	mu_check(!dbfile_set_file_flags(db, id[1],
+					FILE_SCAN_CHECKED | FILE_HAS_HOLE));
+	mu_check(!dbfile_set_file_flags(db, id[2], FILE_RO_SUBVOL));
+	sink_commits = 0;
+	sink.set_has_hole(sink.arg, id[0], true);
+	sink.set_has_hole(sink.arg, id[1], false);
+	sink.set_has_hole(sink.arg, id[2], false);
+	sink.set_has_hole(sink.arg, id[2], true);
+	sink_commit(&sink, db, true, &(struct dedupe_sink_row){
+			.fileid = id[0] }, 1, &probe);
+	sink.flush(sink.arg);
+	for (int i = 0; i < 3; i++)
+		before[i] = sink_flags_of(db, id[i]);
+	commits_flushed = sink_commits;
+	sink_stop();
+	mu_check(sink_lock_is_free());
+	mu_check(before[0] == FILE_SCAN_CHECKED);
+	mu_check(before[1] == (FILE_SCAN_CHECKED | FILE_HAS_HOLE));
+	mu_check(before[2] == FILE_RO_SUBVOL);
+	mu_assert_int_eq(1, commits_flushed);
+	mu_assert_int_eq(2, sink_commits);
+	mu_check(sink_flags_of(db, id[0]) ==
+		 (FILE_SCAN_CHECKED | FILE_HAS_HOLE));
+	mu_check(sink_flags_of(db, id[1]) == FILE_SCAN_CHECKED);
+	mu_check(sink_flags_of(db, id[2]) == (FILE_RO_SUBVOL | FILE_HAS_HOLE));
+	mu_check(!sink_hs.failed);
+}
+
+/* A failure there is one of the run's, and leaves no transaction open. */
+MU_TEST(test_dedupe_sink_hashfile_records_holes_it_could_not_write) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	bool open, freed;
+	int64_t id[3];
+	struct capture c;
+	char *out, *err;
+
+	sink_fixture(db, id);
+	exec(db, "create temp trigger sink_t before update on main.files when "
+		 "old.filename = '/sink/b' begin select raise(fail, 'full'); "
+		 "end");
+	for (int i = 0; i < 3; i++)
+		sink.set_has_hole(sink.arg, id[i], true);
+	capture_start(&c);
+	sink_stop();
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+	open = dbfile_group_open(db);
+	freed = sink_lock_released();
+	if (open)
+		exec(db, "rollback");
+	exec(db, "drop trigger sink_t");
+	mu_check(sink_hs.failed);
+	mu_check(!open && freed);
+	mu_check(!(sink_flags_of(db, id[0]) & FILE_HAS_HOLE));
 }
 
 static int sink_refuse_commit(void *arg [[maybe_unused]])

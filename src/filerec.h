@@ -56,6 +56,8 @@ struct filerec {
 	/* The kernel refused it as a destination when last asked
 	 * (FILE_DEDUPE_REFUSED); set by the loaders too. */
 	bool			refused;
+	/* Part of it is a hole (FILE_HAS_HOLE), as of the load; likewise. */
+	bool			has_hole;
 
 	struct rb_node		fileid_node;
 

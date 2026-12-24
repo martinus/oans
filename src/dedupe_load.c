@@ -31,6 +31,7 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 		return ENOMEM;
 	(*file)->ino = row->ino;
 	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
+	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
 	return 0;
 }
 
@@ -319,6 +320,29 @@ static void sink_retry_files(void *arg, const unsigned char *digest,
 	g_mutex_unlock(&s->mu);
 }
 
+static void sink_set_has_hole(void *arg, int64_t fileid, bool has_hole)
+{
+	struct dedupe_sink_hashfile *s = arg;
+	struct dbfile_has_hole h = { .fileid = fileid, .has_hole = has_hole };
+
+	g_mutex_lock(&s->mu);
+	g_array_append_val(s->holes, h);
+	g_mutex_unlock(&s->mu);
+}
+
+/* Write what sink_set_has_hole() collected, once no window is left to load. */
+static void sink_write_holes(struct dedupe_sink_hashfile *s)
+{
+	if (!s->holes->len)
+		return;
+	dbfile_lock();
+	if (dbfile_set_has_hole(s->db, (const struct dbfile_has_hole *)
+				       (const void *)s->holes->data,
+				s->holes->len))
+		s->failed = true;
+	dbfile_unlock();
+}
+
 bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
 {
 	bool any;
@@ -353,6 +377,8 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
 		.retry		= g_array_new(FALSE, FALSE,
 					      sizeof(struct dbfile_requeue)),
+		.holes		= g_array_new(FALSE, FALSE,
+					      sizeof(struct dbfile_has_hole)),
 	};
 	g_mutex_init(&s->mu);
 	g_cond_init(&s->cond);
@@ -360,6 +386,7 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
 		.retry_files	= sink_retry_files,
+		.set_has_hole	= sink_set_has_hole,
 		.flush		= sink_flush,
 		.arg		= s,
 	};
@@ -376,8 +403,11 @@ void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s)
 		g_thread_join(s->timer);
 		s->timer = NULL;
 	}
+	sink_write_holes(s);
 	g_array_free(s->retry, TRUE);
 	s->retry = NULL;
+	g_array_free(s->holes, TRUE);
+	s->holes = NULL;
 	g_cond_clear(&s->cond);
 	g_mutex_clear(&s->mu);
 }

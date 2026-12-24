@@ -333,3 +333,60 @@ class SparseTargetTest(DuperemoveTest):
         self.assertAllSparse(self.sparse, *early)
         self.dm("-rd", self.path("tree"), env=one)
         self.assertReclaimedNothing()
+
+    def claims_hole(self, p):
+        return bool(self.hf_scalar("select flags from files where filename = ?",
+                                   (p,)) & FILE_FLAGS["FILE_HAS_HOLE"])
+
+    def test_a_copy_made_sparse_by_dedupe_stays_sparse(self):
+        """#475: the copy's row still said it was dense, so once the sparse
+        original was gone, a tidier dense copy became the target and filled the
+        copy with its zeroes."""
+        d = self.path("tree/d")
+        with open(d, "wb") as f:
+            for off in range(0, len(self.content), 256 * 1024):
+                f.write(self.content[off:off + 256 * 1024])
+                f.flush()
+                os.fsync(f.fileno())
+        self.dm("-rd", self.path("tree"))
+        self.assertDmOk()
+        self.assertAllSparse(self.sparse, d)
+        self.assertTrue(self.claims_hole(d))
+
+        os.unlink(self.sparse)
+        e = self.contiguous("tree/e", self.content)
+        extents = self.hf_scalar("select nr_extents from files "
+                                 "where filename = ?", (d,))
+        if extents <= len(fiemap_extents(e)):
+            self.skipTest("the first copy was not written in more pieces")
+        self.sync()
+        self.dm("-rd", self.path("tree"))
+        self.assertDmOk()
+        self.sync()
+        self.assertShared(d, e)
+        for p in (d, e):
+            self.assertEqual((self.HEAD, self.HEAD + self.HOLE),
+                             self.hole_of(p), p)
+            with open(p, "rb") as f:
+                self.assertEqual(self.content, f.read(), p)
+        self.assertEqual(self.HEAD + self.TAIL,
+                         physical_footprint(self.path("tree")))
+        self.dm("-rd", self.path("tree"))
+        self.assertReclaimedNothing()
+
+    def test_a_file_filled_by_a_readonly_target_is_no_longer_sparse(self):
+        """The kernel writes into no read-only subvolume, so a dense file there
+        is the target of a sparse one, which then has no hole to prefer."""
+        source = self.subvol("source")
+        with open(os.path.join(source, "f"), "wb") as f:
+            f.write(self.content)
+        self.sync()
+        dense = os.path.join(self.snapshot(source, "tree/ro"), "f")
+        self.dm("-rd", self.path("tree"))
+        self.assertDmOk()
+        self.sync()
+        self.assertShared(dense, self.sparse)
+        self.assertIsNone(self.hole_of(self.sparse))
+        self.assertFalse(self.claims_hole(self.sparse))
+        self.dm("-rd", self.path("tree"))
+        self.assertReclaimedNothing()

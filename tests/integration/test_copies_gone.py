@@ -79,15 +79,14 @@ class CopiesGoneTest(DuperemoveTest):
         self.assertSettled()
 
     def test_a_copy_is_rewritten(self):
-        with open(self.b, "r+b") as f:
-            f.write(os.urandom(128 * KiB))
+        """With nothing of a's: what b kept, c would be deduped onto."""
+        self.write("t/b", os.urandom(MiB))
         self.sync()
         c = self.copy("t/c", os.urandom(128 * KiB))
         self.sync()
         self.run_dedupe()
         self.run_dedupe()
         self.assertTailShared(c)
-        self.assertShared(self.a, self.b)
         self.assertSettled()
 
     def test_a_copy_that_only_got_a_new_time(self):

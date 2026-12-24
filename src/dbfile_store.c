@@ -453,6 +453,18 @@ static int requeue_file(struct dbhandle *db, const struct dbfile_requeue *file,
 	return run_by_fileid_arg(stmt, file->fileid, seq);
 }
 
+/* Commit the open transaction, or roll it back if a step of it failed with
+ * `ret`. Returns the first error. */
+static int end_trans(struct dbhandle *db, int ret)
+{
+	if (!ret)
+		ret = dbfile_commit_trans(db->db);
+	/* SQLite may have rolled it back by itself. */
+	if (ret && dbfile_group_open(db))
+		dbfile_abort_trans(db->db);
+	return ret;
+}
+
 int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 			 unsigned int n, unsigned int per_generation,
 			 struct dbfile_config *cfg)
@@ -475,12 +487,23 @@ int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 	}
 	if (!ret)
 		ret = dbfile_sync_config(db, cfg);
-	if (!ret)
-		ret = dbfile_commit_trans(db->db);
-	/* SQLite may have rolled it back by itself. */
-	if (ret && dbfile_group_open(db))
-		dbfile_abort_trans(db->db);
-	return ret;
+	return end_trans(db, ret);
+}
+
+int dbfile_set_has_hole(struct dbhandle *db, const struct dbfile_has_hole *files,
+			unsigned int n)
+{
+	int ret = dbfile_begin_trans(db->db);
+
+	if (ret)
+		return ret;
+	for (unsigned int i = 0; !ret && i < n; i++)
+		ret = files[i].has_hole ?
+			dbfile_add_file_flags(db, files[i].fileid,
+					      FILE_HAS_HOLE) :
+			dbfile_clear_file_flags(db, files[i].fileid,
+						FILE_HAS_HOLE);
+	return end_trans(db, ret);
 }
 
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,

@@ -106,7 +106,7 @@ struct dbhandle {
  * (#172); then one with a hole, because its copies store the hole's zeroes and
  * give them back only when they are deduped against it; then the least
  * fragmented, whose extents every copy inherits; then the lowest id. Every
- * column is fixed at scan time. Defined once because the loader and the work
+ * column stays as it is while a dedupe phase runs. Defined once because the loader and the work
  * estimate must elect the same file, or the progress total is wrong.
  *
  * F prefixes the columns: "" or an alias with its dot, as a string literal.
