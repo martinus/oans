@@ -48,9 +48,9 @@
 # members are gone. Caught by
 # test_dedupe_driver_report_mode_prints_the_groups.
 <<<
-		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
+	int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 ===
-		int64_t pruned = 0;
+	int64_t pruned = 0;
 >>>
 
 # ---------------------------------------------------------------- a -q scan without -d
