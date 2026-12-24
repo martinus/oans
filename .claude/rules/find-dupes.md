@@ -4,16 +4,17 @@ paths:
   - "tests/unit/test_find_dupes.c"
 ---
 
-`find_dupes.c` (`--dedupe-options=partial`): for each extent nothing else shares, `search_extent()` takes its first block with a duplicate and `compare_extents()` walks from it and from each copy of it in lockstep, recording runs that share digests and are contiguous in both files.
+`find_dupes.c` (`--dedupe-options=partial`): the search threads only ask which extents of a file nothing else shares and mark their blocks (`mark_blocks()`); then the producer alone decides for each of those blocks whether it stays or moves (`settle_blocks()`), taking the longest run among its copies.
 
-- The trees hold only blocks with a duplicate, so a changed block is a gap, not a mismatch: walk by distance from the start, not node by node. Ending at the gap left 8191 of 8192 blocks of a pair with one changed block unshared, in every run.
-- A recorded run holds only compared blocks, `start[]` included: `FIDEDUPERANGE` refuses a range with a differing byte whole, silently losing the matching part.
-- Up to a pair's first gap every run is recorded and free, however many copies (as before the search went on past gaps, so it never finds less). Past it two limits apply, each needed (300 versions of a 1 MiB file, 5% of the 4K blocks random in each, `-b 4K`):
-  - only blocks of the extent no earlier copy matched (`b_matched`): with all overlapping runs of all pairs the report grew from 0.3 to 20 MB and `-d` was not done after 200 s; with it 1.2 MB, 8 s, and 181 MiB freed where ending at the gap freed 19;
-  - at most `SEARCH_MAX_WALKS` walks per extent, or a padding block with as many copies as blocks makes it quadratic. Copies at the extent's own offset in other files go first, or a file's own zero blocks spend the budget before its changed copy is reached.
-  - Charging the steps before the first gap too was 13 times faster on mostly-zero files, but lost half the groups.
-- `b_matched` needs no lock: only the worker searching the file touches it, on its own blocks. Keep it a separate member, never a bit beside something others write.
-- Not found, on purpose: copies of the extent's later blocks are not looked up, so a file differing at the extent's first duplicate block is never compared; a run into the next extent is cut at the last whole block.
+- A block moves at most once, and only onto one that stays for good (`enum block_state`, `hash-tree.h`). So the order in which the workers dedupe the groups does not matter, and every run ends up once. Matching each file against each other one instead, whichever thread got there first, moved a source away under the copies already shared with it.
+  - What stays from the start (`BLOCK_FIXED`): blocks of an extent that has a duplicate, of a whole-file member, of a file of an older generation, of a file whose query failed. They are sources only.
+  - Those of the window's own whole-file and extent groups stay only once their group is deduped, so `stream_duplicates()` drains before it pushes the search's groups (`dedupe-pipeline.md`).
+  - A group is one source, its first member, and what moves onto it. The digest covers where the source is: two sources of equal content in one group would move onto each other.
+- The files are settled in the order of the copy lists (`filerec_head` backwards), or the copy that stays is not among the first `SEARCH_MAX_COPIES`.
+- Within a file a run must not overlap its source: `FIDEDUPERANGE` refuses the request whole. It is cut to the distance, or, when the area repeats (zeroes), folded in the middle.
+- Limits, each needed: `SEARCH_MAX_COPIES` copies are compared per run (a block of zeroes has millions), and a block is the source of at most `SEARCH_MAX_USES` blocks of one file. A run costs its length per copy, so the search is linear in the blocks.
+- The trees hold only blocks with a duplicate, so a changed block is a gap: a run goes on only to the block directly behind (`adjacent_block()`). `FIDEDUPERANGE` refuses a range with a differing byte whole.
+- Left as more than one copy, on purpose: a run that two groups of duplicated extents or whole files have in common (both are fixed); a member whose better-ranked whole-file target is in a later window and moves it then; copies past the two limits.
 - Fixtures must be asymmetric: `record_match()` fills `recs[]`, `soff[]`, `eoff[]` per file, so identical layouts hide side mix-ups (47/72 mutants survived). Same trap as the #197 election fixture.
-- `compare_extents()`, `search_extent()` and `record_match()` are unit-reachable because the manifest `#include`s the file (`tu_scan.c`); `find_additional_dedupe`, `search_file_extents` and the pool helpers need pool, progress and hashfile, which `test_the_extent_search_driven_by_its_pool` sets up.
+- `mark_blocks()`, `settle_blocks()` and `record_match()` are unit-reachable because the manifest `#include`s the file (`tu_scan.c`); `find_additional_dedupe`, `search_file_extents` and the pool helpers need pool, progress and hashfile, which `test_the_extent_search_driven_by_its_pool` sets up.
 - `test_block_len` covers `block_len()` fully; do not add another.

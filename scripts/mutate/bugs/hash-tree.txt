@@ -40,8 +40,8 @@
 >>>
 
 # the block at an offset between two is the one before it
-# Not shipped: the partial search starts at an extent's first block with a
-# duplicate, and one before the extent is another extent's. Caught by
+# Not shipped: the partial search takes an extent's blocks from here on, and one
+# before the extent is another extent's. Caught by
 # test_prop_a_files_blocks_walk_in_offset_order.
 <<<
 		if (block->b_loff >= loff) {
@@ -65,7 +65,7 @@
 
 # a removed block stays linked into its file's block_tree
 # The hash tree frees the block, but the file's offset tree still holds its
-# node: find_filerec_block() walks into freed memory, and so would the free of
+# node: first_filerec_block_from() walks into freed memory, and so would the free of
 # the filerec, which is what the L4 check in filerec_free() is for (free the
 # hash tree before its filerecs). It is not what catches this here: the
 # property test reuses its filerecs, so its next case inserts at an offset

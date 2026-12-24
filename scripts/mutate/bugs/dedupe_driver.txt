@@ -153,19 +153,45 @@
 # The run exits 0 and no later run searches those files again. Caught by
 # test_dedupe_driver_a_failed_search_is_a_failed_window.
 <<<
-				"(%u, %u]; deduping what was found\n",
-				seq_lo, seq_hi);
-			load_failed(dd, seq_lo);
+			"(%u, %u]; deduping what was found\n",
+			seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
 ===
-				"(%u, %u]; deduping what was found\n",
-				seq_lo, seq_hi);
+			"(%u, %u]; deduping what was found\n",
+			seq_lo, seq_hi);
 >>>
 
-# a failed block search drops the extent groups of a run without -d
+# a run without -d exits 0 with an incomplete list
+# Shipped: a failed load or search ended the window's report with nothing said
+# of what is missing. Caught by
+# test_dedupe_driver_a_report_with_a_failed_load_fails.
+<<<
+	return failed ? -1 : 0;
+===
+	return 0;
+>>>
+
+# a failed load of the identical files is not reported
+# Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
+<<<
+	failed = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
+===
+	dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
+	failed = false;
+>>>
+
+# a failed load of the extents is not reported
+# Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
+<<<
+		failed |= dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+===
+		dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+>>>
+
+# a failed block search is not reported without -d
 # Caught by test_dedupe_driver_a_failed_search_is_a_failed_window.
 <<<
-			find_additional_dedupe(&res);
+				failed |= find_additional_dedupe(&res, seq_lo);
 ===
-			if (find_additional_dedupe(&res))
-				goto out;
+				find_additional_dedupe(&res, seq_lo);
 >>>

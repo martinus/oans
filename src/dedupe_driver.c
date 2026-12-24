@@ -261,12 +261,14 @@ static bool finds_duplicates(const struct options *cfg)
 /*
  * Report-only path (no -d): load the dupe groups for generations (seq_lo,
  * seq_hi] and print them. The dedupe path uses the streaming pipeline below.
+ * After a failure it still prints what it has; -1 then, and stderr says that
+ * the list is incomplete.
  */
-static void report_duplicates(const struct options *cfg, struct dbhandle *db,
-			      unsigned int seq_lo, unsigned int seq_hi,
-			      unsigned int first_seq)
+static int report_duplicates(const struct options *cfg, struct dbhandle *db,
+			     unsigned int seq_lo, unsigned int seq_hi,
+			     unsigned int first_seq)
 {
-	int ret;
+	bool failed;
 	struct results_tree res;
 	struct hash_tree dups_tree;
 
@@ -274,10 +276,7 @@ static void report_duplicates(const struct options *cfg, struct dbhandle *db,
 	init_hash_tree(&dups_tree);
 
 	vprintf("Loading identical files...\n");
-	ret = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
-	if (ret)
-		goto out;
-
+	failed = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
 	print_dupes_table(&res, true);
 	free_results_tree(&res);
 
@@ -285,27 +284,25 @@ static void report_duplicates(const struct options *cfg, struct dbhandle *db,
 		init_results_tree(&res);
 
 		vprintf("Loading duplicated hashes...\n");
-		ret = dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
-		if (ret)
-			goto out;
-
+		failed |= dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
 		vprintf("Found %llu identical extents\n", res.num_extents);
 		if (cfg->do_block_hash) {
-			ret = dedupe_load_block_hashes(db, &dups_tree,
-						       seq_lo, seq_hi);
-			if (ret)
-				goto out;
-
-			/* A failure is on stderr: print what was found. */
-			find_additional_dedupe(&res);
+			if (dedupe_load_block_hashes(db, &dups_tree, seq_lo,
+						     seq_hi))
+				failed = true;
+			else
+				failed |= find_additional_dedupe(&res, seq_lo);
 		}
 
 		print_dupes_table(&res, false);
+		free_results_tree(&res);
 	}
-
-out:
-	free_results_tree(&res);
 	free_hash_tree(&dups_tree);
+
+	if (failed)
+		eprintf("Error looking for the duplicates of generations "
+			"(%u, %u]; the list is incomplete\n", seq_lo, seq_hi);
+	return failed ? -1 : 0;
 }
 
 /*
@@ -385,33 +382,44 @@ static void stream_load_batch(struct dedupe_driver *dd,
 		load_failed(dd, seq_lo);
 	}
 
-	if (cfg->do_block_hash) {
-		struct hash_tree dups_tree;
+	dedupe_push(ph, batch, false);
+}
 
-		/*
-		 * The previous window's batches were already reaped before this
-		 * one was begun (see stream_duplicates), and the filerecs no
-		 * batch held were freed at the end of the previous load (below),
-		 * so the global filerec list holds only this window's files.
-		 */
-		init_hash_tree(&dups_tree);
-		pdedupe_set_activity("loading duplicate blocks");
-		load_lock(inmem);
-		ret = dedupe_load_block_hashes(pdb, &dups_tree, seq_lo, seq_hi);
-		load_unlock(inmem);
-		if (ret) {
-			eprintf("Error loading block hashes for generations "
-				"(%u, %u]; partial dedupe may be incomplete\n",
-				seq_lo, seq_hi);
-			load_failed(dd, seq_lo);
-		} else if (find_additional_dedupe(dedupe_batch_extents(batch))) {
-			eprintf("Error searching the blocks of generations "
-				"(%u, %u]; deduping what was found\n",
-				seq_lo, seq_hi);
-			load_failed(dd, seq_lo);
-		}
-		free_hash_tree(&dups_tree);
+/*
+ * Load one generation window's duplicate blocks into a batch of their own,
+ * search them (--dedupe-options=partial) and submit what is found.
+ *
+ * The search walks the global filerec list, so that must hold only this
+ * window's files: the caller reaped every earlier batch before it began this
+ * one, and the filerecs no batch held were freed at the end of the previous
+ * search (below).
+ */
+static void stream_search_blocks(struct dedupe_driver *dd,
+				 struct dbhandle *pdb, bool inmem,
+				 struct dedupe_phase *ph,
+				 struct dedupe_batch *batch,
+				 unsigned int seq_lo, unsigned int seq_hi)
+{
+	struct hash_tree dups_tree;
+	int ret;
+
+	init_hash_tree(&dups_tree);
+	pdedupe_set_activity("loading duplicate blocks");
+	load_lock(inmem);
+	ret = dedupe_load_block_hashes(pdb, &dups_tree, seq_lo, seq_hi);
+	load_unlock(inmem);
+	if (ret) {
+		eprintf("Error loading block hashes for generations "
+			"(%u, %u]; partial dedupe may be incomplete\n",
+			seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
+	} else if (find_additional_dedupe(dedupe_batch_extents(batch), seq_lo)) {
+		eprintf("Error searching the blocks of generations "
+			"(%u, %u]; deduping what was found\n",
+			seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
 	}
+	free_hash_tree(&dups_tree);
 	dedupe_push(ph, batch, false);
 
 	/*
@@ -421,8 +429,7 @@ static void stream_load_batch(struct dedupe_driver *dd,
 	 * for the whole run. Every filerec this batch references holds its ref
 	 * now that it is pushed.
 	 */
-	if (cfg->do_block_hash)
-		filerec_free_unreferenced();
+	filerec_free_unreferenced();
 }
 
 /*
@@ -563,28 +570,46 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		dedupe_await_slot(&phase);		/* bound to 2 batches in flight */
 
 		/*
-		 * The block-hash search (--dedupe-options=partial) walks the
-		 * GLOBAL filerec list, so the previous window's batches must be
-		 * reaped (their filerecs freed) before this one runs, or it
-		 * would rescan those files. It has to happen here, before the
-		 * batch is begun: reaping drops the refs that keep filerecs
-		 * alive, and a batch takes its own refs only once its loaded
-		 * groups are pushed. Draining between this batch's load and its
-		 * push - where this used to sit - freed a filerec that the
-		 * groups just loaded still pointed at (a cross-window anchor is
-		 * the same filerec in both windows), and push_results() then
-		 * dereferenced it: issue #227. This gives up cross-batch
-		 * pipelining in partial mode; the default mode keeps the full
-		 * overlap.
+		 * Partial mode gives up the overlap of two windows: the block
+		 * search's batch below may be loaded only once this window's
+		 * other groups are deduped, and this window's only once the
+		 * previous search's are.
+		 *
+		 * A drain has to come before the batch it makes room for is
+		 * begun: reaping drops the refs that keep filerecs alive, and a
+		 * batch takes its own refs only once its loaded groups are
+		 * pushed. Draining between a batch's load and its push - where
+		 * this used to sit - freed a filerec that the groups just
+		 * loaded still pointed at (a cross-window anchor is the same
+		 * filerec in both windows), and push_results() then
+		 * dereferenced it: issue #227.
 		 */
 		if (cfg->do_block_hash)
 			dedupe_drain(&phase);
 
 		pdedupe_set_batch(++pass);
-		batch = dedupe_begin_batch(&phase, hi);
+		/* The window is done with its last batch. */
+		batch = dedupe_begin_batch(&phase, cfg->do_block_hash ? i : hi);
 		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, i, hi,
 				  first_seq);
 		dedupe_seal_batch(&phase, batch);
+
+		/*
+		 * A block onto which the search moves others must stay where
+		 * it is. One in a member of a whole-file or extent group does
+		 * so only once that group is deduped.
+		 */
+		if (cfg->do_block_hash) {
+			dedupe_drain(&phase);
+			if (interrupted()) {
+				interrupt_report();
+				break;
+			}
+			batch = dedupe_begin_batch(&phase, hi);
+			stream_search_blocks(dd, pdb, inmem, &phase, batch, i,
+					     hi);
+			dedupe_seal_batch(&phase, batch);
+		}
 		interrupt_test_batch_tick();
 	}
 
@@ -750,7 +775,8 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 			/* Report path is sequential; drop the previous window's
 			 * filerecs, which report_duplicates() recreates. */
 			free_all_filerecs();
-			report_duplicates(cfg, db, i, hi, first_seq);
+			if (report_duplicates(cfg, db, i, hi, first_seq))
+				ret = -1;
 		}
 	}
 

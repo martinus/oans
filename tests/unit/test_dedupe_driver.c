@@ -356,7 +356,8 @@ MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
 /*
  * A search worker that cannot open the hashfile leaves its file unsearched, so
  * the window counts as one whose load failed: the run exits 1 and the
- * watermark stays before it. Without -d the groups found are still printed.
+ * watermark stays before it. Without -d the groups found are still printed, and
+ * that the list is incomplete.
  * Registered ahead of
  * test_the_extent_search_driven_by_its_pool, whose threads keep a handle.
  */
@@ -375,7 +376,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	struct dedupe_batch *batch;
 	struct block_csum block = { .loff = 0 };
 	struct extent_csum ext = { .loff = 0, .len = 8192 };
-	int saved_q = quiet;
+	int saved_q = quiet, reported;
 	struct capture c;
 	unsigned int stored;
 	int64_t ids[2];
@@ -401,7 +402,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	dedupe_phase_begin(&phase, dedupe_advance_seq, &dd, &dedupe_io_sys,
 			   &sink, 1);
 	batch = dedupe_begin_batch(&phase, 1);
-	stream_load_batch(&dd, &cfg, db, false, &phase, batch, 0, 1, 0);
+	stream_search_blocks(&dd, db, false, &phase, batch, 0, 1);
 	dedupe_seal_batch(&phase, batch);
 	dedupe_phase_end(&phase);
 	capture_stop(&c, &out, &err);
@@ -416,7 +417,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	free_all_filerecs();
 	quiet = 0;
 	capture_start(&c);
-	report_duplicates(&cfg, db, 0, 1, 0);
+	reported = report_duplicates(&cfg, db, 0, 1, 0);
 	capture_stop(&c, &rep_out, &rep_err);
 	quiet = saved_q;
 	extents_search_free();
@@ -431,10 +432,57 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	mu_assert_int_eq(0, (int)dd.load_failed_at);
 	mu_assert_int_eq(0, (int)stored);
 	mu_check(strstr(err, "Error searching the blocks of generations (0, 1]"));
+	mu_assert_int_eq(-1, reported);
 	mu_check(strstr(rep_err, "Couldn't open db file"));
+	mu_check(strstr(rep_err, "(0, 1]; the list is incomplete"));
 	mu_check(strstr(rep_out, "Showing 2 identical extents"));
 	g_free(out);
 	g_free(err);
 	g_free(rep_out);
 	g_free(rep_err);
+}
+
+/*
+ * Without -d each load that fails makes the report say that it is incomplete,
+ * and fail. The loads after it still run.
+ */
+MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
+	static const struct {
+		const char	*table;
+		bool		only_whole_files;
+	} cases[] = {
+		{ "files", true },
+		{ "extents", false },
+		{ "blocks", false },
+		{ NULL, false },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+		struct options cfg = {
+			.do_block_hash = cases[i].table &&
+					 !strcmp(cases[i].table, "blocks"),
+			.only_whole_files = cases[i].only_whole_files,
+		};
+		char *out, *err;
+		struct capture c;
+		int ret;
+
+		if (cases[i].table) {
+			g_autofree char *sql = g_strdup_printf(
+				"alter table %s rename to kept;"
+				"create table %s (x integer)",
+				cases[i].table, cases[i].table);
+
+			exec(db, sql);
+		}
+		capture_start(&c);
+		ret = report_duplicates(&cfg, db, 0, 1, 0);
+		capture_stop(&c, &out, &err);
+		mu_assert_int_eq(cases[i].table ? -1 : 0, ret);
+		mu_check(!strstr(err, "the list is incomplete") ==
+			 !cases[i].table);
+		g_free(out);
+		g_free(err);
+	}
 }

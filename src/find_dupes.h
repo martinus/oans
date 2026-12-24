@@ -6,10 +6,17 @@
 #include "results-tree.h"
 
 /*
- * Search this window's files block by block, adding what matches to @extents.
- * Non-zero if some file was not searched; what the others gave is in @extents.
+ * Search the files loaded for a window block by block, adding the runs to
+ * dedupe to @extents. Files of generations up to @seq_lo, the window's lower
+ * bound, are only compared with. Non-zero if some file was not searched; what
+ * the others gave is in @extents.
+ *
+ * No block is in two of the runs' destinations, nor in a destination and a
+ * source. That holds against the window's whole-file and extent groups too, but
+ * only the blocks that share an extent once those are deduped do: dedupe them
+ * first.
  */
-int find_additional_dedupe(struct results_tree *extents);
+int find_additional_dedupe(struct results_tree *extents, unsigned int seq_lo);
 
 /* True when no block-hash search worker is still running. find_additional_
  * dedupe() guarantees this on return; the dedupe producer asserts it before

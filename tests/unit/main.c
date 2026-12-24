@@ -233,17 +233,17 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_mismatch_splits_the_run_rather_than_ending_the_search);
 	MU_RUN(test_each_side_of_a_match_records_its_own_offsets);
 	MU_RUN(test_a_run_stops_where_the_blocks_stop_being_contiguous);
-	MU_RUN(test_prop_the_search_finds_every_run_of_equal_blocks);
-	MU_RUN(test_going_on_after_a_gap_is_limited_per_extent);
-	MU_RUN(test_a_spent_budget_ends_the_run_where_it_stands);
-	MU_RUN(test_the_search_starts_at_the_extents_first_duplicate_block);
-	MU_RUN(test_a_later_copy_adds_only_the_blocks_not_matched_yet);
-	MU_RUN(test_the_walk_is_free_up_to_the_first_gap);
-	MU_RUN(test_a_copy_at_the_same_offset_is_searched_first);
-	MU_RUN(test_a_search_from_a_later_block_is_limited_per_extent);
+	MU_RUN(test_prop_a_block_moves_once_and_onto_one_that_stays);
+	MU_RUN(test_the_search_moves_only_blocks_inside_its_extents);
+	MU_RUN(test_a_run_never_overlaps_its_source);
+	MU_RUN(test_a_source_is_used_a_limited_number_of_times_per_file);
+	MU_RUN(test_the_first_of_many_versions_is_the_source);
+	MU_RUN(test_the_copies_looked_at_are_limited);
+	MU_RUN(test_equal_runs_with_two_sources_are_two_groups);
 	MU_RUN(test_a_short_final_block_shortens_the_recorded_run);
 	/* Before the next one: its search threads must have no handle yet. */
 	MU_RUN(test_dedupe_driver_a_failed_search_is_a_failed_window);
+	MU_RUN(test_dedupe_driver_a_report_with_a_failed_load_fails);
 	MU_RUN(test_the_extent_search_driven_by_its_pool);
 	MU_RUN(test_the_interrupt_flag_and_its_test_hooks);
 	MU_RUN(test_a_worker_past_the_limit_waits_for_the_raise);

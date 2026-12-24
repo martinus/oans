@@ -15,7 +15,7 @@
 
 #ifndef __HASH_TREE__
 #define __HASH_TREE__
-#include <stdbool.h>
+#include <stdint.h>
 
 #include "csum.h"
 #include "debug.h"
@@ -46,10 +46,17 @@ struct file_block {
 	uint64_t	b_loff;
 
 	/*
-	 * In a run the partial search recorded for the extent holding it. Only
-	 * the worker searching b_file reads or writes it.
+	 * The partial search's (find_dupes.c): the worker that has b_file sets
+	 * the state to BLOCK_TODO; the rest is the producer's, after them.
 	 */
-	bool		b_matched;
+	enum block_state {
+		BLOCK_FIXED = 0,	/* never moves, may be a source */
+		BLOCK_TODO,		/* not decided yet */
+		BLOCK_KEPT,		/* stays, may be a source */
+		BLOCK_MOVED,		/* in a recorded run, onto another */
+	} __attribute__((packed)) b_state;
+	uint8_t		b_uses;		/* as a source of file b_used_by */
+	uint32_t	b_used_by;	/* a file's number in the search */
 
 	/* All blocks with this hash: on dupe_blocks_list->dl_list. */
 	struct list_head	b_list;

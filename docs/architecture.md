@@ -176,7 +176,8 @@ flowchart TD
    is the in-memory record of one file: its name, size and open descriptor)
    and results trees (groups of identical extents) from them. With
    `--dedupe-options=partial`, [`find_dupes.c`](../src/find_dupes.c) also
-   matches runs of identical blocks into extra groups.
+   matches runs of identical blocks into extra groups; `-d` dedupes those after
+   the window's other groups.
 5. **Dedupe** (`-d`). The main thread loads the groups window by window and
    hands each group to a pool of dedupe workers. A worker handles one group in
    [`dedupe_plan.c`](../src/dedupe_plan.c): it culls members whose extent is
@@ -288,7 +289,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a window of generations on its own read connection, fills the batch's results trees, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
 | dedupe worker ([`dedupe_queue.c`](../src/dedupe_queue.c)) | `--dedupe-threads` | runs one group: plan, `FIDEDUPERANGE` rounds, report to the sink | the group it was handed; reads filerec fields, and opens and closes a member's descriptor under `filerec_fd_mutex` ([`filerec.c`](../src/filerec.c)) |
-| search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--search-threads`, partial mode only | matches block hashes into extent groups, each on its own read connection | its slice of the search |
+| search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--search-threads`, partial mode only | marks the blocks that may move, each on its own read connection; the producer then matches them into groups | its slice of the search |
 | progress printer | 1 | draws the display | its own state |
 
 ### Ownership rules

@@ -51,6 +51,7 @@
 static struct {
 	struct threads_pool	pool;
 	struct search_params	params;
+	unsigned int		seq_lo;	/* the window's; older files stay */
 	atomic_bool		failed;	/* a worker skipped a file it had to search */
 } search;
 
@@ -77,17 +78,21 @@ static inline unsigned long block_len(struct file_block *block)
 	return (block->b_file->size - block->b_loff) % blocksize;
 }
 
-static void record_match(struct results_tree *res, unsigned char *digest,
-			 struct filerec *orig, struct filerec *walk,
+/*
+ * Record a run: @start to @end of the source ([0]) and of the blocks that move
+ * onto it ([1]). A group's first member is the one the others are deduped
+ * onto, so the source goes in first; and the digest covers where the source
+ * is, so that two runs of equal content never share a group: one source would
+ * move onto the other and leave its own copies behind.
+ */
+static void record_match(struct results_tree *res, struct running_checksum *csum,
 			 struct file_block **start, struct file_block **end)
 {
 	int ret;
 	uint64_t soff[2], eoff[2];
 	struct filerec *recs[2];
+	unsigned char digest[DIGEST_LEN];
 	uint64_t len;
-
-	abort_on(start[0]->b_file != orig);
-	abort_on(start[1]->b_file != walk);
 
 	recs[0] = start[0]->b_file;
 	recs[1] = start[1]->b_file;
@@ -99,6 +104,12 @@ static void record_match(struct results_tree *res, unsigned char *digest,
 	eoff[1] = block_len(end[1]) + end[1]->b_loff - 1;
 
 	len = eoff[0] - soff[0] + 1;
+
+	add_to_running_checksum(csum, (unsigned char *)&recs[0]->fileid,
+				sizeof(recs[0]->fileid));
+	add_to_running_checksum(csum, (unsigned char *)&soff[0],
+				sizeof(soff[0]));
+	running_checksum_digest(csum, digest);
 
 	ret = insert_result(res, digest, recs, soff, eoff);
 	if (ret) {
@@ -112,8 +123,8 @@ static void record_match(struct results_tree *res, unsigned char *digest,
 	}
 
 	if (debug) {
-		declare_display_path(dorig, orig->filename);
-		declare_display_path(dwalk, walk->filename);
+		declare_display_path(dorig, recs[0]->filename);
+		declare_display_path(dwalk, recs[1]->filename);
 
 		dprintf("Duplicated extent of %llu blocks in files:\n%s\t\t%s\n",
 			(unsigned long long)len / blocksize, dorig, dwalk);
@@ -126,7 +137,6 @@ static void record_match(struct results_tree *res, unsigned char *digest,
 		(unsigned long long)eoff[1] / blocksize);
 }
 
-
 /* The block after @b in its file, or NULL. */
 static inline struct file_block *next_block(struct file_block *b)
 {
@@ -135,194 +145,200 @@ static inline struct file_block *next_block(struct file_block *b)
 	return node ? rb_entry(node, struct file_block, b_file_next) : NULL;
 }
 
-/*
- * How much block-by-block work one extent's search may do past the first gap
- * of each pair, in walks over the extent's length.
- *
- * Going on after a gap walks the extent once per copy of its first block, and
- * on repetitive data (zeroes, padding) there are as many copies as blocks:
- * without a limit that is quadratic in them. With it, the work is linear in
- * the data searched. The copies past the limit are still compared up to the
- * first gap.
- */
-#define SEARCH_MAX_WALKS	64
-
-/* The search of one extent against all the copies of its first block. */
-struct extent_search {
-	struct filerec		*file;
-	struct file_block	*first;	/* the first one with a duplicate */
-	uint64_t		end;	/* of the extent, exclusive */
-	/*
-	 * The extent starts with @first: a pair's steps up to its first gap
-	 * are free. Otherwise every step is paid from the budget.
-	 */
-	bool			free_start;
-	uint64_t		budget;	/* steps left, SEARCH_MAX_WALKS */
-	struct file_block	*todo;	/* no unmatched block before it */
-	struct results_tree	*res;
-};
-
-/* Whether a step past the first gap may be taken and can still find anything. */
-static bool search_may_go_on(struct extent_search *s)
+/* The same, but NULL too when it does not follow @b directly. */
+static inline struct file_block *adjacent_block(struct file_block *b)
 {
-	while (s->todo && s->todo->b_matched)
-		s->todo = next_block(s->todo);
+	struct file_block *next = next_block(b);
 
-	return s->budget > 0 && s->todo && s->todo->b_loff < s->end;
+	return next && next->b_loff == b->b_loff + blocksize ? next : NULL;
 }
 
 /*
- * Record the runs of equal blocks between the extent, from its first duplicate
- * block, and what follows @copy, another block with the same digest.
- *
- * Only blocks with a duplicate are in the trees, so the two are walked by
- * offset, not node by node: a block the other side has none for at the same
- * distance from the start is a difference, as is one with another digest. The
- * search goes on after a difference, in a new run. A recorded range must hold
- * nothing but compared blocks: the kernel byte-verifies a request and refuses
- * it whole.
- *
- * Up to the first gap every run is recorded. Past it a run takes only blocks
- * of the extent no earlier copy matched: each pair of a file's many versions
- * differs in other places, and all their overlapping runs would have the
- * dedupe phase share the same bytes again and again.
- *
- * A block that ends past the extent is not looked at, so a run going on into
- * the next extent is recorded up to the last block that fits.
+ * How many of a block's copies the search for a source looks at. A block of
+ * zeroes can have millions; the first one in the list is always a source,
+ * unless this file is or has used it.
  */
-static void compare_extents(struct extent_search *s, struct file_block *copy)
+#define SEARCH_MAX_COPIES	64
+
+/*
+ * How often blocks of one file move onto one source block. Without a limit a
+ * single block of zeroes at the start of the list becomes the storage of every
+ * block of a large zeroed area, one request and one reference each.
+ */
+#define SEARCH_MAX_USES		16
+
+/* Whether blocks of the file with number @file_no may move onto @b. */
+static bool may_be_source(const struct file_block *b, unsigned int file_no)
 {
-	const uint64_t orig_base = s->first->b_loff;
-	const uint64_t walk_base = copy->b_loff;
-	struct file_block *orig = s->first, *walk = copy;
-	struct file_block *start[2] = { NULL, NULL };	/* the open run's */
-	struct file_block *end[2] = { NULL, NULL };
-	unsigned char match_id[DIGEST_LEN];
-	struct running_checksum csum;
-	bool paying = !s->free_start;
-	uint64_t next_off = 0;		/* where a step without a gap leads */
+	if (b->b_state != BLOCK_FIXED && b->b_state != BLOCK_KEPT)
+		return false;
+	return b->b_used_by != file_no || b->b_uses < SEARCH_MAX_USES;
+}
 
-	while (orig && walk) {
-		uint64_t orig_off = orig->b_loff - orig_base;
-		uint64_t walk_off = walk->b_loff - walk_base;
+/*
+ * How many blocks from @x on could move onto those from @src on. When @src is
+ * a little before @x in the same file, the run can reach @x itself: more
+ * blocks than lie between the two then repeat with that distance.
+ */
+static uint64_t run_length(struct file_block *x, struct file_block *src,
+			   unsigned int file_no)
+{
+	const struct filerec *file = x->b_file;
+	const uint64_t from = x->b_loff;
+	const bool may_overlap = src->b_file == file && src->b_loff < from;
+	uint64_t n = 0;
 
-		if (orig->b_loff + block_len(orig) > s->end)
+	while (x && src && x->b_state == BLOCK_TODO &&
+	       x->b_parent == src->b_parent) {
+		if (!may_be_source(src, file_no) &&
+		    !(may_overlap && src->b_loff >= from &&
+		      src->b_state == BLOCK_TODO))
 			break;
-
-		if (orig_off != next_off || walk_off != next_off)
-			paying = true;
-		next_off = orig_off + blocksize;
-		if (paying) {
-			if (!search_may_go_on(s))
-				break;
-			s->budget--;
-		}
-
-		if (orig_off == walk_off && orig->b_parent == walk->b_parent &&
-		    !(paying && orig->b_matched)) {
-			if (start[0] &&
-			    orig->b_loff != end[0]->b_loff + blocksize) {
-				running_checksum_digest(&csum, match_id);
-				record_match(s->res, match_id, s->file,
-					     copy->b_file, start, end);
-				start[0] = NULL;
-			}
-			if (!start[0]) {
-				start[0] = orig;
-				start[1] = walk;
-				running_checksum_init(&csum);
-			}
-			end[0] = orig;
-			end[1] = walk;
-			orig->b_matched = true;
-			add_to_running_checksum(&csum, orig->b_parent->dl_hash,
-						DIGEST_LEN);
-		}
-
-		if (orig_off <= walk_off)
-			orig = next_block(orig);
-		if (walk_off <= orig_off)
-			walk = next_block(walk);
+		n++;
+		x = adjacent_block(x);
+		src = adjacent_block(src);
 	}
+	return n;
+}
 
-	if (start[0]) {
-		running_checksum_digest(&csum, match_id);
-		record_match(s->res, match_id, s->file, copy->b_file, start,
-			     end);
+/* Move @n blocks from @x on onto those from @src on. Returns the next one. */
+static struct file_block *move_run(struct file_block *x, struct file_block *src,
+				   uint64_t n, unsigned int file_no,
+				   struct results_tree *res)
+{
+	struct file_block *start[2] = { src, x }, *end[2] = { src, x };
+	struct running_checksum csum;
+
+	running_checksum_init(&csum);
+	for (; n; n--) {
+		end[0] = src;
+		end[1] = x;
+		x->b_state = BLOCK_MOVED;
+		if (src->b_used_by != file_no) {
+			src->b_used_by = file_no;
+			src->b_uses = 0;
+		}
+		src->b_uses++;
+		add_to_running_checksum(&csum, x->b_parent->dl_hash, DIGEST_LEN);
+		x = next_block(x);
+		src = next_block(src);
 	}
+	record_match(res, &csum, start, end);
+	return x;
 }
 
 /*
- * Compare an extent with what follows each copy of its first block that has
- * any. The blocks before that one have no duplicate, so nothing is missed
- * there.
+ * Settle the blocks from @x, a BLOCK_TODO one, on: they move onto the longest
+ * run found among @x's copies, or @x stays. Returns the block to go on with.
  *
- * Copies of the later blocks are not looked up: a file that shares a run with
- * this extent but differs at its first duplicate block is not compared.
+ * Every copy looked at costs no more steps than the longest run has blocks,
+ * and at least half of those are settled, so the whole search is linear in the
+ * blocks.
  */
-static void search_extent(struct filerec *file, struct file_extent *extent,
-			  struct results_tree *dupe_extents)
+static struct file_block *settle_run(struct file_block *x, unsigned int file_no,
+				     struct results_tree *res)
 {
-	struct file_block *block = first_filerec_block_from(file, extent->loff);
-	struct extent_search s = {
-		.file = file,
-		.first = block,
-		.end = extent->loff + extent->len,
-		.budget = SEARCH_MAX_WALKS *
-			  ((extent->len + blocksize - 1) / blocksize),
-		.todo = block,
-		.res = dupe_extents,
-	};
-	struct file_block *copy;
+	struct file_block *copy, *best = NULL;
+	uint64_t len = 0, dist;
+	unsigned int looked_at = 0;
 
-	/* No dupe block so no possible dupe. */
-	if (!block || block->b_loff >= s.end)
-		return;
+	list_for_each_entry(copy, &x->b_parent->dl_list, b_list) {
+		uint64_t n;
 
-	s.free_start = block->b_loff == extent->loff;
+		if (++looked_at > SEARCH_MAX_COPIES)
+			break;
+		if (!search.params.same_file && copy->b_file == x->b_file)
+			continue;
+		if (!may_be_source(copy, file_no))	/* @x is not one yet */
+			continue;
+		n = run_length(x, copy, file_no);
+		if (n > len) {
+			best = copy;
+			len = n;
+		}
+	}
+
+	if (!best) {
+		x->b_state = BLOCK_KEPT;
+		return next_block(x);
+	}
+
+	if (best->b_file != x->b_file || best->b_loff > x->b_loff)
+		return move_run(x, best, len, file_no, res);
 
 	/*
-	 * The other files' copies at the same offset first: a changed copy of
-	 * this file is there, and must not find the budget spent on the
-	 * copies of a padding block.
+	 * The kernel refuses a range that overlaps its source. Blocks that
+	 * repeat many times (zeroes: every block) are not cut to one period but
+	 * folded in the middle: the first half stays, and the second one moves
+	 * onto it when the search gets there.
 	 */
-	for (int same_off = 1; same_off >= 0; same_off--) {
-		list_for_each_entry(copy, &block->b_parent->dl_list, b_list) {
-			if (copy == block)
-				continue;
+	dist = (x->b_loff - best->b_loff) / blocksize;
+	if (len >= 2 * dist) {
+		uint64_t keep = (dist + len + 2 * dist - 1) / (2 * dist) * dist;
 
-			if (!search.params.same_file && file == copy->b_file)
-				continue;
-
-			if ((copy->b_loff == block->b_loff) != same_off)
-				continue;
-
-			if (!s.free_start && !search_may_go_on(&s))
-				return;
-
-			/*
-			 * TODO: Allow us to solve for a dupe that straddles
-			 * two extents.
-			 */
-			compare_extents(&s, copy);
+		for (keep -= dist; keep; keep--) {
+			x->b_state = BLOCK_KEPT;
+			x = next_block(x);
 		}
+		return x;
+	}
+	return move_run(x, best, len < dist ? len : dist, file_no, res);
+}
+
+/*
+ * Decide for every BLOCK_TODO block whether it stays or which block it moves
+ * onto. One thread, one file after the other: a block moves only onto one that
+ * stays for good, so it does not matter in which order the groups are deduped,
+ * and all copies of a block end up on the first one that stayed.
+ */
+static void settle_blocks(struct results_tree *res)
+{
+	struct filerec *file;
+	unsigned int file_no = 0;
+
+	/* Oldest first, the order of the copy lists: SEARCH_MAX_COPIES counts
+	 * on the first entry being settled. */
+	list_for_each_entry_reverse(file, &filerec_head, rec_list) {
+		struct file_block *b = first_filerec_block_from(file, 0);
+
+		file_no++;
+		while (b)
+			b = b->b_state == BLOCK_TODO ?
+				settle_run(b, file_no, res) : next_block(b);
 	}
 }
 
 /*
- * Find any file extents which have not been duped and see if we can
- * match them up inside of any of our already duped extents.
- *
- * We don't yet catch the case where a non duped extent straddles more
- * than one extent.
+ * Mark the blocks of @file that lie whole in the @n extents, which are in the
+ * order of their offsets, for settle_blocks(). Extents that follow each other
+ * count as one: a block or a run may lie across them.
  */
-static void search_file_extents(struct filerec *file, struct results_tree *dupe_extents)
+static void mark_blocks(struct filerec *file, const struct file_extent *extents,
+			unsigned int n)
+{
+	for (unsigned int i = 0; i < n; ) {
+		uint64_t end = extents[i].loff + extents[i].len;
+		struct file_block *b = first_filerec_block_from(file,
+								extents[i].loff);
+
+		while (++i < n && extents[i].loff == end)
+			end += extents[i].len;
+		for (; b && b->b_loff + block_len(b) <= end; b = next_block(b))
+			b->b_state = BLOCK_TODO;
+	}
+}
+
+/*
+ * Find the parts of @file the block search may move: its extents that nothing
+ * else shares. Not a file of an older generation: its blocks may be the storage
+ * of others already. All blocks stay possible sources.
+ */
+static void search_file_extents(struct filerec *file)
 {
 	int ret;
 	static __thread struct dbhandle *db = NULL;
 	_cleanup_(freep) struct file_extent *extents = NULL;
-	struct file_extent *extent;
-	unsigned int num_extents, i;
+	unsigned int num_extents;
 
 	if (!db) {
 		db = dbfile_open_handle_thread(&search.pool,
@@ -342,44 +358,21 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 		dbfile_set_cache_kb(db, DB_CACHE_KB_SEARCH);
 	}
 
-	/*
-	 * Pick a non-deduped extent from file. The extent info
-	 * returned here is what was given to us by fiemap.
-	 */
-	ret = dbfile_load_nondupe_file_extents(db, file->fileid, &extents,
-					       &num_extents);
-	if (ret)
+	ret = dbfile_load_nondupe_file_extents(db, file->fileid, search.seq_lo,
+					       &extents, &num_extents);
+	if (ret) {
 		atomic_store(&search.failed, true);
-	if (ret || !num_extents)
 		return;
+	}
 
 	if (debug) {
 		declare_display_path(disp, file->filename);
 
-		dprintf("search_file_extents: %s (size=%"PRIu64" ret %d num_extents: "
-			"%u\n", disp, file->size, ret, num_extents);
+		dprintf("search_file_extents: %s (size=%"PRIu64" num_extents: "
+			"%u\n", disp, file->size, num_extents);
 	}
-	for(i = 0; i < num_extents; i++) {
-		extent = &extents[i];
-		dprintf("search_file_extents:   nondupe extent # %d loff %"
-			PRIu64" len %"PRIu64" poff %"PRIu64"\n",
-			i, extent->loff, extent->len, extent->poff);
-		/*
-		 * XXX: Here we should collapse contiguous extents
-		 * into one larger one
-		 */
-	}
-	for(i = 0; i < num_extents; i++) {
-		extent = &extents[i];
-
-		search_extent(file, extent, dupe_extents);
-	}
+	mark_blocks(file, extents, num_extents);
 }
-
-struct cmp_ctxt {
-	struct filerec *file;
-	struct results_tree *dupe_extents;
-};
 
 /*
  * Signature must match struct threads_pool's worker exactly: pool_trampoline()
@@ -390,17 +383,12 @@ struct cmp_ctxt {
  */
 static void find_dupes_thread(void *item, void *priv [[maybe_unused]])
 {
-	struct cmp_ctxt *ctxt = item;
-
-	struct results_tree *dupe_extents = ctxt->dupe_extents;
-	struct filerec *file = ctxt->file;
-
-	free(ctxt);
+	struct filerec *file = item;
 
 	if (search_delay_us)
 		usleep(search_delay_us);	/* test hook, see above */
 
-	search_file_extents(file, dupe_extents);
+	search_file_extents(file);
 
 	/*
 	 * Always bump the processed count, regardless of
@@ -409,9 +397,9 @@ static void find_dupes_thread(void *item, void *priv [[maybe_unused]])
 	psearch_update_processed_count(1);
 }
 
-int find_additional_dedupe(struct results_tree *dupe_extents)
+int find_additional_dedupe(struct results_tree *dupe_extents,
+			   unsigned int seq_lo)
 {
-	int ret = 0;
 	unsigned long long searched = 0;
 	struct filerec *file;
 
@@ -420,6 +408,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 		"which oans can safely be ctrl-c'd.\n", search.params.nthreads);
 
 	atomic_store(&search.failed, false);
+	search.seq_lo = seq_lo;
 	psearch_run(allocs_filerec.num);
 
 	list_for_each_entry(file, &filerec_head, rec_list) {
@@ -433,7 +422,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 		}
 
 		/*
-		 * No duplicate block in this window, so search_extent() can
+		 * No duplicate block in this window, so the search can
 		 * find nothing - but only after a get_nondupe_extents query.
 		 * Whole-file and extent group members of this window are on
 		 * the list too, and most of them have no block here.
@@ -443,23 +432,11 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 			continue;
 		}
 		searched++;
-
-		struct cmp_ctxt *ctxt = malloc(sizeof(*ctxt));
-
-		if (!ctxt) {
-			ret = ENOMEM;
-			break;		/* still wait for what we pushed */
-		}
-
-		ctxt->file = file;
-		ctxt->dupe_extents = dupe_extents;
-
-		threads_pool_push(&search.pool, ctxt);
+		threads_pool_push(&search.pool, file);
 	}
 
 	/*
-	 * Wait for the workers before returning - including on the error paths
-	 * above, hence the breaks rather than bare returns.
+	 * Wait for the workers: settle_blocks() reads what they marked.
 	 *
 	 * Each worker holds a struct filerec * taken from the global list. Our
 	 * caller is the streaming dedupe producer, which goes straight back to
@@ -474,14 +451,14 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 	 */
 	threads_pool_wait_idle(&search.pool);
 
+	settle_blocks(dupe_extents);
+
 	psearch_join();
 
 	dprintf("find_additional_dedupe: searched %llu of %llu filerecs\n",
 		searched, num_filerecs);
 
-	if (atomic_load(&search.failed))
-		ret = EIO;
-	return ret;
+	return atomic_load(&search.failed) ? EIO : 0;
 }
 
 /*

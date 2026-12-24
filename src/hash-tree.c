@@ -164,7 +164,9 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
 	e->b_file = file;
 	e->b_loff = loff;
 	e->b_parent = d;
-	e->b_matched = false;
+	e->b_state = BLOCK_FIXED;
+	e->b_uses = 0;
+	e->b_used_by = 0;
 
 	rb_init_node(&e->b_file_next);
 
