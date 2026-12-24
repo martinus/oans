@@ -339,6 +339,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_a_failed_scan_config_load_is_an_error_not_a_config);
 	MU_RUN(test_dbfile_run_history_totals_accumulate_but_skips_are_the_last_run);
 	MU_RUN(test_dbfile_layout_matches_compares_every_record);
+	MU_RUN(test_dbfile_update_extent_poff_is_for_the_whole_row);
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
 	MU_RUN(test_dbfile_stored_hash_kinds_go_by_the_rows);

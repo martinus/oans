@@ -87,11 +87,14 @@ static void add_shared_extents_post(const struct dedupe_io_ops *io,
  * plan_member() would otherwise make for it.
  *
  * It must never cull what fiemap_maps_share() would not also skip. A poff is
- * the address of the whole range (the scan's rows are one record each, and
- * fiemap_range_poff() answers for no other range), so two equal ones are what
- * that check calls shared. It holds against the target only: culling pairwise,
- * one survivor per distinct poff, made dedupe non-convergent; see
- * .claude/rules/dedupe-convergence.md for why (#186).
+ * the address of the whole range: the scan's rows are one record each,
+ * fiemap_range_poff() answers for no other range, and a row that a dedupe
+ * covered in part has none (dbfile_update_extent_poff()). So two equal ones are
+ * what that check calls shared. (Not in a row that 1.16.1 or older wrote after
+ * such a dedupe, or one that failed half way; nothing repairs those.)
+ * It holds against the target only: culling pairwise, one survivor per distinct
+ * poff, made dedupe non-convergent; see .claude/rules/dedupe-convergence.md for
+ * why (#186).
  *
  * 0 means it is not known where the range is, or that it is in several places:
  * whole-file groups load that way (GET_DUPLICATE_FILES has no fiemap to draw

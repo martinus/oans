@@ -43,6 +43,7 @@ static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 
 struct rs_group {
 	bool			whole_file;
+	uint64_t		len;
 	unsigned int		n;
 	struct dedupe_sink_row	rows[RS_MAX_ROWS];
 	/* The worker's progress line as the lock was taken and once held. */
@@ -145,6 +146,7 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 	for (unsigned int i = 0; i < g->n; i++)
 		if (g->rows[i].accepted)
 			rs_set_add(rs.accepted, g->rows[i].fileid);
+	r->len = g->len;
 	r->fiemaps = fk_fiemaps();
 	r->flushed = false;
 	r->seq = first < 0 ? 0 : rs.seq_of[first];
@@ -3780,7 +3782,7 @@ MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
  * An extent group stores each member's physical offset as rescanned after the
  * dedupe: the destinations now sit on the target's storage, not where the scan
  * found them. A member whose rescan fails (its FIEMAP does; it is still
- * deduped) gets no row, so its stored offset stays. Every rescan is done
+ * deduped) is stored without one: it left the old one. Every rescan is done
  * before the sink is called, so none runs under the hashfile lock (#325).
  */
 MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
@@ -3798,10 +3800,12 @@ MU_TEST(test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member) {
 	mu_check(fk_same_storage(idx[2], idx[0], len));
 	mu_assert_int_eq(1, rs.ngroups);
 	mu_check(!rs.groups[0].whole_file);
-	mu_assert_int_eq(3, rs.groups[0].n);
+	mu_check(rs.groups[0].len == len);
+	mu_assert_int_eq(4, rs.groups[0].n);
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
 	mu_check(rs_row_is(0, 1, idx[1], tgt_phys));
-	mu_check(rs_row_is(0, 2, idx[3], tgt_phys));
+	mu_check(rs_row_is(0, 2, idx[2], 0));
+	mu_check(rs_row_is(0, 3, idx[3], tgt_phys));
 	mu_check(rs.groups[0].before == thread_waiting_lock);
 	mu_check(rs.groups[0].after == thread_committing);
 	mu_assert_int_eq(fk.fiemaps, rs.groups[0].fiemaps);
@@ -3856,7 +3860,7 @@ MU_TEST(test_dedupe_io_finishes_an_extent_that_failed_half_way) {
 /*
  * A member gone since the scan (ENOENT at open) is reported by name, once, so
  * its files row goes; an unopenable one (EACCES) stays. In an extent group
- * neither rescans, so neither gets a row; the rest still dedupe.
+ * neither rescans, so neither has an offset; the rest still dedupe.
  */
 MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	const uint64_t len = 4 * FK_BS;
@@ -3877,9 +3881,11 @@ MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	mu_assert_int_eq(1, rs.ngone);
 	mu_assert_string_eq(fk.files[idx[1]].path, rs.gone[0]);
 	mu_assert_int_eq(1, rs.ngroups);
-	mu_assert_int_eq(2, rs.groups[0].n);
+	mu_assert_int_eq(4, rs.groups[0].n);
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
-	mu_check(rs_row_is(0, 1, idx[3], tgt_phys));
+	mu_check(rs_row_is(0, 1, idx[1], 0));
+	mu_check(rs_row_is(0, 2, idx[2], 0));
+	mu_check(rs_row_is(0, 3, idx[3], tgt_phys));
 	mu_check(fk_all_closed());
 }
 

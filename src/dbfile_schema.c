@@ -1057,8 +1057,21 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 
 #define	UPDATE_EXTENT_POFF						\
 "update extents set poff = ?1 "						\
-"where fileid = ?2 and loff = ?3;"
+"where fileid = ?2 and loff = ?3 and len = ?4;"
 	dbfile_prepare_stmt(update_extent_poff, UPDATE_EXTENT_POFF);
+
+	/*
+	 * The rows of file ?1 that [?2, ?2 + ?3) overlaps. A file's rows do not
+	 * overlap each other, so none starts before the last one at or before
+	 * ?2: with that bound UNIQUE(fileid, loff, len) leads to these rows
+	 * only, however many extents the file has.
+	 */
+#define	FORGET_EXTENT_POFF						\
+"update extents set poff = 0 "						\
+"where fileid = ?1 and loff < ?2 + ?3 and loff + len > ?2 "		\
+"and loff >= coalesce((select max(loff) from extents "			\
+"where fileid = ?1 and loff <= ?2), 0);"
+	dbfile_prepare_stmt(forget_extent_poff, FORGET_EXTENT_POFF);
 
 #define	WRITE_FILE							\
 "insert or replace into files (ino, subvol, filename, path_hash, size, "\

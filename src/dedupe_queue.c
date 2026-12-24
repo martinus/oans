@@ -43,23 +43,22 @@
 #include "dedupe_plan.h"
 #include "dedupe_queue.h"
 
-static int fiemap_scan_extent(const struct dedupe_io_ops *io,
-			      struct extent *extent)
+/* Ask where a member is after its dedupe: e_poff, 0 when that is not known. The
+ * old address must not stay, another file may be there. */
+static void fiemap_scan_extent(const struct dedupe_io_ops *io,
+			       struct extent *extent)
 {
-	int ret = 0;
-
-	ret = filerec_open(extent->e_file, true, io);
-	if (ret)
-		return ret;
+	extent->e_poff = 0;
+	if (filerec_open(extent->e_file, true, io))
+		return;
 
 	/*
 	 * We only need this one range's physical offset. On a large/fragmented
 	 * file, do_fiemap() would enumerate every extent just to fetch it.
 	 */
-	ret = fiemap_range_poff(io, extent->e_file->fd, extent->e_loff,
-				extent_len(extent), &extent->e_poff);
+	fiemap_range_poff(io, extent->e_file->fd, extent->e_loff,
+			  extent_len(extent), &extent->e_poff);
 	filerec_close(extent->e_file, io);
-	return ret;
 }
 
 /* The sink holds its write lock: the progress line says "commit" from here. */
@@ -100,7 +99,7 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	 * TODO: do not delete the extents but rescan every file to fetch the
 	 * new extent mapping as well as the new hashes.
 	 *
-	 * Extent: each member whose physical offset rescans, with the new one.
+	 * Extent: every member, with its rescanned physical offset.
 	 * The rescan happens here, before the sink takes the write lock (#325):
 	 * each is an open + FIEMAP + close, about half of what the commit used
 	 * to hold dbfile_lock() for, and every other worker's commit (and, with
@@ -110,8 +109,8 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 		members++;
 	rows = g_new(struct dedupe_sink_row, members);
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
-		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
-			continue;
+		if (!whole_file_dedup)
+			fiemap_scan_extent(env->io, extent);
 		rows[n++] = (struct dedupe_sink_row){
 			.fileid	= extent->e_file->fileid,
 			.loff	= extent->e_loff,
@@ -128,6 +127,7 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	slot->status = thread_waiting_lock;
 	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
 		.whole_file	= whole_file_dedup,
+		.len		= dext->de_len,
 		.n		= n,
 		.rows		= rows,
 		.locked		= slot_committing,
