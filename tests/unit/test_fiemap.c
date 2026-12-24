@@ -45,6 +45,40 @@ MU_TEST(test_get_extent) {
 	free(fm);
 }
 
+/* Whether a map leaves some of a file out: what the scan calls a hole. */
+MU_TEST(test_fiemap_has_hole) {
+	const uint32_t U = FIEMAP_EXTENT_UNWRITTEN;
+	const struct {
+		struct fm_rec recs[2];
+		unsigned int n;
+		uint64_t size;
+		bool want;
+	} cases[] = {
+		{ { {0} }, 0, 0, false },
+		{ { {0} }, 0, 1, true },
+		{ { { 0, 65536, 8192, 0 } }, 1, 8192, false },
+		{ { { 0, 65536, 8192, 0 } }, 1, 5000, false },	/* past EOF */
+		{ { { 0, 65536, 8192, 0 } }, 1, 8193, true },
+		{ { { 4096, 65536, 4096, 0 } }, 1, 8192, true },
+		{ { { 0, 65536, 4096, 0 }, { 4096, 131072, 4096, U } }, 2,
+		  8192, false },
+		{ { { 0, 65536, 4096, 0 }, { 8192, 131072, 4096, 0 } }, 2,
+		  12288, true },
+		/* preallocated past EOF, with a gap there */
+		{ { { 0, 65536, 4096, 0 }, { 8192, 131072, 4096, U } }, 2,
+		  4096, false },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct fiemap *fm = mkmap(cases[i].recs, cases[i].n);
+		bool got = fiemap_has_hole(fm, cases[i].size);
+
+		free(fm);
+		mu_assert_int_eq((int)(i * 2 + cases[i].want),
+				 (int)(i * 2 + got));
+	}
+}
+
 /* Build both maps, compare, free. Keeps each case below to its records. */
 MU_TEST(test_fiemap_layout_key) {
 	const uint32_t SH = FIEMAP_EXTENT_SHARED;

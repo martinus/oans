@@ -1111,7 +1111,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
  * hashfile.
  *
  * Every window of *one run*, that is. A copy that arrives in a later run can
- * outrank every older one (fewer extents, or read-only), and the older copies
+ * outrank every older one (FILES_TARGET_ORDER), and the older copies
  * were deduped onto the previous target in an earlier run (#272). So the
  * window holding a target that is new this run (its generation in (?1, ?2],
  * and so above ?3, where this dedupe phase started) also loads every member at
@@ -1142,7 +1142,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 "	select digest, size, id, dedupe_seq from ( "			\
 "		select digest, size, id, dedupe_seq, row_number() over ( "	\
 "			partition by digest, size "			\
-"			order by (flags & 2) desc, nr_extents, id) rn "	\
+"			order by " FILES_TARGET_ORDER("") ") rn "	\
 "		from files where not (flags & 1) "			\
 "		and (digest, size) in (select digest, size from grp)) t "	\
 "	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\

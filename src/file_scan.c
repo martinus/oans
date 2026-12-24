@@ -558,10 +558,17 @@ static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 	return fs_lock_settle(lock, path, support) || fs_probe_refused(walk);
 }
 
+struct mark_unit {
+	int64_t fileid;
+	unsigned int flags;
+};
+
 /* Mark a row this binary has checked; a failure costs one more fiemap. */
 static int mark_checked_work(struct dbhandle *wdb, void *arg)
 {
-	dbfile_add_file_flags(wdb, *(int64_t *)arg, FILE_SCAN_CHECKED);
+	struct mark_unit *u = arg;
+
+	dbfile_add_file_flags(wdb, u->fileid, u->flags);
 	return 0;
 }
 static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
@@ -633,7 +640,10 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 		}
 	}
 
-	scanw_unit(fs->writer, &mark_checked_ops, &fileid);
+	scanw_unit(fs->writer, &mark_checked_ops,
+		   &(struct mark_unit){ fileid, FILE_SCAN_CHECKED |
+				(fiemap_has_hole(fiemap, size) ?
+				 FILE_HAS_HOLE : 0) });
 	return true;
 }
 

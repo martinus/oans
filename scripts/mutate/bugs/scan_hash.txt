@@ -260,3 +260,13 @@
 ===
 	if (0)
 >>>
+
+# A hashed file's row does not say that it has a hole
+# Not shipped: a dense copy, being less fragmented, is then elected over it and
+# the holes are filled with references to zeroes on disk. Caught by
+# test_a_row_says_that_its_file_has_a_hole.
+<<<
+			 (fiemap_has_hole(hc.fiemap, hc.filesize) ?
+			  FILE_HAS_HOLE : 0) |
+===
+>>>

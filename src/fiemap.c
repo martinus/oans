@@ -669,3 +669,17 @@ bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 	checksum_block((char *)rec, (int)bytes, key);
 	return true;
 }
+
+bool fiemap_has_hole(const struct fiemap *fm, uint64_t size)
+{
+	uint64_t end = 0;
+
+	for (unsigned int i = 0; i < fm->fm_mapped_extents && end < size; i++) {
+		const struct fiemap_extent *e = &fm->fm_extents[i];
+
+		if (e->fe_logical > end)
+			return true;
+		end = e->fe_logical + e->fe_length;
+	}
+	return end < size;
+}

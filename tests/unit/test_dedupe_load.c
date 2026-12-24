@@ -90,7 +90,8 @@ static const char *elected_target(const char *const names[3],
  * Which member becomes the target, one ranking level per case.
  *
  * A read-only member wins outright: the kernel will not write into one, so it
- * has to be the source rather than a destination (#172). Below that the
+ * has to be the source rather than a destination (#172). Then one with a hole,
+ * which its copies store as zeroes. Below that the
  * least-fragmented member wins, because every copy inherits the target's
  * fragmentation. Both are read from columns fixed at scan time rather than
  * probed live, so every generation window reaches the same answer (#197).
@@ -106,6 +107,27 @@ MU_TEST(test_the_whole_file_target_prefers_readonly_then_fewest_extents) {
 		static const unsigned int nr[3] = { 9, 2, 5 };
 
 		mu_assert_string_eq("/tree/b", elected_target(abc, none, nr));
+	}
+
+	/* One with a hole wins over tidier ones: its copies give the zeroes
+	 * they store back only when they are deduped against it. */
+	{
+		static const unsigned int hole[3] = { 0, 0, FILE_HAS_HOLE };
+		static const unsigned int nr[3] = { 1, 3, 9 };
+
+		mu_assert_string_eq("/tree/c", elected_target(abc, hole, nr));
+	}
+
+	/* ... the tidiest of two, but never over a read-only one. */
+	{
+		static const unsigned int two[3] = { 0, FILE_HAS_HOLE,
+						     FILE_HAS_HOLE };
+		static const unsigned int ro[3] = { FILE_HAS_HOLE, 0,
+						    FILE_RO_SUBVOL };
+		static const unsigned int nr[3] = { 1, 5, 4 };
+
+		mu_assert_string_eq("/tree/c", elected_target(abc, two, nr));
+		mu_assert_string_eq("/tree/c", elected_target(abc, ro, nr));
 	}
 
 	/* A read-only member wins even when it is both later and worse. */
@@ -547,6 +569,19 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		t272_put(db, f, 3);
 		mu_assert_string_eq("c,a,b", t272_load(db, 620, 621, 620));
 		mu_check(t272_work(db, 620) == 2);
+		exec(db, "delete from files where filename like '/t272/%'");
+	}
+
+	/* With a hole: the sparse original of two tidier dense copies. */
+	{
+		static const struct t272 f[] = {
+			{ "/t272/a", 660, 0, 1 }, { "/t272/b", 660, 0, 1 },
+			{ "/t272/c", 661, FILE_HAS_HOLE, 4 },
+		};
+
+		t272_put(db, f, 3);
+		mu_assert_string_eq("c,a,b", t272_load(db, 660, 661, 660));
+		mu_check(t272_work(db, 660) == 2);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
 

@@ -36,7 +36,8 @@ paths:
   - `FILE_UNWRITTEN_CHECKED` (`& 4`): an up-to-date row without it costs one fiemap; rehash if it has an `UNWRITTEN` extent, else just mark.
   - `FILE_EOF_EXTENT_CHECKED` (`& 8`), same fiemap (`scan_row_ok()`): the EOF extent runs past the size and is not always `FIEMAP_EXTENT_LAST`; `process_extents()` must allow the overshoot on any extent (`fallocate -n`). `FILE_SCAN_CHECKED` = every bit.
   - `FILE_HOLE_EXTENT_CHECKED` (`& 16`): rehash when a data extent follows a gap unaligned to the hash block, or a preallocated extent; deliberately wider than exact (`hash_core_hole_read_before()`).
-  - `FILE_ZERO_RUN_CHECKED` (`& 32`): rehash when a run up to `HASH_ZERO_RUN_MAX` has a hole, a longer one a preallocated extent, or an inline extent ends before EOF (`hash_core_zero_runs_changed()`); preallocated-only and dense files keep their digests.
+  - `FILE_ZERO_RUN_CHECKED` (`& 512`): rehash when a run has a hole or, in a file past `HASH_ZERO_MAX`, a preallocated extent or a `-b` that does not divide `READ_BUF_LEN`; or when an inline extent ends before EOF (`hash_core_zero_runs_changed()`); preallocated-only and dense files keep their digests.
+  - `FILE_HAS_HOLE` (`& 1024`) is no recheck bit: it says the file is sparse, for the target election (`dedupe-seq.md`).
 
 ## Checkpoints across versions
 

@@ -785,6 +785,93 @@ static int hf_count_work(struct dbhandle *wdb, void *arg)
 	return 0;
 }
 
+struct hf_flags {
+	int64_t id;
+	unsigned int clear;	/* taken out of the row before it is read */
+	unsigned int flags;	/* out */
+};
+
+static int hf_flags_work(struct dbhandle *wdb, void *arg)
+{
+	struct hf_flags *f = arg;
+	char sql[128];
+
+	snprintf(sql, sizeof(sql), "update files set flags = flags & ~%u where"
+		 " id = %" PRId64, f->clear, f->id);
+	if (sqlite3_exec(wdb->db, sql, NULL, NULL, NULL))
+		abort();
+	snprintf(sql, sizeof(sql), "select flags from files where id = %" PRId64,
+		 f->id);
+	f->flags = dbfile_query_u64(wdb->db, sql);
+	return 0;
+}
+
+/*
+ * A row says whether its file has a hole, for the election of a dedupe target.
+ * The one hashed says so, and so does an older binary's that its recheck keeps:
+ * this hole is within the only block, so it changes no digest.
+ */
+MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
+	static const struct scanw_ops ops = { .work = hf_flags_work };
+	const size_t size = 100000, data[2] = { size, 16384 };
+	unsigned int hashed[2], cleared[2], rechecked[2];
+	char dir[PATH_MAX], path[PATH_MAX];
+	bool kept[2], mapped = true;
+
+	scratch_make(dir, "holes");
+	for (unsigned int i = 0; i < 2; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		_cleanup_(freep) struct fiemap *fm = NULL;
+		struct pscan_thread slot = {0};
+		struct csum_worker wk;
+		struct hf_flags f = {0};
+		int64_t ids[1];
+		int fd;
+
+		scratch_file(dir, "f", data[i], 'x', path);
+		if (truncate(path, size))
+			abort();
+		fd = open(path, O_RDONLY);
+		if (fd >= 0) {
+			fm = do_fiemap(fd);
+			close(fd);
+		}
+		/* tmpfs has no map, and some filesystems no holes this small. */
+		mapped = mapped && fm && fiemap_has_hole(fm, size) == (i == 1);
+
+		hf_init(&fs, &wk, ids, 932000 + i, &slot);
+		hf_hash(&fs, &wk, ids[0], path, size);
+		f.id = ids[0];
+		scanw_unit(fs.writer, &ops, &f);
+		hashed[i] = f.flags;
+
+		f.clear = FILE_ZERO_RUN_CHECKED | FILE_HAS_HOLE;
+		scanw_unit(fs.writer, &ops, &f);
+		cleared[i] = f.flags;
+		kept[i] = scan_row_ok(&fs, path, ids[0], size, f.flags);
+		f.clear = 0;
+		scanw_unit(fs.writer, &ops, &f);
+		rechecked[i] = f.flags;
+		layout_copy_free(&fs.layout);
+		unlink(path);
+	}
+	scratch_remove(dir);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		unsigned int want = FILE_SCAN_CHECKED | (i ? FILE_HAS_HOLE : 0);
+
+		mu_check(kept[i]);
+		mu_assert_int_eq(want, hashed[i]);
+		mu_assert_int_eq(FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED,
+				 cleared[i]);
+		mu_assert_int_eq(want, rechecked[i]);
+	}
+}
+
 /*
  * A checkpoint that cannot be written takes its rows back out of the hashfile,
  * so they must still be staged for the next write. They were marked as stored

@@ -1414,6 +1414,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.rows = hash_core_take_rows(&hc),
 		.fileid = file->fileid,
 		.flags = FILE_SCAN_CHECKED |
+			 (fiemap_has_hole(hc.fiemap, hc.filesize) ?
+			  FILE_HAS_HOLE : 0) |
 			 (inlined ? FILE_INLINED : 0) |
 			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
 		.nr_extents = hc.fiemap->fm_mapped_extents,

@@ -121,6 +121,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_row_hashed_with_a_hole_in_it_is_rehashed);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
+	MU_RUN(test_fiemap_has_hole);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
 	MU_RUN(test_fiemap_unshared_bytes);
@@ -173,6 +174,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_file_changed_while_hashed_is_no_donor);
 	MU_RUN(test_donor_watch_needs_a_settled_file);
 	MU_RUN(test_a_file_that_cannot_be_mapped_is_named_and_counted);
+	MU_RUN(test_a_row_says_that_its_file_has_a_hole);
 	MU_RUN(test_a_failed_checkpoint_keeps_its_rows_staged);
 	MU_RUN(test_an_older_checkpoint_past_a_hole_is_declined);
 	MU_RUN(test_starved_worker_line_reads_idle);

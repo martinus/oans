@@ -2,7 +2,10 @@
 
 import errno
 import os
-from harness import DuperemoveTest, requires_reflink
+from harness import (DuperemoveTest, fiemap_extents, physical_footprint,
+                     requires_reflink)
+
+MiB = 1024 * 1024
 
 
 class SparseTest(DuperemoveTest):
@@ -167,9 +170,6 @@ class SparseTest(DuperemoveTest):
             0, self.hf_scalar("select count(*) from files where digest is null"),
             "hole-only file still digested")
 
-    def test_interior_hole_layout_distinct_digest(self):
-        # Same data blocks, same size, different hole placement: different
-        # bytes. Skipping the holes must not collapse these to one digest
     def test_a_disk_image_with_many_long_holes_is_not_hashed_as_zeroes(self):
         """A little data every 8 GiB, as a filesystem in an image has: no hole
         is long by itself, but together they are a minute of hashing."""
@@ -183,6 +183,9 @@ class SparseTest(DuperemoveTest):
         self.assertDmOk()
         self.assertIsNotNone(self.hf_scalar("select digest from files"))
 
+    def test_interior_hole_layout_distinct_digest(self):
+        # Same data blocks, same size, different hole placement: different
+        # bytes. Skipping the holes must not collapse these to one digest
         # (issue #87).
         block = 131072
         A, B = os.urandom(65536), os.urandom(65536)
@@ -213,3 +216,120 @@ class SparseTest(DuperemoveTest):
         self.assertEqual(
             0, self.hf_scalar("select count(*) from files where digest is null"),
             "unaligned files all digested")
+
+
+@requires_reflink
+class SparseTargetTest(DuperemoveTest):
+    """A sparse file and its dense copies have one digest; the zeroes only the
+    dense ones store are freed when they are deduped onto the sparse one."""
+
+    # Compares physical storage; see DuperemoveTest.serial.
+    serial = True
+
+    HEAD, HOLE, TAIL = MiB, 4 * MiB, MiB
+
+    def dense(self, name):
+        p = self.write(f"tree/{name}", self.content)
+        with open(p, "rb") as f:
+            os.fsync(f.fileno())
+        return p
+
+    def setUp(self):
+        super().setUp()
+        head, tail = os.urandom(self.HEAD), os.urandom(self.TAIL)
+        self.content = head + bytes(self.HOLE) + tail
+        # In pieces, so that the dense copies are the less fragmented ones.
+        self.sparse = self.make_sparse("tree/sparse", head, self.HOLE, b"")
+        with open(self.sparse, "r+b") as f:
+            for off in range(0, self.TAIL, 128 * 1024):
+                f.seek(self.HEAD + self.HOLE + off)
+                f.write(tail[off:off + 128 * 1024])
+                f.flush()
+                os.fsync(f.fileno())
+
+    def hole_of(self, p):
+        """(start, end) of the first hole."""
+        with open(p, "rb") as f:
+            start = os.lseek(f.fileno(), 0, os.SEEK_HOLE)
+            return start, os.lseek(f.fileno(), start, os.SEEK_DATA)
+
+    def assertAllSparse(self, *paths):
+        want = (self.HEAD, self.HEAD + self.HOLE)
+        for p in paths:
+            self.assertEqual(want, self.hole_of(p), p)
+            self.assertShared(self.sparse, p)
+            with open(p, "rb") as f:
+                self.assertEqual(self.content, f.read(), p)
+
+    def test_a_dense_copy_gives_its_zeroes_back(self):
+        dense = self.dense("a-dense")
+        self.sync()
+        if len(fiemap_extents(dense)) >= len(fiemap_extents(self.sparse)):
+            self.skipTest("the dense copy is as fragmented as the sparse file")
+        self.dedupe(self.path("tree"))
+        self.assertDmOk()
+        self.sync()
+        self.assertAllSparse(self.sparse, dense)
+        self.assertEqual(self.HEAD + self.TAIL,
+                         physical_footprint(self.path("tree")),
+                         "one copy of the data, and no zeroes")
+
+        self.dedupe(self.path("tree"))
+        self.assertDmOk()
+        self.assertReclaimedNothing("with the hashfile")
+        os.unlink(self.hf)
+        self.dedupe(self.path("tree"))
+        self.assertDmOk()
+        self.assertReclaimedNothing("looking at every file again")
+
+    def test_every_pass_and_run_takes_the_sparse_file(self):
+        """Each file in a window of its own, then a dense copy in a later run,
+        and a sparse file that itself arrives after its dense copies (#272)."""
+        early = [self.dense("a"), self.dense("z")]
+        late = os.path.join(self.work, "late")
+        os.rename(self.sparse, late)
+        self.sync()
+        one = {"DUPEREMOVE_FILES_PER_PASS": "1"}
+        self.dm("-rd", self.path("tree"), env=one)
+        self.assertDmOk()
+        self.assertShared(*early)
+
+        os.rename(late, self.sparse)
+        early.append(self.dense("m"))
+        self.sync()
+        self.dm("-rd", self.path("tree"), env=one)
+        self.assertDmOk()
+        self.sync()
+        self.assertAllSparse(self.sparse, *early)
+
+        early.append(self.dense("b"))
+        self.sync()
+        self.dm("-rd", self.path("tree"), env=one)
+        self.assertDmOk()
+        self.sync()
+        self.assertAllSparse(self.sparse, *early)
+        self.dm("-rd", self.path("tree"), env=one)
+        self.assertReclaimedNothing()
+
+    def test_the_hole_is_recorded_however_the_row_is_written(self):
+        """Hashed, copied from a file with the same layout, and rechecked."""
+        self.sync()
+        self.reflink("tree/sparse", "tree/clone")
+        self.dense("a-dense")
+        self.sync()
+        want = [(self.path("tree", n), h) for n, h in
+                (("a-dense", 0), ("clone", 1024), ("sparse", 1024))]
+        rows = "select filename, flags & 1024 from files order by filename"
+        self.scan(self.path("tree"), "--io-threads=1")
+        self.assertDmOk()
+        self.assertEqual(want, self.hf_query(rows))
+        # An older binary's row that stands is marked by its recheck: a hole
+        # that does not fill a block of 1 MiB changes no digest.
+        os.unlink(self.hf)
+        p = self.make_sparse("small/f", b"x" * 65536, 65536, b"y" * 65536)
+        self.sync()
+        self.scan(os.path.dirname(p), "-b", "1M")
+        self.hf_exec("update files set flags = flags & ~(512 | 1024)")
+        self.scan(os.path.dirname(p), "-b", "1M")
+        self.assertDmOk()
+        self.assertEqual([(p, 1024)], self.hf_query(rows))

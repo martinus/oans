@@ -195,3 +195,20 @@
 			(void)err;
 			return NULL;
 >>>
+
+# a hole before the first or between two extents is not seen
+# Not shipped: only a file that ends in a hole then counts as sparse.
+<<<
+		if (e->fe_logical > end)
+			return true;
+===
+>>>
+
+# a gap past the size counts as a hole
+# Not shipped: a dense file with preallocated space past its end then outranks
+# the tidier copies as a dedupe target.
+<<<
+	for (unsigned int i = 0; i < fm->fm_mapped_extents && end < size; i++) {
+===
+	for (unsigned int i = 0; i < fm->fm_mapped_extents; i++) {
+>>>

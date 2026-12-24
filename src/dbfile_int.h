@@ -95,6 +95,20 @@ struct dbhandle {
 "	and fdup.id <> " F ".id and not (fdup.flags & 1))) "
 
 /*
+ * How a whole-file group elects its dedupe target: the first row in this order.
+ * A member in a read-only subvolume, because the kernel will not write into one
+ * (#172); then one with a hole, because its copies store the hole's zeroes and
+ * give them back only when they are deduped against it; then the least
+ * fragmented, whose extents every copy inherits; then the lowest id. Every
+ * column is fixed at scan time. Defined once because the loader and the work
+ * estimate must elect the same file, or the progress total is wrong.
+ *
+ * F prefixes the columns: "" or an alias with its dot, as a string literal.
+ */
+#define FILES_TARGET_ORDER(F)						\
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+
+/*
  * The extent rows that can be the older member of the group of extent W: same
  * (digest, len), from a generation at or below ?1, and not in a whole-file
  * group. For the loader (GET_DUPLICATE_EXTENTS) ?1 is the start of the pass,

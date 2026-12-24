@@ -22,6 +22,7 @@
 #include "layout_copy.h"
 #include "dbfile.h"
 #include "dbfile_scan.h"
+#include "fiemap.h"
 #include "file_flags.h"
 #include "hash_core.h"
 #include "progress.h"
@@ -180,6 +181,7 @@ bool layout_copy_try(struct layout_copy *lc, const struct layout_copy_file *f,
 
 	/* Where the file lives is this file's business, not the donor's. */
 	u.flags = FILE_SCAN_CHECKED |
+		(fiemap_has_hole(f->fiemap, f->filesize) ? FILE_HAS_HOLE : 0) |
 		(f->readonly_subvol(f->readonly_subvol_ctx, f->fd) ?
 		 FILE_RO_SUBVOL : 0);
 

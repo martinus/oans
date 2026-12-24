@@ -38,6 +38,14 @@
 "                  0) "							\
 >>>
 
+# the estimate elects another target than the loader
+# It ranked by its own copy of the order; here that copy misses the hole.
+<<<
+"	order by " FILES_TARGET_ORDER("t.") " limit 1)"
+===
+"	order by (t.flags & 2) desc, t.nr_extents, t.id limit 1)"
+>>>
+
 # ---------------------------------------------------------------- #238
 
 # a failed load publishes the buffer it was about to free
