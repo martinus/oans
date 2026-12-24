@@ -26,7 +26,7 @@ import unittest
 
 import hashfile_fixtures as fx
 from harness import (DuperemoveTest, FILE_FLAGS, OANS_APP_ID, REPO_DIR,
-                     requires_reflink)
+                     fiemap_extents, requires_reflink)
 
 
 GOLDEN = os.path.join(REPO_DIR, "tests", "unit", "golden", "hashfile-schema.txt")
@@ -328,6 +328,8 @@ class DedupedPairChecks(UpgradeChecks):
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from extents where fileid in (select id from "
             "files where filename like '%/dup-_')"), "setup: not deduped")
+        if len(fiemap_extents(a)) + len(fiemap_extents(b)) != 2:
+            self.skipTest("free space too fragmented for a file in one extent")
         ids = dict(self.hf_query("select filename, id from files"))
         self.dm("-rd", self.root)
         self.assertDmOk()

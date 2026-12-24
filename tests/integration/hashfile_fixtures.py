@@ -58,10 +58,16 @@ def content(seed, size):
 
 
 def write_tree(root):
+    """Each file preallocated and synced, so that it is one extent: written
+    plainly, a sync during the write cuts it in two, and what it shares with
+    another file is no common extent any more."""
     os.makedirs(root, exist_ok=True)
     for name, (seed, size) in TREE.items():
         with open(os.path.join(root, name), "wb") as f:
+            os.posix_fallocate(f.fileno(), 0, size)
             f.write(content(seed, size))
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def fixture_path(name):
