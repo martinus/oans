@@ -774,6 +774,19 @@ static void search_file(struct search_fixture *s, struct dbhandle *db,
 		abort();
 }
 
+/* Whether a search fails; its messages are dropped. */
+static bool search_fails(struct search_fixture *s)
+{
+	g_autofree char *out = NULL, *err = NULL;
+	struct capture c;
+	int ret;
+
+	capture_start(&c);
+	ret = find_additional_dedupe(&s->fd.res);
+	capture_stop(&c, &out, &err);
+	return ret != 0;
+}
+
 MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(search_end) struct search_fixture s = {0};
@@ -790,6 +803,15 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	 */
 	search_file(&s, db, "/tree/a", 1, 41, blocks, ARRAY_SIZE(blocks));
 	search_file(&s, db, "/tree/b", 2, 42, blocks, ARRAY_SIZE(blocks));
+
+	/*
+	 * A file no worker could search fails the search, or the caller moves
+	 * the watermark past it. First, while no thread has a handle yet; the
+	 * calls after it say that a failure does not stick.
+	 */
+	search.params.hashfile = "/nonexistent/h.db";
+	mu_check(search_fails(&s));
+	search.params.hashfile = NULL;
 
 	/*
 	 * Hold the workers back for this one call, so the idleness assertion
@@ -823,6 +845,12 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	 * That reproduced in about one memcheck run in twenty.
 	 */
 	mu_assert(extents_search_idle(), "the search returned with work still running");
+
+	/* So does an extent query that fails. A table of another shape, not
+	 * none: a worker opening its handle only now would create it. */
+	exec(db, "alter table extents rename to kept; create table extents(x)");
+	mu_check(search_fails(&s));
+	exec(db, "drop table extents; alter table kept rename to extents");
 
 	/* A file of no bytes is skipped rather than handed to the pool, and the
 	 * two real files still find each other. */

@@ -215,3 +215,28 @@
 	if (block->b_loff >= s.end)
 		return;
 >>>
+
+# a search worker without a database handle only prints a message
+<<<
+			atomic_store(&search.failed, true);
+			return;
+===
+			return;
+>>>
+
+# a failed extent query reads as a file with nothing to search
+<<<
+	if (ret)
+		atomic_store(&search.failed, true);
+	if (ret || !num_extents)
+===
+	if (ret || !num_extents)
+>>>
+
+# one failed search fails every later window too
+<<<
+	atomic_store(&search.failed, false);
+	psearch_run(
+===
+	psearch_run(
+>>>

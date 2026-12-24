@@ -148,3 +148,15 @@
 		s->max_groups = 1;
 ===
 >>>
+
+# a failed block search moves the watermark past its window
+# The run exits 0 and no later run searches those files again. Caught by
+# test_dedupe_driver_a_failed_search_is_a_failed_window.
+<<<
+				"(%u, %u]; deduping what was found\n",
+				seq_lo, seq_hi);
+			load_failed(dd, seq_lo);
+===
+				"(%u, %u]; deduping what was found\n",
+				seq_lo, seq_hi);
+>>>

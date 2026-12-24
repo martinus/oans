@@ -242,6 +242,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_copy_at_the_same_offset_is_searched_first);
 	MU_RUN(test_a_search_from_a_later_block_is_limited_per_extent);
 	MU_RUN(test_a_short_final_block_shortens_the_recorded_run);
+	/* Before the next one: its search threads must have no handle yet. */
+	MU_RUN(test_dedupe_driver_a_failed_search_is_a_failed_window);
 	MU_RUN(test_the_extent_search_driven_by_its_pool);
 	MU_RUN(test_the_interrupt_flag_and_its_test_hooks);
 	MU_RUN(test_a_worker_past_the_limit_waits_for_the_raise);

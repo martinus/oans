@@ -352,3 +352,66 @@ MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
 	mu_assert_int_eq(1, (int)partial_groups);
 	mu_assert_int_eq(DEDUPE_COMMIT_GROUPS, (int)plain_groups);
 }
+
+/*
+ * A search worker that cannot open the hashfile leaves its file unsearched, so
+ * the window counts as one whose load failed: the run exits 1 and the
+ * watermark stays before it. Registered ahead of
+ * test_the_extent_search_driven_by_its_pool, whose threads keep a handle.
+ */
+MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = { .do_block_hash = true };
+	const struct search_params sp = {
+		.nthreads = 1,
+		.hashfile = "/nonexistent/h.db",
+	};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops sink;
+	struct dedupe_phase phase = {0};
+	struct dedupe_batch *batch;
+	struct block_csum block = { .loff = 0 };
+	struct capture c;
+	unsigned int stored;
+
+	digest_of(block.digest, 9);
+	for (unsigned int i = 1; i <= 2; i++) {
+		g_autofree char *name = g_strdup_printf("%s/f%u", dir, i);
+		int64_t id = put_row(db, name, i, 0, 8192, 1);
+		unsigned char d[DIGEST_LEN];
+
+		digest_of(d, i);
+		if (dbfile_update_scanned_file(db, id, d, 0, 1) ||
+		    dbfile_store_block_hashes(db, id, 1, &block))
+			abort();
+	}
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 0;
+	sink = dedupe_sink_for_run(&hs, db, &cfg);
+	extents_search_init(&sp);
+	capture_start(&c);
+	dedupe_phase_begin(&phase, dedupe_advance_seq, &dd, &dedupe_io_sys,
+			   &sink, 1);
+	batch = dedupe_begin_batch(&phase, 1);
+	stream_load_batch(&dd, &cfg, db, false, &phase, batch, 0, 1, 0);
+	dedupe_seal_batch(&phase, batch);
+	dedupe_phase_end(&phase);
+	capture_stop(&c, &out, &err);
+	extents_search_free();
+	dedupe_sink_hashfile_end(&hs);
+	free_all_filerecs();
+	stored = dd_stored_seq(db);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_check(dd.load_failed_any);
+	mu_assert_int_eq(0, (int)dd.load_failed_at);
+	mu_assert_int_eq(0, (int)stored);
+	mu_check(strstr(err, "Error searching the blocks of generations (0, 1]"));
+	g_free(out);
+	g_free(err);
+}

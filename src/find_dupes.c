@@ -19,6 +19,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <string.h>
 #include <stdint.h>
@@ -50,6 +51,7 @@
 static struct {
 	struct threads_pool	pool;
 	struct search_params	params;
+	atomic_bool		failed;	/* a worker skipped a file it had to search */
 } search;
 
 
@@ -330,6 +332,7 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 			eprintf("ERROR: Couldn't open db file %s\n",
 				search.params.hashfile == NULL ? "(null)" :
 				search.params.hashfile);
+			atomic_store(&search.failed, true);
 			return;
 		}
 		/* Up to search_threads of these run at once; a smaller per-connection
@@ -345,6 +348,8 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 	 */
 	ret = dbfile_load_nondupe_file_extents(db, file->fileid, &extents,
 					       &num_extents);
+	if (ret)
+		atomic_store(&search.failed, true);
 	if (ret || !num_extents)
 		return;
 
@@ -414,6 +419,7 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 		"additional dedupe. This process will take some time, during "
 		"which oans can safely be ctrl-c'd.\n", search.params.nthreads);
 
+	atomic_store(&search.failed, false);
 	psearch_run(allocs_filerec.num);
 
 	list_for_each_entry(file, &filerec_head, rec_list) {
@@ -473,6 +479,8 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
 	dprintf("find_additional_dedupe: searched %llu of %llu filerecs\n",
 		searched, num_filerecs);
 
+	if (atomic_load(&search.failed))
+		ret = EIO;
 	return ret;
 }
 

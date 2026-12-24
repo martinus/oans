@@ -5,6 +5,10 @@
 
 #include "results-tree.h"
 
+/*
+ * Search this window's files block by block, adding what matches to @extents.
+ * Non-zero if some file was not searched; what the others gave is in @extents.
+ */
 int find_additional_dedupe(struct results_tree *extents);
 
 /* True when no block-hash search worker is still running. find_additional_

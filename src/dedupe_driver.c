@@ -296,9 +296,8 @@ static void report_duplicates(const struct options *cfg, struct dbhandle *db,
 			if (ret)
 				goto out;
 
-			ret = find_additional_dedupe(&res);
-			if (ret)
-				goto out;
+			/* A failure is on stderr: print what was found. */
+			find_additional_dedupe(&res);
 		}
 
 		print_dupes_table(&res, false);
@@ -405,8 +404,12 @@ static void stream_load_batch(struct dedupe_driver *dd,
 				"(%u, %u]; partial dedupe may be incomplete\n",
 				seq_lo, seq_hi);
 			load_failed(dd, seq_lo);
-		} else
-			find_additional_dedupe(dedupe_batch_extents(batch));
+		} else if (find_additional_dedupe(dedupe_batch_extents(batch))) {
+			eprintf("Error searching the blocks of generations "
+				"(%u, %u]; deduping what was found\n",
+				seq_lo, seq_hi);
+			load_failed(dd, seq_lo);
+		}
 		free_hash_tree(&dups_tree);
 	}
 	dedupe_push(ph, batch, false);
