@@ -804,6 +804,48 @@ MU_TEST(test_hash_core_reads_a_short_trailing_hole_with_the_last_block) {
 }
 
 /*
+ * A final partial block that is all preallocated gets no row, like every whole
+ * block that is; one that holds a byte of data does.
+ *
+ *   data [0, 128K) | preallocated [128K, 256K + 100) = EOF
+ *   data [0, 256K + 50) in fs blocks | preallocated to 256K + 5000 = EOF
+ */
+MU_TEST(test_hash_core_gives_a_preallocated_partial_block_no_row) {
+	const uint64_t blocks[] = { 0, HC_B, 2 * HC_B };
+	const struct {
+		uint64_t data_end;
+		size_t size;
+		unsigned int nblocks;
+	} cases[] = {
+		{ HC_B, 2 * HC_B + 100, 1 },
+		{ 2 * HC_B + 4 * HC_K, 2 * HC_B + 5000, 3 },
+	};
+
+	for (unsigned int c = 0; c < ARRAY_SIZE(cases); c++) {
+		const size_t size = cases[c].size;
+		const struct fm_rec recs[] = {
+			{ 0, HC_M, cases[c].data_end, 0 },
+			{ cases[c].data_end, 4 * HC_M,
+			  2 * HC_B + 8 * HC_K - cases[c].data_end,
+			  FIEMAP_EXTENT_UNWRITTEN | FIEMAP_EXTENT_LAST } };
+		char *data = hc_file(size, recs, 2);
+		struct mem_file f = { .data = data, .size = size };
+		struct hash_params p = hc_params();
+		struct hc_out o = {0};
+		unsigned char want[DIGEST_LEN];
+
+		hc_run(&p, &f, recs, 2, &o);
+		mu_check(o.res == HASH_DONE && o.off == size);
+		want_file_digest(data, (struct hc_seg[]){ { 0, size, false } },
+				 1, want);
+		mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+		mu_check(blocks_are(&o, data, size, blocks, cases[c].nblocks,
+				    HC_B));
+		free(data);
+	}
+}
+
+/*
  * A preallocated tail shorter than the read buffer, ending at EOF, is read
  * (as zeroes), not faked: a fake is a whole buffer, and one that ran past EOF
  * left the scan beyond the size and the file skipped as changed.

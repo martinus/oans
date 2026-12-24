@@ -208,6 +208,22 @@
 	size_t want = buffer->size + buffer->dl_len;
 >>>
 
+# a preallocated final partial block gets a row
+# Every whole block that maps no data has none, so the short one at the end of
+# file matched the tails of other files, and the kernel was asked to share
+# storage that holds nothing. Caught by
+# test_hash_core_gives_a_preallocated_partial_block_no_row.
+<<<
+			if (!is_area_ignored(hc->fiemap,
+					     hc->off + bytes_processed, left,
+					     &hc->extent_cursor) &&
+			    process_block(hc, buffer->buf + bytes_processed,
+					  left, hc->off + bytes_processed))
+===
+			if (process_block(hc, buffer->buf + bytes_processed,
+					  left, hc->off + bytes_processed))
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # Not shipped: written with the core's own checksum states (#413), which it

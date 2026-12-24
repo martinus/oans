@@ -86,6 +86,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_reports_stops_errors_and_a_short_file);
 	MU_RUN(test_hash_core_inlined);
 	MU_RUN(test_hash_core_reads_a_short_trailing_hole_with_the_last_block);
+	MU_RUN(test_hash_core_gives_a_preallocated_partial_block_no_row);
 	MU_RUN(test_hash_core_reads_a_preallocated_tail_shorter_than_a_buffer);
 	MU_RUN(test_hash_core_empties_a_reused_row_for_a_preallocated_extent);
 	MU_RUN(test_hash_core_skips_a_hole_of_exactly_one_block);

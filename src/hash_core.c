@@ -677,14 +677,19 @@ enum hash_result hash_core_run(struct hash_core *hc)
 		if (hc->sink.progress)
 			hc->sink.progress(hc->sink.arg, bytes_processed);
 
-		/* Process the last partial block */
+		/* Process the last partial block; preallocated, it gets no row,
+		 * like a whole one in process_blocks() */
 		if (eof_reached && bytes_processed < buffer->dl_len) {
-			if (process_block(hc, buffer->buf + bytes_processed,
-					  buffer->dl_len - bytes_processed,
-					  hc->off + bytes_processed))
+			size_t left = buffer->dl_len - bytes_processed;
+
+			if (!is_area_ignored(hc->fiemap,
+					     hc->off + bytes_processed, left,
+					     &hc->extent_cursor) &&
+			    process_block(hc, buffer->buf + bytes_processed,
+					  left, hc->off + bytes_processed))
 				return HASH_LAST_BLOCK_FAILED;
 
-			bytes_processed += buffer->dl_len - bytes_processed;
+			bytes_processed += left;
 		}
 
 		add_to_running_checksum(&hc->file_csum, (unsigned char*)(buffer->buf), bytes_processed);
