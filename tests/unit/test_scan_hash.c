@@ -165,6 +165,45 @@ static struct csum_worker *hb_watched;
 static bool hb_stop;
 static unsigned int hb_calls, hb_held[4];
 
+/*
+ * And hf_touch(): when a worker hashes the file `path`, write to it at the
+ * chosen point, keeping its size and mtime.
+ */
+enum hf_when { HF_NEVER, HF_BEFORE_MAP, HF_AFTER_MAP, HF_IN_PASS };
+static struct {
+	const char	*path;
+	enum hf_when	when;
+	unsigned int	passes;		/* interrupted() calls since the map */
+} hf;
+
+static void hf_touch(enum hf_when now)
+{
+	struct stat st;
+	int fd;
+
+	if (!hf.path || hf.when != now)
+		return;
+	hf.when = HF_NEVER;
+	fd = open(hf.path, O_WRONLY);
+	if (fd < 0 || fstat(fd, &st) || pwrite(fd, "changed", 7, 0) != 7 ||
+	    futimens(fd, (struct timespec[]){ st.st_atim, st.st_mtim }) ||
+	    close(fd))
+		abort();
+}
+
+struct fiemap *scan_hash_test_fiemap(int fd)
+{
+	struct fiemap *fm;
+	int err;
+
+	hf_touch(HF_BEFORE_MAP);
+	fm = do_fiemap(fd);
+	err = errno;
+	hf_touch(HF_AFTER_MAP);
+	hf.passes = 0;
+	errno = err;
+	return fm;
+}
 static void hb_record(void)
 {
 	if (hb_calls < G_N_ELEMENTS(hb_held))
@@ -174,6 +213,8 @@ static void hb_record(void)
 
 bool scan_hash_test_interrupted(void)
 {
+	if (hf.path && ++hf.passes == 2)
+		hf_touch(HF_IN_PASS);
 	if (!hb_watched)
 		return interrupted();
 	hb_record();
@@ -504,4 +545,186 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_check(hb_written(&fs, ids, 3) == 5);	/* the first and the third */
 	mu_assert_int_eq(2, after[2] - before[2]);	/* files hashed */
 	mu_assert_int_eq(3, wk.batches.files);
+}
+
+/*
+ * Hash the file at `path` (its row is ids[0]) on this thread, as a csum worker
+ * does, and write its final unit.
+ */
+static void hf_hash(struct filescan *fs, struct csum_worker *wk, int64_t id,
+		    const char *path, uint64_t size)
+{
+	struct file_to_scan *f = calloc(1, sizeof(*f));
+
+	if (!f || !(f->path = strdup(path)))
+		abort();
+	f->fileid = id;
+	f->filesize = size;
+	csum_whole_file(wk, f);
+	done_batch_flush(wk, HASH_FLUSH_END);
+	free(wk->buffer.buf);
+	wk->buffer.buf = NULL;
+}
+
+static bool hf_no_ro_subvol(const void *ctx, int fd)
+{
+	(void)ctx;
+	(void)fd;
+	return false;
+}
+
+/* hb_init() for real files: what csum_whole_file() reads of the scan. */
+static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
+		    uint64_t ino, struct pscan_thread *slot)
+{
+	hb_init(fs, wk, ids, 1, ino, slot);
+	layout_copy_init(&fs->layout, true);
+	fs->hash.cfg.layout = &fs->layout;
+	fs->hash.cfg.readonly_subvol = hf_no_ro_subvol;
+	fs->hash.cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
+	fs->hash.cfg.hash.extent_hashes = true;
+}
+
+/*
+ * A file written to while it is hashed is no donor for the layout copy: its map
+ * still matches a clone of what it was, but part of its digest is of the new
+ * bytes. Written before the map, between map and reads, or between two reads,
+ * with size and mtime unchanged after. Left alone, it is one.
+ */
+MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
+	const enum hf_when when[] = { HF_NEVER, HF_BEFORE_MAP, HF_AFTER_MAP,
+				      HF_IN_PASS };
+	const size_t size = 3 * READ_BUF_LEN;
+	char dir[PATH_MAX];
+	char path[PATH_MAX];
+	size_t donors[4];
+	bool touched[4], mapped = true;
+	uint64_t written[4];
+	uint32_t *data = malloc(size);
+
+	if (!data)
+		abort();
+	/* Incompressible: a compressed extent makes no layout key. */
+	for (uint32_t i = 0, x = 1; i < size / sizeof(*data); i++) {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		data[i] = x;
+	}
+	scratch_make(dir, "donor");
+	for (unsigned int i = 0; i < 4; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		struct pscan_thread slot = {0};
+		struct csum_worker wk;
+		int64_t ids[1];
+		_cleanup_(freep) struct fiemap *fm = NULL;
+		unsigned char key[DIGEST_LEN];
+		int fd;
+
+		scratch_file(dir, "f", 0, 0, path);
+		fd = open(path, O_WRONLY);
+		if (fd < 0 || write(fd, data, size) != (ssize_t)size)
+			abort();
+		fm = do_fiemap(fd);
+		close(fd);
+		mapped = mapped && fm && fiemap_layout_key(fm, size, key);
+		g_usleep(20000);	/* past the clock tick of the write */
+
+		hf_init(&fs, &wk, ids, 931000 + i, &slot);
+		hf.path = path;
+		hf.when = when[i];
+		hf_hash(&fs, &wk, ids[0], path, size);
+		touched[i] = hf.when == HF_NEVER;
+		hf.path = NULL;
+		donors[i] = fs.layout.donors.count;
+		written[i] = hb_written(&fs, ids, 1);
+		layout_copy_free(&fs.layout);
+	}
+	scratch_remove(dir);
+	free(data);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	for (unsigned int i = 0; i < 4; i++) {
+		mu_check(touched[i]);
+		mu_assert_int_eq(1, written[i]);
+		mu_assert_int_eq(i == 0, donors[i]);
+	}
+}
+
+/*
+ * What the watch itself asks: a file whose last change is in the current clock
+ * tick is refused, since a write right after would leave the same ctime; so is
+ * a resumed one whose mtime is not the listing's, and one that cannot be
+ * stat'ed.
+ */
+MU_TEST(test_donor_watch_needs_a_settled_file) {
+	char dir[PATH_MAX];
+	struct scan_resume resume = {0};
+	struct file_to_scan fresh = {0}, resumed = { .resume = &resume };
+	struct donor_watch w;
+	unsigned int refused = 0, same_tick = 0, same_tick_ok = 0;
+	bool settled, same, other, bad;
+	char path[PATH_MAX];
+	struct stat st;
+	int fd;
+
+	scratch_make(dir, "watch");
+	/*
+	 * A tick may end between the two calls, but not every time. The ctime
+	 * of a file nobody has read yet is mostly that of the tick itself; one
+	 * read before may be finer than the clock, and then lies past it.
+	 */
+	for (unsigned int i = 0; i < 50; i++) {
+		struct timespec tick;
+
+		scratch_file(dir, "f", 1, 'x', path);
+		fd = open(path, O_RDWR);
+		if (fd < 0)
+			abort();
+		donor_watch_begin(&w, fd, &fresh);
+		clock_gettime(CLOCK_REALTIME_COARSE, &tick);
+		if (timespec_ns(&w.st.st_ctim) == timespec_ns(&tick)) {
+			same_tick++;
+			same_tick_ok += w.ok;
+		}
+		close(fd);
+		unlink(path);
+	}
+	scratch_file(dir, "f", 4096, 'x', path);
+	fd = open(path, O_RDWR);
+	if (fd < 0)
+		abort();
+	for (unsigned int i = 0; i < 50; i++) {
+		if (pwrite(fd, "y", 1, 0) != 1)
+			abort();
+		donor_watch_begin(&w, fd, &fresh);
+		refused += !w.ok;
+	}
+	g_usleep(20000);
+	donor_watch_begin(&w, fd, &fresh);
+	settled = w.ok && donor_unchanged(&w, fd);
+	if (fstat(fd, &st))
+		abort();
+	resumed.mtime = st.st_mtim.tv_sec * 1000000000ULL + st.st_mtim.tv_nsec;
+	donor_watch_begin(&w, fd, &resumed);
+	same = w.ok;
+	resumed.mtime--;
+	donor_watch_begin(&w, fd, &resumed);
+	other = w.ok;
+	close(fd);
+	donor_watch_begin(&w, fd, &fresh);
+	bad = w.ok;
+	scratch_remove(dir);
+
+	if (!same_tick)
+		printf("[scan_hash] skipping the same-tick case: none seen\n");
+	mu_assert_int_eq(0, same_tick_ok);
+	mu_check(refused > 0);
+	mu_check(settled);
+	mu_check(same);
+	mu_check(!other);
+	mu_check(!bad);
 }

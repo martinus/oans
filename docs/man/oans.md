@@ -550,7 +550,8 @@ hashed in the same run — every extent at the same physical address, over the
 same file size — so their hashes were taken over rather than recomputed. The
 digests are exactly what reading them would have produced; a layout that differs
 in any way, including the same storage described with different extent
-boundaries, is simply hashed normally.
+boundaries, is simply hashed normally. So is a file that shares its layout with
+one that was written to while it was being hashed.
 
 **Files scanned** counts every regular file the scan examined, with their
 total size, a file with several hard links once; **Files hashed** the ones it

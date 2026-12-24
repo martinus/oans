@@ -6,9 +6,9 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_hash.txt
 #
-# No block is a shipped bug: the first two were written for #373, to show the
-# queue's tests can fail, the rest with the batch; each says so. The tests are
-# in tests/unit/test_scan_hash.c.
+# The blocks up to "shipped bugs" were written for #373, to show the queue's
+# tests can fail, and with the batch; each says so. The tests are in
+# tests/unit/test_scan_hash.c.
 
 # The smallest bucket goes first
 # Not a shipped bug: the dispatch read from the wrong end. A huge file found
@@ -165,4 +165,59 @@
 <<<
 	pscan_files_done(wk->slot, b->n);
 ===
+>>>
+
+# ---------------------------------------------------------------- shipped bugs
+
+# A donor for the layout copy is not checked for changes
+# Written to between its map and its last read, its digest is of bytes its clone
+# never held, and the clone kept it for good.
+# Caught by test_a_file_changed_while_hashed_is_no_donor.
+<<<
+	has_layout_key = has_layout_key && donor_unchanged(&watch, job.fd);
+===
+>>>
+
+# The check goes by size and mtime
+# Not shipped: a write that puts the mtime back (rsync -t, touch -d) moves only
+# ctime. Caught by test_a_file_changed_while_hashed_is_no_donor.
+<<<
+	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim) &&
+	       timespec_ns(&st.st_ctim) == timespec_ns(&w->st.st_ctim);
+===
+	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim);
+>>>
+
+# The watch starts after the map is taken
+# Not shipped: a write between the two moves the file off the extents mapped,
+# which are the clone's. Caught by test_a_file_changed_while_hashed_is_no_donor.
+<<<
+	if (layout_copy_wanted(cfg->layout, hc.filesize))
+		donor_watch_begin(&watch, job.fd, file);
+
+	t0 = phase_now(ph);
+	hc.fiemap = do_fiemap(job.fd);
+	err = errno;
+===
+	t0 = phase_now(ph);
+	hc.fiemap = do_fiemap(job.fd);
+	err = errno;
+	if (layout_copy_wanted(cfg->layout, hc.filesize))
+		donor_watch_begin(&watch, job.fd, file);
+>>>
+
+# A file changed in the current clock tick is watched
+# Not shipped: the next write leaves the same ctime and is not seen.
+# Caught by test_donor_watch_needs_a_settled_file.
+<<<
+		timespec_ns(&w->st.st_ctim) < timespec_ns(&now) &&
+===
+>>>
+
+# A resumed file is a donor whatever its head was hashed from
+# Not shipped. Caught by test_donor_watch_needs_a_settled_file.
+<<<
+		(!file->resume || timespec_ns(&w->st.st_mtim) == file->mtime);
+===
+		true;
 >>>

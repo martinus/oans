@@ -29,6 +29,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <glib.h>
@@ -1092,6 +1093,49 @@ static void free_job_fiemap(struct hash_core *hc)
 	hash_core_free(hc);
 }
 
+/*
+ * Whether what a file is hashed to may be copied to its clones (#206): only if
+ * nothing wrote to it from before its extents were mapped until after its last
+ * byte was read. A write in between moves the file to new extents, so its map
+ * still matches a clone's, while part of the digest is of bytes the clone never
+ * held.
+ *
+ * ctime is the witness, since utimensat() can put an mtime back. It is stamped
+ * from the coarse clock, so a write in the tick of the first fstat() would not
+ * show: that file is no donor. Nor is a resumed one whose head an earlier run
+ * hashed at another mtime.
+ */
+struct donor_watch {
+	struct stat	st;
+	bool		ok;
+};
+
+/* As the walk stores an mtime (walk_stat_of()). */
+static uint64_t timespec_ns(const struct timespec *ts)
+{
+	return ts->tv_sec * 1000000000 + ts->tv_nsec;
+}
+
+static void donor_watch_begin(struct donor_watch *w, int fd,
+			      const struct file_to_scan *file)
+{
+	struct timespec now;
+
+	w->ok = !clock_gettime(CLOCK_REALTIME_COARSE, &now) &&
+		!fstat(fd, &w->st) &&
+		timespec_ns(&w->st.st_ctim) < timespec_ns(&now) &&
+		(!file->resume || timespec_ns(&w->st.st_mtim) == file->mtime);
+}
+
+static bool donor_unchanged(const struct donor_watch *w, int fd)
+{
+	struct stat st;
+
+	return w->ok && !fstat(fd, &st) && st.st_size == w->st.st_size &&
+	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim) &&
+	       timespec_ns(&st.st_ctim) == timespec_ns(&w->st.st_ctim);
+}
+
 static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 {
 	struct scan_hash *sh = wk->sh;
@@ -1155,6 +1199,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	 * file as a donor if it hashes cleanly. */
 	unsigned char layout_key[DIGEST_LEN];
 	bool has_layout_key = false;
+	struct donor_watch watch = { .ok = false };
 
 	uint64_t t_start = mono_ns(), t_hash = 0, t_done = 0;	/* calibration */
 	uint64_t hashed_from = 0;
@@ -1205,6 +1250,9 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	t0 = phase_now(ph);
 	posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 	phase_add(ph, CSUM_READ, t0);
+
+	if (layout_copy_wanted(cfg->layout, hc.filesize))
+		donor_watch_begin(&watch, job.fd, file);
 
 	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
@@ -1313,6 +1361,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		filescan_count_skip(cfg->stats, SCAN_SKIP_CHANGED);
 		return;
 	}
+
+	has_layout_key = has_layout_key && donor_unchanged(&watch, job.fd);
 
 	t_done = mono_ns();	/* calibration: read+hash done, finalize/DB follow */
 
