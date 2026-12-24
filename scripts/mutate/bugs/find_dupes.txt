@@ -73,18 +73,37 @@
 # The kernel refuses the request, and the blocks count as moved. Caught by
 # test_a_run_never_overlaps_its_source.
 <<<
-	if (use.move > dist + use.keep)
-		use.move = dist + use.keep;
+	if (len <= dist)
+		return use;
 ===
+	return use;
 >>>
 
-# a repeating area is cut to one period
-# Zeroes have a period of one block: the area becomes a request per block.
-# Caught by test_a_run_never_overlaps_its_source.
+# a large area is moved one period at a time
+# Zeroes have a period of one block: a request and a reference per block. Caught
+# by test_a_large_area_moves_onto_its_start.
 <<<
-	if (len >= 2 * dist)
+	use.step = (dist + len + most - 1) / most * dist;
 ===
-	if (0)
+	use.step = dist;
+>>>
+
+# half of a large area stays
+# Not shipped: one request instead of up to SEARCH_MAX_USES, for half of what
+# can be freed. Caught by test_a_large_area_moves_onto_its_start.
+<<<
+	most = dist * (SEARCH_MAX_USES + 1);
+===
+	most = dist * 2;
+>>>
+
+# the blocks that stay of an area are no sources
+# Caught by test_the_start_of_a_large_area_is_a_source.
+<<<
+	for (; best.keep; best.keep--) {
+		x->b_state = BLOCK_KEPT;
+===
+	for (; best.keep; best.keep--) {
 >>>
 
 # a file's own copies are taken without same-file matching
@@ -125,16 +144,23 @@
 				area++;
 >>>
 
+# the uses of a source add up over the areas
+# Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
+<<<
+			src->b_uses = 0;
+===
+>>>
+
 # what is left of a large area stays
 # Its own blocks are not among the first copies in the list. Caught by
-# test_a_large_area_folds_behind_any_number_of_copies.
+# test_a_large_area_moves_onto_its_start.
 <<<
 	if (!best.src && search.params.same_file)
 		before = same_block_before(x);
 ===
 >>>
 
-# an area folds without same-file matching
+# an area moves onto itself without same-file matching
 # Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
 <<<
 	if (!best.src && search.params.same_file)
@@ -273,4 +299,12 @@
 	search.seq_lo = seq_lo;
 ===
 	search.seq_lo = seq_lo;
+>>>
+
+# the search does not know the window's lower bound
+# Files of older generations are then moved, away from what was deduped onto
+# them. Caught by test_the_extent_search_driven_by_its_pool.
+<<<
+	search.seq_lo = seq_lo;
+===
 >>>

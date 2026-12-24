@@ -242,33 +242,36 @@ static struct file_block *move_run(struct file_block *x, struct file_block *src,
 }
 
 /*
- * What a run found @x blocks after @src is good for: @keep blocks that stay,
- * then @move that move onto those from @src on.
+ * What to do with the blocks of a run: @keep of them stay, then @move move onto
+ * those from @src on, @step at a time.
  *
  * The kernel refuses a range that overlaps its source. So a run longer than the
- * distance is cut to it, and one of at least twice the distance (zeroes: any)
- * is folded in the middle: one request, not one per period.
+ * distance to its source, which then repeats with that distance (zeroes: any),
+ * is moved in steps, SEARCH_MAX_USES at the most: of a large area enough stays
+ * to do with that many.
  */
 struct run_use {
 	struct file_block	*src;
 	uint64_t		keep;
 	uint64_t		move;
+	uint64_t		step;
 };
 
 static struct run_use use_run(const struct file_block *x, struct file_block *src,
 			      uint64_t len)
 {
-	struct run_use use = { .src = src, .move = len };
-	uint64_t dist;
+	struct run_use use = { .src = src, .move = len, .step = len };
+	uint64_t dist, most;
 
 	if (src->b_file != x->b_file || src->b_loff > x->b_loff)
 		return use;
 	dist = (x->b_loff - src->b_loff) / blocksize;
-	if (len >= 2 * dist)
-		use.keep = (dist + len + 2 * dist - 1) / (2 * dist) * dist - dist;
+	if (len <= dist)
+		return use;
+	most = dist * (SEARCH_MAX_USES + 1);
+	use.step = (dist + len + most - 1) / most * dist;
+	use.keep = use.step - dist;
 	use.move = len - use.keep;
-	if (use.move > dist + use.keep)
-		use.move = dist + use.keep;
 	return use;
 }
 
@@ -298,7 +301,7 @@ static struct file_block *settle_run(struct file_block *x, unsigned int area,
 			best = use;
 	}
 
-	/* What is left of an area that used up its sources folds onto itself. */
+	/* What is left of an area that used up its sources moves onto itself. */
 	if (!best.src && search.params.same_file)
 		before = same_block_before(x);
 	if (before && may_be_source(before, area))
@@ -312,6 +315,8 @@ static struct file_block *settle_run(struct file_block *x, unsigned int area,
 		x->b_state = BLOCK_KEPT;
 		x = next_block(x);
 	}
+	for (; best.move > best.step; best.move -= best.step)
+		x = move_run(x, best.src, best.step, area, res);
 	return move_run(x, best.src, best.move, area, res);
 }
 

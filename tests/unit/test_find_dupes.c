@@ -461,10 +461,9 @@ MU_TEST(test_the_search_moves_only_blocks_inside_its_extents) {
 }
 
 /*
- * A run that would reach into itself: the kernel refuses such a request whole.
- * One area of a single content is folded in the middle; content that repeats
- * with a longer period is cut to one. Not at all when a file's own blocks do
- * not count.
+ * A run that would reach into itself, which the kernel refuses whole, is moved
+ * one period at a time: one block of an area of zeroes. Not at all when a
+ * file's own blocks do not count.
  */
 MU_TEST(test_a_run_never_overlaps_its_source) {
 	static const unsigned int zeroes[] = { 1, 1, 1, 1, 1, 1, 1 };
@@ -479,8 +478,10 @@ MU_TEST(test_a_run_never_overlaps_its_source) {
 		fd_mark(a, 0, a->size);
 		fd_settle(&f, same);
 		mu_check(f.res.num_dupes == same);
-		mu_check(!same || fd_source_is(fd_group_of(&f, a, FD_BLOCK * 4),
-					       a, 0, FD_BLOCK * 3));
+		if (!same)
+			continue;
+		mu_check(fd_source_is(only_group(&f.res), a, 0, FD_BLOCK));
+		mu_check(only_group(&f.res)->de_num_dupes == ARRAY_SIZE(zeroes));
 	}
 	{
 		_cleanup_(fd_end) struct fd_fixture f;
@@ -500,41 +501,51 @@ MU_TEST(test_a_run_never_overlaps_its_source) {
 
 /*
  * One block is the source of at most SEARCH_MAX_USES blocks of an area of equal
- * ones. What is left of the area folds onto itself, or stays if a file's own
- * blocks do not count.
+ * ones. What is left of the area moves onto itself, or stays if a file's own
+ * blocks do not count. The next area starts from zero.
  */
 MU_TEST(test_a_source_is_used_a_limited_number_of_times_per_area) {
 	static unsigned int zeroes[SEARCH_MAX_USES * 2];
-	static const unsigned int one[] = { 1 };
+	static const unsigned int one[] = { 1 }, three[] = { 1, 1, 1 };
 	const uint64_t left = FD_BLOCK * SEARCH_MAX_USES;
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(zeroes); i++)
 		zeroes[i] = 1;
 	for (unsigned int same = 0; same < 2; same++) {
 		_cleanup_(fd_end) struct fd_fixture f;
-		struct filerec *a, *b;
+		struct filerec *a, *b, *c;
 
 		fd_begin(&f);
 		a = fd_file(&f, 1, one, 1, 0);
 		b = fd_file(&f, 2, zeroes, ARRAY_SIZE(zeroes), 0);
+		c = fd_file(&f, 3, three, 3, 0);
 		fd_mark(b, 0, b->size);
+		fd_mark(c, 0, c->size);
 		fd_settle(&f, same);
 
-		mu_check(f.res.num_dupes == 1 + same);
+		mu_check(f.res.num_dupes == 2);
 		for (uint64_t loff = 0; loff < left; loff += FD_BLOCK)
 			mu_check(fd_source_is(fd_group_of(&f, b, loff), a, 0,
 					      FD_BLOCK));
-		mu_check(!same ||
-			 fd_source_is(fd_group_of(&f, b, left + left / 2), b,
-				      left, left / 2));
+		if (!same) {	/* 16 blocks of b's stayed */
+			mu_check(fd_source_is(fd_group_of(&f, c, 0), b, left,
+					      c->size));
+			continue;
+		}
+		mu_check(fd_source_is(fd_group_of(&f, b, left * 2 - FD_BLOCK),
+				      b, left, FD_BLOCK));
+		for (uint64_t loff = 0; loff < c->size; loff += FD_BLOCK)
+			mu_check(fd_source_is(fd_group_of(&f, c, loff), a, 0,
+					      FD_BLOCK));
 	}
 }
 
 /*
  * The same for the first copies in the list, which may be another file's, too
- * many to find one's own among them.
+ * many to find one's own among them. Of the 100 blocks left, 6 stay: enough to
+ * be the source of the others in SEARCH_MAX_USES steps.
  */
-MU_TEST(test_a_large_area_folds_behind_any_number_of_copies) {
+MU_TEST(test_a_large_area_moves_onto_its_start) {
 	_cleanup_(fd_end) struct fd_fixture f;
 	enum { FULL = SEARCH_MAX_COPIES * SEARCH_MAX_USES, AREA = FULL + 100 };
 	static unsigned int zeroes[AREA];
@@ -550,9 +561,29 @@ MU_TEST(test_a_large_area_folds_behind_any_number_of_copies) {
 	b = fd_file(&f, 2, zeroes, AREA, 0);
 	fd_mark(b, 0, b->size);
 	fd_settle(&f, true);
-	mu_check(f.res.num_dupes == SEARCH_MAX_COPIES + 1);
-	mu_check(fd_source_is(fd_group_of(&f, b, FD_BLOCK * (FULL + 50)), b,
-			      FD_BLOCK * FULL, FD_BLOCK * 50));
+	mu_check(f.res.num_dupes == SEARCH_MAX_COPIES + 2);
+	for (unsigned int i = FULL + 6; i < AREA; i += 6)
+		mu_check(fd_source_is(fd_group_of(&f, b, FD_BLOCK * i), b,
+				      FD_BLOCK * FULL,
+				      FD_BLOCK * (AREA - i < 6 ? AREA - i : 6)));
+	mu_check(!fd_group_of(&f, b, FD_BLOCK * (FULL + 5)));
+}
+
+/* What stays of a large area is the source of the next file's, too. */
+MU_TEST(test_the_start_of_a_large_area_is_a_source) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	static unsigned int zeroes[100];
+	struct filerec *a, *b;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(zeroes); i++)
+		zeroes[i] = 1;
+	fd_begin(&f);
+	a = fd_file(&f, 1, zeroes, ARRAY_SIZE(zeroes), 0);
+	b = fd_file(&f, 2, zeroes, 6, 0);
+	fd_mark(a, 0, a->size);
+	fd_mark(b, 0, b->size);
+	fd_settle(&f, true);
+	mu_check(fd_source_is(fd_group_of(&f, b, 0), a, 0, FD_BLOCK * 6));
 }
 
 /* Equal blocks that are no neighbours are areas of their own. */
@@ -824,6 +855,10 @@ MU_TEST(test_the_extent_search_driven_by_its_pool) {
 	search.params.hashfile = "/nonexistent/h.db";
 	mu_check(search_fails(&s));
 	search.params.hashfile = NULL;
+
+	/* Both are of generation 1: none moves in a window that starts there. */
+	mu_check(find_additional_dedupe(&s.fd.res, 1) == 0);
+	mu_check(s.fd.res.num_dupes == 0);
 
 	/*
 	 * Hold the workers back for this one call, so the idleness assertion

@@ -6,7 +6,7 @@ used to decide how many copies were left. Hence the physical blocks are counted
 here, not the bytes reclaimed.
 
 A second run reclaims nothing, and one without the first one's hashfile, which
-searches every file again, moves no block. (It may still ask the kernel for
+searches every file again, moves no block if only one copy was left. (It may still ask the kernel for
 ranges that are shared: a source inside an extent is not recognised as such.)
 """
 
@@ -59,12 +59,14 @@ class PartialOneCopyTest(DuperemoveTest):
             maps.append([block_map(path) for path, _ in files])
         self.assertEqual(before, self.tree_digest(self.path("t")))
         self.assertEqual(maps[0], maps[1])
-        self.assertEqual(maps[0], maps[2])
         phys = {}
         for (_, spec), m in zip(files, maps[0]):
             for i, s in enumerate(spec):
                 phys.setdefault(s, set()).add(m[i])
-        return {s: len(p) for s, p in phys.items()}
+        copies = {s: len(p) for s, p in phys.items()}
+        if set(copies.values()) == {1}:
+            self.assertEqual(maps[0], maps[2])
+        return copies
 
     def check_once(self, specs):
         files = [(self.write(n, spec), spec) for n, spec in specs]
@@ -95,7 +97,7 @@ class PartialOneCopyTest(DuperemoveTest):
         """A run may not be moved onto itself: the kernel refuses it whole."""
         spec = [0] * 8 + [1] + [0] * 20
         f = self.write("f", spec)
-        self.assertLessEqual(self.dedupe([(f, spec)])[0], 8)
+        self.assertLessEqual(self.dedupe([(f, spec)])[0], 2)
 
     def test_a_source_that_an_extent_group_moves(self):
         """c's run is in b only, and the first part of it lies in an extent

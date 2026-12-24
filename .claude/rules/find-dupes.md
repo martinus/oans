@@ -11,7 +11,7 @@ paths:
   - Those of the window's own whole-file and extent groups stay only once their group is deduped, so `stream_duplicates()` drains before it pushes the search's groups (`dedupe-pipeline.md`).
   - A group is one source, its first member, and what moves onto it. The digest covers where the source is: two sources of equal content in one group would move onto each other.
 - The files are settled in the order of the copy lists (`filerec_head` backwards), or the copy that stays is not among the first `SEARCH_MAX_COPIES`.
-- Within a file a run must not overlap its source: `FIDEDUPERANGE` refuses the request whole. `use_run()` cuts it to the distance, or, when the area repeats (zeroes), folds it in the middle: half of the area stays.
+- Within a file a run must not overlap its source: `FIDEDUPERANGE` refuses the request whole. `use_run()` moves it in steps of the distance; of an area that repeats more often (zeroes) as much stays as the source of `SEARCH_MAX_USES` steps, about 1/17.
 - Limits, each needed: `SEARCH_MAX_COPIES` copies are compared per run (a block of zeroes has millions), and a block is the source of at most `SEARCH_MAX_USES` blocks of one area of equal neighbours. A run costs its length per copy, so the search is linear in the blocks.
   - The second one counts per area, not per file: per file, files where every second block is zeroes freed 1 MiB instead of 32.
   - `-b 4K`, against the search that matched pairs and ended at the first gap: 300 versions of a 1 MiB file, 5% of the blocks random in each, freed 284 instead of 19 MiB; four 16 MiB files, nine blocks in ten zeroes, took 0.4 instead of 7.4 s to report, and `-d` 1.3 s where it was not done after 80.
