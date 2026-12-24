@@ -91,7 +91,7 @@ struct scan_hash_cfg {
 	bool			time_phases;
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
-	 * hooks' block_batch_max and old_digests, and zero_run_max, are
+	 * hooks' block_batch_max and old_digests, and zero_max, are
 	 * scan_hash_start()'s.
 	 */
 	struct hash_params	hash;

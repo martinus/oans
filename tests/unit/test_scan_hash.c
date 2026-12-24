@@ -586,7 +586,7 @@ static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
 	fs->hash.cfg.layout = &fs->layout;
 	fs->hash.cfg.readonly_subvol = hf_no_ro_subvol;
 	fs->hash.cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
-	fs->hash.cfg.hash.zero_run_max = HASH_ZERO_RUN_MAX;
+	fs->hash.cfg.hash.zero_max = HASH_ZERO_MAX;
 	fs->hash.cfg.hash.extent_hashes = true;
 }
 
@@ -886,7 +886,7 @@ MU_TEST(test_an_older_checkpoint_past_a_hole_is_declined) {
 					  .filesize = 4 * B, .resume = &r };
 		struct hash_core hc = { .filesize = 4 * B,
 					.p = { .blocksize = B,
-					       .zero_run_max = HASH_ZERO_RUN_MAX },
+					       .zero_max = HASH_ZERO_MAX },
 					.fiemap = mkmap(cases[i].recs, 2) };
 
 		taken[i] = adopt_resume(fs.writer, &hc, &f, &slot);

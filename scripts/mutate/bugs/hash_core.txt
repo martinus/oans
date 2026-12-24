@@ -11,7 +11,7 @@
 
 # ---------------------------------------------------------------- #87
 
-# a run past zero_run_max leaves no trace in the file digest
+# a run in a file past zero_max leaves no trace in the file digest
 # The descriptor is what tells two files with the same data around runs of
 # different places or lengths apart, now that the zeroes are not hashed.
 <<<
@@ -25,17 +25,78 @@
 # What shipped with #87: a file with a hole and its copy with the zeroes
 # written out or preallocated had different digests, and never formed a group.
 <<<
-	*desc = run->len > hc->p.zero_run_max;
+		*desc = hc->zeroes_as_desc;
 ===
-	*desc = run->hole;
+		*desc = run->hole;
+>>>
+
+# the limit on hashed zeroes is one per run, not one per file
+# Not shipped. A disk image has a little data every few hundred MiB, so no run
+# is long and a terabyte of zeroes is hashed after all.
+<<<
+	return filesize - data > zero_max;
+===
+	(void)data;
+	for (unsigned int i = 0; i + 1 < fiemap->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+
+		if (e[1].fe_logical - e->fe_logical - e->fe_length > zero_max)
+			return true;
+	}
+	return false;
+>>>
+
+# a preallocated extent counts as data against the limit
+# Not shipped. A hole and a preallocated range of the same length then differ:
+# one file is past the limit and the other is not.
+<<<
+		if (e->fe_flags & FIEMAP_EXTENT_UNWRITTEN ||
+		    e->fe_logical >= filesize)
+===
+		if (e->fe_logical >= filesize)
+>>>
+
+# a run starts wherever a read ended
+# With a -b that does not divide READ_BUF_LEN that is inside a block, and the
+# descriptor's offset is one no file with other extents can have.
+<<<
+	if (hc->off % hc->p.blocksize && !hc->p.old_digests)
+		return false;
+===
+>>>
+
+# the search for the next run steps off the block grid
+# Not shipped. A checkpoint can lie within a block. Resumed there, the read stops
+# before a run that does not start, and the file is taken for shortened.
+<<<
+	size_t b = (from + bsize - 1) / bsize * bsize;
+===
+	size_t b = from;
+>>>
+
+# the recheck trusts a descriptor that may start off the block grid
+# A row of an older binary then keeps an offset no newer digest can hold.
+<<<
+		if (as_desc ? run.prealloc || READ_BUF_LEN % bsize : run.hole)
+===
+		if (as_desc ? run.prealloc : run.hole)
+>>>
+
+# no interrupt is polled within a run of zeroes
+# Not shipped: Ctrl+C then waits for up to a second of hashing per file.
+<<<
+			if (more && hc->sink.pass &&
+			    hc->sink.pass(hc->sink.arg, hc))
+				return HASH_STOPPED;
+===
 >>>
 
 # the recheck misses a hole next to a preallocated extent
 # A row whose digest holds a hole's offset is then kept for good.
 <<<
-		if (run.len > zero_run_max ? run.prealloc : run.hole)
+		if (as_desc ? run.prealloc || READ_BUF_LEN % bsize : run.hole)
 ===
-		if (run.len <= zero_run_max && run.hole && !run.prealloc)
+		if (!as_desc && run.hole && !run.prealloc)
 >>>
 
 # the recheck passes over inline data before a hole

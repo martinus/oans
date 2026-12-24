@@ -821,10 +821,12 @@ may not match unless block-level matching is enabled with
 
 Zeroes are zeroes, however a file stores them: a sparse file, a preallocated one
 and a copy with the zeroes written out have the same hash and are deduplicated
-as whole files. The exception is a hole or preallocated range longer than
-16 GiB, which matches another such range but not written zeroes. `oans` 1.16 and
-older hashed a hole as something other than zeroes, so the first run of a newer
-version on an existing hashfile hashes the files with holes again, once.
+as whole files. Dedupe then keeps the sparse one as it is and frees the zeroes
+the other copies store. The exception is a file with more than 16 GiB of holes
+and preallocated ranges in all: it matches only files that have them in the same
+places, not one with the zeroes written out. `oans` 1.16 and older hashed a hole
+as something other than zeroes, so the first run of a newer version on an
+existing hashfile hashes the files with holes again, once.
 
 Files nested arbitrarily deep are supported: `oans` hashes and dedupes files
 whose absolute path exceeds the kernel's `PATH_MAX` (4096 bytes), reaching them

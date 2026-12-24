@@ -351,16 +351,16 @@ static struct zero_run zero_run_at(struct fiemap *fiemap, size_t filesize,
 }
 
 /*
- * First block boundary at or after `from`, itself one, where a run of blocks
- * without data starts, or `filesize`. fill_buffer() caps reads here so a buffer
- * never pulls such a block in; a hole that ends within a block is still read
- * (as zeroes) so blocks stay aligned to the file start.
+ * First block boundary at or after `from` where a run of blocks without data
+ * starts, or `filesize`. fill_buffer() caps reads here so a buffer never pulls
+ * such a block in; a hole that ends within a block is still read (as zeroes) so
+ * blocks stay aligned to the file start.
  */
 static size_t next_zero_run(struct fiemap *fiemap, size_t filesize,
 			    unsigned int bsize, size_t from,
 			    unsigned int cursor)
 {
-	size_t b = from;
+	size_t b = (from + bsize - 1) / bsize * bsize;
 
 	while (b < filesize) {
 		struct fiemap_extent *e;
@@ -381,16 +381,39 @@ static size_t next_zero_run(struct fiemap *fiemap, size_t filesize,
 }
 
 /*
+ * Whether the zeroes of this file are too many to hash (HASH_ZERO_MAX). From
+ * the map alone, before the first byte, so files with the same layout get the
+ * same answer, and so does a resumed one.
+ */
+static bool too_many_zeroes(const struct fiemap *fiemap, size_t filesize,
+			    uint64_t zero_max)
+{
+	uint64_t data = 0;
+
+	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+
+		if (e->fe_flags & FIEMAP_EXTENT_UNWRITTEN ||
+		    e->fe_logical >= filesize)
+			continue;
+		data += MIN(e->fe_length, filesize - e->fe_logical);
+	}
+	return filesize - data > zero_max;
+}
+
+/*
  * What changed with FILE_ZERO_RUN_CHECKED: a hole went into the digest as a
  * descriptor whatever its length, and a preallocated extent as zeroes whatever
  * its length. So a run hashed as zeroes now differs if it holds a hole, and one
- * that is a descriptor now if it holds a preallocated extent. And an inline
- * extent followed by a hole was hashed as zeroes, its data included.
+ * that is a descriptor now if it holds a preallocated extent. A descriptor may
+ * also have started off the block grid, where a read of READ_BUF_LEN ended. And
+ * an inline extent followed by a hole was hashed as zeroes, its data included.
  */
 bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
-				 unsigned int bsize, uint64_t zero_run_max,
+				 unsigned int bsize, uint64_t zero_max,
 				 uint64_t upto)
 {
+	bool as_desc = too_many_zeroes(fiemap, filesize, zero_max);
 	unsigned int cursor = 0;
 	size_t off = 0;
 
@@ -407,7 +430,7 @@ bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
 		struct zero_run run = zero_run_at(fiemap, filesize, bsize, off,
 						  &cursor);
 
-		if (run.len > zero_run_max ? run.prealloc : run.hole)
+		if (as_desc ? run.prealloc || READ_BUF_LEN % bsize : run.hole)
 			return true;
 		off += run.len;
 	}
@@ -415,9 +438,15 @@ bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
 }
 
 /*
+ * Zeroes hashed between two hash_sink.pass calls: under a millisecond, so an
+ * interrupt does not wait for the rest of a run. Whole blocks of any -b.
+ */
+#define ZERO_STEP	(16U * MAX_BLOCKSIZE)
+
+/*
  * How much of `run`, which starts at hc->off, goes into the file digest at once
- * and whether as a descriptor. All of it, except to imitate an older binary
- * (hash_params.old_digests): that one took a descriptor per hole.
+ * and whether as a descriptor. All of it as one, up to ZERO_STEP of zeroes; but
+ * to imitate an older binary (hash_params.old_digests), a descriptor per hole.
  */
 static size_t zero_run_step(struct hash_core *hc, const struct zero_run *run,
 			    bool *desc)
@@ -426,9 +455,11 @@ static size_t zero_run_step(struct hash_core *hc, const struct zero_run *run,
 	unsigned int cur = hc->extent_cursor;
 	struct fiemap_extent *e;
 
-	*desc = run->len > hc->p.zero_run_max;
-	if (!hc->p.old_digests)
-		return run->len;
+	if (!hc->p.old_digests) {
+		*desc = hc->zeroes_as_desc;
+		return *desc ? run->len :
+			       MIN(run->len, ZERO_STEP / bsize * bsize);
+	}
 
 	e = get_extent(hc->fiemap, hc->off, &cur);
 	*desc = !e || e->fe_logical >= hc->off + bsize;
@@ -443,17 +474,25 @@ static size_t zero_run_step(struct hash_core *hc, const struct zero_run *run,
 
 /*
  * Put the run at hc->off, if one starts there, into the file digest and step
- * over it. False if the block at hc->off holds data.
+ * over it, or over the next ZERO_STEP of it: *more then says that the run goes
+ * on. False if the block at hc->off holds data.
+ *
+ * With a -b that does not divide the read buffer a read can end within a block.
+ * No run starts there: that block holds data, and a file that stores its zeroes
+ * otherwise would start its descriptor on the next boundary. (Older binaries
+ * did start one, so hash_params.old_digests does.)
  */
-static bool hash_zero_run(struct hash_core *hc)
+static bool hash_zero_run(struct hash_core *hc, bool *more)
 {
 	struct hash_buffer *buffer = hc->buffer;
-	struct zero_run run = zero_run_at(hc->fiemap, hc->filesize,
-					  hc->p.blocksize, hc->off,
-					  &hc->extent_cursor);
+	struct zero_run run;
 	bool as_desc;
 	size_t len;
 
+	if (hc->off % hc->p.blocksize && !hc->p.old_digests)
+		return false;
+	run = zero_run_at(hc->fiemap, hc->filesize, hc->p.blocksize, hc->off,
+			  &hc->extent_cursor);
 	if (!run.len)
 		return false;
 
@@ -475,6 +514,7 @@ static bool hash_zero_run(struct hash_core *hc)
 						MIN(left, chunk));
 	}
 	hc->off += len;
+	*more = len < run.len;
 	if (hc->sink.progress)
 		hc->sink.progress(hc->sink.arg, len);
 	return true;
@@ -720,8 +760,11 @@ static int fill_buffer(struct hash_core *hc)
 enum hash_result hash_core_run(struct hash_core *hc)
 {
 	struct hash_buffer *buffer = hc->buffer;
-	bool eof_reached = false;
+	bool eof_reached = false, more;
 	int ret;
+
+	hc->zeroes_as_desc = too_many_zeroes(hc->fiemap, hc->filesize,
+					     hc->p.zero_max);
 
 	while (hc->off < hc->filesize) {
 		/* In the buffer, how much bytes are processed as blocks
@@ -731,8 +774,12 @@ enum hash_result hash_core_run(struct hash_core *hc)
 		size_t bytes_processed = 0;
 
 		/* Runs of blocks without data are never read (#87). */
-		if (hash_zero_run(hc))
+		if (hash_zero_run(hc, &more)) {
+			if (more && hc->sink.pass &&
+			    hc->sink.pass(hc->sink.arg, hc))
+				return HASH_STOPPED;
 			continue;
+		}
 
 		ret = fill_buffer(hc);
 		if (ret < 0) {

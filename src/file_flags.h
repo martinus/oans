@@ -51,7 +51,7 @@
 
 /*
  * The file digest was computed by a binary that hashes a run of blocks without
- * data as the zeroes it reads back (HASH_ZERO_RUN_MAX, hash_core.h). Older ones
+ * data as the zeroes it reads back (HASH_ZERO_MAX, hash_core.h). Older ones
  * put the offset and length of a hole into the digest instead, so equal files
  * with a hole in one and written or preallocated zeroes in the other never
  * formed a group. Rechecked once like FILE_UNWRITTEN_CHECKED

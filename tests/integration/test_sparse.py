@@ -155,8 +155,8 @@ class SparseTest(DuperemoveTest):
         # A big fully-sparse file (issue #87: `truncate -s 1T`) maps no extents,
         # so it must record no extents and hash no blocks, yet still be digested.
         # Before the hole-skip it read and hashed every zero byte (ETA minutes);
-        # a hole this long is not even hashed as zeroes (HASH_ZERO_RUN_MAX),
-        # which would take most of a minute.
+        # this much of it is not even hashed as zeroes (HASH_ZERO_MAX), which
+        # would take most of a minute.
         p = self.write("tree/hole", b"")
         os.truncate(p, 1 << 40)
         self.dm("-r", self.path("tree"), timeout=20)
@@ -170,6 +170,19 @@ class SparseTest(DuperemoveTest):
     def test_interior_hole_layout_distinct_digest(self):
         # Same data blocks, same size, different hole placement: different
         # bytes. Skipping the holes must not collapse these to one digest
+    def test_a_disk_image_with_many_long_holes_is_not_hashed_as_zeroes(self):
+        """A little data every 8 GiB, as a filesystem in an image has: no hole
+        is long by itself, but together they are a minute of hashing."""
+        p = self.write("tree/image", b"")
+        with open(p, "r+b") as f:
+            os.truncate(p, 1 << 40)
+            for at in range(0, 1 << 40, 8 << 30):
+                f.seek(at)
+                f.write(b"superblock")
+        self.dm("-r", self.path("tree"), timeout=20)
+        self.assertDmOk()
+        self.assertIsNotNone(self.hf_scalar("select digest from files"))
+
         # (issue #87).
         block = 131072
         A, B = os.urandom(65536), os.urandom(65536)

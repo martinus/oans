@@ -6,7 +6,7 @@
  * the csum API directly, never by running the core a second time: a test that
  * compares the core with itself passes for any bug both runs share. The
  * expected file digest is spelled out as the stream the scan must hash, a run
- * of byte ranges and, past zero_run_max, (offset, length) descriptors.
+ * of byte ranges and, in a file past zero_max, (offset, length) descriptors.
  *
  * Compiled as part of tu_hash_core.c, which #includes hash_core.c for its
  * statics.
@@ -156,7 +156,7 @@ static struct hash_params hc_params(void)
 		.block_batch_max = BLOCK_BATCH_MAX,
 		.block_hashes = true,
 		.extent_hashes = true,
-		.zero_run_max = HASH_ZERO_RUN_MAX,
+		.zero_max = HASH_ZERO_MAX,
 	};
 }
 
@@ -332,8 +332,9 @@ MU_TEST(test_hash_core_takes_the_eof_extent_past_the_size) {
 /*
  * (b) Holes. Whole hash blocks of hole are not read, but the file digest takes
  * the zeroes they read back as, so it is the one the same bytes give written
- * out. Only a run longer than zero_run_max goes in as its offset and length
- * (#87), and with old_digests = 2 every one does, as in the binaries before
+ * out. Only in a file with more than zero_max of holes in all, those within a
+ * block included, does each run go in as its offset and length (#87), and with
+ * old_digests = 2 every one does, as in the binaries before
  * FILE_ZERO_RUN_CHECKED. A hole that does not fill a block is read as zeroes.
  * A trailing hole runs to an EOF that need not be on the grid: floored, the
  * file never finished hashing (#152). The extent after a partial-block hole
@@ -349,16 +350,16 @@ MU_TEST(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones) {
 		{ 2 * HC_B + 32 * HC_K, 4 * HC_M, 2 * HC_B - 32 * HC_K,
 		  FIEMAP_EXTENT_LAST } };
 	const struct {
-		uint64_t zero_run_max;
+		uint64_t zero_max;
 		unsigned int old_digests;
 		bool descs[2];		/* the two holes are descriptors */
 	} cases[] = {
-		{ HASH_ZERO_RUN_MAX, 0, { false, false } },
-		{ HC_B + 1000, 0, { false, false } },
-		{ HC_B, 0, { false, true } },
-		{ HC_B - 1, 0, { true, true } },
-		{ HASH_ZERO_RUN_MAX, 2, { true, true } },
-		{ HASH_ZERO_RUN_MAX, 1, { true, true } },
+		{ HASH_ZERO_MAX, 0, { false, false } },
+		{ 3 * HC_B + 16 * HC_K + 1000, 0, { false, false } },
+		{ 3 * HC_B + 16 * HC_K + 999, 0, { true, true } },
+		{ 0, 0, { true, true } },
+		{ HASH_ZERO_MAX, 2, { true, true } },
+		{ HASH_ZERO_MAX, 1, { true, true } },
 	};
 	const uint64_t blocks[] = { 0, 2 * HC_B, 3 * HC_B };
 	char *data = hc_file(size, recs, 2);
@@ -374,7 +375,7 @@ MU_TEST(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones) {
 		struct hash_params p = hc_params();
 		struct hc_out o = {0};
 
-		p.zero_run_max = cases[c].zero_run_max;
+		p.zero_max = cases[c].zero_max;
 		p.old_digests = cases[c].old_digests;
 		hc_run(&p, &f, recs, 2, &o);
 		mu_check(o.res == HASH_DONE && o.off == size);
@@ -423,6 +424,120 @@ MU_TEST(test_hash_core_old_hole_digests_hash_the_read_hole_into_the_extent) {
 	mu_check(o.extents[1].loff == 2 * HC_B + 32 * HC_K);
 	mu_check(memcmp(o.extents[1].digest, want, DIGEST_LEN) == 0);
 	free(data);
+}
+
+/*
+ * With -b 96K and no block digests a 1 MiB read ends within block 10, which
+ * holds the last data before a long hole. A run started there would describe the
+ * hole from 1 MiB on in the file whose data ends at 1000K, but from the end of
+ * the block in the one that stores the block's zeroes too. Older binaries did
+ * start it there, so their rows are hashed again.
+ */
+MU_TEST(test_hash_core_starts_a_descriptor_on_the_block_grid) {
+	const unsigned int bs = 96 * HC_K;
+	const size_t size = 5 * HC_M;
+	const uint64_t from = 11 * bs, to = 42 * bs;
+	const struct hc_seg stream[] = {
+		{ 0, from, false }, { from, to - from, true },
+		{ to, size - to, false } };
+	struct fm_rec recs[2][2] = {
+		{ { 0, HC_M, 1000 * HC_K, 0 },
+		  { 4 * HC_M, 8 * HC_M, HC_M, FIEMAP_EXTENT_LAST } },
+		{ { 0, HC_M, from, 0 },
+		  { 4 * HC_M, 8 * HC_M, HC_M, FIEMAP_EXTENT_LAST } } };
+	char *data = hc_file(size, recs[0], 2);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	unsigned char want[DIGEST_LEN];
+	struct hc_out o[2] = {0}, old = {0}, part = { .stop_at = 1 };
+	struct hash_buffer buf;
+	struct hash_core hc;
+	struct fiemap *fm;
+	bool changed;
+
+	p.blocksize = bs;
+	p.block_hashes = false;
+	p.zero_max = HC_M;
+	for (unsigned int i = 0; i < 2; i++)
+		hc_run(&p, &f, recs[i], 2, &o[i]);
+	want_file_digest(data, stream, 3, want);
+
+	/* A checkpoint within that block goes on to the same digest. */
+	hc_run(&p, &f, recs[0], 2, &part);
+	if (part.res == HASH_STOPPED) {
+		part.stop_at = 0;
+		hc_setup(&hc, &buf, &p, &f, &part, recs[0], 2);
+		hash_core_resume(&hc, running_checksum_restore(part.file_state,
+					running_checksum_state_size()), NULL,
+				 part.stopped_at);
+		part.res = hash_core_run(&hc);
+		hc_finish(&hc, &buf, &part);
+	}
+	free(part.file_state);
+	free(part.ext_state);
+	p.old_digests = 2;
+	hc_run(&p, &f, recs[0], 2, &old);
+	free(data);
+	fm = mkmap(recs[0], 2);
+	changed = hash_core_zero_runs_changed(fm, size, bs, HC_M, UINT64_MAX);
+	free(fm);
+
+	for (unsigned int i = 0; i < 2; i++) {
+		mu_check(o[i].res == HASH_DONE && o[i].off == size);
+		mu_check(memcmp(o[i].digest, want, DIGEST_LEN) == 0);
+	}
+	mu_assert_int_eq(HC_M, part.stopped_at);
+	mu_check(part.res == HASH_DONE && part.off == size);
+	mu_check(memcmp(part.digest, want, DIGEST_LEN) == 0);
+	mu_check(memcmp(old.digest, want, DIGEST_LEN) != 0);
+	mu_check(changed);
+}
+
+/*
+ * A long run of zeroes is hashed in steps with a pass between them, so an
+ * interrupt is noticed within it. Stopped there and resumed, the file gets the
+ * digest of one straight run. A run that goes in as a descriptor is one step.
+ */
+MU_TEST(test_hash_core_passes_within_a_long_run_of_zeroes) {
+	const size_t size = 40 * HC_M + 5;
+	const unsigned int bs = 96 * HC_K;
+	char *data = hc_file(size, NULL, 0);
+	struct mem_file f = { .data = data, .size = size };
+	struct hash_params p = hc_params();
+	struct hc_out o = { .stop_at = 1 }, desc = {0};
+	unsigned char want[DIGEST_LEN];
+	struct hash_buffer buf;
+	struct hash_core hc;
+	enum hash_result stopped;
+	size_t at;
+
+	p.blocksize = bs;
+	hc_run(&p, &f, NULL, 0, &o);
+	stopped = o.res;
+	at = o.stopped_at;
+	if (stopped == HASH_STOPPED) {
+		o.stop_at = 0;
+		hc_setup(&hc, &buf, &p, &f, &o, NULL, 0);
+		hash_core_resume(&hc, running_checksum_restore(o.file_state,
+					running_checksum_state_size()), NULL,
+				 at);
+		o.res = hash_core_run(&hc);
+		hc_finish(&hc, &buf, &o);
+	}
+	free(o.file_state);
+	free(o.ext_state);
+	p.zero_max = 0;
+	hc_run(&p, &f, NULL, 0, &desc);
+	want_file_digest(data, (struct hc_seg[]){ { 0, size, false } }, 1,
+			 want);
+	free(data);
+
+	mu_check(stopped == HASH_STOPPED);
+	mu_check(at > 0 && at <= 16 * HC_M && at % bs == 0);
+	mu_check(o.res == HASH_DONE && o.off == size);
+	mu_check(o.passes == 2 && f.reads == 0 && o.progress == size);
+	mu_check(memcmp(o.digest, want, DIGEST_LEN) == 0);
+	mu_check(desc.res == HASH_DONE && desc.passes == 0);
 }
 
 /*
@@ -550,8 +665,8 @@ MU_TEST(test_hash_core_hashes_data_next_to_a_preallocated_extent) {
 	mu_check(blocks_are(&o, data, 9 * HC_M, gap_blocks, 1, HC_B));
 	mu_check(o.nextents == 1);
 
-	/* One run to zero_run_max too: it is the hole and the tail together. */
-	p.zero_run_max = 8 * HC_M;
+	/* One run as a descriptor too: the hole and the tail together. */
+	p.zero_max = 8 * HC_M;
 	o = (struct hc_out){0};
 	hc_run(&p, &f, gap, 2, &o);
 	want_file_digest(data, (struct hc_seg[]){
@@ -1091,11 +1206,13 @@ static void gen_layout(struct prop *p, struct rand_layout *l)
 
 /*
  * Whatever a file's layout, its digest is the plain checksum of the bytes it
- * reads back, computed here without a map; with a small zero_run_max, runs
- * longer than it are descriptors, runs taken from the generator's own list of
- * blocks with data. Exactly the blocks with data are read and get rows, and
- * each data extent digests its bytes. And a file for which an older binary
- * (old_digests = 2) stored another digest is one the row recheck finds.
+ * reads back, computed here without a map; in a file with more than a small
+ * zero_max outside its data extents, the runs are descriptors, runs taken from
+ * the generator's own list of blocks with data. Exactly the blocks with data
+ * are read and get rows, and each data extent digests its bytes. Without block
+ * digests the reads end off the block grid, and nothing else differs. And a
+ * file for which an older binary (old_digests = 2) stored another digest is one
+ * the row recheck finds; its reads stay on the grid, as READ_BUF_LEN does.
  */
 MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 	declare_prop(pr, 1500);
@@ -1107,7 +1224,7 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 		struct hc_seg segs[RL_MAX * 16];
 		unsigned int nsegs = 0, rows = 0, ext = 0;
 		unsigned char want[DIGEST_LEN];
-		uint64_t blocks[RL_MAX * 16], bytes = 0;
+		uint64_t blocks[RL_MAX * 16], bytes = 0, no_data;
 		struct fiemap *fm;
 		bool changed, ok;
 
@@ -1118,7 +1235,13 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 
 		p.blocksize = RL_B;
 		if (prop_bool(&pr))
-			p.zero_run_max = prop_below(&pr, 6) * RL_B;
+			p.zero_max = prop_below(&pr, 12) * RL_B;
+		p.block_hashes = prop_bool(&pr);
+		no_data = l.size;
+		for (unsigned int i = 0; i < l.n; i++)
+			if (!(l.recs[i].flags & FIEMAP_EXTENT_UNWRITTEN))
+				no_data -= MIN(l.recs[i].len,
+					       l.size - l.recs[i].log);
 
 		for (unsigned int b = 0; b < l.nblocks; ) {
 			unsigned int e = b;
@@ -1130,8 +1253,7 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 			      (uint64_t)e * RL_B : l.size;
 			segs[nsegs++] = (struct hc_seg){
 				b * RL_B, end - b * RL_B,
-				!l.has_data[b] &&
-				end - b * RL_B > p.zero_run_max };
+				!l.has_data[b] && no_data > p.zero_max };
 			for (; b < e; b++)
 				if (l.has_data[b])
 					blocks[rows++] = b * RL_B;
@@ -1141,14 +1263,14 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 
 		hc_run(&p, &f, l.recs, l.n, &o);
 		prop_check(&pr, o.res == HASH_DONE && o.off == l.size);
-		if (p.zero_run_max == HASH_ZERO_RUN_MAX)
+		if (p.zero_max == HASH_ZERO_MAX)
 			checksum_block(l.data, l.size, want);
 		else
 			want_file_digest(l.data, segs, nsegs, want);
 		prop_check(&pr, memcmp(o.digest, want, DIGEST_LEN) == 0);
 		prop_check(&pr, f.bytes_read == bytes);
-		prop_check(&pr, blocks_are(&o, l.data, l.size, blocks, rows,
-					   RL_B));
+		prop_check(&pr, blocks_are(&o, l.data, l.size, blocks,
+					   p.block_hashes ? rows : 0, RL_B));
 
 		ok = true;
 		for (unsigned int i = 0; i < l.n; i++) {
@@ -1168,11 +1290,12 @@ MU_TEST(test_hash_core_digests_do_not_depend_on_the_layout) {
 		prop_check(&pr, ok && ext == o.nextents);
 
 		p.old_digests = 2;
+		p.block_hashes = true;
 		hc_run(&p, &f, l.recs, l.n, &old);
 		prop_check(&pr, old.res == HASH_DONE);
 		fm = mkmap(l.recs, l.n);
 		changed = hash_core_zero_runs_changed(fm, l.size, RL_B,
-						      p.zero_run_max,
+						      p.zero_max,
 						      UINT64_MAX);
 		free(fm);
 		prop_check(&pr, changed ||
@@ -1205,12 +1328,15 @@ MU_TEST(test_hash_core_zero_runs_changed) {
 		{ { { 0, HC_M, B, 0 }, { 2 * B, 2 * HC_M, B, L } }, 2, 3 * B,
 		  all, true },
 		{ { { 0, HC_M, B, L } }, 1, 2 * B, all, true },
-		/* longer than zero_run_max: a descriptor then and now */
+		/* more than zero_max: a descriptor then and now */
 		{ { { 0, HC_M, B, 0 }, { 6 * B, 2 * HC_M, B, L } }, 2, 7 * B,
 		  all, false },
 		{ { { 0, HC_M, B, 0 }, { 5 * B, 2 * HC_M, B, L } }, 2, 6 * B,
 		  all, true },
-		/* preallocated: zeroes then, and now unless longer */
+		/* ... whatever the length of one of them */
+		{ { { 0, HC_M, B, 0 }, { 4 * B, 2 * HC_M, B, 0 },
+		    { 8 * B, 4 * HC_M, B, L } }, 3, 9 * B, all, false },
+		/* preallocated: zeroes then, and now up to zero_max */
 		{ { { 0, HC_M, 2 * B, U | L } }, 1, 2 * B, all, false },
 		{ { { 0, HC_M, 5 * B, U | L } }, 1, 5 * B, all, true },
 		/* ... with only a hole within the next block of data */

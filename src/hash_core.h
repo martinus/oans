@@ -18,9 +18,10 @@
  *   the file is laid out: written zeroes, a preallocated (UNWRITTEN) extent and
  *   a hole of the same length give the same digest. A run of whole hash blocks
  *   that hold no data (holes and preallocated extents, in any mix) is not read;
- *   its zeroes are hashed from memory. Only a run longer than
- *   hash_params.zero_run_max goes in as a 16-byte (offset, length) descriptor
- *   (#87), so there the digest does tell a run from written zeroes.
+ *   its zeroes are hashed from memory. Only in a file with more than
+ *   hash_params.zero_max bytes without data does each run go in as a 16-byte
+ *   (offset, length) descriptor (#87), so there the digest does tell a run
+ *   from written zeroes.
  * - An extent digest covers the extent's bytes up to EOF and nothing else: not
  *   the hole before it (#315), and the extent holding EOF gets its row however
  *   far it runs past the size, LAST or not (#314). A preallocated extent gets
@@ -110,13 +111,15 @@ struct hash_rows {
 };
 
 /*
- * The longest run of blocks without data that the file digest takes as the
- * zeroes it reads back. Hashing zeroes costs about 18 GiB/s and no I/O, so
- * this bounds one run at a second, where the 1 TiB behind `truncate -s 1T`
- * would take a minute (#87). A stored digest depends on it: changing it needs a
- * recheck bit like FILE_ZERO_RUN_CHECKED (file_flags.h).
+ * The most bytes without data (holes and preallocated extents, by the extent
+ * map) a file may have for its digest to take them as the zeroes they read back
+ * as. Hashing zeroes runs at about 18 GiB/s and needs no I/O, so this costs a
+ * file at most a second, where the 1 TiB behind `truncate -s 1T` would take a
+ * minute (#87). Per file, not per run: a disk image has a little metadata every
+ * few hundred MiB. A stored digest depends on it: changing it needs a recheck
+ * bit like FILE_ZERO_RUN_CHECKED (file_flags.h).
  */
-#define HASH_ZERO_RUN_MAX	(16ULL << 30)
+#define HASH_ZERO_MAX		(16ULL << 30)
 
 /* How to hash: the same for every file of a run. */
 struct hash_params {
@@ -125,10 +128,10 @@ struct hash_params {
 	bool block_hashes;		/* digest every block (partial mode) */
 	bool skip_zeroes;		/* ... but no block of zeroes */
 	bool extent_hashes;		/* digest every extent (not only_whole_files) */
-	uint64_t zero_run_max;		/* HASH_ZERO_RUN_MAX, or a test's */
+	uint64_t zero_max;		/* HASH_ZERO_MAX, or a test's */
 	/*
 	 * DUPEREMOVE_OLD_HOLE_DIGESTS: hash as the binaries did that saved
-	 * checksum states of this version (running_checksum_save_version());
+	 * checksum states of this version (running_checksum_old_version());
 	 * 0, the default, hashes as this one does.
 	 * 1 (before FILE_HOLE_EXTENT_CHECKED): a hole the scan reads goes into
 	 *   the next extent's digest, and everything 2 does.
@@ -163,9 +166,10 @@ struct hash_sink {
 	 */
 	void (*progress)(void *arg, uint64_t bytes);
 	/*
-	 * After every pass that read data short of EOF, with hc->off past it:
-	 * where a caller checkpoints (hash_core_save()) or gives up. Nonzero
-	 * stops the file (HASH_STOPPED). May be NULL.
+	 * After every pass that read data short of EOF, and every few MiB
+	 * within a run of blocks without data, with hc->off past it: where a
+	 * caller checkpoints (hash_core_save()) or gives up. Nonzero stops the
+	 * file (HASH_STOPPED). May be NULL.
 	 */
 	int (*pass)(void *arg, struct hash_core *hc);
 	void *arg;
@@ -189,6 +193,7 @@ struct hash_core {
 	struct hash_rows rows;
 	int error;			/* errno of HASH_READ_FAILED */
 	bool extent_open;		/* an extent digest is in flight */
+	bool zeroes_as_desc;		/* the file is past zero_max */
 	/*
 	 * The digests in flight, held here so a file allocates no hash state
 	 * (#413): the file's from hash_core_start() to hash_core_finish(), the
@@ -288,7 +293,7 @@ bool hash_core_hole_read_before(const struct fiemap *fiemap, unsigned int i,
  * costs one rehash.
  */
 bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
-				 unsigned int bsize, uint64_t zero_run_max,
+				 unsigned int bsize, uint64_t zero_max,
 				 uint64_t upto);
 
 #endif	/* __HASH_CORE_H__ */

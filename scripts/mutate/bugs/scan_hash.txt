@@ -255,7 +255,7 @@
 <<<
 	if (r->version < CSUM_STATE_VERSION &&
 	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
-					hc->p.blocksize, hc->p.zero_run_max,
+					hc->p.blocksize, hc->p.zero_max,
 					r->off))
 ===
 	if (0)

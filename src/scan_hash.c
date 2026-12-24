@@ -826,7 +826,7 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 	 * it as an offset and a length instead of the zeroes. */
 	if (r->version < CSUM_STATE_VERSION &&
 	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
-					hc->p.blocksize, hc->p.zero_run_max,
+					hc->p.blocksize, hc->p.zero_max,
 					r->off))
 		return decline_resume(w, hc, file, tprogress,
 			"an older binary's checkpoint follows a hole it did not hash as zeroes");
@@ -1606,7 +1606,7 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 	g_mutex_init(&sh->q.lock);
 	g_cond_init(&sh->q.cond);
 	sh->cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
-	sh->cfg.hash.zero_run_max = HASH_ZERO_RUN_MAX;
+	sh->cfg.hash.zero_max = HASH_ZERO_MAX;
 	sh->cfg.hash.old_digests = running_checksum_old_version();
 
 	test_hook_uint(HOOK_BLOCK_BATCH, BLOCK_BATCH_MAX,

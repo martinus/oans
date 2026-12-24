@@ -610,7 +610,7 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 
 	if (!(flags & FILE_ZERO_RUN_CHECKED) &&
 	    hash_core_zero_runs_changed(fiemap, size, blocksize,
-					HASH_ZERO_RUN_MAX, UINT64_MAX))
+					HASH_ZERO_MAX, UINT64_MAX))
 		return false;
 
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
