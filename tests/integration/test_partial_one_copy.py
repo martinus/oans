@@ -15,6 +15,7 @@ import os
 from harness import DuperemoveTest, fiemap_extents, requires_reflink
 
 BS = 4096
+KiB = 1 << 10
 
 
 def block_map(path):
@@ -95,3 +96,31 @@ class PartialOneCopyTest(DuperemoveTest):
         spec = [0] * 8 + [1] + [0] * 20
         f = self.write("f", spec)
         self.assertLessEqual(self.dedupe([(f, spec)])[0], 8)
+
+    def test_a_source_that_an_extent_group_moves(self):
+        """c's run is in b only, and the first part of it lies in an extent
+        that is itself deduped onto a's. The search has to wait for that, or c
+        shares what b gives up."""
+        same, x = os.urandom(256 * KiB), os.urandom(64 * KiB)
+        a = self.contiguous("t/a", same, max_extents=1)
+        b = self.contiguous("t/b", same, max_extents=1)
+        with open(b, "ab") as f:
+            f.write(x)
+            f.flush()
+            os.fsync(f.fileno())
+        c = self.contiguous("t/c", os.urandom(BS) + same[-128 * KiB:] + x,
+                            max_extents=1)
+        # The delay holds each group back, so that not waiting shows.
+        self.dm("-dv", "--dedupe-options=partial", "-b", "4K", a, b, c,
+                quiet=False, env={"DUPEREMOVE_DEDUPE_DELAY_MS": "300"})
+        self.assertDmOk("dedupe")
+        self.assertIn("Dedupe 1 extents", self.out)
+        self.assertLess(self.out.index("Dedupe 1 extents"),
+                        self.out.index("threads to search within extents"),
+                        "searched before the extent group was deduped")
+        self.sync()
+        a, b, c = map(block_map, (a, b, c))
+        self.assertEqual([a[k] for k in range(32, 64)] +
+                         [b[k] for k in range(64, 80)],
+                         [c[k] for k in range(1, 49)])
+        self.assertEqual([a[k] for k in range(64)], [b[k] for k in range(64)])
