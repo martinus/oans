@@ -384,8 +384,9 @@ to, a replay included.
 <!-- -->
 
 **-R** *file*...
-  ~ Remove the named paths from the hashfile and exit; a single **-** reads the
-    list from standard input. Requires **\--hashfile**, which must exist, and
+  ~ Remove the named paths from the hashfile and exit; a **-** as the only
+    operand reads the list from standard input, one path per line, and beside
+    other operands it is a file of that name. Requires **\--hashfile**, which must exist, and
     at least one path. A relative path is resolved against the current
     directory first. A path the hashfile does not
     hold is reported, and the exit status is then 1. (Deleted files are also
@@ -681,7 +682,8 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
   ~ Success.
 
 **1**
-  ~ A fatal error: invalid options, a hashfile that could not be opened, a
+  ~ A fatal error: invalid options, a hashfile that could not be opened, a list
+    on standard input that could not be read, a
     replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few

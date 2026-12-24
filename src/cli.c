@@ -13,6 +13,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "csum.h"
 #include "debug.h"
@@ -29,6 +31,7 @@
 #include "util.h"
 
 #include "cli.h"
+#include "hashfile_admin.h"
 
 /* What a run does unless the command line or a replay says otherwise. */
 static const struct options options_defaults = {
@@ -273,6 +276,12 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 		case 'h':
 			return CLI_HELP;
 		case HASHFILE_OPTION:
+			/* SQLite takes "" for a private temporary database: the
+			 * run stored nothing and found no duplicates. */
+			if (!*optarg) {
+				eprintf("Error: --hashfile needs a file name\n");
+				return CLI_EXIT_FAILURE;
+			}
 			free(o->hashfile);
 			o->hashfile = strdup(optarg);
 			break;
@@ -485,6 +494,15 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 	 */
 	if (!nofile_report && numfiles == 0 && !o->hashfile) {
 		eprintf("Error: a file list argument is required.\n");
+		return CLI_EXIT_FAILURE;
+	}
+
+	/*
+	 * Asked before anything is opened: SQLite puts /dev/null on a closed
+	 * descriptor 0, and the list would then read as empty.
+	 */
+	if (req->stdin_list && fcntl(STDIN_FILENO, F_GETFD) == -1) {
+		stdin_unreadable(errno);
 		return CLI_EXIT_FAILURE;
 	}
 

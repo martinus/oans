@@ -47,6 +47,12 @@ bool hashfile_exists(const char *hashfile, const char *what)
 	return false;
 }
 
+void stdin_unreadable(int err)
+{
+	eprintf("Error: cannot read the list on standard input: %s\n",
+		strerror(err));
+}
+
 /*
  * Run cb on every line read from stdin, with the trailing newline stripped.
  * A nonzero cb return stops the loop and is passed through.
@@ -56,6 +62,10 @@ bool hashfile_exists(const char *hashfile, const char *what)
  * meant a path the scan could store was one -R could never remove -- and
  * `oans -L | oans -R -` silently dropped exactly the deep files #117 added.
  * scan_file() applies its own limit, since it needs a realpath() buffer.
+ *
+ * A list that could not be read to its end (a directory on stdin, an I/O
+ * error) is an error, not a short list. The line it broke off in is dropped:
+ * a path cut short names another file.
  */
 int for_each_stdin_line(int (*cb)(char *line, void *arg), void *arg)
 {
@@ -64,7 +74,15 @@ int for_each_stdin_line(int (*cb)(char *line, void *arg), void *arg)
 	ssize_t len;
 	int ret = 0;
 
-	while (!ret && (len = getline(&line, &buflen, stdin)) != -1) {
+	while (!ret) {
+		errno = 0;
+		len = getline(&line, &buflen, stdin);
+		if (ferror(stdin) || (len == -1 && !feof(stdin))) {
+			stdin_unreadable(errno);
+			return -1;
+		}
+		if (len == -1)
+			break;
 		if (len > 0 && line[len - 1] == '\n')
 			line[--len] = '\0';
 
@@ -126,11 +144,13 @@ int rm_db_files(char *hashfile, int numfiles, char **files)
 	}
 
 	rm.db = db;
-	for (int i = 0; i < numfiles; i++) {
-		if (strcmp(files[i], "-") == 0)
-			for_each_stdin_line(rm_one_path, &rm);
-		else
-			rm_one_path(files[i], &rm);
+	/* As for a scan: beside other paths, "-" is a file of that name. */
+	if (numfiles == 1 && strcmp(files[0], "-") == 0) {
+		if (for_each_stdin_line(rm_one_path, &rm))
+			return -1;
+		return rm.status;
 	}
+	for (int i = 0; i < numfiles; i++)
+		rm_one_path(files[i], &rm);
 	return rm.status;
 }

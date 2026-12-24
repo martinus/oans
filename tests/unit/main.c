@@ -459,6 +459,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_cli_the_hashfile_and_its_sidecars_are_excluded);
 	MU_RUN(test_cli_report_modes);
 	MU_RUN(test_cli_file_list_and_replay);
+	MU_RUN(test_cli_an_empty_hashfile_name_is_refused);
+	MU_RUN(test_cli_a_list_on_a_closed_stdin_is_refused);
 	MU_RUN(test_cli_help_version_and_usage);
 	MU_RUN(test_config_the_stored_scan_config_round_trips);
 	MU_RUN(test_config_storage_defaults_print_every_pool);
@@ -489,6 +491,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hashfile_admin_exists_names_what_is_missing);
 	MU_RUN(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses);
 	MU_RUN(test_hashfile_admin_rm_reads_names_from_stdin);
+	MU_RUN(test_hashfile_admin_rm_a_dash_among_names_is_a_file);
+	MU_RUN(test_hashfile_admin_an_unreadable_list_is_an_error);
 	MU_RUN(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none);
 	MU_RUN(test_hashfile_admin_stdin_lines_have_no_length_limit);
 	MU_RUN(test_scan_config_options_spell_each_stored_setting);

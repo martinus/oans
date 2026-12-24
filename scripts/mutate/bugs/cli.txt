@@ -542,3 +542,32 @@
 ===
 		.stats = false,
 >>>
+
+# an empty --hashfile name is taken
+# SQLite reads "" as a private temporary database: the run hashed everything,
+# found no duplicates and exited 0. Caught by
+# test_cli_an_empty_hashfile_name_is_refused.
+<<<
+			if (!*optarg) {
+===
+			if (0) {
+>>>
+
+# a list on a closed stdin reads as empty
+# SQLite had put /dev/null on descriptor 0 by the time the list was read, so
+# `-R - <&-` removed nothing and exited 0. Caught by
+# test_cli_a_list_on_a_closed_stdin_is_refused.
+<<<
+	if (req->stdin_list && fcntl(STDIN_FILENO, F_GETFD) == -1) {
+===
+	if (0) {
+>>>
+
+# a closed stdin is refused where nothing reads it
+# Not a shipped bug: written with the check. Caught by
+# test_cli_a_list_on_a_closed_stdin_is_refused.
+<<<
+	if (req->stdin_list && fcntl(STDIN_FILENO, F_GETFD) == -1) {
+===
+	if (fcntl(STDIN_FILENO, F_GETFD) == -1) {
+>>>
