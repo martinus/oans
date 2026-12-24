@@ -297,6 +297,8 @@ finding dedupe that pure extent matching misses.
 Powerful but CPU\-intensive and larger on disk.
 Default \f[B]off\f[R].
 (This path is under active development and its semantics may change.)
+With a hashfile, the first run with it re\-hashes every file an earlier
+run hashed without it.
 .TP
 \f[B][no]only_whole_files\f[R]
 Restrict dedupe to entire, byte\-identical files, disabling both
@@ -304,6 +306,8 @@ extent\- and block\-level matching.
 The hashfile is smaller and some steps are faster, but less duplication
 is found.
 Default \f[B]off\f[R].
+The first run without it re\-hashes the files hashed with it, whose
+extents were not recorded.
 .RE
 .SS Threads
 Each pool of worker threads has its own option.
@@ -458,7 +462,7 @@ block digests.
 \f[B]\-\-stats\f[R] flags them when the stored scan configuration no
 longer uses partial matching.
 Pruning is explicit rather than automatic because a later
-\f[B]\-\-dedupe\-options=partial\f[R] run must re\-hash the tree to
+\f[B]\-\-dedupe\-options=partial\f[R] run re\-hashes the tree, once, to
 rebuild them.
 .RE
 .TP

@@ -493,6 +493,18 @@ int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq);
 /* Set FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
+/* The same, replacing whatever the row had (NULL on one not hashed yet). */
+int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
+			  unsigned int flags);
+
+/*
+ * The kinds of hashes a file has, as FILE_EXTENT_HASHES and FILE_BLOCK_HASHES,
+ * read from its rows: for a row without FILE_HASH_KINDS_KNOWN. An inlined file
+ * has both, as no run stores rows for it. So does a member of a whole-file
+ * group have its extent hashes: the dedupe phase deleted the rows. 0 on error,
+ * which costs hashing the file again.
+ */
+unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
 
 unsigned int get_max_dedupe_seq(struct dbhandle *db);
 

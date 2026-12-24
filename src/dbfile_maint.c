@@ -5,6 +5,7 @@
  * nothing here looks at the filesystem.
  */
 
+#include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -15,6 +16,7 @@
 
 #include "util.h"
 #include "debug.h"
+#include "file_flags.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
 
@@ -70,9 +72,26 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 	if (!before)
 		return 0;
 
+	/*
+	 * In one transaction, so that no row claims block hashes that are gone:
+	 * the next partial run would take it for up to date and find nothing.
+	 */
+#define CLEAR_BLOCK_HASHES_FLAG						\
+"update files set flags = flags & ~0x40 where flags & 0x40"
+	static_assert(FILE_BLOCK_HASHES == 0x40);
+	if (dbfile_begin_trans(db->db))
+		return -1;
 	ret = sqlite3_exec(db->db, "delete from blocks", NULL, NULL, NULL);
+	if (!ret)
+		ret = sqlite3_exec(db->db, CLEAR_BLOCK_HASHES_FLAG, NULL, NULL,
+				   NULL);
 	if (ret) {
 		perror_sqlite(ret, "deleting block hashes");
+		dbfile_abort_trans(db->db);
+		return -1;
+	}
+	if (dbfile_commit_trans(db->db)) {
+		dbfile_abort_trans(db->db);
 		return -1;
 	}
 

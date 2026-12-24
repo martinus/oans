@@ -646,6 +646,67 @@ MU_TEST(test_dbfile_a_stored_file_round_trips_every_field) {
 }
 
 /*
+ * Which hashes a row an older binary wrote has: its extent and block rows, plus
+ * the two cases that have none to show. No run stores rows for an inlined file,
+ * and whole-file dedupe deletes the extent rows of a group's members, which it
+ * does only once the search indexes exist.
+ */
+MU_TEST(test_dbfile_stored_hash_kinds_go_by_the_rows) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct extent_csum ext = { .loff = 0, .poff = 4096, .len = 4096 };
+	struct block_csum blk = { .loff = 0 };
+	unsigned char digest[DIGEST_LEN];
+	int64_t none = put_file(db, "/k/none", 1, 1);
+	int64_t both = put_file(db, "/k/both", 2, 1);
+	int64_t blocks = put_file(db, "/k/blocks", 3, 1);
+	int64_t inlined = put_file(db, "/k/inlined", 4, 1);
+	int64_t m1 = put_file(db, "/k/m1", 5, 1);
+	int64_t m2 = put_file(db, "/k/m2", 6, 1);
+	const unsigned int e = FILE_EXTENT_HASHES, b = FILE_BLOCK_HASHES;
+
+	mu_check(!dbfile_store_extent_hashes(db, both, 1, &ext));
+	mu_check(!dbfile_store_block_hashes(db, both, 1, &blk));
+	mu_check(!dbfile_store_block_hashes(db, blocks, 1, &blk));
+	mu_check(!dbfile_set_file_flags(db, inlined, FILE_INLINED));
+	digest_of(digest, 5);
+	mu_check(!dbfile_update_scanned_file(db, m2, digest, 0, 1));
+
+	mu_check(dbfile_stored_hash_kinds(db, none) == 0);
+	mu_check(dbfile_stored_hash_kinds(db, both) == (e | b));
+	mu_check(dbfile_stored_hash_kinds(db, blocks) == b);
+	mu_check(dbfile_stored_hash_kinds(db, inlined) == (e | b));
+	mu_check(dbfile_stored_hash_kinds(db, m1) == 0);
+	mu_check(dbfile_stored_hash_kinds(db, 999) == 0);
+
+	mu_check(!dbfile_create_search_indexes(db));
+	mu_check(dbfile_stored_hash_kinds(db, m1) == e);
+	mu_check(dbfile_stored_hash_kinds(db, m2) == e);
+	mu_check(dbfile_stored_hash_kinds(db, none) == 0);
+}
+
+/* Dropping the block hashes leaves no row claiming them, and only that. */
+MU_TEST(test_dbfile_dropping_block_hashes_clears_their_flag) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct block_csum blk = { .loff = 0 };
+	int64_t a = put_file(db, "/d/a", 1, 1), z = put_file(db, "/d/z", 2, 1);
+	const unsigned int rest = FILE_RO_SUBVOL | FILE_SCAN_CHECKED |
+				  FILE_EXTENT_HASHES | FILE_HASH_KINDS_KNOWN;
+	_cleanup_(file_cleanup) struct file got = {0};
+
+	mu_check(!dbfile_store_block_hashes(db, a, 1, &blk));
+	mu_check(!dbfile_set_file_flags(db, a, rest | FILE_BLOCK_HASHES));
+	mu_check(!dbfile_set_file_flags(db, z, FILE_HASH_KINDS_KNOWN));
+	mu_check(dbfile_drop_block_hashes(db) == 1);
+	mu_check(stats_of(db).num_b_hashes == 0);
+	mu_check(!dbfile_describe_file(db, 1, 1, &got));
+	mu_check(got.flags == rest);
+	mu_check(dbfile_query_u64(db->db, "select sum(flags) from files") ==
+		 rest + FILE_HASH_KINDS_KNOWN);
+	/* Nothing left open. */
+	mu_check(!dbfile_group_open(db));
+}
+
+/*
  * The run's handle answers the scan's lookups from its lookaside, not
  * malloc(): SQLite's default lookaside is all taken by the handle's prepared
  * statements, so each dbfile_describe_file() malloc'd two cursors and two

@@ -286,3 +286,77 @@
 ===
 	fs->read_ticks = 0;
 >>>
+
+# an unchanged file is up to date whichever hashes it has
+# A partial run after an ordinary one (or after --prune-block-hashes) finds no
+# block-level duplicate, and an ordinary run after an only_whole_files one no
+# extent. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
+<<<
+	if (!row_has_kinds(fs, db, row, &mark))
+		return false;
+===
+>>>
+
+# a run that needs fewer hashes than the row has hashes the file again
+# Not a shipped bug: an ordinary run after a partial one reads the whole tree
+# and drops its block hashes. Caught by the same test.
+<<<
+	if (!(need & ~row->flags))
+		return true;
+===
+	if (need == (row->flags & (FILE_EXTENT_HASHES | FILE_BLOCK_HASHES)))
+		return true;
+>>>
+
+# a row that says which hashes it has is asked for its rows all the same
+# Not a shipped bug: a file with no rows to show for a kind (zeroes under
+# --skip-zeroes) or with an only_whole_files group's missing extents is judged by
+# them. Caught by the same test, whose rows carry the flags alone.
+<<<
+	if (row->flags & FILE_HASH_KINDS_KNOWN)
+		return false;
+	*mark |= dbfile_stored_hash_kinds(db, row->id) | FILE_HASH_KINDS_KNOWN;
+===
+	*mark |= FILE_EXTENT_HASHES | FILE_BLOCK_HASHES | FILE_HASH_KINDS_KNOWN;
+>>>
+
+# every file of an older hashfile is hashed again
+# Not a shipped bug: the first run after an upgrade reads the whole tree. Caught
+# by test_an_older_row_is_asked_for_its_hashes_once.
+<<<
+	*mark |= dbfile_stored_hash_kinds(db, row->id) | FILE_HASH_KINDS_KNOWN;
+===
+	*mark |= FILE_HASH_KINDS_KNOWN;
+>>>
+
+# what an older row's hashes told is not written down
+# Not a shipped bug: every run asks again, and once the dedupe phase has deleted
+# a file's extent rows a later one may hash it again. Caught by the same test.
+<<<
+	if (mark)
+		scanw_unit(fs->writer, &mark_checked_ops,
+===
+	if (mark & FILE_SCAN_CHECKED)
+		scanw_unit(fs->writer, &mark_checked_ops,
+>>>
+
+# a run carries on from a checkpoint without the hashes it needs
+# The part before the checkpoint keeps no block hashes, and the row then claims
+# them. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
+<<<
+	if (row->flags & FILE_HASH_KINDS_KNOWN)
+		return false;
+	return !(missing & FILE_BLOCK_HASHES &
+===
+	return !(missing & FILE_BLOCK_HASHES & row->flags &
+>>>
+
+# an older binary's checkpoint needs an extent row to be resumed
+# Not a shipped bug: a file in one extent has none before its end, so it starts
+# over. Caught by test_an_older_row_is_asked_for_its_hashes_once.
+<<<
+	return !(missing & FILE_BLOCK_HASHES &
+		 ~dbfile_stored_hash_kinds(db, row->id));
+===
+	return !(missing & ~dbfile_stored_hash_kinds(db, row->id));
+>>>

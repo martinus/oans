@@ -1241,6 +1241,24 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 #define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
 
+#define SET_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
+	dbfile_prepare_stmt(set_file_flags, SET_FILE_FLAGS);
+
+	/*
+	 * (extents, blocks) for dbfile_stored_hash_kinds(). Without the index
+	 * no dedupe phase ran, so none deleted extent rows, and the probe for
+	 * another member would read the whole table.
+	 */
+#define STORED_HASH_KINDS						\
+"select f.flags & 1 "							\
+"or exists (select 1 from extents where fileid = f.id) "		\
+"or case when exists (select 1 from sqlite_master "			\
+"		where name = 'idx_files_digest_size') "			\
+"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+"f.flags & 1 or exists (select 1 from blocks where fileid = f.id) "	\
+"from files f where f.id = ?1;"
+	dbfile_prepare_stmt(stored_hash_kinds, STORED_HASH_KINDS);
+
 	/* Snapshot-aware scan (#206). The donor's stored extent rows are the
 	 * record array its fiemap reported, so they double as the exact
 	 * re-check behind the layout key's hash. */

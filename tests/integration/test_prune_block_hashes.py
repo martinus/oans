@@ -108,14 +108,17 @@ class PruneBlockHashesTest(DuperemoveTest):
         self.assertIn("nothing to prune", out.lower())
 
     def test_pruning_keeps_the_hashfile_usable(self):
-        """Only block hashes go: files and extents must survive untouched."""
+        """Only block hashes go, and each file's flag that says it has them
+        (FILE_BLOCK_HASHES, 0x40): files and extents survive untouched."""
         self._seed_with_partial()
-        files_before = self.files_fingerprint()
+        files = ("select id, filename, ino, subvol, size, mtime, "
+                 "quote(digest), flags & ~0x40 from files order by id")
+        files_before = self.hf_query(files)
         extents_before = self.extents_fingerprint()
 
         self.dm("--prune-block-hashes")
         self.assertDmOk()
-        self.assertEqual(files_before, self.files_fingerprint())
+        self.assertEqual(files_before, self.hf_query(files))
         self.assertEqual(extents_before, self.extents_fingerprint())
 
         # And a later rescan is still incremental, not a full re-hash.

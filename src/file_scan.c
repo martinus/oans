@@ -580,10 +580,17 @@ static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 	return fs_lock_settle(lock, path, support) || fs_probe_refused(walk);
 }
 
-/* Mark a row this binary has checked; a failure costs one more fiemap. */
+struct checked_unit {
+	int64_t fileid;
+	unsigned int flags;
+};
+
+/* Mark a row this binary has checked; a failure costs one more check. */
 static int mark_checked_work(struct dbhandle *wdb, void *arg)
 {
-	dbfile_add_file_flags(wdb, *(int64_t *)arg, FILE_SCAN_CHECKED);
+	struct checked_unit *u = arg;
+
+	dbfile_add_file_flags(wdb, u->fileid, u->flags);
 	return 0;
 }
 static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
@@ -603,14 +610,15 @@ static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
  *   extent's digest (FILE_HOLE_EXTENT_CHECKED,
  *   hash_core_hole_read_before()).
  *
- * One fiemap per such row, once: a file that has none gets the bits and is
- * not asked again, and one that has any is rehashed, which sets them too.
+ * One fiemap per such row, once: a file that has none gets the bits (added to
+ * *mark) and is not asked again, and one that has any is rehashed, which sets
+ * them too.
  *
  * A file that cannot be opened or mapped keeps its row and is asked again
  * next run: hashing would fail on it the same way.
  */
-static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
-			uint64_t size, unsigned int flags)
+static bool scan_row_ok(const char *path, uint64_t size, unsigned int flags,
+			unsigned int *mark)
 {
 	bool not_regular;
 	_cleanup_(closefd) int fd = open_listed_file(path, &not_regular);
@@ -642,8 +650,67 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 		}
 	}
 
-	scanw_unit(fs->writer, &mark_checked_ops, &fileid);
+	*mark |= FILE_SCAN_CHECKED;
 	return true;
+}
+
+/*
+ * Whether the row has every kind of hash this run needs: an unchanged file is
+ * not hashed again, so without this a run with other --dedupe-options than the
+ * one that hashed it would find nothing in it. A row an older binary wrote does
+ * not say; its stored hashes are asked, and what they tell goes into *mark.
+ */
+static bool row_has_kinds(const struct filescan *fs, struct dbhandle *db,
+			  const struct file *row, unsigned int *mark)
+{
+	unsigned int need = scan_hash_kinds(&fs->params.hash);
+
+	if (!(need & ~row->flags))
+		return true;
+	if (row->flags & FILE_HASH_KINDS_KNOWN)
+		return false;
+	*mark |= dbfile_stored_hash_kinds(db, row->id) | FILE_HASH_KINDS_KNOWN;
+	return !(need & ~*mark);
+}
+
+/*
+ * Whether the row of an unchanged file, hashed to its end, can stand. What an
+ * older binary's row turned out to have is written down, so it is asked once.
+ */
+static bool row_is_current(struct filescan *fs, struct dbhandle *db,
+			   const char *path, const struct file *row)
+{
+	unsigned int mark = 0;
+
+	if (!row_has_kinds(fs, db, row, &mark))
+		return false;
+	if ((row->flags & FILE_SCAN_CHECKED) != FILE_SCAN_CHECKED &&
+	    !scan_row_ok(path, row->size, row->flags, &mark))
+		return false;
+	if (mark)
+		scanw_unit(fs->writer, &mark_checked_ops,
+			   &(struct checked_unit){ row->id, mark });
+	return true;
+}
+
+/*
+ * Whether this run may carry on from the row's checkpoint: the interrupted run
+ * computed every kind of hash this one needs, or the part before the checkpoint
+ * would be left without. Of an older binary's checkpoint only the block hashes
+ * are asked for here; adopt_resume() (scan_hash.c) sees whether it lacks an
+ * extent digest, and extent rows may be missing because none was complete.
+ */
+static bool checkpoint_has_kinds(const struct filescan *fs, struct dbhandle *db,
+				 const struct file *row)
+{
+	unsigned int missing = scan_hash_kinds(&fs->params.hash) & ~row->flags;
+
+	if (!missing)
+		return true;
+	if (row->flags & FILE_HASH_KINDS_KNOWN)
+		return false;
+	return !(missing & FILE_BLOCK_HASHES &
+		 ~dbfile_stored_hash_kinds(db, row->id));
 }
 
 struct seq_unit {
@@ -777,8 +844,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 
 	/* Database is up-to-date, nothing more to do */
 	if (unchanged && dbfile.digest_valid && !file_renamed &&
-	    ((dbfile.flags & FILE_SCAN_CHECKED) == FILE_SCAN_CHECKED ||
-	     scan_row_ok(fs, path, dbfile.id, dbfile.size, dbfile.flags))) {
+	    row_is_current(fs, db, path, &dbfile)) {
 		/* still on disk: prune can skip it */
 		scan_seen_mark_file(&fs->seen, dbfile.id);
 		return 0;
@@ -804,9 +870,11 @@ static int __scan_file(struct filescan *fs, const char *path,
 	 * interrupted partway through hashing it, and may have left enough state
 	 * to carry on from (#159). Only its own hashing is picked up - the row
 	 * itself stays exactly as it was, since rewriting it would cascade the
-	 * checkpoint and the hashes already stored straight back out.
+	 * checkpoint and the hashes already stored straight back out. (Which is
+	 * what happens to a checkpoint this run cannot use.)
 	 */
-	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed)
+	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed &&
+	    checkpoint_has_kinds(fs, db, &dbfile))
 		resumed = scan_hash_resume(&fs->hash, db, dbfile.id,
 					   dbfile.size, dbfile.mtime,
 					   dbfile.filename, &resume);

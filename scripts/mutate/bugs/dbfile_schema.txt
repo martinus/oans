@@ -354,3 +354,24 @@
 ===
 	return open_handle(filename, false, 0);
 >>>
+
+# ------------------------------------------------- an older row's hashes
+
+# a whole-file member of an older hashfile counts as lacking its extent hashes
+# Not a shipped bug: whole-file dedupe deleted those rows, so the first run after
+# an upgrade hashes every duplicate again. Caught by
+# test_dbfile_stored_hash_kinds_go_by_the_rows.
+<<<
+"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+===
+"	then 0 else 0 end, "						\
+>>>
+
+# an inlined file counts as lacking the block hashes no run stores
+# Not a shipped bug: hashed again by the first partial run after an upgrade.
+# Caught by the same test.
+<<<
+"f.flags & 1 or exists (select 1 from blocks where fileid = f.id) "	\
+===
+"exists (select 1 from blocks where fileid = f.id) "			\
+>>>

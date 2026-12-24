@@ -679,3 +679,91 @@ MU_TEST(test_a_row_under_a_left_out_link_moves_to_the_visited_one) {
 	scan_roots_free(&fs.roots);
 	exclude_free();
 }
+
+/* A row of `flags`, hashed or left at a checkpoint, and its (unused) stat. */
+static struct walk_stat kinds_row(struct dbhandle *db, uint64_t ino,
+				  unsigned int flags, struct file *row)
+{
+	char name[32];
+	int64_t id;
+
+	snprintf(name, sizeof(name), "/rb/kinds%" PRIu64, ino);
+	id = put_file(db, name, ino, 0);
+	if (dbfile_set_file_flags(db, id, flags) ||
+	    dbfile_describe_file(db, ino, 0, row))
+		abort();
+	return (struct walk_stat){ .mode = S_IFREG | 0644, .ino = ino,
+				   .size = row->size, .mtime = row->mtime,
+				   .nlink = 1 };
+}
+
+/*
+ * An unchanged file is up to date only if its row has every kind of hash this
+ * run needs. One hashed without is hashed again; one hashed with more is not.
+ */
+MU_TEST(test_a_row_lacking_a_needed_kind_is_not_up_to_date) {
+	const unsigned int ext = FILE_EXTENT_HASHES, blk = FILE_BLOCK_HASHES;
+	const unsigned int has[] = { 0, ext, blk, ext | blk };
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	uint64_t ino = 910900;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(has); i++) {
+		for (unsigned int j = 0; j < ARRAY_SIZE(has); j++) {
+			_cleanup_(file_cleanup) struct file row = {0};
+			_cleanup_(rb_free) struct filescan fs;
+			struct walk_stat st = kinds_row(db, ++ino, has[i] |
+					FILE_SCAN_CHECKED |
+					FILE_HASH_KINDS_KNOWN, &row);
+			bool lacks = has[j] & ~has[i];
+
+			rb_init(&fs);
+			fs.params.hash.extent_hashes = has[j] & ext;
+			fs.params.hash.block_hashes = has[j] & blk;
+			mu_check(checkpoint_has_kinds(&fs, db, &row) == !lacks);
+			mu_assert_int_eq(0, __scan_file(&fs, row.filename, db,
+							&st));
+			mu_assert_int_eq(lacks, fs.rows.n);
+		}
+	}
+}
+
+/*
+ * A row from a binary that did not say which hashes it computed: the stored
+ * ones tell, once. What they tell is written down, whichever kind it is, so a
+ * later run that finds the rows deleted by the dedupe phase still knows.
+ */
+MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct extent_csum ext = { .loff = 0, .poff = 4096, .len = 4096 };
+	_cleanup_(file_cleanup) struct file row = {0}, bare = {0};
+	_cleanup_(rb_free) struct filescan fs;
+	struct file got = {0};
+	struct walk_stat st = kinds_row(db, 910951, FILE_SCAN_CHECKED, &row);
+	struct walk_stat none = kinds_row(db, 910952, FILE_SCAN_CHECKED, &bare);
+
+	mu_check(!dbfile_store_extent_hashes(db, row.id, 1, &ext));
+	rb_init(&fs);
+
+	/* A run that needs none asks nothing and writes nothing. */
+	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_check(!dbfile_describe_file(db, 910951, 0, &got));
+	mu_check(got.flags == FILE_SCAN_CHECKED);
+
+	fs.params.hash.extent_hashes = true;
+	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
+	mu_assert_int_eq(0, fs.rows.n);
+	file_cleanup(&got);
+	mu_check(!dbfile_describe_file(db, 910951, 0, &got));
+	mu_check(got.flags == (FILE_SCAN_CHECKED | FILE_EXTENT_HASHES |
+			       FILE_HASH_KINDS_KNOWN));
+	file_cleanup(&got);
+
+	mu_assert_int_eq(0, __scan_file(&fs, bare.filename, db, &none));
+	mu_assert_int_eq(1, fs.rows.n);
+
+	/* A checkpoint may have no extent row yet: adopt_resume() decides. */
+	mu_check(checkpoint_has_kinds(&fs, db, &bare));
+	fs.params.hash.block_hashes = true;
+	mu_check(!checkpoint_has_kinds(&fs, db, &bare));
+}

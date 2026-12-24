@@ -113,6 +113,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
 	MU_RUN(test_a_file_met_twice_is_scanned_once);
 	MU_RUN(test_a_row_under_a_left_out_link_moves_to_the_visited_one);
+	MU_RUN(test_a_row_lacking_a_needed_kind_is_not_up_to_date);
+	MU_RUN(test_an_older_row_is_asked_for_its_hashes_once);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
@@ -164,6 +166,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
+	MU_RUN(test_scan_hash_kinds_follow_the_parameters);
+	MU_RUN(test_a_checkpoint_says_which_hashes_its_run_computed);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);
@@ -265,6 +269,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_layout_matches_compares_every_record);
 	MU_RUN(test_dbfile_copying_a_donor_brings_all_three);
 	MU_RUN(test_dbfile_a_stored_file_round_trips_every_field);
+	MU_RUN(test_dbfile_stored_hash_kinds_go_by_the_rows);
+	MU_RUN(test_dbfile_dropping_block_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_a_lookup_runs_in_the_handles_lookaside);
 	MU_RUN(test_a_refused_write_is_reported_rather_than_swallowed);
 	MU_RUN(test_reads_still_answer_while_writes_are_refused);

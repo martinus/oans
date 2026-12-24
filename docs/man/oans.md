@@ -253,12 +253,15 @@ file is recorded once.
         dedupe that pure extent matching misses. Powerful but CPU-intensive and
         larger on disk. Default
         **off**. (This path is under active development and its semantics may
-        change.)
+        change.) With a hashfile, the first run with it re-hashes every file an
+        earlier run hashed without it.
 
     **[no]only_whole_files**
       ~ Restrict dedupe to entire, byte-identical files, disabling both extent-
         and block-level matching. The hashfile is smaller and some steps are
-        faster, but less duplication is found. Default **off**.
+        faster, but less duplication is found. Default **off**. The first run
+        without it re-hashes the files hashed with it, whose extents were not
+        recorded.
 
 ## Threads
 
@@ -385,7 +388,8 @@ to, a replay included.
 
     **\--stats** flags them when the stored scan configuration no longer uses
     partial matching. Pruning is explicit rather than automatic because a later
-    **\--dedupe-options=partial** run must re-hash the tree to rebuild them.
+    **\--dedupe-options=partial** run re-hashes the tree, once, to rebuild
+    them.
 
 <!-- -->
 

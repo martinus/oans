@@ -50,6 +50,12 @@ struct scan_resume {
 	bool v1;		/* saved by a binary that hashed holes into extents */
 };
 
+/*
+ * The kinds of hashes a run with these parameters computes, as the FILE_*_HASHES
+ * bits of files.flags (file_flags.h).
+ */
+unsigned int scan_hash_kinds(const struct hash_params *p);
+
 /* Release checksums nothing has taken ownership of yet. */
 void scan_resume_drop(struct scan_resume *resume);
 

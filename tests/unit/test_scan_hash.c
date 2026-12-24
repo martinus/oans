@@ -505,3 +505,44 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_assert_int_eq(2, after[2] - before[2]);	/* files hashed */
 	mu_assert_int_eq(3, wk.batches.files);
 }
+
+/* The hashes a run computes, as the flags its rows carry. */
+MU_TEST(test_scan_hash_kinds_follow_the_parameters) {
+	const unsigned int e = FILE_EXTENT_HASHES, b = FILE_BLOCK_HASHES;
+
+	mu_check(scan_hash_kinds(&(struct hash_params){0}) == 0);
+	mu_check(scan_hash_kinds(&(struct hash_params){
+				 .extent_hashes = true }) == e);
+	mu_check(scan_hash_kinds(&(struct hash_params){
+				 .block_hashes = true }) == b);
+	mu_check(scan_hash_kinds(&(struct hash_params){
+				 .extent_hashes = true,
+				 .block_hashes = true }) == (e | b));
+}
+
+/*
+ * A checkpoint's row says which hashes the run computed up to it, and only
+ * those: the run may have carried on from one that computed more.
+ */
+MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t id = put_unscanned_file(db, "/hb/kinds", 930700, 0);
+	unsigned char state[8] = {0};
+	struct scan_checkpoint cp = { .loff = 4096, .size = 8192, .mtime = 1,
+				      .file_state = state };
+	struct hash_rows rows = {0};
+	struct checkpoint_unit u = { .rows = &rows, .fileid = id, .cp = &cp };
+	const unsigned int kinds[] = { FILE_BLOCK_HASHES | FILE_EXTENT_HASHES,
+				       FILE_EXTENT_HASHES };
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(kinds); i++) {
+		_cleanup_(file_cleanup) struct file got = {0};
+
+		u.kinds = kinds[i];
+		mu_assert_int_eq(0, checkpoint_work(db, &u));
+		mu_assert_int_eq(0, dbfile_describe_file(db, 930700, 0, &got));
+		mu_check(got.flags == (kinds[i] | FILE_HASH_KINDS_KNOWN));
+	}
+	mu_check(dbfile_query_u64(db->db,
+		 "select count(*) from scan_checkpoints") == 1);
+}

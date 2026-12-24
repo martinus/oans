@@ -195,6 +195,12 @@ static inline unsigned int checkpoint_pause_at(const struct scan_hash *sh)
 #endif
 }
 
+unsigned int scan_hash_kinds(const struct hash_params *p)
+{
+	return (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+	       (p->block_hashes ? FILE_BLOCK_HASHES : 0);
+}
+
 void scan_resume_drop(struct scan_resume *resume)
 {
 	if (resume->csum)
@@ -570,6 +576,7 @@ static void job_progress(void *arg, uint64_t bytes)
 struct checkpoint_unit {
 	struct hash_rows *rows;
 	int64_t fileid;
+	unsigned int kinds;	/* scan_hash_kinds() */
 	const struct scan_checkpoint *cp;
 };
 
@@ -583,6 +590,14 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
 		ret = store_block_batch(u->rows, u->fileid, wdb);
 	if (!ret)
 		ret = dbfile_store_checkpoint(wdb, u->fileid, u->cp);
+	/*
+	 * A run that needs a kind this one leaves out must not carry on from
+	 * here. Set, not added: a run that resumed one computing more did not
+	 * keep that up. No other flag means anything before the digest.
+	 */
+	if (!ret)
+		ret = dbfile_set_file_flags(wdb, u->fileid,
+					    u->kinds | FILE_HASH_KINDS_KNOWN);
 	return ret;
 }
 
@@ -636,7 +651,9 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 	cp.has_ext_state = ext.saved;
 
 	return scanw_unit(w, &ops,
-			  &(struct checkpoint_unit){ &hc->rows, fileid, &cp });
+			  &(struct checkpoint_unit){ &hc->rows, fileid,
+						    scan_hash_kinds(&hc->p),
+						    &cp });
 }
 
 /*
@@ -1241,6 +1258,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 				.filesize = hc.filesize,
 				.fileid = file->fileid,
 				.fd = job.fd,
+				.kinds = scan_hash_kinds(&hc.p),
 				.readonly_subvol = cfg->readonly_subvol,
 				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
 				.tprogress = tprogress,
@@ -1353,7 +1371,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.tprogress = tprogress,
 		.rows = hash_core_take_rows(&hc),
 		.fileid = file->fileid,
-		.flags = FILE_SCAN_CHECKED |
+		.flags = FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN |
+			 scan_hash_kinds(&hc.p) |
 			 (inlined ? FILE_INLINED : 0) |
 			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
 		.nr_extents = hc.fiemap->fm_mapped_extents,

@@ -108,6 +108,9 @@ class InterruptResumeTest(DuperemoveTest):
         self.dm("-r", tree, "--dedupe-options=only_whole_files", env=STOP)
         self.assertEqual(0, self.rc, self.out)
         self.assertEqual(1, self.hf_count("scan_checkpoints"))
+        # As an older binary left it: the row does not say that the run computed
+        # no extent hashes, which alone would refuse it (test_hash_kinds.py).
+        self.hf_exec("update files set flags = null")
 
         self.dm("-r", tree, env=CKPT)
         self.assertEqual(0, self.rc, self.out)

@@ -30,6 +30,7 @@ paths:
 - Repair per row via `flags` bits, never a `DB_FILE_MINOR` bump or a global "done" key: unchanged files are never rehashed, and one hashfile covers trees scanned on different days. Set the bits on every file hashed or copied. Old binaries read only `& 1`/`& 2`; one that rewrites a row drops the bits (costs one more fiemap).
   - `FILE_UNWRITTEN_CHECKED` (`& 4`): an up-to-date row without it costs one fiemap; rehash if it has an `UNWRITTEN` extent, else just mark.
   - `FILE_EOF_EXTENT_CHECKED` (`& 8`), same fiemap (`scan_row_ok()`): the EOF extent runs past the size and is not always `FIEMAP_EXTENT_LAST`; `process_extents()` must allow the overshoot on any extent (`fallocate -n`). `FILE_SCAN_CHECKED` = both.
+  - The hash kinds (`& 32` extents, `& 64` blocks, `& 128` known) are repaired the same way but judged by the stored rows, not a fiemap (`hashfile-schema.md`).
   - `FILE_HOLE_EXTENT_CHECKED` (`& 16`): rehash when a data extent follows a gap unaligned to the hash block, or a preallocated extent; deliberately wider than exact (`hash_core_hole_read_before()`).
 
 ## Checkpoints across versions
