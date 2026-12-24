@@ -3084,6 +3084,49 @@ MU_TEST(test_dedupe_io_passes_over_a_hole_of_all_files) {
 }
 
 /*
+ * The same for ranges inside their files, each at an offset of its own: the
+ * maps are read, the holes found and the storage counted from where each begins.
+ */
+MU_TEST(test_dedupe_io_finds_holes_and_storage_inside_the_files) {
+	const uint64_t blocks = 200, len = blocks * FK_BS, size = 2 * len;
+	const uint64_t at[2] = { 4, 7 };
+	unsigned char digest[DIGEST_LEN] = { 1 };
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+	struct dedupe_batch *b;
+	struct dedupe_report r;
+	int idx[2];
+
+	fk_copies(idx, 2, size);
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	for (int i = 0; i < 2; i++) {
+		struct fk_file *f = &fk.files[idx[i]];
+		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
+						  size);
+
+		f->tok[at[i]] = 77;
+		f->tok[at[i] + blocks - 1] = 78;
+		fk_punch(idx[i], at[i] + 1, blocks - 2);
+		mu_check(rec && !insert_one_result(dedupe_batch_extents(b),
+						   digest, rec, at[i] * FK_BS,
+						   len, f->phys[at[i]]));
+		rec->ino = fk_scanned_ino(idx[i]);
+	}
+	fk_push_seal(b);
+	r = fk_end(&run);
+
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk.calls[0].src_off == 4 * FK_BS && fk.calls[0].len == FK_BS);
+	mu_check(fk.calls[0].dest_off[0] == 7 * FK_BS);
+	mu_check(fk.calls[1].src_off == 203 * FK_BS &&
+		 fk.calls[1].len == FK_BS);
+	mu_check(fk.calls[1].dest_off[0] == 206 * FK_BS);
+	mu_check(r.dest_deduped == 1);
+	mu_check(r.reclaimed == 2 * FK_BS);
+	mu_check(fk_all_closed());
+}
+
+/*
  * A target that is all hole, beside a file of zeros and another hole. The
  * zeros go to the hole and are freed; the holes hold nothing and are left
  * alone. The second run has nothing to do: it reported the whole length again,
