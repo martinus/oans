@@ -238,7 +238,6 @@ int insert_one_result(struct results_tree *res, unsigned char *digest,
 		return ENOMEM;
 
 	extent_poff(extent) = poff;
-	extent_plen(extent) = len;
 	extent_shared_bytes(extent) = 0;
 	dext = find_alloc_dext(res, digest, len);
 	if (!dext) {

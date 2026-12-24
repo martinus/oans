@@ -900,6 +900,7 @@ static void sink_commit(const struct dedupe_sink_ops *sink,
 	dbfile_get_lock_stats(&probe->locks_before, &contended, &wait_ns);
 	sink->commit_group(sink->arg,
 		&(struct dedupe_sink_group){ .whole_file = whole_file,
+					     .len = 8192,
 					     .n = n, .rows = rows,
 					     .locked = sink_locked,
 					     .ctx = probe });

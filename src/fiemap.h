@@ -43,13 +43,14 @@ struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 			       uint64_t start, uint64_t length);
 
 /*
- * Physical offset of the first extent overlapping [start, start+length), via a
- * single fiemap ioctl. Returns 0 and sets *poff on success, -1 on error or when
- * the range maps no extents.
+ * The disk address of [start, start+length), via a single fiemap ioctl; for a
+ * range inside a compressed extent, the extent's. In *poff, 0 when no single
+ * record covers the range. Ranges of one length with the same address, not 0,
+ * share all their storage as fiemap_maps_share() has it. Returns 0 on success,
+ * -1 on error or when the range maps no extents.
  */
-int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
-			     uint64_t start, uint64_t length, uint64_t *poff);
-
+int fiemap_range_poff(const struct dedupe_io_ops *io, int fd,
+		      uint64_t start, uint64_t length, uint64_t *poff);
 /*
  * Count how much of the area between start_off and end_off is shared.
  */
@@ -57,18 +58,22 @@ int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 			size_t start_off, size_t end_off, uint64_t *shared);
 
 /*
- * True if [dest_off, dest_off+len) described by `dm` already resolves to the
- * same stored extents as [tgt_off, tgt_off+len) described by `tgt` - i.e. the
- * two ranges share all their storage, so deduping them would be a byte-for-byte
- * no-op. Both maps come from do_fiemap_range(); a caller comparing one target
- * against many destinations fetches the target's once.
+ * True if [dest_off, dest_off+len) described by `dm` is already on the stored
+ * extents [tgt_off, tgt_off+len) described by `tgt` is on, place by place, so
+ * deduping them would free nothing. Both maps come from do_fiemap_range(); a
+ * caller comparing one target against many destinations fetches the target's
+ * once.
  *
- * Compares coverage, not extent records: the same storage may be described
- * with different record boundaries in each file. Matching holes count as
- * shared, and so do two ranges that are all hole. Conservative otherwise -
- * returns false on any missing map, any difference it cannot prove away, or any
- * extent without a real physical location - so a caller only ever skips a
- * genuine no-op, never a real dedupe.
+ * Only for ranges with equal digests: of a compressed extent it is not known
+ * which part a range refers to, so two parts of one count as shared whatever
+ * they hold. Skipping such a pair loses nothing, also if a digest is stale: the
+ * target keeps the whole extent on disk.
+ *
+ * Compares storage, not extent records: it may be described with different
+ * record boundaries in each file. Matching holes count as shared, and so do two
+ * ranges that are all hole. Conservative otherwise - returns false on any
+ * missing map, any difference it cannot prove away, or any extent without a
+ * real physical location.
  *
  * `len` must be what the kernel would actually dedupe, i.e. run it through
  * dedupe_shareable_len() first. A trailing partial block is never shared, so

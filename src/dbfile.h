@@ -451,8 +451,14 @@ bool dbfile_group_open(struct dbhandle *db);
  */
 int dbfile_snapshot_begin(struct dbhandle *db);
 int dbfile_snapshot_end(struct dbhandle *db);
+/*
+ * [loff, loff + len) of a file is at disk address `poff` now, 0 for not known.
+ * A stored poff is the address of the row's whole extent, or 0: a row that is
+ * that range gets `poff`, one the range only overlaps (a group of the block
+ * search) gets 0, since the rest of it is where it was.
+ */
 int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
-				uint64_t loff, uint64_t poff);
+			      uint64_t loff, uint64_t len, uint64_t poff);
 
 /*
  * This is used for printing so we can get away with chars from sqlite

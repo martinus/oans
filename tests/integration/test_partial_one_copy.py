@@ -11,12 +11,16 @@ still ask the kernel for ranges that are shared: a source inside an extent is
 not recognised as such.)
 """
 
+import fcntl
 import os
+import struct
 
 from harness import DuperemoveTest, block_map, fiemap_extents, requires_reflink
 
 BS = 4096
 KiB = 1 << 10
+MiB = 1 << 20
+FICLONERANGE = (1 << 30) | (32 << 16) | (0x94 << 8) | 13
 
 
 @requires_reflink
@@ -134,3 +138,35 @@ class PartialOneCopyTest(DuperemoveTest):
                          [b[k] for k in range(64, 80)],
                          [c[k] for k in range(1, 49)])
         self.assertEqual([a[k] for k in range(64)], [b[k] for k in range(64)])
+
+    def test_an_extent_the_search_moved_a_part_of(self):
+        """The search moves the first 128 KiB of x's extent onto t, which has
+        them from y's. x's row then said that all of the extent is at y's, and
+        the first run to see y took the two for shared, for good."""
+        same = os.urandom(MiB)
+        y = self.two_extents("u/y", same, os.urandom(64 * KiB))
+        x = self.two_extents("t/x", same, os.urandom(64 * KiB))
+        t = self.path("t/t")
+        with open(y, "rb") as src, open(t, "wb") as dst:
+            fcntl.ioctl(dst, FICLONERANGE,
+                        struct.pack("qQQQ", src.fileno(), 0, 128 * KiB, 0))
+            dst.seek(128 * KiB)
+            dst.write(os.urandom(64 * KiB))
+        options = ("-rd", "--dedupe-options=partial", "-b", "4K")
+
+        # The search takes the file with the smallest id as the target.
+        self.dm("--dedupe-options=partial", "-b", "4K", t)
+        self.assertDmOk("t alone, no dedupe")
+        self.dm(*options, self.path("t"))
+        self.assertDmOk("without y")
+        self.sync()
+        first, all_of_it = block_map(x), block_map(y)
+        self.assertEqual([first[k] for k in range(32)],
+                         [all_of_it[k] for k in range(32)])
+        self.assertNotEqual(first[32], all_of_it[32], "nothing left to test")
+
+        self.dm(*options, self.path("t"), self.path("u"))
+        self.assertDmOk("with y")
+        self.sync()
+        x, y = block_map(x), block_map(y)
+        self.assertEqual([y[k] for k in range(256)], [x[k] for k in range(256)])

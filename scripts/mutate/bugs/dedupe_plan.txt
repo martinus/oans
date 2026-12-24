@@ -52,20 +52,19 @@
 # test_dedupe_io_culls_against_the_target_not_pairwise and
 # test_plan_cull_by_poff_drops_only_what_shares_the_target.
 <<<
-	return member != target && extent_poff(member) == tgt_poff &&
-	       !disk_extent_grew(dext, member);
+	return member != target && extent_poff(target) != 0 &&
+	       extent_poff(member) == extent_poff(target);
 ===
 	const struct extent *prev;
 	bool dup = false;
 
-	list_for_each_entry(prev, &dext->de_extents, e_list) {
+	list_for_each_entry(prev, &member->e_parent->de_extents, e_list) {
 		if (prev == member)
 			break;
 		if (extent_poff(prev) == extent_poff(member))
 			dup = true;
 	}
-	return member != target && dup && extent_poff(member) != 0 &&
-	       !disk_extent_grew(dext, member);
+	return member != target && dup && extent_poff(member) != 0;
 >>>
 
 # the cull is never run on the group

@@ -27,7 +27,8 @@ against the working tree - and checks that both give the same result:
 
 The hashfiles are generated once and cached in --workdir. Each profile is one
 shape a real hashfile can have; add one to PROFILES and nothing else changes.
-The cases are the three kinds of run: a first scan (everything is new), half
+The updates a worker makes for each member of a group are timed over 20,000 rows
+and rolled back. The cases are the three kinds of run: a first scan (everything is new), half
 of the hashfile new, and one new generation (a scheduled run).
 
 Needs: python3, git and a C preprocessor (cc -E) to expand the SQL macros. The
@@ -76,7 +77,13 @@ COUNTS = {
                       ("COUNT_EXTENTS_WORK(EXTENTS_GROUP_IS_NEW)",
                        'COUNT_EXTENTS_WORK("1")')],
 }
-QUERIES = list(COUNTS) + list(LOADERS)
+# What the workers write after an extent group, once per member, one version's
+# spellings of it, newest first: rows that are the range, then (not in every
+# version) rows that a range of the block search is only a part of.
+UPDATES = {"update-poff": ["UPDATE_EXTENT_POFF"],
+           "forget-poff": ["FORGET_EXTENT_POFF"]}
+UPDATE_ROWS = 20_000
+QUERIES = list(COUNTS) + list(LOADERS) + list(UPDATES)
 CASES = ["first", "half", "one"]
 SCHEMA = ["CREATE_TABLE_FILES", "CREATE_TABLE_EXTENTS", "CREATE_TABLE_BLOCKS",
           "CREATE_FILES_DEDUPESEQ_INDEX", "CREATE_SEARCH_INDEXES"]
@@ -124,6 +131,7 @@ def expand(source, exprs):
 
 def sql_for(source):
     exprs = [LOADERS[q][0] for q in LOADERS] + SCHEMA + \
+            [e for es in UPDATES.values() for e in es] + \
             [e for pairs in COUNTS.values() for pair in pairs for e in pair]
     return expand(source, exprs)
 
@@ -341,7 +349,34 @@ def measure(db, query, sql, first, last):
     return total_t, total_w, groups
 
 
+def measure_update(path, query, sql):
+    """UPDATE_ROWS rows spread over the hashfile, each updated on its own in one
+    transaction, which is rolled back: nothing is written to the file."""
+    db = sqlite3.connect(path, isolation_level=None)
+    db.execute("pragma journal_mode = memory")
+    db.execute("pragma cache_spill = off")
+    last = db.execute("select max(rowid) from extents").fetchone()[0]
+    rows = [db.execute("select fileid, loff, len from extents where rowid = ?",
+                       (1 + i * last // UPDATE_ROWS,)).fetchone()
+            for i in range(UPDATE_ROWS)]
+    if query == "update-poff":
+        args = [(1, f, o, n)[:4 if "?4" in sql else 3] for f, o, n in rows]
+    else:               # the last block of the row
+        args = [(f, o + n - 4096, 4096) for f, o, n in rows]
+    db.execute("begin")
+    w0, t0 = written(), time.perf_counter()
+    for a in args:
+        db.execute(sql, a)
+    t, w = time.perf_counter() - t0, written() - w0
+    changed = db.total_changes
+    db.execute("rollback")
+    db.close()
+    return t, w, (changed,)
+
+
 def describe(result, query):
+    if query in UPDATES:
+        return f"{result[0]} rows"
     if query in COUNTS:
         return f"{result[0]} groups"
     return f"{sum(len(m) for g in result for m in g.values())} rows"
@@ -382,6 +417,8 @@ def main():
                 if all(table[e] for e in pair):
                     return tuple(table[e] for e in pair)
             return None
+        if q in UPDATES:
+            return next((table[e] for e in UPDATES[q] if table[e]), None)
         return table[LOADERS[q][0]]
 
     cases = args.case or CASES
@@ -408,21 +445,25 @@ def main():
         print(f"\n{hdr}")
         for q in args.query or QUERIES:
             b, n = sql(base_sql, q), sql(new_sql, q)
-            if not b or not n:
+            if not n or (not b and q not in UPDATES):
                 print(f"{profile:11} {q:14} (not in one of the two versions)")
                 continue
             # The same SQL on both sides is timed once: a loader nobody
             # changed would otherwise cost a full second run for "same".
-            sides = (("new", n),) if b == n else (("base", b), ("new", n))
-            for case in cases:
+            sides = (("new", n),) if b in (n, None) else \
+                (("base", b), ("new", n))
+            for case in ["each"] if q in UPDATES else cases:
                 best = {}
                 for _ in range(args.rounds):
                     for side, s in sides:
-                        r = measure(db, q, s, start[case], last)
+                        r = measure_update(path, q, s) if q in UPDATES \
+                            else measure(db, q, s, start[case], last)
                         if side not in best or r[0] < best[side][0]:
                             best[side] = r
                 if b == n:
                     base, verdict = "        =          =", "SQL unchanged"
+                elif not b:
+                    base, verdict = "        -          -", "not in the base"
                 else:
                     same = best["base"][2] == best["new"][2]
                     differ |= not same

@@ -41,18 +41,24 @@
 # since the workers wrote the hashfile themselves. The SQL behind the real sink
 # is dedupe_load.txt's.
 
-# a member whose rescan failed still gets its poff written
-# A member whose FIEMAP fails after the dedupe keeps the offset loaded from
-# the hashfile, so its row would be rewritten with what it already says, or
-# with whatever a partial answer left behind. Caught by
+# a member whose rescan failed keeps the address it had
+# It is moved all the same, so the row names storage it left and another file
+# may be on: the next run's cull would take the two for shared. Caught by
 # test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member and
 # test_dedupe_sink_forgets_a_member_that_is_gone.
 <<<
-		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
-			continue;
+	extent->e_poff = 0;
+	if (filerec_open(extent->e_file, true, io))
 ===
-		if (!whole_file_dedup)
-			fiemap_scan_extent(env->io, extent);
+	if (filerec_open(extent->e_file, true, io))
+>>>
+
+# the group's length does not reach the sink
+# No row is then a member's, and each loses its address. Caught by
+# test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
+<<<
+		.len		= dext->de_len,
+===
 >>>
 
 # the rows carry the poff loaded from the hashfile, not the rescanned one
@@ -62,8 +68,8 @@
 # test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
 <<<
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
-		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
-			continue;
+		if (!whole_file_dedup)
+			fiemap_scan_extent(env->io, extent);
 		rows[n++] = (struct dedupe_sink_row){
 			.fileid	= extent->e_file->fileid,
 			.loff	= extent->e_loff,
@@ -75,8 +81,8 @@
 	list_for_each_entry(extent, &dext->de_extents, e_list) {
 		uint64_t loaded = extent->e_poff;
 
-		if (!whole_file_dedup && fiemap_scan_extent(env->io, extent))
-			continue;
+		if (!whole_file_dedup)
+			fiemap_scan_extent(env->io, extent);
 		rows[n++] = (struct dedupe_sink_row){
 			.fileid	= extent->e_file->fileid,
 			.loff	= extent->e_loff,
@@ -125,9 +131,11 @@
 # test_dedupe_sink_stores_the_rescanned_poff_of_each_extent_member.
 <<<
 		.whole_file	= whole_file_dedup,
+		.len		= dext->de_len,
 		.n		= n,
 ===
 		.whole_file	= true,
+		.len		= dext->de_len,
 		.n		= n,
 >>>
 

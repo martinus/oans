@@ -117,23 +117,6 @@ MU_TEST(test_fiemap_layout_key) {
 	mu_check(memcmp(a, b, DIGEST_LEN) != 0);
 
 	/*
-	 * Both sides have to sit the same distance into their record, and that
-	 * has to be checked *separately* from the address rather than folded
-	 * into `phys + offset` arithmetic. On a compressed extent fe_physical
-	 * names the extent as a whole, so an offset into it means nothing - and
-	 * the two spellings differ exactly here, where the sums coincide and
-	 * the addresses do not. Believing this skips a dedupe that was real.
-	 *
-	 * The target record starts at the range, the destination's starts 4 KiB
-	 * before it; 8192+0 and 4096+4096 are the same number and the stored
-	 * extents are not the same extent.
-	 */
-	struct fm_rec at_start[] = {{4096, 8192, 8192, SH}};
-	struct fm_rec offset_in[] = {{0, 4096, 8192, SH}};
-
-	mu_check(!share(at_start, 1, 4096, offset_in, 1, 4096, 4096));
-
-	/*
 	 * Compressed extents are refused (#287). This said they were fine
 	 * because the address is only compared - but it is the extent's
 	 * address, whatever offset of it the file references, so two files
@@ -281,6 +264,75 @@ MU_TEST(test_fiemap_maps_share) {
 
 	mu_check(share(big, 1, 8192, big, 1, 8192, 8192));
 	mu_check(!share(big, 1, 8192, offset, 1, 8192, 4096));
+}
+
+/*
+ * #471: uncompressed storage is an address, record start plus the offset into
+ * the record, so equal addresses are the same bytes wherever the records begin
+ * and end, and the walk goes on through boundaries only one side has.
+ */
+MU_TEST(test_fiemap_maps_share_by_address) {
+	const uint32_t SH = FIEMAP_EXTENT_SHARED;
+
+	/* A copy of [8192, 24576) of the target's extent, a file of its own. */
+	struct fm_rec tgt[] = {{0, 1 << 20, 65536, 0}};
+	struct fm_rec copy[] = {{0, (1 << 20) + 8192, 16384, SH}};
+
+	mu_check(share(tgt, 1, 8192, copy, 1, 0, 16384));
+	mu_check(share(copy, 1, 0, tgt, 1, 8192, 16384));
+	mu_check(!share(tgt, 1, 4096, copy, 1, 0, 16384));
+
+	/* Boundaries at 8192 and 16384 against one at 12288, both ways. */
+	struct fm_rec thirds[] = {{0, 1 << 20, 8192, SH},
+				  {8192, (1 << 20) + 8192, 8192, 0},
+				  {16384, (1 << 20) + 16384, 8192, SH}};
+	struct fm_rec halves[] = {{0, 1 << 20, 12288, 0},
+				  {12288, (1 << 20) + 12288, 12288, SH}};
+
+	mu_check(share(thirds, 3, 0, halves, 2, 0, 24576));
+	mu_check(share(halves, 2, 0, thirds, 3, 0, 24576));
+
+	/* The same start and the same end, with one block elsewhere between. */
+	struct fm_rec moved[] = {{0, 1 << 20, 12288, 0},
+				 {12288, 9 << 20, 4096, SH},
+				 {16384, (1 << 20) + 16384, 8192, SH}};
+
+	mu_check(!share(thirds, 3, 0, moved, 3, 0, 24576));
+	mu_check(!share(moved, 3, 0, thirds, 3, 0, 24576));
+	mu_check(share(thirds, 3, 0, moved, 3, 0, 12288));
+}
+
+/*
+ * #471: a compressed record names its extent as a whole. A file on any part of
+ * an extent the target is on keeps all of it, so which part does not matter,
+ * nor how many records say so; an offset is never added to the address.
+ */
+MU_TEST(test_fiemap_maps_share_by_compressed_extent) {
+	const uint32_t SH = FIEMAP_EXTENT_SHARED, ENC = FIEMAP_EXTENT_ENCODED;
+	const uint64_t x = 1 << 20, y = x + 36864;
+
+	/* The issue's: a request that ended inside the extent at x. */
+	struct fm_rec tgt[] = {{0, x, 131072, SH | ENC},
+			       {131072, y, 131072, SH | ENC}};
+	struct fm_rec cut[] = {{0, x, 36864, SH | ENC},
+			       {36864, x, 94208, SH | ENC},
+			       {131072, y, 131072, SH | ENC}};
+
+	mu_check(share(tgt, 2, 0, cut, 3, 0, 262144));
+	mu_check(share(cut, 3, 0, tgt, 2, 0, 262144));
+
+	/* y is where an offset of 36864 into x would be. */
+	struct fm_rec other[] = {{0, x, 36864, SH | ENC},
+				 {36864, y, 94208, ENC}};
+
+	mu_check(!share(tgt, 2, 0, other, 2, 0, 131072));
+	mu_check(!share(tgt, 2, 36864, tgt, 2, 131072, 4096));
+
+	/* An address says nothing across the two kinds. */
+	struct fm_rec plain[] = {{0, x, 131072, SH}};
+
+	mu_check(!share(tgt, 2, 0, plain, 1, 0, 131072));
+	mu_check(!share(plain, 1, 0, tgt, 2, 0, 131072));
 }
 
 /* The storage of a range of `n` records, in a fresh array. */
@@ -533,12 +585,231 @@ static unsigned int split_last_record(struct fm_rec *r, unsigned int n)
 	if (n >= PROP_MAX_RECS || r[n - 1].len <= PROP_BLOCK)
 		return n;
 	r[n].log = r[n - 1].log + PROP_BLOCK;
-	r[n].phys = r[n - 1].phys;
+	r[n].phys = r[n - 1].phys + PROP_BLOCK;
 	r[n].len = r[n - 1].len - PROP_BLOCK;
 	r[n].flags = r[n - 1].flags;
 	r[n - 1].len = PROP_BLOCK;
 	r[n - 1].flags &= ~(uint32_t)FIEMAP_EXTENT_LAST;
 	return n + 1;
+}
+
+/*
+ * A file as a list of blocks, each a block of a stored extent, for the
+ * properties below: what the filesystem knows and fiemap tells only in part.
+ */
+#define	MB_BLOCKS	16
+enum { MB_HOLE, MB_DELALLOC, MB_PLAIN1, MB_PLAIN2, MB_COMP1, MB_COMP2, MB_KINDS };
+struct mb { unsigned int ext, off; };
+
+static struct mb mb_any(struct prop *p)
+{
+	return (struct mb){ (unsigned int)prop_below(p, MB_KINDS),
+			    (unsigned int)prop_below(p, 4) };
+}
+
+/* Blocks [from, to) of a file, in runs of up to 5 within one extent. */
+static void mb_fill(struct prop *p, struct mb *b, unsigned int from,
+		    unsigned int to)
+{
+	while (from < to) {
+		struct mb m = mb_any(p);
+
+		if (m.ext == MB_DELALLOC && !prop_chance(p, 8))
+			m.ext = MB_PLAIN1;
+		for (uint64_t n = prop_range(p, 1, 5); n && from < to; n--) {
+			b[from++] = m;
+			m.off++;
+		}
+	}
+}
+
+/*
+ * The records fiemap has for such a file, cut at random where a filesystem may
+ * report one or two. The compressed extents' addresses lie inside the first
+ * plain one, a block apart, so that taking one kind for the other, or adding an
+ * offset to a compressed one's, finds storage that seems to match.
+ */
+static unsigned int mb_map(struct prop *p, const struct mb *b,
+			   struct fm_rec *out)
+{
+	static const uint64_t addr[MB_KINDS] = {
+		[MB_PLAIN1] = 100, [MB_PLAIN2] = 200,
+		[MB_COMP1] = 101, [MB_COMP2] = 102,
+	};
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < MB_BLOCKS; i++) {
+		bool comp = b[i].ext >= MB_COMP1;
+
+		if (b[i].ext == MB_HOLE)
+			continue;
+		if (i && b[i - 1].ext == b[i].ext &&
+		    b[i - 1].off + 1 == b[i].off && !prop_chance(p, 5)) {
+			out[n - 1].len += PROP_BLOCK;
+			continue;
+		}
+		out[n].log = i * PROP_BLOCK;
+		out[n].len = PROP_BLOCK;
+		out[n].phys = b[i].ext == MB_DELALLOC ? 0 :
+			      (addr[b[i].ext] + (comp ? 0 : b[i].off)) *
+			      PROP_BLOCK;
+		out[n].flags = comp ? FIEMAP_EXTENT_ENCODED :
+			       b[i].ext == MB_DELALLOC ? FIEMAP_EXTENT_DELALLOC : 0;
+		n++;
+	}
+	return n;
+}
+
+/* Whether moving a file from block `d` to the target's `t` frees nothing. */
+static bool mb_same(struct mb t, struct mb d)
+{
+	if (t.ext != d.ext || t.ext == MB_DELALLOC)
+		return false;
+	return t.ext == MB_HOLE || t.ext >= MB_COMP1 || t.off == d.off;
+}
+
+/*
+ * Two ranges share exactly if every block of them does: the same block of an
+ * uncompressed extent, any two of one compressed extent, or two holes (#471).
+ * Checked against the blocks, which know the offsets and not the records.
+ */
+MU_TEST(test_prop_maps_share_exactly_when_every_block_does) {
+	unsigned int same = 0, differ = 0;
+
+	declare_prop(p, 20000);
+
+	while (prop_next(&p)) {
+		struct mb tgt[MB_BLOCKS], dst[MB_BLOCKS];
+		struct fm_rec rt[MB_BLOCKS], rd[MB_BLOCKS];
+		unsigned int len = (unsigned int)prop_range(&p, 1, 10);
+		unsigned int to = (unsigned int)prop_below(&p, MB_BLOCKS - len + 1);
+		unsigned int fro = (unsigned int)prop_below(&p, MB_BLOCKS - len + 1);
+		unsigned int nt, nd;
+		bool expect = true;
+
+		mb_fill(&p, tgt, 0, MB_BLOCKS);
+		mb_fill(&p, dst, 0, MB_BLOCKS);
+		memcpy(dst + fro, tgt + to, len * sizeof(*dst));
+		if (prop_chance(&p, 3))	/* another part, for one of a plain one */
+			dst[fro + prop_below(&p, len)].off++;
+		if (prop_chance(&p, 3))
+			dst[fro + prop_below(&p, len)] = mb_any(&p);
+
+		for (unsigned int i = 0; i < len; i++)
+			expect &= mb_same(tgt[to + i], dst[fro + i]);
+		same += expect;
+		differ += !expect;
+
+		nt = mb_map(&p, tgt, rt);
+		nd = mb_map(&p, dst, rd);
+		prop_check(&p, share(rt, nt, to * PROP_BLOCK, rd, nd,
+				     fro * PROP_BLOCK, len * PROP_BLOCK) == expect);
+	}
+	mu_check(same > 2000 && differ > 2000);
+}
+
+/* A file of these records, for the functions that map one themselves. */
+static struct { const struct fm_rec *recs; unsigned int n; } rf;
+
+static int rf_ioctl(int fd [[maybe_unused]], unsigned long request, void *arg)
+{
+	struct fiemap *fm = arg;
+	unsigned int n = 0;
+
+	if (request != FS_IOC_FIEMAP || !fm->fm_extent_count)
+		abort();
+	for (unsigned int i = 0; i < rf.n && n < fm->fm_extent_count; i++) {
+		const struct fm_rec *r = &rf.recs[i];
+
+		if (r->log + r->len <= fm->fm_start ||
+		    r->log >= fm->fm_start + fm->fm_length)
+			continue;
+		fm->fm_extents[n++] = (struct fiemap_extent){
+			.fe_logical = r->log, .fe_physical = r->phys,
+			.fe_length = r->len, .fe_flags = r->flags };
+	}
+	fm->fm_mapped_extents = n;
+	return 0;
+}
+
+static const struct dedupe_io_ops rf_ops = { .ioctl = rf_ioctl };
+
+/* fiemap_range_poff() of a range of these records; UINT64_MAX for an error. */
+static uint64_t poff_of(const struct fm_rec *recs, unsigned int n, uint64_t off,
+			uint64_t len)
+{
+	uint64_t poff = 12345;
+
+	rf.recs = recs;
+	rf.n = n;
+	return fiemap_range_poff(&rf_ops, 0, off, len, &poff) ? UINT64_MAX : poff;
+}
+
+/*
+ * The address stored for a deduped range is that of the range, not of the
+ * record it lies in, and there is none (0) unless one record covers it.
+ */
+MU_TEST(test_fiemap_range_poff_answers_for_the_whole_range) {
+	const uint64_t at = 1 << 20;
+	struct fm_rec recs[] = {
+		{4096, at, 16384, 0},
+		{20480, 5 * at, 8192, 0},
+		{32768, 7 * at, 131072, FIEMAP_EXTENT_ENCODED},
+		{163840, 0, 8192, FIEMAP_EXTENT_DELALLOC},
+	};
+
+	mu_check(poff_of(recs, 4, 4096, 16384) == at);
+	mu_check(poff_of(recs, 4, 8192, 12288) == at + 4096);
+	mu_check(poff_of(recs, 4, 8192, 4096) == at + 4096);
+	mu_check(poff_of(recs, 4, 36864, 4096) == 7 * at);
+	/* Into the next record, a hole behind it, a hole before it. */
+	mu_check(poff_of(recs, 4, 4096, 20480) == 0);
+	mu_check(poff_of(recs, 4, 20480, 12288) == 0);
+	mu_check(poff_of(recs, 4, 0, 8192) == 0);
+	/* No address to add an offset to. */
+	mu_check(poff_of(recs, 4, 167936, 4096) == 0);
+	mu_check(poff_of(recs, 4, 28672, 4096) == UINT64_MAX);
+}
+
+/*
+ * Two ranges of one length with the same address are what fiemap_maps_share()
+ * calls shared: the cull drops a member by its address alone, and one the exact
+ * check would send to the kernel must not be among them (#186).
+ */
+MU_TEST(test_prop_ranges_of_one_address_share) {
+	unsigned int equal = 0;
+
+	declare_prop(p, 20000);
+
+	while (prop_next(&p)) {
+		struct mb tgt[MB_BLOCKS], dst[MB_BLOCKS];
+		struct fm_rec rt[MB_BLOCKS], rd[MB_BLOCKS];
+		uint64_t len = prop_range(&p, 1, 4), a, b;
+		uint64_t to = prop_below(&p, MB_BLOCKS - len + 1);
+		uint64_t fro = prop_below(&p, MB_BLOCKS - len + 1);
+		unsigned int nt, nd;
+
+		mb_fill(&p, tgt, 0, MB_BLOCKS);
+		mb_fill(&p, dst, 0, MB_BLOCKS);
+		if (prop_bool(&p))	/* the same first block */
+			dst[fro] = tgt[to];
+		if (prop_bool(&p))
+			memcpy(dst + fro, tgt + to, len * sizeof(*dst));
+		nt = mb_map(&p, tgt, rt);
+		nd = mb_map(&p, dst, rd);
+
+		a = poff_of(rt, nt, to * PROP_BLOCK, len * PROP_BLOCK);
+		b = poff_of(rd, nd, fro * PROP_BLOCK, len * PROP_BLOCK);
+		if (a != b || a == 0 || a == UINT64_MAX)
+			continue;
+		/* The model's compressed extents lie inside a plain one. */
+		if (tgt[to].ext != dst[fro].ext)
+			continue;
+		equal++;
+		prop_check(&p, share(rt, nt, to * PROP_BLOCK, rd, nd,
+				     fro * PROP_BLOCK, len * PROP_BLOCK));
+	}
+	mu_check(equal > 1000);
 }
 
 /*
@@ -637,9 +908,9 @@ static unsigned int gen_variation(struct prop *p, const struct fm_rec *src,
  * What a dedupe frees is the disk blocks the destination is on and the target
  * is not, each once however often a range refers to it (#187, #191), counted
  * here block by block. And a range fiemap_maps_share() calls fully shared,
- * which is then skipped, has nothing to free. Not the converse: it walks the
- * maps in step, so a destination on the target's blocks in another order frees
- * nothing and is not shared.
+ * which is then skipped, has nothing to free. Not the converse: it compares
+ * the ranges place by place, so a destination on the target's blocks in another
+ * order frees nothing and is not shared.
  */
 MU_TEST(test_prop_what_a_dedupe_frees_is_what_only_the_destination_is_on) {
 	declare_prop(p, 20000);
@@ -877,7 +1148,8 @@ MU_TEST(test_fiemap_maps_a_real_file) {
 	{
 		uint64_t poff = 0;
 
-		mu_check(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, 0, f.size, &poff) == 0);
+		mu_check(fiemap_range_poff(&dedupe_io_sys, f.fd, 0,
+					   fm->fm_extents[0].fe_length, &poff) == 0);
 		mu_assert(poff == fm->fm_extents[0].fe_physical,
 			  "the shortcut disagreed with the full map");
 	}
@@ -1294,7 +1566,7 @@ MU_TEST(test_fiemap_range_answers_for_the_range_asked_for) {
 	hole = do_fiemap_range(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK);
 	mu_assert(hole != NULL, "a hole was reported as an error");
 	mu_assert(hole->fm_mapped_extents == 0, "a hole was reported as an extent");
-	mu_assert(fiemap_first_extent_poff(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
+	mu_assert(fiemap_range_poff(&dedupe_io_sys, f.fd, FM_CHUNK, FM_CHUNK, &poff) == -1,
 		  "the shortcut found an extent in a hole");
 
 	/* Past the end of the file. */

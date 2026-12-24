@@ -28,7 +28,8 @@
 struct dedupe_sink_row {
 	int64_t		fileid;
 	uint64_t	loff;	/* extent groups: the extent's logical offset */
-	uint64_t	poff;	/* and its physical offset, rescanned after */
+	uint64_t	poff;	/* and its physical offset, rescanned after; 0
+				 * when it is not one, or not known */
 	/* The kernel took the file (struct filerec's `refused`), which it
 	 * refused in an earlier run. */
 	bool		accepted;
@@ -44,10 +45,12 @@ struct dedupe_sink_retry {
 struct dedupe_sink_group {
 	/*
 	 * Whole-file: drop every row's extent hashes (no offset is read): the
-	 * kernel may have remapped them. Extent: store each row's rescanned
-	 * poff; a member whose rescan failed has no row.
+	 * kernel may have remapped them. Extent: `len` bytes from each row's
+	 * loff are at its poff now. For a group of the block search that is
+	 * only part of the extent the hashfile has.
 	 */
 	bool				whole_file;
+	uint64_t			len;
 	unsigned int			n;
 	const struct dedupe_sink_row	*rows;
 	/*
