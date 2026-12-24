@@ -778,6 +778,34 @@ class DuperemoveTest(unittest.TestCase):
         self.skipTest(f"free space too fragmented for a contiguous "
                       f"{len(content)}-byte file")
 
+    def head_and_tail(self, relpath, head, tail, hole=1 << 20):
+        """Write `head`, a hole, then `tail` as one extent of its own, or skip
+        the test.
+
+        For a tail that several files share and only the extent pass can match.
+        The hole puts a boundary in front of the tail on any filesystem.
+        Written plainly the tail itself can still be cut in two, by any sync on
+        the box that lands during the write, and then no two files have a
+        common extent; so preallocate it, as in contiguous().
+        """
+        p = relpath if os.path.isabs(relpath) else self.path(relpath)
+        start = len(head) + hole
+        for _ in range(3):
+            fd = os.open(p, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
+            try:
+                os.ftruncate(fd, start + len(tail))
+                os.pwrite(fd, head, 0)
+                os.posix_fallocate(fd, start, len(tail))
+                os.pwrite(fd, tail, start)
+                punch_hole(fd, len(head), hole)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if len(fiemap_extents(p)) == 2:
+                return p
+        self.skipTest(f"free space too fragmented for a {len(tail)}-byte tail "
+                      "in one extent")
+
     def fragment(self, relpath, content):
         """Write content, then rewrite alternate 4K blocks in place.
 
