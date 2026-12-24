@@ -167,11 +167,11 @@
 # Shipped up to 1.16.1: the run exited 0. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_write.
 <<<
-		if (dbfile_sync_config(dd->write_db, &moved))
+		if (!in_memory && dbfile_sync_config(dd->write_db, &moved))
 			dd->sink->failed = true;
 		else
 ===
-		if (!dbfile_sync_config(dd->write_db, &moved))
+		if (in_memory || !dbfile_sync_config(dd->write_db, &moved))
 >>>
 
 # a watermark that could not be stored counts as moved
@@ -249,6 +249,30 @@
 ===
 	if (filescan_init(fs, &params, dd->config.dedupe_seq))
 		abort();
+>>>
+
+# ------------------------------------------------- files to try again
+
+# the watermark is stored past a file that has to be tried again
+# A run killed before the phase ends then leaves the file below the watermark,
+# and no run loads it again. Not shipped: the files are only given a generation
+# since they are tried again at all. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	in_memory = dedupe_sink_hashfile_retries(dd->sink);
+===
+	in_memory = false;
+>>>
+
+# files to try again that cannot be stored do not fail the run
+# Not shipped. The next run repeats this one's dedupe, but nobody is told.
+# Caught by test_hashfile_open.py (test_the_files_to_try_again).
+<<<
+					 &dd->config))
+		hs.failed = true;
+===
+					 &dd->config))
+		;
 >>>
 
 # an interrupted run says it scanned what it queued

@@ -338,22 +338,30 @@ out:
  * Nor does it move once a write of this phase failed: which groups' rows that
  * took is not known here, so the next run does every group again from where the
  * watermark stood, and finds shared what is.
+ *
+ * Once a file has to be tried again by the next run, the stored watermark
+ * stays where it is until the phase's end stores both (stream_duplicates()):
+ * moved past that file's generation, a run killed before its end, or one that
+ * cannot store them, would forget it, where now the next one goes over the
+ * generations since and finds them shared.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
 	struct dedupe_driver *dd = ctx;
+	bool in_memory;
 
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
 	if (seq_hi <= dd->config.dedupe_seq)
 		return;
+	in_memory = dedupe_sink_hashfile_retries(dd->sink);
 	dbfile_lock();
 	if (!dd->sink->failed) {
 		struct dbfile_config moved = dd->config;
 
 		moved.dedupe_seq = seq_hi;
 		moved.blocksize = blocksize;
-		if (dbfile_sync_config(dd->write_db, &moved))
+		if (!in_memory && dbfile_sync_config(dd->write_db, &moved))
 			dd->sink->failed = true;
 		else
 			dd->config = moved;
@@ -651,6 +659,11 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		load_failed(dd, lo);
 
 	*report = dedupe_phase_end(&phase);
+	/* On an error the next run gets to them too (dedupe_advance_seq()). */
+	if (dedupe_sink_hashfile_retries(&hs) &&
+	    dedupe_sink_hashfile_requeue(&hs, cfg->batch_size,
+					 &dd->config))
+		hs.failed = true;
 	dedupe_sink_hashfile_end(&hs);
 	dd->sink = NULL;
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);

@@ -109,11 +109,7 @@ class ConvergenceTest(DuperemoveTest):
         head = 64 * KiB
         tail = os.urandom(4 * MiB)
         for seed in ("a", "b"):
-            with open(self.path(f"{d}/{seed}1"), "wb") as f:
-                f.write(os.urandom(head))
-                f.flush()
-                os.fsync(f.fileno())     # force an extent boundary
-                f.write(tail)
+            self.head_and_tail(f"{d}/{seed}1", os.urandom(head), tail)
         self.sync()
         for seed in ("a", "b"):
             copy = self.reflink(f"{d}/{seed}1", f"{d}/{seed}2")

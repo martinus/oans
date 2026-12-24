@@ -137,7 +137,8 @@ file is recorded once.
     as it is.
 
     When deduping from a hashfile, files that have not changed since they were
-    last deduped are skipped.
+    last deduped are skipped. Files that could not be deduped, because they
+    could not be opened or the kernel refused, are tried again by the next run.
 
 ## Scan tuning
 
@@ -585,9 +586,11 @@ duplicated counts towards it — a copy already sharing part of the target's
 storage contributes just the remainder, so a run over an already-deduplicated
 tree reports `0 B` rather than the volume it re-examined. **Already shared**
 counts files skipped entirely because their storage was already shared. If some
-destinations could not be deduped (their data changed since the scan, or the
-kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
-for detail.
+destinations could not be deduped (the file changed or was replaced since the
+scan, or the kernel refused), a **Not deduped** row reports the counts; re-run with **-v**
+for detail. The next run tries the failed ones again. The kernel shares nothing
+between files with and without data checksums (btrfs **nodatacow**, **chattr
++C**), so identical copies of both kinds are deduplicated within each kind.
 
 When standard output is not a terminal, or under **-q**, `oans` also prints a
 stable machine-readable line:

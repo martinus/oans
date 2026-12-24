@@ -692,6 +692,23 @@ name = 'config') or "
 ===
 >>>
 
+# a file of a window Ctrl+C left undone is moved down to the watermark
+# Not a shipped bug. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+"dedupe_seq = case when dedupe_seq <= ?3 then ?2 else dedupe_seq end "	\
+===
+"dedupe_seq = case when ?3 >= 0 then ?2 else dedupe_seq end "	\
+>>>
+
+# every member the kernel took has its row written, marked or not
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
+===
+"update files set flags = flags & ~?2 where id = ?1;"
+>>>
+
 # a report's figures come from several snapshots
 # Each statement of --json, --stats and --history read its own, so a scan that
 # committed between two of them made a report count more files hashed than

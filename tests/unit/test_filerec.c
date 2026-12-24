@@ -172,6 +172,183 @@ MU_TEST(test_filerec_holds_one_descriptor_however_often_it_is_opened) {
 }
 
 /*
+ * The real system calls, watched and made to fail: the flags of every open,
+ * EPERM for O_NOATIME as for a file of another user, another error for every
+ * open, an fstat that fails.
+ */
+static struct {
+	int		flags[4];
+	unsigned int	opens, live;
+	bool		noatime_eperm;
+	int		open_errno, fstat_errno;
+} fo;
+
+static int fo_open(const char *path, int flags)
+{
+	int fd;
+
+	if (fo.opens < ARRAY_SIZE(fo.flags))
+		fo.flags[fo.opens] = flags;
+	fo.opens++;
+	if (fo.open_errno || (fo.noatime_eperm && (flags & O_NOATIME))) {
+		errno = fo.open_errno ? fo.open_errno : EPERM;
+		return -1;
+	}
+	fd = dedupe_io_sys.longpath_open(path, flags);
+	fo.live += fd != -1;
+	return fd;
+}
+
+static int fo_close(int fd)
+{
+	fo.live--;
+	return dedupe_io_sys.close(fd);
+}
+
+static int fo_fstat(int fd, struct stat *st)
+{
+	if (fo.fstat_errno) {
+		errno = fo.fstat_errno;
+		return -1;
+	}
+	return dedupe_io_sys.fstat(fd, st);
+}
+
+static const struct dedupe_io_ops fo_io = {
+	.longpath_open	= fo_open,
+	.close		= fo_close,
+	.fstat		= fo_fstat,
+};
+
+/* What a quiet or loud filerec_open() of `path` answers, scanned as inode
+ * `ino`, and whether it printed. Closes what it opened. */
+static int fo_try(const char *path, uint64_t ino, bool be_quiet, bool *printed)
+{
+	struct filerec *f = filerec_new(path, 1, 5);
+	struct capture c;
+	char *out, *err;
+	int ret;
+
+	f->ino = ino;
+	capture_start(&c);
+	ret = filerec_open(f, be_quiet, &fo_io);
+	capture_stop(&c, &out, &err);
+	if (printed)
+		*printed = *out || *err;
+	g_free(out);
+	g_free(err);
+	if (!ret)
+		filerec_close(f, &fo_io);
+	free_all_filerecs();
+	return ret;
+}
+
+/*
+ * The dedupe phase opens a name long after the scan read it, and takes only
+ * the file that was scanned: not another regular file, a directory, a symlink
+ * (which would bring in a file outside the tree) or a FIFO (whose open would
+ * wait for a writer). Each is FILEREC_REPLACED, says nothing when quiet, and
+ * leaves no descriptor open. With no inode recorded, any regular file does.
+ */
+MU_TEST(test_filerec_open_takes_only_the_file_that_was_scanned) {
+	FILERECS_FREED_ON_RETURN;
+	char dir[PATH_MAX], file[PATH_MAX + 8], link[PATH_MAX + 8];
+	char fifo[PATH_MAX + 8];
+	int good, any, other, as_link, as_dir, as_fifo, fd;
+	bool made, good_print, quiet_print, loud_print, fifo_print;
+	unsigned int live;
+	struct stat st;
+
+	free_all_filerecs();
+	memset(&fo, 0, sizeof(fo));
+	scratch_make(dir, "filerec-open");
+	snprintf(file, sizeof(file), "%s/file", dir);
+	snprintf(link, sizeof(link), "%s/link", dir);
+	snprintf(fifo, sizeof(fifo), "%s/fifo", dir);
+	fd = open(file, O_CREAT | O_WRONLY, 0644);
+	made = fd >= 0 && fstat(fd, &st) == 0 && symlink("file", link) == 0 &&
+	       mkfifo(fifo, 0644) == 0;
+	close(fd);
+
+	hang_guard(__func__);
+	good = fo_try(file, st.st_ino, false, &good_print);
+	any = fo_try(file, 0, true, NULL);
+	other = fo_try(file, st.st_ino + 1, true, &quiet_print);
+	fo_try(file, st.st_ino + 1, false, &loud_print);
+	/* The inode is right each time, so only the other checks can tell. */
+	as_link = fo_try(link, st.st_ino, true, NULL);
+	stat(dir, &st);
+	as_dir = fo_try(dir, st.st_ino, true, NULL);
+	stat(fifo, &st);
+	as_fifo = fo_try(fifo, st.st_ino, true, &fifo_print);
+	hang_unguard();
+	live = fo.live;
+	scratch_remove(dir);
+
+	mu_check(made);
+	mu_assert_int_eq(0, good);
+	mu_check(!good_print);
+	mu_assert_int_eq(0, any);
+	mu_assert_int_eq(FILEREC_REPLACED, other);
+	mu_check(!quiet_print && loud_print);
+	mu_assert_int_eq(FILEREC_REPLACED, as_link);
+	mu_assert_int_eq(FILEREC_REPLACED, as_dir);
+	mu_assert_int_eq(FILEREC_REPLACED, as_fifo);
+	mu_check(!fifo_print);
+	mu_assert_int_eq(0, live);
+}
+
+/*
+ * The open leaves the access time alone where it may: O_NOATIME is the owner's
+ * only, so an EPERM is asked again without it, and with everything else. Any
+ * other error is not, and is printed even when quiet. A failing fstat leaves
+ * nothing open. A socket's ENXIO is a name that holds no file.
+ */
+MU_TEST(test_filerec_open_asks_for_noatime_and_falls_back) {
+	FILERECS_FREED_ON_RETURN;
+	const int need = O_NOFOLLOW | O_NONBLOCK;
+	char path[64];
+	int plain, denied, eacces, enxio, efstat;
+	unsigned int eacces_opens;
+	bool printed;
+
+	free_all_filerecs();
+	mkrealfile(path, sizeof(path));
+	free_all_filerecs();
+
+	memset(&fo, 0, sizeof(fo));
+	plain = fo_try(path, 0, true, NULL);
+	mu_assert_int_eq(0, plain);
+	mu_assert_int_eq(1, fo.opens);
+	mu_assert_int_eq(need | O_NOATIME, fo.flags[0] & (need | O_NOATIME));
+
+	memset(&fo, 0, sizeof(fo));
+	fo.noatime_eperm = true;
+	denied = fo_try(path, 0, true, NULL);
+	mu_assert_int_eq(0, denied);
+	mu_assert_int_eq(2, fo.opens);
+	mu_assert_int_eq(need, fo.flags[1] & (need | O_NOATIME));
+
+	memset(&fo, 0, sizeof(fo));
+	fo.open_errno = EACCES;
+	eacces = fo_try(path, 0, true, &printed);
+	eacces_opens = fo.opens;
+	fo.open_errno = ENXIO;
+	enxio = fo_try(path, 0, true, NULL);
+	mu_assert_int_eq(EACCES, eacces);
+	mu_assert_int_eq(1, eacces_opens);
+	mu_check(printed);
+	mu_assert_int_eq(FILEREC_REPLACED, enxio);
+
+	memset(&fo, 0, sizeof(fo));
+	fo.fstat_errno = EIO;
+	efstat = fo_try(path, 0, true, NULL);
+	unlink(path);
+	mu_assert_int_eq(EIO, efstat);
+	mu_assert_int_eq(0, fo.live);
+}
+
+/*
  * filerec_open_once() is what the dedupe phase uses to open every member of a
  * group without opening any of them twice. It remembers what it has opened in
  * a token tree keyed on the filerec, so asking again is a no-op - and the test

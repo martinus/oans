@@ -324,6 +324,18 @@ class DedupeWriteFailureTest(DuperemoveTest):
                       self.out)
         self.check_next_run(before)
 
+    def test_the_files_to_try_again(self):
+        """A copy that would not open, and no room to put it back above the
+        watermark: the watermark stays below it instead."""
+        if os.geteuid() == 0:
+            self.skipTest("root opens a mode-000 file anyway")
+        os.chmod(self.path("tree/b"), 0)
+        before = self.check("before update of dedupe_seq on files")
+        self.assertIn("a write to the hashfile failed while deduplicating",
+                      self.out)
+        os.chmod(self.path("tree/b"), 0o644)
+        self.check_next_run(before)
+
     def test_the_run_history(self):
         """Not the dedupe phase's, but a failed write all the same."""
         self.hf_exec("create trigger full before insert on run_history begin "

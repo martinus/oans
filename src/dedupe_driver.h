@@ -57,7 +57,8 @@ struct dedupe_driver {
 	bool			load_failed_any;
 	unsigned int		load_failed_at;
 	/*
-	 * The dedupe phase's hashfile sink, NULL outside the phase. Its
+	 * The dedupe phase's hashfile sink, NULL outside the phase:
+	 * dedupe_advance_seq() asks it for files to try again next run. Its
 	 * `failed` also covers the watermark's own write, and holds the
 	 * watermark where it is.
 	 */

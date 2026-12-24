@@ -6,6 +6,7 @@ paths:
   - "src/dedupe_driver.c"
   - "src/{run_dedupe,dedupe_queue}.c"
   - "tests/integration/test_streaming_dedupe.py"
+  - "tests/integration/test_retry_failed.py"
   - "tests/integration/test_pass_stride.py"
 ---
 
@@ -19,4 +20,18 @@ dedupe_seq (incremental dedupe):
   - `grp` must count all members, not only `dedupe_seq <= ?2`, or an early window's lone copy is never deduped (27% of a first scan's bytes on `bench-queries.py` `manyfiles`). Per-window loader work must sum to `dbfile_count_dupe_work()`; a mismatch is a loader bug.
   - #279: the extent target is the smallest (generation, file id, rowid). Not `order by wo.id, o.rowid`, which breaks on a resumed file (#159): it keeps its id with a later generation (`bugs/dbfile_schema.txt`).
   - `tgt` keeps a target-only window's group only if another member loads, else `push_results()` skips a group of one; that line is `--debug`, with one `-v` count.
+  - A target that fails (will not open, or not again for the second batch; changed, replaced or gone since the scan) breaks this: each window goes on with a member of its own. So its whole group is tried again (below), and the next run loads all of them in one window.
   - Pinned by `test_a_new_whole_file_target_takes_the_older_copies_with_it`, `test_every_window_takes_the_same_extent_target` (row order defeats every weaker key).
+
+Files to try again:
+
+- A member an error kept from being deduped (will not open, any error status, the whole ioctl) used to be passed by the watermark and was never loaded again until its contents changed. The planner names such files to the sink (`retry_files()`), and after the phase `dedupe_sink_hashfile_requeue()` gives those at or below the final watermark generations above it, in one transaction with the watermark. No schema change: an older oans reads them as new files.
+  - Several generations, of about `-B` files (`dbfile_requeue_files()`): `process_duplicates()` cannot split one, so one for all made a run with millions of failures (EPERM as non-root, EROFS) load them all at once, and Ctrl+C lose that window. The next scan numbers its files from the same generation up, so one can hold about twice `-B`.
+  - A generation ends only between two groups, else the parts of a group whose target fails again settle on a copy each. So the sink gets the group's digest and the requeue sorts by it: a group's windows report it in pieces. A file reported more than once is one entry (`merge_requeue()`) and one UPDATE. Files of whole-file groups are in no other group (`FILEDUP_MEMBER`), so none is ever split; a file in several extent groups goes with the first, so an extent group may be, which strands copies only if its first member keeps failing at a window's edge.
+  - Not at once: a generation decides what the phase's own later windows load.
+  - Not a member that changed, was replaced, is gone, or DIFFERS: the next scan sees to those. But if it was the group's first member, the rest of the group.
+  - A changed or replaced member's row is dropped like a gone one's (`account_skip()`). The scan rehashes only what it still scans: a file now empty, excluded, or outside the run's roots kept its row, stayed the target, and would have its group tried again by every run. Pinned by `test_retry_failed.py::ChangedTargetTest`.
+  - From the first such file on, `dedupe_advance_seq()` moves the watermark in memory only (why: its comment). Pinned by `test_retry_failed.py::test_a_killed_run_forgets_no_failure`; `stream_duplicates()` is out of the unit suite's reach.
+  - The files a target was refused for (NOCOW and normal, `dedupe-pipeline.md`) are always among them, also when another target took them: a later copy of their kind is loaded with the group's elected target, which is the other kind, and must meet them. So a tree with such a group loads it on every run and reclaims 0.
+  - A file the kernel refused with nothing done gets `FILE_DEDUPE_REFUSED` with its generation, and the next run asks one block of it before it reads any of its data (`dedupe-pipeline.md`). Cleared with the group's rows (`dedupe_sink_row.accepted`, in the group's transaction) when the first target tried takes it, not when a later one of its kind does: the first refuses it again next run. A stale bit costs one call; the scan's rewrite of the row drops it.
+  - A file that never opens (another user's) costs its group's load, FIEMAP and an error line on every run.
