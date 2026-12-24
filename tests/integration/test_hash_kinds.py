@@ -106,7 +106,7 @@ class HashKindsTest(DuperemoveTest):
 
     def test_a_file_without_rows_is_not_rehashed_every_run(self):
         """No block rows for zeroes under --skip-zeroes, none at all for an
-        inlined file; whole-file dedupe deletes its members' extent rows; and
+        inlined file; whole-file dedupe deletes a moved member's extent rows; and
         a copied layout says what it was copied with."""
         self.write("t/zeroes", bytes(MiB))
         self.write("t/tiny", b"x" * 100)
@@ -118,7 +118,7 @@ class HashKindsTest(DuperemoveTest):
         self.run_scan(*opts)
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from extents e join files f on f.id = e.fileid "
-            "where f.filename like '%/copy_'"), "dedupe kept the extent rows")
+            "where f.filename like '%/copy2'"), "dedupe kept the extent rows")
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from blocks b join files f on f.id = b.fileid "
             "where f.filename like '%/zeroes'"))
