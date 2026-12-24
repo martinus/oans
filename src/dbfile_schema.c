@@ -1288,11 +1288,10 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * group: what the partial-mode block search may move (find_dupes.c), in the
  * order of their offsets. Whole-file group members are left out on both
  * sides, as GET_DUPLICATE_EXTENTS leaves them out: the whole-file dedupe drops
- * their extent rows when it commits, and it runs on the dedupe workers while
- * this window is searched. Reading the rows instead made the answer depend on
- * whether that commit had happened yet (#357): a file holding a whole-file
- * member's extent was searched only if it had, and missed in about one run in
- * ten. A member itself has no rows once committed, so it never moves.
+ * their extent rows when it commits. The answer must not depend on whether it
+ * has (#357): with -d it is done when the window is searched, but a group that
+ * failed keeps its rows, and without -d all are there. A member itself has no
+ * rows once committed, so it never moves.
  */
 #define GET_NONDUPE_EXTENTS						\
 "select extents.loff, len, poff "					\

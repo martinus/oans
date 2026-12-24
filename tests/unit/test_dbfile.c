@@ -2550,11 +2550,10 @@ MU_TEST(test_a_file_with_nothing_unique_yields_no_nondupe_extents) {
  * #357: whole-file group members count as having no extent rows, on both
  * sides, whether or not the whole-file dedupe has dropped them yet.
  *
- * That dedupe commits on a worker while the same window is searched, and the
- * extent loader already leaves members out (FILEDUP_MEMBER). Reading their
- * rows made the answer depend on the commit: about one run in ten missed a
- * file holding a member's extent. Here the rows are all still there - the
- * losing order - so each answer must already be the one the dropped rows give.
+ * The extent loader leaves members out too (FILEDUP_MEMBER). Reading their rows
+ * made the answer depend on whether that dedupe had committed. Here the rows are
+ * all still there, as in a run without -d, so each answer must already be the
+ * one the dropped rows give.
  *
  * a's middle extent is also w1's, and w1 is in a whole-file group: it is a
  * start. a's last extent is also c's, and c is in no group: still not one.

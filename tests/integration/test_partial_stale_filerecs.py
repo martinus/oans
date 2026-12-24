@@ -3,9 +3,7 @@
 The block-hash loader creates a filerec for every file with a duplicate block.
 A file the search then matches to nothing ends up in no group, so no batch
 takes a ref on it and reaping never frees it: it stayed on the global filerec
-list for the rest of the run, and every later window's search walked it again,
-one get_nondupe_extents query each. O(windows^2) queries, and a list that grew
-with the tree.
+list for the rest of the run, a list that grew with the tree.
 
 Each file here repeats one block inside itself and shares nothing with any
 other file: a duplicate block, but one the search skips (a file is not deduped
