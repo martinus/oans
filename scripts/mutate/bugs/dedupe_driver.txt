@@ -157,7 +157,7 @@
 # since they are tried again at all. Caught by
 # test_dedupe_driver_files_to_retry_move_above_the_watermark.
 <<<
-	if (dd->sink && dedupe_sink_hashfile_retries(dd->sink))
+	if (dedupe_sink_hashfile_retries(dd->sink))
 		return;
 ===
 >>>

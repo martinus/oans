@@ -121,26 +121,29 @@
 # a group reported in pieces is not put together
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-		qsort(files, n, sizeof(*files), cmp_requeue);
+	qsort(files, m + 1, sizeof(*files), cmp_u64);
 ===
-		(void)cmp_requeue;
+	(void)cmp_u64;
 >>>
 
 # a file reported twice fills a generation twice
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-		in_seq += moved;
+		if (files[i].fileid == files[m].fileid)
 ===
-		in_seq++;
+		if (0)
 >>>
 
 # a refusal is not recorded
 # The next run reads the file before the kernel refuses it again. Caught by
 # test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-		if (!ret && files[i].refused)
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
+					 FILE_DEDUPE_REFUSED : 0);
 ===
-		if (0)
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 4, 0);
 >>>
 
 # a file to try again stays at the watermark
@@ -150,4 +153,21 @@
 	uint64_t seq = (uint64_t)cfg->dedupe_seq + 1;
 ===
 	uint64_t seq = cfg->dedupe_seq;
+>>>
+
+# a file reported twice keeps only its first report's refusal
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+			files[m].refused |= files[i].refused;
+===
+			(void)0;
+>>>
+
+# a file goes with any of its groups, not the first
+# Two groups that share it are then split over it. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+	return x->fileid == y->fileid ? cmp_u64(&x->group, &y->group) :
+===
+	return x->fileid == y->fileid ? cmp_u64(&y->group, &x->group) :
 >>>

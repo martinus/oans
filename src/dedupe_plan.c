@@ -433,8 +433,8 @@ static struct member_plan plan_member(struct group_plan *plan,
 }
 
 /* Report `file` to the hashfile as one the next run tries again. */
-static void plan_retry(struct group_plan *plan, const struct filerec *file,
-		       bool refused)
+static void retry_add(struct group_plan *plan, const struct filerec *file,
+		      bool refused)
 {
 	struct dedupe_sink_retry r = {
 		.fileid = file->fileid, .refused = refused,
@@ -445,6 +445,15 @@ static void plan_retry(struct group_plan *plan, const struct filerec *file,
 	g_array_append_val(plan->retry, r);
 }
 
+/* The same for a member that failed. Those of a later round are on the list
+ * since the first target was refused for them. */
+static void plan_retry(struct group_plan *plan, const struct filerec *file,
+		       bool refused)
+{
+	if (!plan->only)
+		retry_add(plan, file, refused);
+}
+
 /*
  * `member` is on the current target's storage. One the kernel refused in an
  * earlier run is forgiven, unless an earlier target of this group was refused
@@ -452,12 +461,10 @@ static void plan_retry(struct group_plan *plan, const struct filerec *file,
  */
 static void plan_took(struct group_plan *plan, struct extent *member)
 {
-	const struct dedupe_sink_ops *sink = plan->env->sink;
-
 	plan->took = true;
 	plan->copy = member;
 	if (member->e_file->refused && !plan->only)
-		sink->accept_file(sink->arg, member->e_file->fileid);
+		member->e_accepted = true;
 }
 
 /*
@@ -874,7 +881,7 @@ static void report_retries(struct group_plan *plan, struct dupe_extents *dext)
 
 	if (plan->retry_all)
 		list_for_each_entry(member, &dext->de_extents, e_list)
-			plan_retry(plan, member->e_file, false);
+			retry_add(plan, member->e_file, false);
 	if (plan->retry)
 		sink->retry_files(sink->arg, dext->de_hash,
 				  (const struct dedupe_sink_retry *)

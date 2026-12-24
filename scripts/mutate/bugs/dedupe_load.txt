@@ -294,7 +294,15 @@
 # a member the kernel takes again stays marked as refused
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-	dbfile_clear_file_flags(s->db, fileid, FILE_DEDUPE_REFUSED);
+		if (r->accepted)
 ===
-	(void)fileid;
+		if (0)
+>>>
+
+# every member of a group is forgiven
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (r->accepted)
+===
+		if (1)
 >>>

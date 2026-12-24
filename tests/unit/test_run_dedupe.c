@@ -39,8 +39,7 @@ static void rd_on_complete(void *ctx [[maybe_unused]], unsigned int seq_hi)
 #define	RS_MAX_GROUPS	8
 #define	RS_MAX_ROWS	256
 #define	RS_MAX_GONE	8
-#define	RS_MAX_FILES	64
-#define	RS_MAX_RETRY	256
+#define	RS_MAX_FILES	256	/* of the fake filesystem */
 
 struct rs_group {
 	bool			whole_file;
@@ -63,19 +62,39 @@ static struct {
 	unsigned int	ngone;
 	char		gone[RS_MAX_GONE][16];
 	unsigned int	flushes;
-	/* The fake's files handed to retry_files(), and how many groups were
-	 * committed at the last call. */
-	bool		retry[RS_MAX_RETRY];
-	bool		refused[RS_MAX_RETRY];	/* ... as refused */
-	unsigned int	retry_calls, retry_groups;
+	/* The fake's files handed to retry_files(), how many entries, and how
+	 * many groups were committed at the last call. */
+	bool		retry[RS_MAX_FILES];
+	bool		refused[RS_MAX_FILES];	/* ... as refused */
+	unsigned int	retry_calls, retry_entries, retry_groups;
 	unsigned char	retry_digest;		/* its first byte */
-	bool		accepted[RS_MAX_RETRY];	/* accept_file() */
+	bool		accepted[RS_MAX_FILES];	/* rows with `accepted` */
 	/* The seq_hi of the batch the fake's file i is loaded into, set by
 	 * the test (rs_set_seq()); 0 counts the group under every watermark. */
 	unsigned int	seq_of[RS_MAX_FILES];
 } rs;
 
 static unsigned int fk_fiemaps(void);
+
+/* The fake's file i has this id plus i. */
+#define	FK_FILEID	70000
+
+/* Which of the fake's files `fileid` is; -1 for none. */
+static int fk_index(int64_t fileid)
+{
+	return fileid >= FK_FILEID && fileid < FK_FILEID + RS_MAX_FILES ?
+	       (int)(fileid - FK_FILEID) : -1;
+}
+
+/* Add the fake's file `fileid` to `set`. Lock held. */
+static void rs_set_add(bool *set, int64_t fileid)
+{
+	int f = fk_index(fileid);
+
+	if (f < 0)
+		abort();
+	set[f] = true;
+}
 
 static void rs_reset(void)
 {
@@ -88,7 +107,7 @@ static void rs_reset(void)
 	memset(rs.refused, 0, sizeof(rs.refused));
 	memset(rs.accepted, 0, sizeof(rs.accepted));
 	rs.retry_digest = 0;
-	rs.retry_calls = rs.retry_groups = 0;
+	rs.retry_calls = rs.retry_entries = rs.retry_groups = 0;
 	g_mutex_unlock(&rs.lock);
 }
 
@@ -109,6 +128,7 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 			    const struct dedupe_sink_group *g)
 {
 	struct pscan_thread *slot = g->ctx;
+	int first = g->n ? fk_index(g->rows[0].fileid) : -1;
 	struct rs_group *r;
 
 	g_mutex_lock(&rs.lock);
@@ -119,11 +139,12 @@ static void rs_commit_group(void *arg [[maybe_unused]],
 	r->n = g->n;
 	for (unsigned int i = 0; i < g->n && i < RS_MAX_ROWS; i++)
 		r->rows[i] = g->rows[i];
+	for (unsigned int i = 0; i < g->n; i++)
+		if (g->rows[i].accepted)
+			rs_set_add(rs.accepted, g->rows[i].fileid);
 	r->fiemaps = fk_fiemaps();
 	r->flushed = false;
-	r->seq = g->n && g->rows[0].fileid >= 70000 &&
-		 g->rows[0].fileid < 70000 + RS_MAX_FILES ?
-		 rs.seq_of[g->rows[0].fileid - 70000] : 0;
+	r->seq = first < 0 ? 0 : rs.seq_of[first];
 	r->before = slot->status;
 	g->locked(g->ctx);
 	r->after = slot->status;
@@ -137,26 +158,14 @@ static void rs_retry_files(void *arg [[maybe_unused]],
 {
 	g_mutex_lock(&rs.lock);
 	rs.retry_calls++;
+	rs.retry_entries += n;
 	rs.retry_groups = rs.ngroups;
 	rs.retry_digest = digest[0];
 	for (unsigned int i = 0; i < n; i++) {
-		int64_t id = files[i].fileid;
-
-		if (id < 70000 || id >= 70000 + RS_MAX_RETRY)
-			abort();	/* no file of the fake */
-		rs.retry[id - 70000] = true;
+		rs_set_add(rs.retry, files[i].fileid);
 		if (files[i].refused)
-			rs.refused[id - 70000] = true;
+			rs_set_add(rs.refused, files[i].fileid);
 	}
-	g_mutex_unlock(&rs.lock);
-}
-
-static void rs_accept_file(void *arg [[maybe_unused]], int64_t fileid)
-{
-	if (fileid < 70000 || fileid >= 70000 + RS_MAX_RETRY)
-		abort();
-	g_mutex_lock(&rs.lock);
-	rs.accepted[fileid - 70000] = true;
 	g_mutex_unlock(&rs.lock);
 }
 
@@ -165,7 +174,7 @@ static bool rs_set_is(const bool *set, const int *idx, unsigned int n)
 {
 	unsigned int all = 0;
 
-	for (unsigned int i = 0; i < RS_MAX_RETRY; i++)
+	for (unsigned int i = 0; i < RS_MAX_FILES; i++)
 		all += set[i];
 	for (unsigned int i = 0; i < n; i++)
 		if (!set[idx[i]])
@@ -224,7 +233,6 @@ static const struct dedupe_sink_ops rs_sink = {
 	.remove_file	= rs_remove_file,
 	.commit_group	= rs_commit_group,
 	.retry_files	= rs_retry_files,
-	.accept_file	= rs_accept_file,
 	.flush		= rs_flush,
 };
 
@@ -235,7 +243,7 @@ static bool rs_row_at(unsigned int k, unsigned int i, int f, uint64_t loff,
 	const struct dedupe_sink_row *r = &rs.groups[k].rows[i];
 
 	return k < rs.ngroups && i < rs.groups[k].n &&
-	       r->fileid == 70000 + f && r->loff == loff && r->poff == poff;
+	       r->fileid == FK_FILEID + f && r->loff == loff && r->poff == poff;
 }
 
 /* The same, for an extent at offset 0, as fk_group() loads them. */
@@ -890,6 +898,21 @@ static struct dedupe_report fk_end(struct rd_run *run)
 	return r;
 }
 
+/* The filerec of the fake's file i as the loaders make it, or the one it has. */
+static struct filerec *fk_rec(int i)
+{
+	const struct fk_file *f = &fk.files[i];
+	struct filerec *rec = filerec_find(FK_FILEID + i);
+
+	if (!rec)
+		rec = filerec_new(f->path, FK_FILEID + i, f->size);
+	if (!rec)
+		abort();
+	rec->ino = fk_scanned_ino(i);
+	rec->refused = f->refused;
+	return rec;
+}
+
 /*
  * Load fake files idx[0..n) into batch `b` as one group, idx[0] first (the
  * target): whole-file with poff 0 as GET_DUPLICATE_FILES loads them, or an
@@ -906,14 +929,10 @@ static void fk_group(struct dedupe_batch *b, bool whole_file,
 
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
-		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
-						  f->size);
 
-		if (!rec || insert_one_result(res, digest, rec, 0, len,
-					      whole_file ? 0 : f->phys[0]))
+		if (insert_one_result(res, digest, fk_rec(idx[i]), 0, len,
+				      whole_file ? 0 : f->phys[0]))
 			abort();
-		rec->ino = fk_scanned_ino(idx[i]);
-		rec->refused = f->refused;
 	}
 }
 
@@ -1543,6 +1562,7 @@ MU_TEST(test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair) {
 	mu_assert_int_eq(MAX_FRUITLESS_TARGETS, fk.ncalls);
 	mu_check(r.dest_errors == LONE - 1);	/* all but the target */
 	mu_check(rs_retries_are(idx + 1, LONE - 1));
+	mu_assert_int_eq(LONE - 1, rs.retry_entries);	/* not per target */
 	mu_check(fk_all_closed());
 
 	fk_copies(idx, 2 * KINDS, len);
@@ -1644,6 +1664,16 @@ MU_TEST(test_dedupe_io_reports_the_files_to_try_again) {
 	fk_dedupe_group(true, idx, N, len);
 	mu_check(rs_retries_are(idx, N));
 	mu_check(rs_refused_are(NULL, 0));
+
+	/* Nor does what the next one was refused for keep the group apart. */
+	fk_copies(idx, 5, len);
+	fk.files[idx[0]].open_fail_from = 1;
+	fk.files[idx[0]].open_errno = EACCES;
+	fk.files[idx[3]].nocow = fk.files[idx[4]].nocow = true;
+	fk_dedupe_group(true, idx, 5, len);
+	mu_check(fk_same_storage(idx[4], idx[3], len));
+	mu_check(rs_retries_are(idx, 5));
+	mu_check(rs_refused_are(idx + 3, 2));
 
 	/* The target is gone, another file, or has another size. */
 	for (int i = 0; i < 3; i++) {
@@ -2939,7 +2969,7 @@ MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
 	mu_check(rs.groups[0].whole_file);
 	mu_assert_int_eq(3, rs.groups[0].n);
 	for (unsigned int i = 0; i < 3; i++)
-		mu_check(rs.groups[0].rows[i].fileid == 70000 + idx[i]);
+		mu_check(rs.groups[0].rows[i].fileid == FK_FILEID + idx[i]);
 	mu_assert_int_eq(0, rs.ngone);
 	mu_check(rs.groups[0].before == thread_waiting_lock);
 	mu_check(rs.groups[0].after == thread_committing);
@@ -3069,15 +3099,10 @@ static void fk_group_at(struct dedupe_batch *b, const int *idx,
 
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
-		struct filerec *rec = filerec_find(70000 + idx[i]);
 
-		if (!rec)
-			rec = filerec_new(f->path, 70000 + idx[i], f->size);
-		if (!rec || insert_one_result(res, digest, rec, loff[i], len,
-					      f->phys[loff[i] / FK_BS]))
+		if (insert_one_result(res, digest, fk_rec(idx[i]), loff[i], len,
+				      f->phys[loff[i] / FK_BS]))
 			abort();
-		rec->ino = fk_scanned_ino(idx[i]);
-		rec->refused = f->refused;
 	}
 }
 
@@ -3518,14 +3543,12 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 	mu_assert_int_eq(1, rd_nheld);
 
 	b = dedupe_begin_batch(&rd_phase, 2);
-	anchor = filerec_find(70000 + t);	/* loaded again, as the anchor */
+	anchor = filerec_find(FK_FILEID + t);	/* loaded again, as the anchor */
 	mu_check(anchor != NULL && anchor->refs == 1);
 	mu_check(insert_one_result(dedupe_batch_files(b), digest, anchor, 0,
 				   4 * FK_BS, 0) == 0);
-	mu_check(insert_one_result(dedupe_batch_files(b), digest,
-				   filerec_new(fk.files[y].path, 70000 + y,
-					       4 * FK_BS),
-				   0, 4 * FK_BS, 0) == 0);
+	mu_check(insert_one_result(dedupe_batch_files(b), digest, fk_rec(y), 0,
+				   4 * FK_BS, 0) == 0);
 
 	/* A's group runs and finishes; A is complete but not reaped. */
 	rd_release_held();

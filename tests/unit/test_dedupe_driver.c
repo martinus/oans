@@ -45,9 +45,12 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	unsigned int seq[6], stored[6];
 	unsigned int saved_bs = blocksize, stored_bs;
+	struct dedupe_sink_hashfile hs;
 	struct dbfile_config cfg;
 
 	dd.write_db = db;
+	dedupe_sink_hashfile(&hs, db);
+	dd.sink = &hs;
 	dd.config.dedupe_seq = 0;		/* a first scan */
 	blocksize = 8192;
 
@@ -81,6 +84,7 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	stored[4] = dd_stored_seq(db);
 
 	blocksize = saved_bs;
+	dedupe_sink_hashfile_end(&hs);
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(path);
@@ -118,12 +122,12 @@ static int dd_count_commit(void *n)
 
 /*
  * Files an error kept from being deduped get, at the phase's end, a generation
- * just above the final watermark, so the next run loads them as new. Until
- * then the watermark moves in memory only: stored past their generation, a run
- * killed in between would never try them again. The end commits what the sink
- * still holds, then writes both in one transaction. A file already above the watermark (Ctrl+C left its window
- * undone) keeps its generation, a pruned one is no error, and a phase with
- * nothing to try again stores the watermark as it moves.
+ * just above the final watermark, so the next run loads them as new. Until then
+ * the watermark moves in memory only (dedupe_advance_seq()). The end commits
+ * what the sink still holds, then writes both in one transaction. A file already
+ * above the watermark (Ctrl+C left its window undone) keeps its generation, a
+ * pruned one is no error, and a phase with nothing to try again stores the
+ * watermark as it moves.
  */
 MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
 	char dir[PATH_MAX], *path;
@@ -198,6 +202,7 @@ MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
  * in two groups goes with the first and is counted once, and the kernel's
  * refusal is recorded whichever group it came from.
  */
+#define FLAGGED	"select group_concat(id) from files where flags & 32"
 MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	enum { A = 0, B = 3, C = 4, D = 5, E = 7, N = 9 };
 	const unsigned int want[N] = { 6, 6, 6, 6, 7, 7, 7, 8, 8 };
@@ -210,8 +215,13 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	/* B sorts before A before C ... on every byte order. */
 	unsigned char dig[5][DIGEST_LEN] = {{0}};
 	struct dedupe_sink_retry f[N] = {{0}};
-	unsigned int seq[N], flagged, accepted;
-	int ret;
+	struct dedupe_sink_row rows[2] = {{0}};
+	struct dedupe_sink_group group = {
+		.whole_file = true, .n = 2, .rows = rows, .locked = dd_locked,
+	};
+	unsigned int seq[N], flagged, still, accepted;
+	int ret, written;
+	bool open;
 
 	for (int g = 0; g < 5; g++)
 		memset(dig[g], g + 1, DIGEST_LEN);
@@ -236,9 +246,19 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	ret = dedupe_sink_hashfile_requeue(&hs, 2, &dd.config);
 	for (int i = 0; i < N; i++)
 		seq[i] = dd_file_seq(db, f[i].fileid);
-	flagged = (unsigned int)dbfile_query_u64(db->db,
-		"select group_concat(id) from files where flags & 32");
-	ops.accept_file(ops.arg, f[A].fileid);
+	flagged = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+	/* The kernel takes A again. Its bit goes in the group's transaction, and
+	 * a row without the bit is not written. */
+	for (int i = 0; i < 2; i++)
+		rows[i].fileid = f[A + i].fileid;
+	hs.max_age_ns = UINT64_MAX;
+	ops.commit_group(ops.arg, &group);
+	still = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+	rows[A].accepted = rows[A + 1].accepted = true;
+	written = sqlite3_total_changes(db->db);
+	ops.commit_group(ops.arg, &group);
+	written = sqlite3_total_changes(db->db) - written;
+	open = dbfile_group_open(db);
 	accepted = (unsigned int)dbfile_query_u64(db->db,
 		"select count(*) from files where flags & 32 "
 		"or not flags & 4");
@@ -252,6 +272,9 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	for (int i = 0; i < N; i++)
 		mu_assert_int_eq((int)want[i], (int)seq[i]);
 	mu_assert_int_eq((int)f[A].fileid, (int)flagged);
+	mu_assert_int_eq((int)f[A].fileid, (int)still);
+	mu_assert_int_eq(1, written);
+	mu_check(open);
 	mu_assert_int_eq(0, (int)accepted);
 }
 

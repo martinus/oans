@@ -359,7 +359,15 @@
 # Not a shipped bug. Caught by
 # test_dedupe_driver_files_to_retry_move_above_the_watermark.
 <<<
-"update files set dedupe_seq = ?2 where id = ?1 and dedupe_seq <= ?3;"
+"dedupe_seq = case when dedupe_seq <= ?3 then ?2 else dedupe_seq end "	\
 ===
-"update files set dedupe_seq = ?2 where id = ?1 and ?3 >= 0;"
+"dedupe_seq = case when ?3 >= 0 then ?2 else dedupe_seq end "	\
+>>>
+
+# every member the kernel took has its row written, marked or not
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
+===
+"update files set flags = flags & ~?2 where id = ?1;"
 >>>

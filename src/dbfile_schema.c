@@ -1238,16 +1238,19 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 	dbfile_prepare_stmt(update_dedupe_seq, UPDATE_DEDUPE_SEQ);
 
 	/* A file the dedupe failed on, from at or below the watermark ?3 to
-	 * generation ?2 above it. */
+	 * generation ?2 above it, with the flags ?4 added. */
 #define REQUEUE_FILE							\
-"update files set dedupe_seq = ?2 where id = ?1 and dedupe_seq <= ?3;"
+"update files set flags = flags | ?4, "					\
+"dedupe_seq = case when dedupe_seq <= ?3 then ?2 else dedupe_seq end "	\
+"where id = ?1;"
 	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
 
 	/* Mark an up-to-date row as rechecked (#273). */
 #define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
 
-#define CLEAR_FILE_FLAGS "update files set flags = flags & ~?2 where id = ?1;"
+#define CLEAR_FILE_FLAGS						\
+"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
 	dbfile_prepare_stmt(clear_file_flags, CLEAR_FILE_FLAGS);
 
 	/* Snapshot-aware scan (#206). The donor's stored extent rows are the

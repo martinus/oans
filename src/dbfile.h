@@ -495,7 +495,8 @@ int dbfile_load_checkpointed_paths(struct dbhandle *db, char ***out, int *nout);
 int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq);
 /* A file the next run tries again. */
 struct dbfile_requeue {
-	uint64_t	group;		/* files of one group have one value */
+	uint64_t	group;		/* files of one group have one value;
+					 * first, for cmp_u64() */
 	int64_t		fileid;
 	bool		refused;	/* set FILE_DEDUPE_REFUSED */
 };
@@ -503,14 +504,15 @@ struct dbfile_requeue {
  * At the end of a dedupe phase: give each file that is at or below the
  * watermark cfg->dedupe_seq a generation above it, so the next run loads it as
  * new, and store cfg. One transaction, rolled back on an error, which is
- * returned. A file already above the watermark, or gone, keeps its place. The
- * caller holds dbfile_lock(), with no transaction open.
+ * returned. A file already above the watermark keeps its generation. The caller
+ * holds dbfile_lock(), with no transaction open.
  *
  * A generation is what the next run loads and finishes at a time, so they get
  * several: the next one starts once `per_generation` files are in the last. It
  * starts between two groups, never inside one, since the windows of a group
  * whose target fails again each settle on another. A file repeated, in one
- * group or in several, goes with the first. Sorts `files` by group.
+ * group or in several, goes with the first, refused if any of them says so.
+ * Sorts and compacts `files`.
  */
 int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 			 unsigned int n, unsigned int per_generation,

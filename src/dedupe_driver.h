@@ -58,8 +58,7 @@ struct dedupe_driver {
 	unsigned int		load_failed_at;
 	/*
 	 * The phase's hashfile sink, which collects the files to try again next
-	 * run. From the first one on, the watermark is stored only at the
-	 * phase's end, together with them.
+	 * run: dedupe_advance_seq() asks it for them. Set while a phase runs.
 	 */
 	struct dedupe_sink_hashfile *sink;
 	/* What the scan covered, latched at its end for the dedupe summary. */

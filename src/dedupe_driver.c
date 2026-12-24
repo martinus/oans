@@ -319,9 +319,10 @@ out:
  * before the rows it covers.
  *
  * Once a file has to be tried again by the next run, the stored watermark
- * stays where it is until the phase ends (stream_duplicates()): moved past
- * that file's generation, a run killed before its end would forget it, where
- * now the next one goes over the generations since and finds them shared.
+ * stays where it is until the phase's end stores both (stream_duplicates()):
+ * moved past that file's generation, a run killed before its end, or one that
+ * cannot store them, would forget it, where now the next one goes over the
+ * generations since and finds them shared.
  */
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
@@ -333,7 +334,7 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 		return;
 	dd->config.dedupe_seq = seq_hi;
 	dd->config.blocksize = blocksize;
-	if (dd->sink && dedupe_sink_hashfile_retries(dd->sink))
+	if (dedupe_sink_hashfile_retries(dd->sink))
 		return;
 	dbfile_lock();
 	dbfile_sync_config(dd->write_db, &dd->config);
@@ -595,8 +596,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	*report = dedupe_phase_end(&phase);
-	/* On an error the hashfile keeps its old watermark, from before the
-	 * first of those files, so the next run still gets to them. */
+	/* On an error the next run gets to them too (dedupe_advance_seq()). */
 	if (dedupe_sink_hashfile_retries(&hs) &&
 	    dedupe_sink_hashfile_requeue(&hs, cfg->batch_size,
 					 &dd->config)) {
@@ -604,7 +604,6 @@ static int stream_duplicates(struct dedupe_driver *dd,
 			"repeats this one's dedupe\n");
 		ret = -1;
 	}
-	dd->sink = NULL;
 	dedupe_sink_hashfile_end(&hs);
 	dedupe_stats_end(&stats, &hs, cfg->scan_stats);
 	dedupe_report_print(report, &dd->scanned, elapsed_seconds());

@@ -340,9 +340,9 @@
 # a member the kernel takes again is never forgiven
 # Caught by test_dedupe_io_forgives_a_member_the_kernel_takes_again.
 <<<
-		sink->accept_file(sink->arg, member->e_file->fileid);
+		member->e_accepted = true;
 ===
-		(void)sink;
+		(void)member;
 >>>
 
 # a member another target of its kind took is forgiven
@@ -486,4 +486,21 @@
 	       err == FILEREC_REPLACED ? MEMBER_REPLACED : MEMBER_UNOPENABLE;
 ===
 	       MEMBER_UNOPENABLE;
+>>>
+
+# a member is reported again by each target that is refused for it
+# Caught by test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair.
+<<<
+	if (!plan->only)
+		retry_add(plan, file, refused);
+===
+	retry_add(plan, file, refused);
+>>>
+
+# a group whose target failed is not tried again whole after a second round
+# Caught by test_dedupe_io_reports_the_files_to_try_again.
+<<<
+			retry_add(plan, member->e_file, false);
+===
+			plan_retry(plan, member->e_file, false);
 >>>

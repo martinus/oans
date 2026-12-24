@@ -120,9 +120,9 @@ struct dedupe_sink_hashfile {
  * dedupe_sink_hashfile_retries() says whether there are any yet, and once the
  * phase is over dedupe_sink_hashfile_requeue() writes them: generations just
  * above cfg->dedupe_seq, of about `per_generation` files
- * (dbfile_requeue_files()), stored together with `cfg` itself, so no stored
- * watermark ever covers a file still to be tried. 0, or the SQLite error, and
- * then neither was written.
+ * (dbfile_requeue_files()), stored together with `cfg` itself (why:
+ * dedupe_advance_seq(), dedupe_driver.c). 0, or the SQLite error, and then
+ * neither was written.
  */
 struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 					    struct dbhandle *db);

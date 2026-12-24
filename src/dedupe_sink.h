@@ -29,6 +29,9 @@ struct dedupe_sink_row {
 	int64_t		fileid;
 	uint64_t	loff;	/* extent groups: the extent's logical offset */
 	uint64_t	poff;	/* and its physical offset, rescanned after */
+	/* The kernel took the file (struct filerec's `refused`), which it
+	 * refused in an earlier run. */
+	bool		accepted;
 };
 
 /* A file for the next run to try again. */
@@ -40,8 +43,8 @@ struct dedupe_sink_retry {
 /* A deduped group's update, members in the group's order. */
 struct dedupe_sink_group {
 	/*
-	 * Whole-file: drop every row's extent hashes (only fileid is read):
-	 * the kernel may have remapped them. Extent: store each row's rescanned
+	 * Whole-file: drop every row's extent hashes (no offset is read): the
+	 * kernel may have remapped them. Extent: store each row's rescanned
 	 * poff; a member whose rescan failed has no row.
 	 */
 	bool				whole_file;
@@ -78,9 +81,6 @@ struct dedupe_sink_ops {
 	void	(*retry_files)(void *arg, const unsigned char *digest,
 			       const struct dedupe_sink_retry *files,
 			       unsigned int n);
-	/* The kernel took a file (struct filerec's `refused`) that it refused
-	 * in an earlier run. */
-	void	(*accept_file)(void *arg, int64_t fileid);
 	/*
 	 * Commit whatever commit_group() and remove_file() left waiting. The
 	 * phase calls it as it reaps each batch, before the batch's generations

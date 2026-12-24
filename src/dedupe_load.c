@@ -270,6 +270,9 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 		else
 			dbfile_update_extent_poff(db, r->fileid, r->loff,
 						  r->poff);
+		if (r->accepted)
+			dbfile_clear_file_flags(db, r->fileid,
+						FILE_DEDUPE_REFUSED);
 	}
 	s->groups++;
 	if (++s->pending >= s->max_groups)
@@ -303,15 +306,6 @@ static void sink_retry_files(void *arg, const unsigned char *digest,
 		g_array_append_val(s->retry, r);
 	}
 	g_mutex_unlock(&s->mu);
-}
-
-static void sink_accept_file(void *arg, int64_t fileid)
-{
-	struct dedupe_sink_hashfile *s = arg;
-
-	dbfile_lock();
-	dbfile_clear_file_flags(s->db, fileid, FILE_DEDUPE_REFUSED);
-	dbfile_unlock();
 }
 
 bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
@@ -355,7 +349,6 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
 		.retry_files	= sink_retry_files,
-		.accept_file	= sink_accept_file,
 		.flush		= sink_flush,
 		.arg		= s,
 	};

@@ -13,6 +13,7 @@
 #include "csum.h"
 #include "debug.h"
 #include "term.h"
+#include "util.h"
 #include "dbfile.h"
 #include "file_flags.h"
 #include "dbfile_int.h"
@@ -404,28 +405,48 @@ int dbfile_update_dedupe_seq(struct dbhandle *db, int64_t fileid, uint64_t seq)
 	return run_by_fileid_arg(stmt, fileid, seq);
 }
 
-static int cmp_requeue(const void *a, const void *b)
+/* By file, its smallest group first. */
+static int cmp_requeue_file(const void *a, const void *b)
 {
 	const struct dbfile_requeue *x = a, *y = b;
 
-	return (x->group > y->group) - (x->group < y->group);
+	return x->fileid == y->fileid ? cmp_u64(&x->group, &y->group) :
+	       x->fileid < y->fileid ? -1 : 1;
 }
 
-/* Put a file at or below `watermark` into generation `seq`; *moved says
- * whether it was one. */
-static int requeue_file(struct dbhandle *db, int64_t fileid, uint64_t seq,
-			uint64_t watermark, bool *moved)
+/* One entry per file, sorted by group; returns how many are left. */
+static unsigned int merge_requeue(struct dbfile_requeue *files, unsigned int n)
+{
+	unsigned int m = 0;
+
+	if (!n)
+		return 0;
+	qsort(files, n, sizeof(*files), cmp_requeue_file);
+	for (unsigned int i = 1; i < n; i++) {
+		if (files[i].fileid == files[m].fileid)
+			files[m].refused |= files[i].refused;
+		else
+			files[++m] = files[i];
+	}
+	/* `group` comes first. */
+	qsort(files, m + 1, sizeof(*files), cmp_u64);
+	return m + 1;
+}
+
+static int requeue_file(struct dbhandle *db, const struct dbfile_requeue *file,
+			uint64_t seq, uint64_t watermark)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.requeue_file;
 	int ret = sqlite3_bind_int64(stmt, 3, watermark);
 
+	if (!ret)
+		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
+					 FILE_DEDUPE_REFUSED : 0);
 	if (ret) {
 		perror_sqlite(ret, "binding values");
 		return ret;
 	}
-	ret = run_by_fileid_arg(stmt, fileid, seq);
-	*moved = !ret && sqlite3_changes(db->db);
-	return ret;
+	return run_by_fileid_arg(stmt, file->fileid, seq);
 }
 
 int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
@@ -438,22 +459,15 @@ int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 
 	if (ret)
 		return ret;
-	if (n)
-		qsort(files, n, sizeof(*files), cmp_requeue);
+	n = merge_requeue(files, n);
 	for (unsigned int i = 0; !ret && i < n; i++) {
-		bool moved;
-
 		if (i && files[i].group != files[i - 1].group &&
 		    in_seq >= per_generation) {
 			seq++;
 			in_seq = 0;
 		}
-		ret = requeue_file(db, files[i].fileid, seq, cfg->dedupe_seq,
-				   &moved);
-		in_seq += moved;
-		if (!ret && files[i].refused)
-			ret = dbfile_add_file_flags(db, files[i].fileid,
-						    FILE_DEDUPE_REFUSED);
+		ret = requeue_file(db, &files[i], seq, cfg->dedupe_seq);
+		in_seq++;
 	}
 	if (!ret)
 		ret = dbfile_sync_config(db, cfg);
