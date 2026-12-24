@@ -345,7 +345,7 @@
 # a member the kernel takes again stays marked as refused
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-		if (r->accepted)
+		if (r->accepted && !ret)
 ===
 		if (0)
 >>>
@@ -353,7 +353,7 @@
 # every member of a group is forgiven
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-		if (r->accepted)
+		if (r->accepted && !ret)
 ===
-		if (1)
+		if (!ret)
 >>>
