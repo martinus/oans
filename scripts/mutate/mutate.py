@@ -50,6 +50,7 @@ out of step with them:
 import glob
 import os
 import re
+import resource
 import sys
 import threading
 
@@ -116,6 +117,24 @@ class OansMake(mutate_core.MakeBackend):
         # after CFLAGS through `override +=`, so CFLAGS alone ended up as
         # `-O0 ... -O2 -D_FORTIFY_SOURCE=2` and the last -O won.
         return ["CFLAGS=" + MUTANT_CFLAGS, "OPT=-O0", "HARDENING="] + supplied
+
+
+def no_crash_reports():
+    """Keep a crashing mutant from the desktop's crash handler.
+
+    The core sets RLIMIT_CORE to 0, which stops a dump written to a file. A
+    `core_pattern` that is a pipe (systemd-coredump, abrt) is still started for
+    a limit of 0, once per crash: hundreds of journal entries and desktop
+    notices in one afternoon of sweeps. The kernel starts no handler for a
+    limit of exactly 1, and a file that small is not written either (core(5)).
+    """
+    _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    limit = 1 if hard == resource.RLIM_INFINITY else min(1, hard)
+    resource.setrlimit(resource.RLIMIT_CORE, (limit, hard))
+
+
+# Every user of the core gets it: run() and replay.py call it by this name.
+mutate_core.drop_core_dumps = no_crash_reports
 
 
 #: A test that cannot run here prints one line saying so and returns green:
