@@ -584,6 +584,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away);
 	MU_RUN(test_dedupe_sink_hashfile_commits_every_max_groups_and_at_flush);
 	MU_RUN(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction);
+	MU_RUN(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts);
+	MU_RUN(test_dedupe_sink_hashfile_undoes_a_part_that_fails);
 	MU_RUN(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to);
 	MU_RUN(test_dedupe_sink_hashfile_records_every_failed_write);
 	MU_RUN(test_dedupe_sink_hashfile_writes_the_holes_at_the_end);

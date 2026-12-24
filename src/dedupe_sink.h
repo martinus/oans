@@ -54,7 +54,7 @@ struct dedupe_sink_group {
 	unsigned int			n;
 	const struct dedupe_sink_row	*rows;
 	/*
-	 * Called once the sink holds its write lock, before it writes: the
+	 * Called once the sink holds its lock, before it takes the rows: the
 	 * worker's progress line turns from "wait lock" to "commit" there.
 	 */
 	void				(*locked)(void *ctx);
@@ -68,11 +68,12 @@ struct dedupe_sink_ops {
 	bool	(*remove_file)(void *arg, const char *filename);
 	/*
 	 * One group, after its dedupe: called with the group's rows, every one
-	 * of them, even none. Takes the write lock, calls g->locked, applies
-	 * the rows, unlocks. The rows may wait in a transaction shared with
-	 * later groups until flush() (the hashfile sink commits every
-	 * DEDUPE_COMMIT_GROUPS groups, and its timer thread one that is
-	 * DEDUPE_COMMIT_AGE_NS old).
+	 * of them, even none. Takes its lock, calls g->locked, applies the
+	 * rows or keeps them, unlocks. They may wait until flush(): the
+	 * hashfile sink keeps the members of whole-file groups in memory, and
+	 * writes an extent group's rows in a transaction shared with later
+	 * groups (committed every DEDUPE_COMMIT_GROUPS groups, and by its timer
+	 * thread when it is DEDUPE_COMMIT_AGE_NS old).
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
 	/*

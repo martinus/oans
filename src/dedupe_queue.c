@@ -61,7 +61,7 @@ static void fiemap_scan_extent(const struct dedupe_io_ops *io,
 	filerec_close(extent->e_file, io);
 }
 
-/* The sink holds its write lock: the progress line says "commit" from here. */
+/* The sink holds its lock: the progress line says "commit" from here. */
 static void slot_committing(void *ctx)
 {
 	struct pscan_thread *slot = ctx;
@@ -120,10 +120,9 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	}
 
 	/* "wait lock" until the sink holds it (slot_committing()). The sink
-	 * writes the group in a transaction shared with the groups around it:
-	 * otherwise every row is its own implicit one, a WAL commit per
-	 * extent, and even one commit per group was most of the phase's time
-	 * under the write lock (DEDUPE_COMMIT_GROUPS, dedupe_load.h). */
+	 * writes the rows together with other groups', or at the batch's reap:
+	 * even one commit per group was most of the phase's time under the
+	 * write lock (dedupe_load.h). */
 	slot->status = thread_waiting_lock;
 	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
 		.whole_file	= whole_file_dedup,

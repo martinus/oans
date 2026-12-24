@@ -272,8 +272,9 @@ producer loads the next window while the workers dedupe the current one.
 Batches are reaped strictly in order, and only then
 does the stored `dedupe_seq` watermark move past their generations, so after a
 Ctrl+C the hashfile still says exactly which generations are done. The workers'
-hashfile rows share a transaction across groups; the reap commits it before the
-watermark moves. Once one of those writes fails, the watermark stays where it is
+rows for extent groups share a transaction across groups; the members of
+whole-file groups are collected in memory. The reap writes and commits both
+before the watermark moves. Once one of those writes fails, the watermark stays where it is
 for the rest of the run and the run exits 1. Files an error kept from being
 deduped are put back above the watermark at the end of the phase
 ([Generations](#generations)).
@@ -293,7 +294,7 @@ flowchart TD
     pool --> workers["dedupe workers<br/>--dedupe-threads of them"]
     producer -. "partial mode only" .-> search["search workers<br/>--search-threads of them"]
     search -. "extra groups" .-> producer
-    workers -- "commit_group()" --> sink["hashfile sink<br/>write lock, a transaction per 256 groups<br/>or 100 ms (timer)"]
+    workers -- "commit_group()" --> sink["hashfile sink<br/>extent groups: write lock, a transaction per 256<br/>or 100 ms (timer); whole files: at the reap"]
     workers -- "batch finished" --> producer
     producer -- "reap in generation order" --> seq["advance dedupe_seq"]
 ```

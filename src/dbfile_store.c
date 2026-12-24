@@ -459,9 +459,8 @@ static int end_trans(struct dbhandle *db, int ret)
 {
 	if (!ret)
 		ret = dbfile_commit_trans(db->db);
-	/* SQLite may have rolled it back by itself. */
-	if (ret && dbfile_group_open(db))
-		dbfile_abort_trans(db->db);
+	if (ret)
+		dbfile_group_rollback(db);
 	return ret;
 }
 

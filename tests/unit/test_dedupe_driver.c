@@ -506,11 +506,10 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	struct dedupe_sink_retry f[N] = {{0}};
 	struct dedupe_sink_row rows[2] = {{0}};
 	struct dedupe_sink_group group = {
-		.whole_file = true, .n = 2, .rows = rows, .locked = dd_locked,
+		.n = 2, .rows = rows, .locked = dd_locked,
 	};
-	unsigned int seq[N], flagged, still, accepted;
-	int ret, written;
-	bool open;
+	unsigned int seq[N], flagged, still[2], accepted;
+	int ret, written[2];
 
 	for (int g = 0; g < 5; g++)
 		memset(dig[g], g + 1, DIGEST_LEN);
@@ -536,18 +535,27 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	for (int i = 0; i < N; i++)
 		seq[i] = dd_file_seq(db, f[i].fileid);
 	flagged = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
-	/* The kernel takes A again. Its bit goes in the group's transaction, and
-	 * a row without the bit is not written. */
+	/* The kernel takes A again, in a whole-file and in an extent group. A
+	 * row without the bit is not written. */
 	for (int i = 0; i < 2; i++)
 		rows[i].fileid = f[A + i].fileid;
 	hs.max_age_ns = UINT64_MAX;
-	ops.commit_group(ops.arg, &group);
-	still = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
-	rows[A].accepted = rows[A + 1].accepted = true;
-	written = sqlite3_total_changes(db->db);
-	ops.commit_group(ops.arg, &group);
-	written = sqlite3_total_changes(db->db) - written;
-	open = dbfile_group_open(db);
+	for (int whole = 0; whole < 2; whole++) {
+		group.whole_file = whole;
+		group.len = 4096;
+		rows[A].accepted = rows[A + 1].accepted = false;
+		ops.commit_group(ops.arg, &group);
+		ops.flush(ops.arg);
+		still[whole] = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+		rows[A].accepted = rows[A + 1].accepted = true;
+		written[whole] = sqlite3_total_changes(db->db);
+		ops.commit_group(ops.arg, &group);
+		ops.flush(ops.arg);
+		written[whole] = sqlite3_total_changes(db->db) - written[whole];
+		if (!whole)
+			dbfile_add_file_flags(db, f[A].fileid,
+					      FILE_DEDUPE_REFUSED);
+	}
 	accepted = (unsigned int)dbfile_query_u64(db->db,
 		"select count(*) from files where flags & 32 "
 		"or not flags & 4");
@@ -561,9 +569,10 @@ MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
 	for (int i = 0; i < N; i++)
 		mu_assert_int_eq((int)want[i], (int)seq[i]);
 	mu_assert_int_eq((int)f[A].fileid, (int)flagged);
-	mu_assert_int_eq((int)f[A].fileid, (int)still);
-	mu_assert_int_eq(1, written);
-	mu_check(open);
+	for (int i = 0; i < 2; i++) {
+		mu_assert_int_eq((int)f[A].fileid, (int)still[i]);
+		mu_assert_int_eq(1, written[i]);
+	}
 	mu_assert_int_eq(0, (int)accepted);
 }
 
@@ -1107,11 +1116,11 @@ MU_TEST(test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction) {
 		unsigned char d[DIGEST_LEN];
 
 		digest_of(d, 20 + i / 2);
-		if (!f || insert_one_result(dedupe_batch_files(batch), d, f, 0,
-					    8192, 0))
+		if (!f || insert_one_result(dedupe_batch_extents(batch), d, f,
+					    0, 8192, 0))
 			abort();
 	}
-	dedupe_push(&p.phase, batch, true);
+	dedupe_push(&p.phase, batch, false);
 	dedupe_seal_batch(&p.phase, batch);
 	for (unsigned int i = 0; i < 5000 && !before; i++) {
 		g_usleep(1000);

@@ -85,8 +85,8 @@
 # by test_dedupe_driver_a_failed_requeue_moves_nothing, and for the holes files
 # got by test_dedupe_sink_hashfile_records_holes_it_could_not_write.
 <<<
-	if (ret && dbfile_group_open(db))
-		dbfile_abort_trans(db->db);
+	if (ret)
+		dbfile_group_rollback(db);
 ===
 >>>
 

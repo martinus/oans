@@ -445,6 +445,8 @@ int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
 int dbfile_group_begin(struct dbhandle *db);
 int dbfile_group_commit(struct dbhandle *db);
 bool dbfile_group_open(struct dbhandle *db);
+/* Undo it, unless SQLite did. */
+void dbfile_group_rollback(struct dbhandle *db);
 /*
  * One read snapshot across many lookups, instead of one implicit transaction
  * (and its file locking) each. A long one pins the WAL (#261).

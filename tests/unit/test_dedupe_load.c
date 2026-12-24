@@ -807,9 +807,10 @@ MU_TEST(test_extent_groups_spanning_passes_load_with_their_older_member) {
  * written to the run's handle. A group's rows go into a transaction under the
  * write lock, whose holder hears of it (g->locked) before the first write; the
  * transaction is shared with later groups and committed every max_groups
- * groups, by the sink's timer once it is max_age_ns old, or at flush(). The
- * tests that count commits open the sink with no age limit (sink_open()), so
- * a slow run (valgrind) does not see the timer's commits.
+ * groups, by the sink's timer once it is max_age_ns old, or at flush(). A
+ * whole-file group's members wait in memory for the flush instead. The tests
+ * that count commits open the sink with no age limit (sink_start()), so a slow
+ * run (valgrind) does not see the timer's commits.
  */
 static _Atomic unsigned int sink_commits;	/* the timer's thread too */
 
@@ -1006,18 +1007,21 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
 	mu_check(sink_poff(db, c, 8192) == 49152);
 	mu_check(sink_extents_of(db, a) == 2 && sink_extents_of(db, b) == 2);
 
-	/* Whole-file group: the rows' files lose their extent rows, in one
-	 * commit; the files rows stay, and so does the third file, past n. */
+	/* Whole-file group: the rows' files lose their extent rows at the
+	 * flush, in one commit, and nothing is written or locked before it; the
+	 * files rows stay, and so does the third file, past n. */
 	sink_commits = 0;
 	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
 			{ .fileid = a }, { .fileid = b }, { .fileid = c },
 		    }, 2, &probe);
+	mu_check(!dbfile_group_open(db) && sink_extents_of(db, a) == 2);
 	commits_open = sink_commits;
 	sink.flush(sink.arg);
+	mu_check(sink_lock_released());
 	mu_assert_int_eq(0, commits_open);
 	mu_assert_int_eq(1, sink_commits);
 	mu_assert_int_eq(1, probe.calls);
-	mu_check(probe.lock_taken);
+	mu_check(!probe.lock_taken);
 	mu_check(probe.no_trans);
 	mu_check(sink_extents_of(db, a) == 0);
 	mu_check(sink_extents_of(db, b) == 0);
@@ -1153,6 +1157,128 @@ MU_TEST(test_dedupe_sink_hashfile_begins_again_after_a_rolled_back_transaction) 
 	mu_check(sink_poff(db, id[0], 0) == 40960);	/* lost */
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
+}
+
+static unsigned int sink_flags_of(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+
+	if (sqlite3_prepare_v2(db->db, "select flags from files where id = ?1",
+			       -1, &stmt, NULL) ||
+	    sqlite3_bind_int64(stmt, 1, fileid) ||
+	    sqlite3_step(stmt) != SQLITE_ROW)
+		abort();
+	return sqlite3_column_int(stmt, 0);
+}
+
+/* A row says it has extent hashes exactly if it has. */
+static bool sink_row_is_true(struct dbhandle *db, int64_t fileid)
+{
+	return (sink_extents_of(db, fileid) != 0) ==
+	       !!(sink_flags_of(db, fileid) & FILE_EXTENT_HASHES);
+}
+
+/*
+ * The members of the whole-file groups since the last flush are written in the
+ * order of their ids, max_files to a transaction; an extent group's open one is
+ * committed first.
+ */
+MU_TEST(test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	unsigned int commits[4];
+	int64_t id[3];
+	bool joined;
+
+	mu_assert_int_eq(DEDUPE_COMMIT_FILES, sink_hs.max_files);
+	sink_fixture(db, id);
+	sink_hs.max_files = 2;
+	exec(db, "update files set flags = 64 where filename like '/sink/%';"
+		 "create temp table sink_order (n integer primary key, id);"
+		 "create temp trigger sink_t after update on main.files begin "
+		 "insert into sink_order (id) values (old.id); end");
+	sink_commit(&sink, db, false, (struct dedupe_sink_row[]){
+			{ .fileid = id[0], .loff = 0, .poff = 1048576 },
+		    }, 1, &probe);
+	sink_commits = 0;
+	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
+			{ .fileid = id[2] }, { .fileid = id[0] },
+		    }, 2, &probe);
+	sink_commit(&sink, db, true, &(struct dedupe_sink_row){
+			.fileid = id[1] }, 1, &probe);
+	commits[0] = sink_commits;
+	sink.flush(sink.arg);
+	commits[1] = sink_commits;
+	sink.flush(sink.arg);
+	commits[2] = sink_commits;
+	/* Between two parts another worker can have begun one: committed. */
+	exec(db, "begin");
+	joined = sink_commit_members(&sink_hs, NULL, 0);
+	/* What the end finds waiting is written too. */
+	sink_commit(&sink, db, true, &(struct dedupe_sink_row){
+			.fileid = id[1] }, 1, &probe);
+	sink_stop();
+	commits[3] = sink_commits;
+	mu_check(dbfile_query_u64(db->db, "select group_concat(id, '') = (select "
+		"group_concat(id, '') from (select id from files where filename "
+		"like '/sink/%' order by id)) from (select id from sink_order "
+		"order by n)") == 1);
+	exec(db, "drop trigger sink_t; drop table sink_order");
+	mu_assert_int_eq(0, commits[0]);
+	mu_assert_int_eq(3, commits[1]);	/* the extent group's, and two */
+	mu_assert_int_eq(3, commits[2]);
+	/* The hook hears of no empty one. */
+	mu_assert_int_eq(4, commits[3]);
+	mu_check(joined && sink_hs.groups == 4 && sink_hs.commits == 6 &&
+		 !sink_hs.failed);
+	for (int i = 0; i < 3; i++)
+		mu_check(!sink_extents_of(db, id[i]) &&
+			 sink_row_is_true(db, id[i]));
+}
+
+/*
+ * A member's rows and its bit go in one transaction: when a write fails nothing
+ * of the part is left, the parts after it are not tried, and the failure is on
+ * record, so the next run loads the groups again.
+ */
+MU_TEST(test_dedupe_sink_hashfile_undoes_a_part_that_fails) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+	unsigned int commits;
+	bool open, freed;
+	int64_t id[3];
+	struct capture c;
+	char *out, *err;
+
+	sink_fixture(db, id);
+	sink_hs.max_files = 2;
+	exec(db, "update files set flags = 64 where filename like '/sink/%';"
+		 "create temp trigger sink_t before update on main.files when "
+		 "old.filename = '/sink/b' begin select raise(fail, 'full'); "
+		 "end");
+	sink_commits = 0;
+	sink_commit(&sink, db, true, (struct dedupe_sink_row[]){
+			{ .fileid = id[0] }, { .fileid = id[1] },
+			{ .fileid = id[2] } }, 3, &probe);
+	capture_start(&c);
+	sink.flush(sink.arg);
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+	commits = sink_commits;
+	open = dbfile_group_open(db);
+	freed = sink_lock_released();
+	if (open)
+		exec(db, "rollback");
+	exec(db, "drop trigger sink_t");
+	mu_check(sink_hs.failed);
+	mu_check(!open && freed);
+	mu_assert_int_eq(0, (int)commits);
+	for (int i = 0; i < 3; i++)
+		mu_check(sink_extents_of(db, id[i]) == 2 &&
+			 sink_row_is_true(db, id[i]));
 }
 
 /* The sink's counters, read under the lock its timer writes them under. */
@@ -1300,18 +1426,6 @@ static bool sink_fails(struct dbhandle *db, int64_t id, bool whole_file)
 	sink.flush(sink.arg);
 	sink_stop();
 	return sink_hs.failed;
-}
-
-static unsigned int sink_flags_of(struct dbhandle *db, int64_t fileid)
-{
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-
-	if (sqlite3_prepare_v2(db->db, "select flags from files where id = ?1",
-			       -1, &stmt, NULL) ||
-	    sqlite3_bind_int64(stmt, 1, fileid) ||
-	    sqlite3_step(stmt) != SQLITE_ROW)
-		abort();
-	return sqlite3_column_int(stmt, 0);
 }
 
 /*
