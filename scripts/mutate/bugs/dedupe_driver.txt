@@ -160,3 +160,12 @@
 				"(%u, %u]; deduping what was found\n",
 				seq_lo, seq_hi);
 >>>
+
+# a failed block search drops the extent groups of a run without -d
+# Caught by test_dedupe_driver_a_failed_search_is_a_failed_window.
+<<<
+			find_additional_dedupe(&res);
+===
+			if (find_additional_dedupe(&res))
+				goto out;
+>>>

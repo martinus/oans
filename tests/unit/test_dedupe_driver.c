@@ -356,11 +356,12 @@ MU_TEST(test_dedupe_driver_partial_mode_commits_each_group) {
 /*
  * A search worker that cannot open the hashfile leaves its file unsearched, so
  * the window counts as one whose load failed: the run exits 1 and the
- * watermark stays before it. Registered ahead of
+ * watermark stays before it. Without -d the groups found are still printed.
+ * Registered ahead of
  * test_the_extent_search_driven_by_its_pool, whose threads keep a handle.
  */
 MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
-	char dir[PATH_MAX], *path, *out, *err;
+	char dir[PATH_MAX], *path, *out, *err, *rep_out, *rep_err;
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	struct options cfg = { .do_block_hash = true };
@@ -373,8 +374,11 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	struct dedupe_phase phase = {0};
 	struct dedupe_batch *batch;
 	struct block_csum block = { .loff = 0 };
+	struct extent_csum ext = { .loff = 0, .len = 8192 };
+	int saved_q = quiet;
 	struct capture c;
 	unsigned int stored;
+	int64_t ids[2];
 
 	digest_of(block.digest, 9);
 	for (unsigned int i = 1; i <= 2; i++) {
@@ -382,6 +386,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 		int64_t id = put_row(db, name, i, 0, 8192, 1);
 		unsigned char d[DIGEST_LEN];
 
+		ids[i - 1] = id;
 		digest_of(d, i);
 		if (dbfile_update_scanned_file(db, id, d, 0, 1) ||
 		    dbfile_store_block_hashes(db, id, 1, &block))
@@ -400,6 +405,20 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	dedupe_seal_batch(&phase, batch);
 	dedupe_phase_end(&phase);
 	capture_stop(&c, &out, &err);
+
+	/* The report, now with an extent the two files share. */
+	digest_of(ext.digest, 10);
+	for (unsigned int i = 0; i < 2; i++) {
+		ext.poff = 1048576 * i;
+		if (dbfile_store_extent_hashes(db, ids[i], 1, &ext))
+			abort();
+	}
+	free_all_filerecs();
+	quiet = 0;
+	capture_start(&c);
+	report_duplicates(&cfg, db, 0, 1, 0);
+	capture_stop(&c, &rep_out, &rep_err);
+	quiet = saved_q;
 	extents_search_free();
 	dedupe_sink_hashfile_end(&hs);
 	free_all_filerecs();
@@ -412,6 +431,10 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	mu_assert_int_eq(0, (int)dd.load_failed_at);
 	mu_assert_int_eq(0, (int)stored);
 	mu_check(strstr(err, "Error searching the blocks of generations (0, 1]"));
+	mu_check(strstr(rep_err, "Couldn't open db file"));
+	mu_check(strstr(rep_out, "Showing 2 identical extents"));
 	g_free(out);
 	g_free(err);
+	g_free(rep_out);
+	g_free(rep_err);
 }
