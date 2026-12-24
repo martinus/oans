@@ -527,7 +527,7 @@ MU_TEST(test_scan_hash_kinds_follow_the_parameters) {
 MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	int64_t id = put_unscanned_file(db, "/hb/kinds", 930700, 0);
-	unsigned char state[8] = {0};
+	_cleanup_(freep) void *state = calloc(1, running_checksum_state_size());
 	struct scan_checkpoint cp = { .loff = 4096, .size = 8192, .mtime = 1,
 				      .file_state = state };
 	struct hash_rows rows = {0};
@@ -535,6 +535,7 @@ MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 	const unsigned int kinds[] = { FILE_BLOCK_HASHES | FILE_EXTENT_HASHES,
 				       FILE_EXTENT_HASHES };
 
+	mu_check(state != NULL);
 	for (unsigned int i = 0; i < ARRAY_SIZE(kinds); i++) {
 		_cleanup_(file_cleanup) struct file got = {0};
 

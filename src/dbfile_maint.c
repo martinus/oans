@@ -78,7 +78,7 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 	 */
 #define CLEAR_BLOCK_HASHES_FLAG						\
 "update files set flags = flags & ~0x40 where flags & 0x40"
-	static_assert(FILE_BLOCK_HASHES == 0x40);
+	static_assert(FILE_BLOCK_HASHES == 0x40, "the mask above");
 	if (dbfile_begin_trans(db->db))
 		return -1;
 	ret = sqlite3_exec(db->db, "delete from blocks", NULL, NULL, NULL);

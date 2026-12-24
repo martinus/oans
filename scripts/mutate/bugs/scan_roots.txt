@@ -86,20 +86,17 @@
 # Caught by test_scan_roots_a_row_goes_by_what_is_at_its_path.
 <<<
 	if (!S_ISREG(st.st_mode) ||
-	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
-	    SCAN_ADMITTED)
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
 ===
 	if (S_ISREG(st.st_mode) &&
-	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
-	    SCAN_ADMITTED)
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
 >>>
 
 # the size limits are not asked
 # Caught by test_scan_roots_a_row_goes_by_what_is_at_its_path.
 <<<
 	if (!S_ISREG(st.st_mode) ||
-	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
-	    SCAN_ADMITTED)
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
 ===
 	if (!S_ISREG(st.st_mode))
 >>>

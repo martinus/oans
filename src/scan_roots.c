@@ -152,20 +152,10 @@ bool scan_fd_is_readonly_subvol(const struct scan_rootset *r, int fd)
 /* scan_filter_config()'s verdict on a path the configuration lets in. */
 #define SCAN_ADMITTED	SCAN_SKIP__COUNT
 
-/*
- * Whether the user's configuration lets `path` in, by its name, type and size:
- * - not excluded;
- * - a regular file or a directory;
- * - a file within --min-filesize and --max-filesize.
- * Answers SCAN_ADMITTED or the reason to skip it, and counts nothing: the prune
- * asks about stored rows too.
- */
-static enum scan_skip_bucket scan_filter_config(const struct scan_rootset *r,
-					 const char *path, mode_t mode,
-					 uint64_t size)
+/* Whether a file of this type and size is one to scan, or why not. */
+static enum scan_skip_bucket filter_stat(const struct scan_rootset *r,
+					 mode_t mode, uint64_t size)
 {
-	if (is_excluded(path, S_ISDIR(mode)))
-		return SCAN_SKIP_EXCLUDED;
 	if (S_ISDIR(mode))
 		return SCAN_ADMITTED;
 	if (!S_ISREG(mode))
@@ -175,6 +165,22 @@ static enum scan_skip_bucket scan_filter_config(const struct scan_rootset *r,
 	if (r->max_filesize && size > r->max_filesize)
 		return SCAN_SKIP_TOO_LARGE;
 	return SCAN_ADMITTED;
+}
+
+/*
+ * Whether the user's configuration lets `path` in, by its name, type and size:
+ * - not excluded;
+ * - a regular file or a directory;
+ * - a file within --min-filesize and --max-filesize.
+ * Answers SCAN_ADMITTED or the reason to skip it, and counts nothing.
+ */
+static enum scan_skip_bucket scan_filter_config(const struct scan_rootset *r,
+					 const char *path, mode_t mode,
+					 uint64_t size)
+{
+	if (is_excluded(path, S_ISDIR(mode)))
+		return SCAN_SKIP_EXCLUDED;
+	return filter_stat(r, mode, size);
 }
 
 /*
@@ -433,7 +439,7 @@ bool scan_roots_reject_path(const struct scan_rootset *r, const char *path)
 {
 	g_autofree char *dir = NULL;
 	enum root_kind kind;
-	size_t len;
+	size_t len, n;
 
 	if (!root_in_reach(r, path, &kind, &len))
 		return false;
@@ -442,7 +448,13 @@ bool scan_roots_reject_path(const struct scan_rootset *r, const char *path)
 	if (!path[len])
 		return false;			/* a root it took */
 
-	dir = g_strdup(path);
+	/*
+	 * Zeroed past the end: PCRE2's JIT reads a word at a time, and memcheck
+	 * flags a branch on what follows a stored row's path (process_dir()).
+	 */
+	n = strlen(path);
+	dir = g_malloc0(n + 1 + NAME_MAX);
+	memcpy(dir, path, n);
 	for (char *p = strchr(dir + len + 1, '/'); p; p = strchr(p + 1, '/')) {
 		struct stat st;
 		bool rejected;
@@ -456,7 +468,7 @@ bool scan_roots_reject_path(const struct scan_rootset *r, const char *path)
 		if (rejected)
 			return true;
 	}
-	return is_excluded(path, false);
+	return is_excluded(dir, false);
 }
 
 bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
@@ -475,8 +487,7 @@ bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
 	if (longpath_lstat(path, &st))
 		return false;
 	if (!S_ISREG(st.st_mode) ||
-	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
-	    SCAN_ADMITTED)
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
 		return true;
 	/*
 	 * Another file has the name now, and that file has a row under another
