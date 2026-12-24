@@ -7,13 +7,14 @@
 # What the copy stores is pinned by tests/integration/test_layout_copy.py; the
 # unit test is in tests/unit/test_scan_hash.c.
 
-# a copied file's bytes are credited to its row only
-# The listing had counted them in the total, so the scan progress of a tree of
-# snapshots stopped at the share of it that was read. Caught by
+# a copied file's row is filled, so its bytes are credited to nothing else
+# pscan_finish_file() credits what the row lacks. The listing had counted the
+# file in the total, so the scan progress of a tree of snapshots stopped at the
+# share of it that was read. Caught by
 # test_a_copied_layout_credits_the_files_bytes.
-<<<
-	f->tprogress->total_scanned_bytes += f->filesize;
-	f->tprogress->file_scanned_bytes = f->filesize;
+<<< additive
+	atomic_fetch_add(&lc->copied_files, 1);
 ===
 	f->tprogress->file_scanned_bytes = f->filesize;
+	atomic_fetch_add(&lc->copied_files, 1);
 >>>

@@ -519,8 +519,8 @@ static bool lc_not_readonly(const void *ctx [[maybe_unused]],
 
 /*
  * A file whose hashes are copied from a donor (#206) was counted in the run's
- * total bytes by the listing like any other, so its bytes are credited too:
- * the row alone was, and a tree of snapshots ended its scan far below 100%.
+ * total bytes by the listing like any other, so its bytes are credited too
+ * when it is finished: a tree of snapshots ended its scan far below 100%.
  */
 MU_TEST(test_a_copied_layout_credits_the_files_bytes) {
 	const uint64_t size = 4 * 1024 * 1024;
@@ -557,7 +557,6 @@ MU_TEST(test_a_copied_layout_credits_the_files_bytes) {
 	dbfile_close_handle(db);
 	mu_check(copied);
 	mu_check(slot->total_scanned_bytes == size);
-	mu_check(slot->file_scanned_bytes == size);
 	mu_check(slot->total_scanned_files == 1);
 	g_free(slot);
 }
