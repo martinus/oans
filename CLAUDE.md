@@ -63,8 +63,10 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | oans vs upstream duperemove (a release tag) on a real tree, cold: first run, re-run, dedupe of a copy; time, RSS, disk I/O, report, errors | `scripts/bench-upstream.py --tree DIR` or `--dedupe SRC` (`performance.md`) |
 | what many runs over a changing tree lose against one with a fresh hashfile (200 random trees, 10 s; `--partial`, `--base BIN`) | `scripts/fresh-sweep.py` (`hashfile-schema.md`) |
 | the live progress block as frames on a pty (HTML for the user to approve, text to read), at 120x50 and 80x24 | `scripts/live-block-capture.py --html out.html --text -- -dr <tree under ~/.itest-scratch>` (`live-block.md`) |
+| what no test noticed in the code a branch changed (all its `src/*.c`, one file after the other, stops before the Bash limit) | `scripts/mutate/sweep.py` (`mutation-testing.md`) |
+| the binary of a git ref, to compare behaviour with | `scripts/bench.py --print-build origin/main` prints its path (cached per commit) |
 | peak RSS of a run, and which phase sets it | `scripts/rss-trace.py -- ./oans ...` (`performance.md`, Memory) |
-| where a session's subagents spent their time (tool kinds, waits, slowest and repeated calls), and its churn (agents without a report, fix rounds, gate reruns, failed calls by cause, main-thread idle, compactions, hand-rolled patterns) | `scripts/agent-timing.py <session-id>` |
+| where a session's subagents and T3 delegates spent their time (tool kinds, waits, slowest and repeated calls), and its churn (agents without a report, fix rounds, gate reruns, failed calls by cause, main-thread idle, compactions, hand-rolled patterns) | `scripts/agent-timing.py <session-id>` |
 | worktree for a branch; landing it after a squash merge | `scripts/wt.sh new <branch> [base]`, `scripts/wt.sh land <branch> [next]` |
 | one rerun of a failing leg; a sanitizer build without `make clean` | `scripts/gates.sh --legs <leg>`; each leg keeps its build in `~/.cache/oans-gates/<worktree>/<leg>` (`asan`, `tsan`, ...) to rerun from |
 | a failed CI job's log (`gh run view --log-failed` prints nothing here) | `scripts/ci-log.sh pr <n> [regex]`, `run <id>`, `job <id>` |
