@@ -29,32 +29,37 @@
 #include "util.h"
 
 /*
- * Empty fiemap ioctl to count the extents overlapping [start, start+length).
- * Pass start=0, length=~0ULL for the whole file. Returns 0 on error.
+ * Empty fiemap ioctl to count the extents overlapping [start, start+length)
+ * into *count. Pass start=0, length=~0ULL for the whole file. 0, or -1 with
+ * errno set: a failure is not a count of 0, which would make a map cut short
+ * read as complete, or an unflushed file as flushed (FIEMAP_FLAG_SYNC).
  */
-static unsigned int count_extents(const struct dedupe_io_ops *io, int fd,
-				  uint64_t start, uint64_t length,
-				  uint32_t flags)
+static int count_extents(const struct dedupe_io_ops *io, int fd,
+			 uint64_t start, uint64_t length, uint32_t flags,
+			 unsigned int *count)
 {
 	struct fiemap fiemap = {0,};
-	int err;
 
 	fiemap.fm_start = start;
 	fiemap.fm_length = length;
 	fiemap.fm_flags = flags;
 
-	err = io->ioctl(fd, FS_IOC_FIEMAP, &fiemap);
-	if (err < 0) {
-		eprintf("fiemap_count_extents: %s\n", strerror(errno));
-		return 0;
-	}
+	if (io->ioctl(fd, FS_IOC_FIEMAP, &fiemap) < 0)
+		return -1;
 
-	return fiemap.fm_mapped_extents;
+	*count = fiemap.fm_mapped_extents;
+	return 0;
 }
 
 unsigned int fiemap_count_extents(int fd, uint64_t start, uint64_t length)
 {
-	return count_extents(&dedupe_io_sys, fd, start, length, 0);
+	unsigned int count;
+
+	if (count_extents(&dedupe_io_sys, fd, start, length, 0, &count)) {
+		eprintf("fiemap_count_extents: %s\n", strerror(errno));
+		return 0;
+	}
+	return count;
 }
 
 /*
@@ -126,23 +131,28 @@ static bool fiemap_map_complete(const struct fiemap *fm, unsigned int count,
 	       last->fe_logical + last->fe_length >= end;
 }
 
-static bool fiemap_map_truncated(const struct dedupe_io_ops *io, int fd,
-				 const struct fiemap *fm,
-				 unsigned int count, uint64_t start,
-				 uint64_t length)
+/* 1 if records are missing, 0 if the map is whole, -1 (errno) if the kernel
+ * would not say: a tail nobody could ask about is not a tail without extents. */
+static int fiemap_map_truncated(const struct dedupe_io_ops *io, int fd,
+				const struct fiemap *fm,
+				unsigned int count, uint64_t start,
+				uint64_t length)
 {
 	const struct fiemap_extent *last;
+	unsigned int rest;
 	uint64_t from, end;
 
 	if (fiemap_map_complete(fm, count, start, length))
-		return false;
+		return 0;
 	if (fm->fm_mapped_extents > count)
-		return true;
+		return 1;
 
 	last = &fm->fm_extents[count - 1];
 	from = last->fe_logical + last->fe_length;
 	end = length > UINT64_MAX - start ? UINT64_MAX : start + length;
-	return count_extents(io, fd, from, end - from, 0) > 0;
+	if (count_extents(io, fd, from, end - from, 0, &rest))
+		return -1;
+	return rest > 0;
 }
 
 /*
@@ -153,8 +163,9 @@ static bool fiemap_map_truncated(const struct dedupe_io_ops *io, int fd,
 
 /*
  * Map `count` extents of [start, start+length) into a freshly allocated fiemap.
- * `count` normally comes from a preceding fiemap_count_extents() pass. Returns
- * NULL on allocation or ioctl error, and when the file keeps gaining extents
+ * `count` normally comes from a preceding count_extents() pass. Returns NULL
+ * with errno set, printing nothing: the caller knows which file it was. That is
+ * on allocation or ioctl error, and when the file keeps gaining extents
  * faster than the retries grow the buffer: a map that cannot vouch for its
  * tail is no map at all, and errno says EAGAIN so that the scan can tell that
  * case from an error and count the file as changed.
@@ -175,6 +186,7 @@ static struct fiemap *fiemap_map(const struct dedupe_io_ops *io, int fd,
 {
 	struct fiemap *fiemap;
 	unsigned int next;
+	int truncated, err;
 
 	for (int attempt = 0; attempt < FIEMAP_MAP_TRIES; attempt++) {
 		/*
@@ -193,14 +205,17 @@ static struct fiemap *fiemap_map(const struct dedupe_io_ops *io, int fd,
 		fiemap->fm_length = length;
 		fiemap->fm_extent_count = count;
 
-		if (io->ioctl(fd, FS_IOC_FIEMAP, fiemap) < 0) {
-			eprintf("fiemap: %s\n", strerror(errno));
+		truncated = -1;
+		if (io->ioctl(fd, FS_IOC_FIEMAP, fiemap) == 0)
+			truncated = fiemap_map_truncated(io, fd, fiemap, count,
+							 start, length);
+		if (truncated < 0) {
+			err = errno;
 			free(fiemap);
+			errno = err;
 			return NULL;
 		}
-
-		if (!fiemap_map_truncated(io, fd, fiemap, count, start, length) &&
-		    !test_hook(HOOK_FIEMAP_UNSTABLE))
+		if (!truncated && !test_hook(HOOK_FIEMAP_UNSTABLE))
 			return fiemap;
 
 		/* With no slots the kernel reported its count instead (#288). */
@@ -225,11 +240,18 @@ static struct fiemap *fiemap_map(const struct dedupe_io_ops *io, int fd,
  * and the file stored a digest of bytes it never held. The flush makes the
  * kernel finish all of that first, and costs nothing on a clean file.
  */
+static struct fiemap *map_whole_file(const struct dedupe_io_ops *io, int fd)
+{
+	unsigned int count;
+
+	if (count_extents(io, fd, 0, ~0ULL, FIEMAP_FLAG_SYNC, &count))
+		return NULL;
+	return fiemap_map(io, fd, 0, ~0ULL, count);
+}
+
 struct fiemap *do_fiemap(int fd)
 {
-	return fiemap_map(&dedupe_io_sys, fd, 0, ~0ULL,
-			  count_extents(&dedupe_io_sys, fd, 0, ~0ULL,
-					FIEMAP_FLAG_SYNC));
+	return map_whole_file(&dedupe_io_sys, fd);
 }
 
 /*
@@ -241,11 +263,17 @@ struct fiemap *do_fiemap(int fd)
 struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 			       uint64_t start, uint64_t length)
 {
-	unsigned int count = count_extents(io, fd, start, length, 0);
+	struct fiemap *fm = NULL;
+	unsigned int count;
+	int err = count_extents(io, fd, start, length, 0, &count);
 
-	if (count == 0)
-		return NULL;
-	return fiemap_map(io, fd, start, length, count);
+	if (!err && count == 0)
+		return NULL;		/* a hole */
+	if (!err)
+		fm = fiemap_map(io, fd, start, length, count);
+	if (!fm)
+		eprintf("fiemap: %s\n", strerror(errno));
+	return fm;
 }
 
 /*

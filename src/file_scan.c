@@ -597,8 +597,14 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 	if (fd == -1)
 		return true;
 	fiemap = do_fiemap(fd);
-	if (!fiemap)
+	if (!fiemap) {
+		int err = errno;
+		declare_display_path(disp, path);
+
+		eprintf("Unable to map the extents of %s: %s. Keeping what an "
+			"earlier run stored for it.\n", disp, strerror(err));
 		return true;
+	}
 
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
 		struct fiemap_extent *e = &fiemap->fm_extents[i];

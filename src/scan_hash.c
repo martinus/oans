@@ -1144,7 +1144,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	struct pscan_thread *tprogress = wk->slot;
 	struct csum_phases *ph = wk->ph;
 	uint64_t t0, read0, lock0;
-	int ret = 0;
+	int ret = 0, err;
 	bool not_regular;
 	enum hash_result res;
 
@@ -1256,15 +1256,20 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 
 	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
+	err = errno;
 	phase_add(ph, CSUM_FIEMAP, t0);
 	if (!hc.fiemap) {
-		if (errno == EAGAIN) {
-			declare_display_path(disp, file->path);
+		declare_display_path(disp, file->path);
 
+		if (err == EAGAIN) {
 			eprintf("%s: extents changed while mapping it. "
 				"Skipped - it is probably still being written; "
 				"the next run will hash it.\n", disp);
 			filescan_count_skip(cfg->stats, SCAN_SKIP_CHANGED);
+		} else {
+			eprintf("Unable to map the extents of %s: %s. "
+				"Skipping.\n", disp, strerror(err));
+			filescan_count_errno_skip(cfg->stats, err);
 		}
 		return;
 	}

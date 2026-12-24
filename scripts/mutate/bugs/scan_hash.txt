@@ -221,3 +221,13 @@
 ===
 		true;
 >>>
+
+# A file whose extents cannot be mapped is not counted
+# The run ends as a complete one. Caught by
+# test_a_file_that_cannot_be_mapped_is_named_and_counted.
+<<<
+				"Skipping.\n", disp, strerror(err));
+			filescan_count_errno_skip(cfg->stats, err);
+===
+				"Skipping.\n", disp, strerror(err));
+>>>

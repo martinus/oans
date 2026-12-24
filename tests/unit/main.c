@@ -163,6 +163,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_a_file_changed_while_hashed_is_no_donor);
 	MU_RUN(test_donor_watch_needs_a_settled_file);
+	MU_RUN(test_a_file_that_cannot_be_mapped_is_named_and_counted);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);
@@ -242,6 +243,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_map_never_claims_more_than_it_holds);
 	MU_RUN(test_fiemap_map_outgrows_a_short_count);
 	MU_RUN(test_fiemap_map_complete);
+	MU_RUN(test_fiemap_a_failed_ioctl_fails_the_map);
+	MU_RUN(test_fiemap_range_reports_an_error_but_not_a_hole);
 	MU_RUN(test_fiemap_range_answers_for_the_range_asked_for);
 	MU_RUN(test_fiemap_counts_nothing_shared_in_a_fresh_file);
 	MU_RUN(test_a_refused_ioctl_is_an_error_not_a_zero_answer);

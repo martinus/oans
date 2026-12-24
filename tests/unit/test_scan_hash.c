@@ -728,3 +728,37 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 	mu_check(!other);
 	mu_check(!bad);
 }
+
+/*
+ * A file whose extents cannot be mapped is named, with the error, and counted
+ * as skipped. It used to print the error alone and count nothing, so a run
+ * that left files out ended like a complete one. /proc has no FIEMAP.
+ */
+MU_TEST(test_a_file_that_cannot_be_mapped_is_named_and_counted) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	uint64_t skips[SCAN_SKIP__COUNT];
+	struct csum_worker wk;
+	struct capture c;
+	char *out, *err, *want;
+	int64_t ids[1];
+	bool named;
+
+	hf_init(&fs, &wk, ids, 931100, &slot);
+	capture_start(&c);
+	hf_hash(&fs, &wk, ids[0], "/proc/self/status", 4096);
+	capture_stop(&c, &out, &err);
+	/* procfs has no FIEMAP. */
+	want = g_strdup_printf("/proc/self/status: %s.", strerror(EOPNOTSUPP));
+	named = strstr(err, want) != NULL;
+	g_free(want);
+	g_free(out);
+	g_free(err);
+	filescan_get_skips(&fs.stats, skips);
+	layout_copy_free(&fs.layout);
+
+	mu_check(named);
+	mu_assert_int_eq(1, skips[SCAN_SKIP_UNREADABLE]);
+	mu_assert_int_eq(0, skips[SCAN_SKIP_CHANGED]);
+	mu_check(hb_written(&fs, ids, 1) == 0);
+}
