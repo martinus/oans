@@ -241,3 +241,68 @@
 ===
 	sink_commit_locked(s);
 >>>
+
+# ------------------------------------------------- the inode the scan recorded
+
+# a member is loaded without its inode
+# (not shipped: a hole in the check of the opened file, filerec.txt.) 0 is "not
+# checked". Caught by test_whole_file_dupes_load_at_poff_zero and
+# test_loading_one_filerec_treats_a_missing_id_as_success.
+<<<
+	(*file)->ino = row->ino;
+===
+>>>
+
+# ------------------------------------------------- files to try again (not shipped)
+
+# the sink drops the files to try again
+# Caught by test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+		g_array_append_val(s->retry, r);
+===
+>>>
+
+# the requeue begins its transaction inside the sink's
+# SQLite refuses the nested one, and the files are not tried again. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	int ret;
+
+	sink_flush(s);
+===
+	int ret;
+
+>>>
+
+# every file to try again is in one group
+# So none of them starts a new generation. Caught by
+# test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+	memcpy(&r.group, digest, sizeof(r.group));
+===
+	(void)digest;
+>>>
+
+# a member is loaded as if the kernel had never refused it
+# Its data is read before the kernel refuses it again, on every run. Caught by
+# test_whole_file_dupes_load_at_poff_zero.
+<<<
+	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
+===
+>>>
+
+# a member the kernel takes again stays marked as refused
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (r->accepted)
+===
+		if (0)
+>>>
+
+# every member of a group is forgiven
+# Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
+<<<
+		if (r->accepted)
+===
+		if (1)
+>>>

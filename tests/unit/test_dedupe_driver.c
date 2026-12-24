@@ -45,9 +45,12 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	unsigned int seq[6], stored[6];
 	unsigned int saved_bs = blocksize, stored_bs;
+	struct dedupe_sink_hashfile hs;
 	struct dbfile_config cfg;
 
 	dd.write_db = db;
+	dedupe_sink_hashfile(&hs, db);
+	dd.sink = &hs;
 	dd.config.dedupe_seq = 0;		/* a first scan */
 	blocksize = 8192;
 
@@ -81,6 +84,7 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	stored[4] = dd_stored_seq(db);
 
 	blocksize = saved_bs;
+	dedupe_sink_hashfile_end(&hs);
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(path);
@@ -95,6 +99,237 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 	mu_assert_int_eq(7, (int)seq[3]);
 	mu_assert_int_eq(0, (int)seq[4]);
 	mu_assert_int_eq(7, (int)stored[4]);	/* untouched since */
+}
+
+static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
+{
+	char sql[80];
+
+	snprintf(sql, sizeof(sql), "select dedupe_seq from files where id = %lld",
+		 (long long)id);
+	return (unsigned int)dbfile_query_u64(db->db, sql);
+}
+
+static void dd_locked(void *ctx [[maybe_unused]])
+{
+}
+
+static int dd_count_commit(void *n)
+{
+	++*(int *)n;
+	return 0;
+}
+
+/*
+ * Files an error kept from being deduped get, at the phase's end, a generation
+ * just above the final watermark, so the next run loads them as new. Until then
+ * the watermark moves in memory only (dedupe_advance_seq()). The end commits
+ * what the sink still holds, then writes both in one transaction. A file already
+ * above the watermark (Ctrl+C left its window undone) keeps its generation, a
+ * pruned one is no error, and a phase with nothing to try again stores the
+ * watermark as it moves.
+ */
+MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = {0};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops;
+	struct dedupe_sink_group group = { .locked = dd_locked };
+	const unsigned char digest[DIGEST_LEN] = { 1 };
+	int64_t failed, ok, above;
+	unsigned int stored[3], in_memory, seq[3];
+	bool none, some;
+	int ret, commits = 0;
+
+	failed = put_row(db, "/dd/failed", 1, 0, 8192, 2);
+	ok = put_row(db, "/dd/ok", 2, 0, 8192, 2);
+	above = put_row(db, "/dd/above", 3, 0, 8192, 9);
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 0;
+	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	dd.sink = &hs;
+	dedupe_advance_seq(&dd, 1);
+	stored[0] = dd_stored_seq(db);
+	none = dedupe_sink_hashfile_retries(&hs);
+
+	/* The second one is not to be read; an id may come twice. */
+	ops.retry_files(ops.arg, digest, (struct dedupe_sink_retry[]) {
+				{ .fileid = failed }, { .fileid = ok } }, 1);
+	some = dedupe_sink_hashfile_retries(&hs);
+	ops.retry_files(ops.arg, digest, (struct dedupe_sink_retry[]) {
+				{ .fileid = above }, { .fileid = above + 1000 },
+				{ .fileid = failed } }, 3);
+	dedupe_advance_seq(&dd, 5);
+	in_memory = dd.config.dedupe_seq;
+	stored[1] = dd_stored_seq(db);
+
+	hs.max_age_ns = UINT64_MAX;	/* not the timer's to commit */
+	ops.commit_group(ops.arg, &group);
+	sqlite3_commit_hook(db->db, dd_count_commit, &commits);
+	ret = dedupe_sink_hashfile_requeue(&hs, 1024, &dd.config);
+	sqlite3_commit_hook(db->db, NULL, NULL);
+	stored[2] = dd_stored_seq(db);
+	seq[0] = dd_file_seq(db, failed);
+	seq[1] = dd_file_seq(db, ok);
+	seq[2] = dd_file_seq(db, above);
+
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_check(!none && some);
+	mu_assert_int_eq(1, (int)stored[0]);
+	mu_assert_int_eq(5, (int)in_memory);
+	mu_assert_int_eq(1, (int)stored[1]);
+	mu_assert_int_eq(0, ret);
+	mu_assert_int_eq(1, commits);	/* the group's wrote nothing */
+	mu_assert_int_eq(5, (int)stored[2]);
+	mu_assert_int_eq(6, (int)seq[0]);
+	mu_assert_int_eq(2, (int)seq[1]);
+	mu_assert_int_eq(9, (int)seq[2]);
+}
+
+/*
+ * All failed files in one generation were one window of the next run, however
+ * many: millions of them loaded at once, and Ctrl+C lost all that work. They
+ * fill generations of about as many files as asked for, and a group is never
+ * split, though its windows report it in pieces and other groups in between: a
+ * target that fails again would leave each part on its own copy. A file that is
+ * in two groups goes with the first and is counted once, and the kernel's
+ * refusal is recorded whichever group it came from.
+ */
+#define FLAGGED	"select group_concat(id) from files where flags & 32"
+MU_TEST(test_dedupe_driver_files_to_retry_fill_several_generations) {
+	enum { A = 0, B = 3, C = 4, D = 5, E = 7, N = 9 };
+	const unsigned int want[N] = { 6, 6, 6, 6, 7, 7, 7, 8, 8 };
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct options cfg = {0};
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops;
+	/* B sorts before A before C ... on every byte order. */
+	unsigned char dig[5][DIGEST_LEN] = {{0}};
+	struct dedupe_sink_retry f[N] = {{0}};
+	struct dedupe_sink_row rows[2] = {{0}};
+	struct dedupe_sink_group group = {
+		.whole_file = true, .n = 2, .rows = rows, .locked = dd_locked,
+	};
+	unsigned int seq[N], flagged, still, accepted;
+	int ret, written;
+	bool open;
+
+	for (int g = 0; g < 5; g++)
+		memset(dig[g], g + 1, DIGEST_LEN);
+	for (int i = 0; i < N; i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "/dd/%d", i);
+		f[i].fileid = put_dupe(db, name, 1 + i, i, 8192, 2, 4, 1);
+	}
+
+	dd.write_db = db;
+	dd.config.dedupe_seq = 5;
+	ops = dedupe_sink_for_run(&hs, db, &cfg);
+	ops.retry_files(ops.arg, dig[4], f + E, 2);
+	ops.retry_files(ops.arg, dig[3], f + D, 2);
+	ops.retry_files(ops.arg, dig[1], f + A, 2);
+	ops.retry_files(ops.arg, dig[0], f + B, 1);
+	ops.retry_files(ops.arg, dig[2], (struct dedupe_sink_retry[]) {
+				f[C], { .fileid = f[A].fileid, .refused = true },
+				f[A + 1] }, 3);
+	ops.retry_files(ops.arg, dig[1], f + A + 1, 2);
+	ret = dedupe_sink_hashfile_requeue(&hs, 2, &dd.config);
+	for (int i = 0; i < N; i++)
+		seq[i] = dd_file_seq(db, f[i].fileid);
+	flagged = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+	/* The kernel takes A again. Its bit goes in the group's transaction, and
+	 * a row without the bit is not written. */
+	for (int i = 0; i < 2; i++)
+		rows[i].fileid = f[A + i].fileid;
+	hs.max_age_ns = UINT64_MAX;
+	ops.commit_group(ops.arg, &group);
+	still = (unsigned int)dbfile_query_u64(db->db, FLAGGED);
+	rows[A].accepted = rows[A + 1].accepted = true;
+	written = sqlite3_total_changes(db->db);
+	ops.commit_group(ops.arg, &group);
+	written = sqlite3_total_changes(db->db) - written;
+	open = dbfile_group_open(db);
+	accepted = (unsigned int)dbfile_query_u64(db->db,
+		"select count(*) from files where flags & 32 "
+		"or not flags & 4");
+
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_assert_int_eq(0, ret);
+	for (int i = 0; i < N; i++)
+		mu_assert_int_eq((int)want[i], (int)seq[i]);
+	mu_assert_int_eq((int)f[A].fileid, (int)flagged);
+	mu_assert_int_eq((int)f[A].fileid, (int)still);
+	mu_assert_int_eq(1, written);
+	mu_check(open);
+	mu_assert_int_eq(0, (int)accepted);
+}
+
+/*
+ * A write that fails rolls the whole thing back and says so: the files keep
+ * their generations under a watermark that stays below them.
+ */
+MU_TEST(test_dedupe_driver_a_failed_requeue_moves_nothing) {
+	char dir[PATH_MAX], *path, *out, *err;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dbfile_requeue files[2] = {0};
+	int64_t ids[2];
+	unsigned int seq, stored, one[2];
+	struct capture c;
+	bool in_trans;
+	int ret, ret_one;
+
+	ids[0] = put_row(db, "/dd/a", 1, 0, 8192, 2);
+	ids[1] = put_row(db, "/dd/b", 2, 0, 8192, 2);
+	dd.config.dedupe_seq = 1;
+	dbfile_sync_config(db, &dd.config);
+	exec(db, "create temp trigger no_b before update on files "
+		 "when old.filename = '/dd/b' "
+		 "begin select raise(abort, 'planted'); end");
+	dd.config.dedupe_seq = 5;
+
+	capture_start(&c);
+	files[0].fileid = ids[0];
+	files[1].fileid = ids[1];
+	ret = dbfile_requeue_files(db, files, 2, 1024, &dd.config);
+	capture_stop(&c, &out, &err);
+	in_trans = !sqlite3_get_autocommit(db->db);
+	seq = dd_file_seq(db, ids[0]);
+	stored = dd_stored_seq(db);
+
+	/* Asked for the first only, it does not touch the second. */
+	exec(db, "drop trigger no_b");
+	ret_one = dbfile_requeue_files(db, files, 1, 1024, &dd.config);
+	one[0] = dd_file_seq(db, ids[0]);
+	one[1] = dd_file_seq(db, ids[1]);
+
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+
+	mu_check(ret != 0);
+	mu_check(!in_trans);
+	mu_assert_int_eq(2, (int)seq);
+	mu_assert_int_eq(1, (int)stored);
+	mu_assert_int_eq(0, ret_one);
+	mu_assert_int_eq(6, (int)one[0]);
+	mu_assert_int_eq(2, (int)one[1]);
 }
 
 /* A hashed file row of `size` bytes with whole-file digest `dig`'s. */

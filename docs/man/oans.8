@@ -158,6 +158,8 @@ than prune every entry \(em guarding against, e.g., an unmounted drive
 .PP
 When deduping from a hashfile, files that have not changed since they
 were last deduped are skipped.
+Files that could not be deduped, because they could not be opened or the
+kernel refused, are tried again by the next run.
 .RE
 .SS Scan tuning
 .TP
@@ -681,9 +683,13 @@ remainder, so a run over an already\-deduplicated tree reports
 \f[CR]0 B\f[R] rather than the volume it re\-examined.
 \f[B]Already shared\f[R] counts files skipped entirely because their
 storage was already shared.
-If some destinations could not be deduped (their data changed since the
-scan, or the kernel refused), a \f[B]Not deduped\f[R] row reports the
-counts; re\-run with \f[B]\-v\f[R] for detail.
+If some destinations could not be deduped (the file changed or was
+replaced since the scan, or the kernel refused), a \f[B]Not deduped\f[R]
+row reports the counts; re\-run with \f[B]\-v\f[R] for detail.
+The next run tries the failed ones again.
+The kernel shares nothing between files with and without data checksums
+(btrfs \f[B]nodatacow\f[R], \f[B]chattr +C\f[R]), so identical copies of
+both kinds are deduplicated within each kind.
 .PP
 When standard output is not a terminal, or under \f[B]\-q\f[R],
 \f[CR]oans\f[R] also prints a stable machine\-readable line:

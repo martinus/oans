@@ -49,6 +49,15 @@
  */
 #define FILE_HOLE_EXTENT_CHECKED	0x0010
 
+/*
+ * The kernel refused to dedupe into the file (EPERM, a NOCOW file next to a
+ * normal one, a read-only mount): set with the generation that has the next run
+ * try it again, cleared once it was deduped. It only makes that run ask for one
+ * block before it reads the file's data for a full request, so an older oans may
+ * ignore it, and a stale one costs one call.
+ */
+#define FILE_DEDUPE_REFUSED	0x0020
+
 /* Every recheck bit: a row with all of them needs no fiemap. */
 #define FILE_SCAN_CHECKED	(FILE_UNWRITTEN_CHECKED | FILE_EOF_EXTENT_CHECKED | \
 				 FILE_HOLE_EXTENT_CHECKED)

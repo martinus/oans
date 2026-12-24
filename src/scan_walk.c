@@ -31,6 +31,7 @@
 
 #include "scan_walk.h"
 #include "debug.h"
+#include "dedupe_io.h"
 #include "interrupt.h"
 #include "longpath.h"
 #include "scan_stats.h"
@@ -642,18 +643,9 @@ void scan_walk_finish(struct scan_walk *w)
 }
 
 /*
- * Open for reading a file the walk listed as regular. Anything may have been
- * put at that name since the walker's statx, and opening a FIFO without
- * O_NONBLOCK waits for a writer that never comes: on the consumer thread that
- * stops the whole walk, on a csum worker it stops the run at its end, and
- * SA_RESTART restarts the open after the first Ctrl-C. So the open neither
- * blocks nor follows a symlink (#278), and what it opened must still be a
- * regular file.
- *
- * O_NOATIME: a scan reads every byte of every file, and must not stamp every
- * file as read, which also costs a metadata write per file on a relatime
- * mount. Only the owner (or CAP_FOWNER) may ask, and that is decided per file,
- * so an EPERM is retried without it rather than remembered.
+ * Open a file the walk listed as regular (dedupe_open_listed()): a FIFO that
+ * blocks the open stops the whole walk on the consumer thread, and the run at
+ * its end on a csum worker, and SA_RESTART restarts it after the first Ctrl-C.
  *
  * Returns the descriptor, back in blocking mode, or -1 with errno set. A name
  * that is no longer a regular file sets *not_regular instead of errno; the
@@ -663,23 +655,13 @@ void scan_walk_finish(struct scan_walk *w)
  */
 int open_listed(const char *path, int mode, bool *not_regular)
 {
-	const int flags = mode | O_NOFOLLOW | O_NONBLOCK;
-	int fd = longpath_open(path, flags | O_NOATIME);
 	struct stat st;
+	int fd = dedupe_open_listed(&dedupe_io_sys, path, mode, &st,
+				    not_regular);
 	int fl;
 
-	*not_regular = false;
-	if (fd == -1 && errno == EPERM)
-		fd = longpath_open(path, flags);
 	if (fd == -1)
 		return -1;
-	if (fstat(fd, &st) == -1)
-		goto fail;
-	if (!S_ISREG(st.st_mode)) {
-		*not_regular = true;
-		close(fd);
-		return -1;
-	}
 	/* Means nothing on a regular file, but no read should see it. */
 	fl = fcntl(fd, F_GETFL);
 	if (fl == -1 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) == -1)

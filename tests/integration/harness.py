@@ -449,6 +449,13 @@ class DuperemoveTest(unittest.TestCase):
     def dedupe(self, path, *extra):
         return self.dm("-rd", path, *extra)
 
+    def dedupe_as_recorded(self, *extra, **dm_args):
+        """Dedupe the hashfile's rows as they are: the run scans only an empty
+        directory, so whatever happened to the tree since goes unnoticed."""
+        empty = self.path("empty")
+        os.makedirs(empty, exist_ok=True)
+        return self.dm("-rd", *extra, empty, **dm_args)
+
     def assertDmOk(self, msg=None):
         """Fail if the last run exited non-zero or printed an error signature.
 
@@ -507,6 +514,13 @@ class DuperemoveTest(unittest.TestCase):
         Runs oans again, so it needs a hashfile the previous run wrote to.
         """
         return json.loads(self.dm("--json"))["reclaimed_total_bytes"]
+
+    def assertReclaimed(self, msg=None):
+        """The last run freed something."""
+        summary = self.reclaimed_summary()
+        self.assertTrue(summary and summary[0] != "0 B",
+                        (msg or "expected something to be reclaimed") +
+                        f", got {summary}")
 
     def assertReclaimedNothing(self, msg=None):
         """The last run freed nothing: the table's '0 B', or -q's 'Nothing to
@@ -645,6 +659,17 @@ class DuperemoveTest(unittest.TestCase):
             f.write(data)
         return p
 
+    def nocow(self, relpath, data):
+        """A file with the NOCOW flag, which btrfs never shares with a normal
+        one; it can only be set while the file is empty."""
+        p = self.write(relpath, b"")
+        if subprocess.run(["chattr", "+C", p],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest("chattr +C is not supported here")
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
     def mkrand(self, relpath, size):
         return self.write(relpath, os.urandom(size))
 
@@ -752,6 +777,34 @@ class DuperemoveTest(unittest.TestCase):
                 return p
         self.skipTest(f"free space too fragmented for a contiguous "
                       f"{len(content)}-byte file")
+
+    def head_and_tail(self, relpath, head, tail, hole=1 << 20):
+        """Write `head`, a hole, then `tail` as one extent of its own, or skip
+        the test.
+
+        For a tail that several files share and only the extent pass can match.
+        The hole puts a boundary in front of the tail on any filesystem.
+        Written plainly the tail itself can still be cut in two, by any sync on
+        the box that lands during the write, and then no two files have a
+        common extent; so preallocate it, as in contiguous().
+        """
+        p = relpath if os.path.isabs(relpath) else self.path(relpath)
+        start = len(head) + hole
+        for _ in range(3):
+            fd = os.open(p, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
+            try:
+                os.ftruncate(fd, start + len(tail))
+                os.pwrite(fd, head, 0)
+                os.posix_fallocate(fd, start, len(tail))
+                os.pwrite(fd, tail, start)
+                punch_hole(fd, len(head), hole)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if len(fiemap_extents(p)) == 2:
+                return p
+        self.skipTest(f"free space too fragmented for a {len(tail)}-byte tail "
+                      "in one extent")
 
     def fragment(self, relpath, content):
         """Write content, then rewrite alternate 4K blocks in place.

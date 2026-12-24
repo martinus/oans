@@ -269,7 +269,8 @@ Batches are reaped strictly in order, and only then
 does the stored `dedupe_seq` watermark move past their generations, so after a
 Ctrl+C the hashfile still says exactly which generations are done. The workers'
 hashfile rows share a transaction across groups; the reap commits it before the
-watermark moves.
+watermark moves. Files an error kept from being deduped are put back above the
+watermark at the end of the phase ([Generations](#generations)).
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
@@ -330,7 +331,7 @@ the C unit tests ([`tests/unit/`](../tests/unit)) pass fakes and recorders.
 | Seam | Declared in | Production | Used by these tests |
 | --- | --- | --- | --- |
 | `struct dedupe_io_ops`: open, close, `fstat`, `fstatfs`, `ioctl` (`FIDEDUPERANGE`, FIEMAP), `pread` | [`dedupe_io.h`](../src/dedupe_io.h) | `dedupe_io_sys`, the real system calls | [`test_run_dedupe.c`](../tests/unit/test_run_dedupe.c): an in-memory filesystem with per-block contents and physical addresses that answers `FIDEDUPERANGE` the way the kernel does, and can fail any call on demand |
-| `struct dedupe_sink_ops`: `remove_file()`, `commit_group()`, `flush()` | [`dedupe_sink.h`](../src/dedupe_sink.h) | `dedupe_sink_hashfile(&hs, db)` ([`dedupe_load.c`](../src/dedupe_load.c)), writing to the run's handle | `test_run_dedupe.c` records every call; [`test_dedupe_load.c`](../tests/unit/test_dedupe_load.c) checks the SQL side of the real sink |
+| `struct dedupe_sink_ops`: `remove_file()`, `commit_group()`, `retry_files()`, `flush()` | [`dedupe_sink.h`](../src/dedupe_sink.h) | `dedupe_sink_hashfile(&hs, db)` ([`dedupe_load.c`](../src/dedupe_load.c)), writing to the run's handle | `test_run_dedupe.c` records every call; [`test_dedupe_load.c`](../tests/unit/test_dedupe_load.c) checks the SQL side of the real sink |
 | `struct hash_source` and `struct hash_sink`: where the bytes come from, where block hashes, progress and checkpoints go | [`hash_core.h`](../src/hash_core.h) | `scan_hash.c`'s `pread()` and scan-writer callbacks | [`test_hash_core.c`](../tests/unit/test_hash_core.c): an in-memory file and a recorder |
 | the log sink, `log_set_sink()` | [`log.h`](../src/log.h) | the progress printer's sink | `test_run_dedupe.c`, [`test_dedupe_report.c`](../tests/unit/test_dedupe_report.c) (the summary byte for byte), [`test_fs_lock.c`](../tests/unit/test_fs_lock.c) capture the output |
 | `struct scan_walk_ops`: `admit()`, `stopped()` | [`scan_walk.h`](../src/scan_walk.h) | `file_scan.c`'s filter | [`test_scan_walk.c`](../tests/unit/test_scan_walk.c) holds walkers mid-tree to stop a walk at a chosen point |
@@ -428,6 +429,18 @@ group would end up as two separately shared clusters. As batches finish, in
 order, the watermark moves up. A second run over an unchanged tree therefore
 has nothing above the watermark and dedupes nothing, and a run stopped
 half-way resumes at the first unfinished generation.
+
+A file the dedupe failed on (it would not open, or the kernel refused it) must
+not be passed like that. At the end of the phase such files get generations just
+above the final watermark, in the transaction that stores the watermark, so the
+next run loads them as if they were new. They fill generations of about
+`--batchsize` files, as a scan does, so the next run can work through any number
+of them in windows, but the files of one group stay together. If the target of a
+group failed, or is no longer the file that was scanned, the whole group goes
+back: its windows went on with targets of their own, and only a run that loads
+all members again brings them together. A file the kernel refused also gets the
+bit `FILE_DEDUPE_REFUSED` in `files.flags`; the next run asks the kernel about
+one block of it before it reads any of its data.
 
 ### Why the format is stable
 
