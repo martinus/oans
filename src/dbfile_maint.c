@@ -85,12 +85,11 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 	if (!ret)
 		ret = sqlite3_exec(db->db, CLEAR_BLOCK_HASHES_FLAG, NULL, NULL,
 				   NULL);
-	if (ret) {
+	if (ret)
 		perror_sqlite(ret, "deleting block hashes");
-		dbfile_abort_trans(db->db);
-		return -1;
-	}
-	if (dbfile_commit_trans(db->db)) {
+	else
+		ret = dbfile_commit_trans(db->db);
+	if (ret) {
 		dbfile_abort_trans(db->db);
 		return -1;
 	}

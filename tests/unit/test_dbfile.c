@@ -696,6 +696,10 @@ MU_TEST(test_dbfile_dropping_block_hashes_clears_their_flag) {
 	mu_check(!dbfile_store_block_hashes(db, a, 1, &blk));
 	mu_check(!dbfile_set_file_flags(db, a, rest | FILE_BLOCK_HASHES));
 	mu_check(!dbfile_set_file_flags(db, z, FILE_HASH_KINDS_KNOWN));
+	/* Not inside a caller's transaction, which it would commit. */
+	mu_check(!dbfile_group_begin(db));
+	mu_check(dbfile_drop_block_hashes(db) == -1);
+	mu_check(!dbfile_group_commit(db));
 	mu_check(dbfile_drop_block_hashes(db) == 1);
 	mu_check(stats_of(db).num_b_hashes == 0);
 	mu_check(!dbfile_describe_file(db, 1, 1, &got));
@@ -1824,8 +1828,17 @@ MU_TEST(test_a_refused_write_is_reported_rather_than_swallowed) {
 	 * themselves the reason a write fails. */
 	fileid = put_file(db, "/refused", 4001, 1);
 	mu_check(fileid > 0);
+	memset(&block, 0, sizeof(block));
+	mu_check(dbfile_store_block_hashes(db, fileid, 1, &block) == 0);
 
 	db_refuse_writes(db);
+
+	mu_assert(dbfile_drop_block_hashes(db) == -1,
+		  "a refused prune of the block hashes reported a count");
+	mu_assert(!dbfile_group_open(db),
+		  "a refused prune left its transaction open");
+	mu_assert(dbfile_set_file_flags(db, fileid, 1) != 0,
+		  "a refused flags update reported success");
 
 	/* Each of these binds and steps a write. Under query_only the step
 	 * answers SQLITE_READONLY, which is precisely the branch the pairs
