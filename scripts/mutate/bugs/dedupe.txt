@@ -302,3 +302,12 @@
 ===
 	return bytes;
 >>>
+
+# a destination that starts past the end of a source that shrank moves back
+# (not shipped.) By nearly 2^64 bytes, as the progress has it. Caught by
+# test_dedupe_round_next_starts_past_a_shrunk_source.
+<<<
+	if (!done && from < ctxt->orig_len)
+===
+	if (!done)
+>>>

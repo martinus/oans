@@ -491,6 +491,48 @@ MU_TEST(test_fiemap_data_covers_every_record_in_whole_blocks) {
 	free(fm);
 }
 
+/* How much of a range's start is inline: whole blocks, no more than the range,
+ * and 0 when the inline data is not where the range starts. */
+MU_TEST(test_fiemap_inline_head) {
+	struct fm_rec recs[] = {
+		{0, 0, 1, FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_ENCODED},
+		{4096, 1 << 20, 8192, FIEMAP_EXTENT_ENCODED},
+		{16384, 0, 4096, FIEMAP_EXTENT_DATA_INLINE},
+	};
+	struct fiemap *fm = mkmap(recs, 3);
+
+	mu_check(fiemap_inline_head(fm, 0, 12288, 4096) == 4096);
+	mu_check(fiemap_inline_head(fm, 0, 60, 4096) == 60);
+	mu_check(fiemap_inline_head(fm, 4096, 16384, 4096) == 0);
+	mu_check(fiemap_inline_head(fm, 12288, 8192, 4096) == 0);
+	mu_check(fiemap_inline_head(fm, 12288, 4096, 4096) == 0);
+	mu_check(fiemap_inline_head(fm, 20480, 4096, 4096) == 0);
+	mu_check(fiemap_inline_head(NULL, 0, 4096, 4096) == 0);
+	free(fm);
+}
+
+/* Whether the head of a range is on storage that goes on outside of it. */
+MU_TEST(test_fiemap_head_is_part) {
+	struct fm_rec recs[] = {
+		{0, 1 << 20, 8192, 0},
+		{8192, 2 << 20, 4096, 0},
+		{16384, 0, 8192, FIEMAP_EXTENT_DATA_INLINE},
+		{24576, 3 << 20, 8192, FIEMAP_EXTENT_ENCODED},
+	};
+	struct fiemap *fm = mkmap(recs, 4);
+
+	mu_check(fiemap_head_is_part(fm, 0, 4096));	/* goes on behind */
+	mu_check(fiemap_head_is_part(fm, 4096, 4096));	/* begins before */
+	mu_check(!fiemap_head_is_part(fm, 0, 8192));	/* all of it */
+	mu_check(!fiemap_head_is_part(fm, 8192, 4096));
+	mu_check(!fiemap_head_is_part(fm, 12288, 4096));	/* a hole */
+	mu_check(!fiemap_head_is_part(fm, 16384, 4096));	/* inline */
+	mu_check(fiemap_head_is_part(fm, 24576, 4096));
+	mu_check(!fiemap_head_is_part(fm, 0, 0));
+	mu_check(!fiemap_head_is_part(NULL, 0, 4096));
+	free(fm);
+}
+
 /*
  * How much deduping a destination frees, the figure a run reports as
  * reclaimed. The kernel's own byte count cannot answer it: FIDEDUPERANGE
