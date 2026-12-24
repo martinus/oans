@@ -365,10 +365,15 @@ static size_t next_hole_block(struct hash_core *hc, size_t from)
 	}
 }
 
+/* A block that is preallocated or, with skip_zeroes, all zeroes gets no row. */
 static int process_block(struct hash_core *hc, char *buf, unsigned int bsize,
 			 size_t file_off)
 {
 	unsigned char digest[DIGEST_LEN];
+
+	if (is_area_ignored(hc->fiemap, file_off, bsize, &hc->extent_cursor) ||
+	    (hc->p.skip_zeroes && is_block_zeroed(buf, bsize)))
+		return 0;
 	checksum_block(buf, bsize, digest);
 	return add_block_hash(hc, file_off, digest);
 }
@@ -393,15 +398,10 @@ static int process_blocks(struct hash_core *hc, size_t *done)
 	}
 
 	for (unsigned int i = 0; i < nb_blocks; i++) {
-		if (!is_area_ignored(hc->fiemap, curr_file_off, bsize,
-				     &hc->extent_cursor) &&
-		    !(hc->p.skip_zeroes &&
-		      is_block_zeroed(buffer->buf + i * bsize, bsize))) {
-			ret = process_block(hc, buffer->buf + i * bsize,
-					    bsize, curr_file_off);
-			if (ret)
-				return ret;
-		}
+		ret = process_block(hc, buffer->buf + i * bsize, bsize,
+				    curr_file_off);
+		if (ret)
+			return ret;
 
 		curr_file_off += bsize;
 	}
@@ -677,18 +677,11 @@ enum hash_result hash_core_run(struct hash_core *hc)
 		if (hc->sink.progress)
 			hc->sink.progress(hc->sink.arg, bytes_processed);
 
-		/* Process the last partial block; preallocated or skipped as
-		 * zeroes, it gets no row, like a whole one in process_blocks() */
+		/* Process the last partial block */
 		if (eof_reached && bytes_processed < buffer->dl_len) {
 			size_t left = buffer->dl_len - bytes_processed;
 
-			if (!is_area_ignored(hc->fiemap,
-					     hc->off + bytes_processed, left,
-					     &hc->extent_cursor) &&
-			    !(hc->p.skip_zeroes &&
-			      is_block_zeroed(buffer->buf + bytes_processed,
-					      left)) &&
-			    process_block(hc, buffer->buf + bytes_processed,
+			if (process_block(hc, buffer->buf + bytes_processed,
 					  left, hc->off + bytes_processed))
 				return HASH_LAST_BLOCK_FAILED;
 

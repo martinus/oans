@@ -214,12 +214,10 @@
 # storage that holds nothing. Caught by
 # test_hash_core_gives_a_preallocated_partial_block_no_row.
 <<<
-			if (!is_area_ignored(hc->fiemap,
-					     hc->off + bytes_processed, left,
-					     &hc->extent_cursor) &&
-			    !(hc->p.skip_zeroes &&
+	if (is_area_ignored(hc->fiemap, file_off, bsize, &hc->extent_cursor) ||
 ===
-			if (!(hc->p.skip_zeroes &&
+	if ((bsize == hc->p.blocksize &&
+	     is_area_ignored(hc->fiemap, file_off, bsize, &hc->extent_cursor)) ||
 >>>
 
 # --skip-zeroes keeps a final partial block of zeroes
@@ -227,10 +225,10 @@
 # still matched with each other. Caught by
 # test_hash_core_skip_zeroes_skips_a_partial_block.
 <<<
-			    !(hc->p.skip_zeroes &&
-			      is_block_zeroed(buffer->buf + bytes_processed,
-					      left)) &&
+	    (hc->p.skip_zeroes && is_block_zeroed(buf, bsize)))
 ===
+	    (hc->p.skip_zeroes && bsize == hc->p.blocksize &&
+	     is_block_zeroed(buf, bsize)))
 >>>
 
 # a tail of zeroes shorter than an int is no block of zeroes
