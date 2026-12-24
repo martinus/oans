@@ -283,8 +283,8 @@ def report_compiler():
     """Say which blocks only the compiler refused."""
     if unmeant_compiler:
         n = len(unmeant_compiler)
-        print("\nmutate: only the compiler refused %d block%s, so no test was "
-              "asked:\n  %s\nMake each one compile, or give it a "
+        print("\nmutate: only the compiler refused %d block%s (or its build "
+              "timed out), so no test was asked:\n  %s\nMake each one compile, or give it a "
               "`# compiler-only: why` line."
               % (n, "" if n == 1 else "s", "\n  ".join(unmeant_compiler)))
 
