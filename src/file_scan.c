@@ -176,9 +176,9 @@ void filescan_walk_begin(struct filescan *fs)
 }
 
 /* The entry point for files passed by the user */
-int scan_file(struct filescan *fs, char *name, struct dbhandle *db)
+int scan_file(struct filescan *fs, char *name)
 {
-	return scan_roots_add(&fs->roots, name, db);
+	return scan_roots_add(&fs->roots, name);
 }
 
 /*
@@ -919,8 +919,8 @@ static bool fd_in_readonly_subvol(const void *ctx, int fd)
 	return scan_fd_is_readonly_subvol(ctx, fd);
 }
 
-void filescan_init(struct filescan *fs, const struct filescan_params *p,
-		   unsigned int dedupe_seq)
+int filescan_init(struct filescan *fs, const struct filescan_params *p,
+		  unsigned int dedupe_seq)
 {
 	*fs = (struct filescan){
 		.params = *p,
@@ -937,12 +937,14 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 			.walk = &fs->walk,
 		},
 	};
+	/* First: a full disk can fail it, and nothing is there to undo yet. */
+	fs->writer = scanw_open(fs->params.hashfile);
+	if (!fs->writer)
+		return 1;
 	fs->filter_live = true;
 	g_mutex_init(&fs->subvols.ro_lock);
 	fs_lock_init(&fs->lock, &fs->stats);
 
-	fs->writer = scanw_open(fs->params.hashfile);
-	abort_on(!fs->writer);
 	if (fs->params.stats) {
 		/* Before any thread takes the lock. */
 		dbfile_lock_timing(true);
@@ -996,10 +998,15 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 				   fd_in_readonly_subvol,
 		.readonly_subvol_ctx = &fs->roots,
 	});
+	return 0;
 }
 
 void filescan_free(struct filescan *fs)
 {
+	/* Begun but never run: seeding failed, e.g. on a stdin list that could
+	 * not be read. */
+	if (fs->walk.dirq)
+		scan_walk_finish(&fs->walk);
 	scan_hash_drain(&fs->hash);	/* wait for all queued files to finish */
 	scan_writer_close(fs);		/* all workers have joined */
 	/* The scan's stats end here: the dedupe phase reads no clock for them. */

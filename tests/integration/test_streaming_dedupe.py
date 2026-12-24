@@ -28,8 +28,7 @@ class _Streaming(DuperemoveTest):
         return self.hf_scalar("select max(dedupe_seq) from files")
 
     def _config_seq(self):
-        return self.hf_scalar(
-            "select keyval from config where keyname='dedupe_sequence'")
+        return self.hf_config("dedupe_sequence")
 
 
 @requires_reflink

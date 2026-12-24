@@ -118,6 +118,7 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 			.fileid	= extent->e_file->fileid,
 			.loff	= extent->e_loff,
 			.poff	= extent->e_poff,
+			.accepted = extent->e_accepted,
 		};
 	}
 

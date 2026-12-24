@@ -65,7 +65,7 @@ void scan_roots_free(struct scan_rootset *r);
  * be used is counted (fs_lock_root_unusable()) and skipped, one named before
  * is skipped.
  */
-int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db);
+int scan_roots_add(struct scan_rootset *r, char *in_path);
 
 /*
  * Whether to take an entry met below a root: one that is no root itself, passes

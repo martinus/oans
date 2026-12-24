@@ -216,27 +216,15 @@ bool scan_roots_admit(const struct scan_rootset *r, const char *path,
 /*
  * A root the user named: the filter, then lock onto its filesystem or check
  * it against the lock. Main thread, while seeding, before any walker exists.
- * A replayed hashfile pins the filesystem it was written on, so it is asked
- * for its UUID while nothing else has pinned one.
  */
-static bool check_root(struct scan_rootset *r, struct dbhandle *db,
-		       const char *path, const struct statx *st)
+static bool check_root(struct scan_rootset *r, const char *path,
+		       const struct statx *st)
 {
-	struct dbfile_config cfg;
-
 	if (!scan_filter(r, path, st)) {
 		root_record(r, path, ROOT_REJECTED);
 		return false;
 	}
 
-	if (!fs_lock_pinned(r->lock)) {
-		dprintf("Looking our fs uuid from the hashfile\n");
-		if (dbfile_get_config(db, &cfg)) {
-			fs_lock_root_unlocked(r->lock);
-			return false;
-		}
-		fs_lock_pin(r->lock, cfg.fs_uuid);
-	}
 	if (!fs_lock_root(r->lock, path, st))
 		return false;
 	/*
@@ -491,7 +479,7 @@ bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
 	return in_skipped_subvol(r, path, st.st_dev);
 }
 
-int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
+int scan_roots_add(struct scan_rootset *r, char *in_path)
 {
 	struct statx st;
 	/*
@@ -572,7 +560,7 @@ int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db)
 	 * the walker pool. filescan_walk_run() then
 	 * does the actual traversal and scanning.
 	 */
-	if (!check_root(r, db, path, &st))
+	if (!check_root(r, path, &st))
 		return 0;
 
 	root_record(r, path, S_ISREG(st.stx_mode) ? ROOT_FILE : ROOT_DIR);

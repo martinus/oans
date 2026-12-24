@@ -194,3 +194,12 @@
 ===
 			col_dim, human_size(copied->files), col_reset);
 >>>
+
+# --stats prints the hashfile unquoted in the command that replays it
+# A space in its name, and the pasted command named another file. Caught by
+# test_report_stats_show_the_stored_scan_and_unused_block_hashes.
+<<<
+		_cleanup_(freep) char *hf = shell_quote(filename);
+===
+		_cleanup_(freep) char *hf = strdup(filename);
+>>>

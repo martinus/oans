@@ -7,31 +7,18 @@ exclusion). Stage 2 makes the extent loader exclude whole-file-dup members
 whole-file pass having finished first - the prerequisite for pipelining the two
 passes. The end state must be identical either way, which is what these tests
 pin. Written against the pre-change build first, they must keep passing after.
-
-Requires btrfs: the setup relies on an fsync-forced extent boundary so the
-shared tail is its own extent the extent pass can match (see test_extent_dedupe).
 """
 
 import os
-from harness import DuperemoveTest, requires_btrfs
+from harness import DuperemoveTest, requires_reflink
 
 MiB = 1 << 20
 
 
-@requires_btrfs
+@requires_reflink
 class ExtentOrderIndependentTest(DuperemoveTest):
     # Extent-layout sensitive: see DuperemoveTest.serial.
     serial = True
-
-    def _mkfile(self, rel, head, tail):
-        """head, an fsync to force an extent boundary, then the shared tail."""
-        p = self.path(rel)
-        with open(p, "wb") as f:
-            f.write(head)
-            f.flush()
-            os.fsync(f.fileno())
-            f.write(tail)
-        return p
 
     def test_extent_group_survives_removal_of_whole_file_members(self):
         # A,B are whole-file identical (same head H1 + tail T); C,D share only
@@ -40,10 +27,10 @@ class ExtentOrderIndependentTest(DuperemoveTest):
         # extent pass must still dedupe the remaining {C,D}.
         h1, h2, h3 = (os.urandom(64 * 1024) for _ in range(3))
         tail = os.urandom(4 * MiB)
-        a = self._mkfile("tree/a", h1, tail)
-        b = self._mkfile("tree/b", h1, tail)
-        c = self._mkfile("tree/c", h2, tail)
-        d = self._mkfile("tree/d", h3, tail)
+        a = self.head_and_tail("tree/a", h1, tail)
+        b = self.head_and_tail("tree/b", h1, tail)
+        c = self.head_and_tail("tree/c", h2, tail)
+        d = self.head_and_tail("tree/d", h3, tail)
         self.sync()
         before = self.tree_digest(self.path("tree"))
 
@@ -67,9 +54,9 @@ class ExtentOrderIndependentTest(DuperemoveTest):
         # pass has nothing to dedupe and C stays independent.
         h1, h2 = os.urandom(64 * 1024), os.urandom(64 * 1024)
         tail = os.urandom(4 * MiB)
-        a = self._mkfile("tree/a", h1, tail)
-        b = self._mkfile("tree/b", h1, tail)
-        c = self._mkfile("tree/c", h2, tail)
+        a = self.head_and_tail("tree/a", h1, tail)
+        b = self.head_and_tail("tree/b", h1, tail)
+        c = self.head_and_tail("tree/c", h2, tail)
         self.sync()
         before = self.tree_digest(self.path("tree"))
 

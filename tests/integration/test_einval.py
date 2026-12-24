@@ -8,7 +8,6 @@ need a reflink-capable filesystem.
 """
 
 import os
-import subprocess
 from harness import (DuperemoveTest, requires_reflink, requires_btrfs,
                      phys_extents)
 
@@ -74,12 +73,7 @@ class EinvalScopeTest(DuperemoveTest):
     def test_an_einval_in_one_group_leaves_the_next_whole(self):
         big = os.urandom(1 << 20)       # the larger group is deduped first
         self.write("tree/a1", big)
-        a2 = self.path("tree/a2")
-        open(a2, "wb").close()
-        if subprocess.run(["chattr", "+C", a2]).returncode:
-            self.skipTest("chattr +C not supported here")
-        with open(a2, "ab") as f:
-            f.write(big)
+        self.nocow("tree/a2", big)
         small = os.urandom(10000)
         b1 = self.write("tree/b1", small)
         b2 = self.write("tree/b2", small)

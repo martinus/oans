@@ -348,6 +348,38 @@ class CliEdgeCaseTest(DuperemoveTest):
         self.assertEqual((2, 5), (p["walk"], p["hash"]))
         self.assertEqual(3, p["named"]["search"])
 
+    def test_a_list_that_cannot_be_read_is_an_error(self):
+        """A read error on stdin ended the list like its last line would: -R
+        removed nothing, a scan scanned nothing, and both said so with 0. A
+        closed stdin was worse hidden: SQLite had opened /dev/null in its
+        place before the list was read."""
+        tree = self._tree()
+        self.dm("-r", tree)
+        self.assertDmOk()
+        rows = self.hf_count("files")
+        self.assertGreater(rows, 0)
+
+        def closed():
+            os.close(0)
+
+        for mode in ([], ["-R"]):
+            for how in ("closed", "directory"):
+                with self.subTest(mode=mode, how=how), \
+                        open(os.devnull) as null:
+                    fd = os.open(self.work, os.O_RDONLY)
+                    try:
+                        proc = subprocess.run(
+                            [DUPEREMOVE, *mode, "--hashfile", self.hf, "-"],
+                            stdin=fd if how == "directory" else null,
+                            preexec_fn=closed if how == "closed" else None,
+                            capture_output=True, text=True)
+                    finally:
+                        os.close(fd)
+                    self.assertEqual(1, proc.returncode, proc.stderr)
+                    self.assertIn("cannot read the list on standard input",
+                                  proc.stderr)
+                    self.assertEqual(rows, self.hf_count("files"))
+
     def test_a_file_list_on_stdin_does_not_probe_a_path_named_dash(self):
         """With '-', the first root is the string "-": storage detection
         probed whatever has that name in the current directory."""

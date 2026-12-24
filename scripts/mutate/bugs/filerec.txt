@@ -50,3 +50,15 @@
 			rb_erase(&file->fileid_node, &filerec_by_fileid);
 ===
 >>>
+
+# ------------------------------------------------- the file that was scanned
+
+# what was opened is taken for the scanned file whatever its inode
+# O_NOFOLLOW guards the last component only: a directory above it swapped for a
+# symlink opened the file of that name in another tree. Caught by
+# test_filerec_open_takes_only_the_file_that_was_scanned.
+<<<
+	if (file->ino && st.st_ino != file->ino) {
+===
+	if (0) {
+>>>

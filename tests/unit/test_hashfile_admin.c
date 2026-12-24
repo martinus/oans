@@ -127,14 +127,14 @@ MU_TEST(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses) {
 		abort();
 
 	capture_start(&c);
-	ret[0] = rm_db_files(path, 3, files);
+	ret[0] = rm_db_files(path, false, 3, files);
 	capture_stop(&c, &out[0], &err[0]);
 	left = ha_count(path, NULL);
 	left_f3 = ha_count(path, f3);
 
 	verbose = 1;
 	capture_start(&c);
-	ret[1] = rm_db_files(path, 1, files_v);
+	ret[1] = rm_db_files(path, false, 1, files_v);
 	capture_stop(&c, &out[1], &err[1]);
 	verbose = saved_v;
 	left_v = ha_count(path, NULL);
@@ -162,12 +162,24 @@ MU_TEST(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses) {
 	}
 }
 
-/* `-R -` reads the names from stdin, the last line without its newline too;
- * a "-" among other names reads stdin there and goes on. */
+struct ha_lines {
+	GPtrArray	*lines;
+	unsigned int	stop_after;	/* answer 7 on this line (1-based), 0: never */
+};
+
+static int ha_collect(char *line, void *arg)
+{
+	struct ha_lines *l = arg;
+
+	g_ptr_array_add(l->lines, g_strdup(line));
+	return l->lines->len == l->stop_after ? 7 : 0;
+}
+
+/* `-R -` reads the names from stdin, the last line without its newline too. */
 MU_TEST(test_hashfile_admin_rm_reads_names_from_stdin) {
 	static const char *const names[] = { "a", "b", "c" };
-	char dir[PATH_MAX], *path, *list, *c_path;
-	char *files[2];
+	char dir[PATH_MAX], *path, *list;
+	char *files[] = { "-" };
 	char *out, *err;
 	struct capture c;
 	uint64_t left;
@@ -175,14 +187,11 @@ MU_TEST(test_hashfile_admin_rm_reads_names_from_stdin) {
 
 	scratch_make(dir, "admin");
 	path = ha_hashfile(dir, names, 3);
-	c_path = g_strdup_printf("%s/c", dir);
 	list = g_strdup_printf("%s/a\n%s/b", dir, dir);
-	files[0] = "-";
-	files[1] = c_path;
 
 	saved = ha_stdin_from(list);
 	capture_start(&c);
-	ret = rm_db_files(path, 2, files);
+	ret = rm_db_files(path, true, 1, files);
 	capture_stop(&c, &out, &err);
 	ha_stdin_restore(saved);
 	left = ha_count(path, NULL);
@@ -191,9 +200,94 @@ MU_TEST(test_hashfile_admin_rm_reads_names_from_stdin) {
 	mu_assert_int_eq(0, ret);
 	mu_assert_string_eq("", out);
 	mu_assert_string_eq("", err);
-	mu_check(left == 0);
+	mu_check(left == 1);
 	g_free(list);
-	g_free(c_path);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * Without stdin_list "-" is a file called that, as the man page says of one
+ * beside other names: a list on stdin is not touched. It used to be removed too.
+ */
+MU_TEST(test_hashfile_admin_rm_a_dash_among_names_is_a_file) {
+	static const char *const names[] = { "a", "b", "-" };
+	char dir[PATH_MAX], cwd[PATH_MAX], *path, *list, *b;
+	char *files[] = { "a", "-" };
+	char *out, *err;
+	struct capture c;
+	uint64_t left, left_b;
+	int saved, ret;
+
+	scratch_make(dir, "admin");
+	path = ha_hashfile(dir, names, 3);
+	b = g_strdup_printf("%s/b", dir);
+	list = g_strdup_printf("%s\n", b);
+	if (!getcwd(cwd, sizeof(cwd)) || chdir(dir))
+		abort();
+
+	saved = ha_stdin_from(list);
+	capture_start(&c);
+	ret = rm_db_files(path, false, 2, files);
+	capture_stop(&c, &out, &err);
+	ha_stdin_restore(saved);
+	left = ha_count(path, NULL);
+	left_b = ha_count(path, b);
+	if (chdir(cwd))
+		abort();
+	scratch_remove(dir);
+
+	mu_assert_int_eq(0, ret);
+	mu_assert_string_eq("", err);
+	mu_check(left == 1);
+	mu_check(left_b == 1);
+	g_free(list);
+	g_free(b);
+	g_free(path);
+	g_free(out);
+	g_free(err);
+}
+
+/*
+ * A list that cannot be read is an error, for -R and for the scan that shares
+ * the reader: it read as an empty list, and `-R -` exited 0 having removed
+ * nothing. A directory on stdin fails the read itself.
+ */
+MU_TEST(test_hashfile_admin_an_unreadable_list_is_an_error) {
+	static const char *const names[] = { "a" };
+	char dir[PATH_MAX], *path, *want;
+	char *files[] = { "-" };
+	char *out, *err;
+	struct capture c;
+	struct ha_lines l = { g_ptr_array_new_with_free_func(g_free), 0 };
+	int saved, fd, ret_lines, ret_rm;
+
+	scratch_make(dir, "admin");
+	path = ha_hashfile(dir, names, 1);
+	saved = ha_stdin_from("");
+	fd = open(dir, O_RDONLY | O_DIRECTORY);
+	if (fd < 0 || dup2(fd, STDIN_FILENO) < 0)
+		abort();
+	close(fd);
+	capture_start(&c);
+	ret_lines = for_each_stdin_line(ha_collect, &l);
+	clearerr(stdin);
+	ret_rm = rm_db_files(path, true, 1, files);
+	capture_stop(&c, &out, &err);
+	ha_stdin_restore(saved);
+	scratch_remove(dir);
+
+	want = g_strdup_printf("Error: cannot read the list on standard input: "
+			       "%1$s\nError: cannot read the list on standard "
+			       "input: %1$s\n", strerror(EISDIR));
+	mu_assert_int_eq(-1, ret_lines);
+	mu_assert_int_eq(0, (int)l.lines->len);
+	mu_assert_int_eq(-1, ret_rm);
+	mu_assert_string_eq("", out);
+	mu_assert_string_eq(want, err);
+	g_ptr_array_free(l.lines, TRUE);
+	g_free(want);
 	g_free(path);
 	g_free(out);
 	g_free(err);
@@ -212,7 +306,7 @@ MU_TEST(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none) {
 	scratch_make(dir, "admin");
 	path = g_strdup_printf("%s/typo.db", dir);
 	capture_start(&c);
-	ret = rm_db_files(path, 1, files);
+	ret = rm_db_files(path, false, 1, files);
 	capture_stop(&c, &out, &err);
 	created = stat(path, &st) == 0;
 	scratch_remove(dir);
@@ -227,19 +321,6 @@ MU_TEST(test_hashfile_admin_rm_on_a_missing_hashfile_creates_none) {
 	g_free(path);
 	g_free(out);
 	g_free(err);
-}
-
-struct ha_lines {
-	GPtrArray	*lines;
-	unsigned int	stop_after;	/* answer 7 on this line (1-based), 0: never */
-};
-
-static int ha_collect(char *line, void *arg)
-{
-	struct ha_lines *l = arg;
-
-	g_ptr_array_add(l->lines, g_strdup(line));
-	return l->lines->len == l->stop_after ? 7 : 0;
 }
 
 /*

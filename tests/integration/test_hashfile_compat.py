@@ -25,9 +25,7 @@ import sqlite3
 import unittest
 
 import hashfile_fixtures as fx
-from harness import DuperemoveTest, FILE_FLAGS, REPO_DIR
-
-OANS_APP_ID = 0x6F616E73  # ascii "oans"
+from harness import DuperemoveTest, FILE_FLAGS, OANS_APP_ID, REPO_DIR
 
 
 GOLDEN = os.path.join(REPO_DIR, "tests", "unit", "golden", "hashfile-schema.txt")

@@ -13,7 +13,7 @@ paths:
 
 - `csum_whole_file()` (`scan_hash.c`) checkpoints every `CHECKPOINT_INTERVAL_BYTES` (1 GiB); the next run resumes there.
 - The file digest must not change meaning. A hash of extent digests (#158) was rejected: it makes fragmentation part of file identity. The running xxhash state is snapshotted instead (`running_checksum_save`/`_restore`; `csum.c` is the only file that knows xxhash).
-  - The blob is `XXH3_state_t` copied verbatim (as `XXH3_copyState`), valid within one build only: it carries magic + `XXH_versionNumber()` + `sizeof(state)`, and restore refuses anything it cannot vouch for (an upgrade means a rehash, never a wrong digest). Re-point `extSecret` at this process's static secret on restore.
+  - The blob is `XXH3_state_t` copied verbatim (as `XXH3_copyState`), valid within one build only: it carries magic + `XXH_versionNumber()` + `sizeof(state)`, and restore refuses anything it cannot vouch for (an upgrade means a rehash, never a wrong digest). `state_is_sound()` checks every field but the hashed bytes against a fresh state: XXH3 checks none, and a damaged `bufferedSize` crashed every run. A flipped bit in the bytes passes, and costs a missed duplicate. Re-point `extSecret` at this process's static secret on restore.
   - Keep the memset in `running_checksum_init()`: a reset leaves padding and the buffer tail undefined (or, in a reused state, the last file's bytes), and they get written to the hashfile (`test_a_reused_running_checksum_saves_what_a_fresh_one_does`).
   - The states are plain structs (`RUNNING_CSUM_BYTES`, 64-byte aligned; `csum.c` checks both against `XXH3_state_t` at compile time): the core holds its file and extent state in `struct hash_core` and inits them per use (#413). Only a restored checkpoint is heap-allocated, and `hash_core_resume()` copies it in and frees it.
 - A checkpoint carries the in-flight extent digest plus `ext_loff`/`ext_len`, because btrfs reports a contiguous file as one fiemap extent however large, so boundary-only checkpoints never fired. A resume that does not find that extent where it was left discards the checkpoint; this also catches a rewritten layout (a defrag need not move mtime or size).
@@ -35,7 +35,7 @@ paths:
 - `adopt_resume()` (`scan_hash.c`) refuses a checkpoint without extent state past the start of a data extent (#281): an `only_whole_files` checkpoint resumed by a default run stored a partial extent digest. The row's kinds refuse it first; the check stays for a checkpoint an older binary carried on, which leaves the flags as they were (`test_a_resume_needs_the_extents_before_it`).
 - Mark it seen (`scan_seen_mark_inode` + `scan_seen_mark_file`, done by `__scan_file()`) or two workers hash it. Pinned via `run_history.files_scanned` (2 instead of 1).
 - Seed after the roots, before the walkers and the consume loop. `scan_file()` (`scan_roots_add()`) seeds every root first, and `check_root()` locks the filesystem there, so `walk_would_reach()`'s `fs_lock_same_fs()` has a lock to check against (it aborts on none). Queued then, they precede everything the walkers find (only regular-file roots come earlier). The walkers start next and open no hashfile connection: they never read it.
-- Open no handle while a write transaction is held: `dbfile_open_handle()` (`CREATE TABLE IF NOT EXISTS`) then cannot get the write lock and aborts.
+- Open no handle while a write transaction is held: `dbfile_open_handle()` (`begin immediate`) then cannot get the write lock and fails after the busy timeout.
 
 # Interrupts and hooks
 

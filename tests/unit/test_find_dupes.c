@@ -365,7 +365,7 @@ static void search_begin(struct search_fixture *s, struct dbhandle *db)
 
 	/*
 	 * The stored config has to agree with the blocksize just set. Every
-	 * dbfile_open_handle() runs dbfile_check(), which treats the hashfile's
+	 * dbfile_open_handle() runs dbfile_prepare(), which takes the hashfile's
 	 * blocksize as authoritative and writes it back over the global - so a
 	 * worker opening its own handle would otherwise undo fd_begin()
 	 * mid-test, and the runs come back measured in the wrong unit.

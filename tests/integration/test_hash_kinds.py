@@ -29,9 +29,9 @@ class HashKindsTest(DuperemoveTest):
         """Only a partial run finds b's copy of a's tail: it is not a whole
         extent of b."""
         a = os.urandom(MiB)
-        self.write("t/a", a)
-        self.make_sparse("t/b", os.urandom(128 * KiB), 128 * KiB,
-                         a[256 * KiB:])
+        self.contiguous("t/a", a)
+        self.head_and_tail("t/b", os.urandom(128 * KiB), a[256 * KiB:],
+                           hole=128 * KiB)
         self.sync()
 
     def run_scan(self, *opts, **kw):
@@ -143,6 +143,21 @@ class HashKindsTest(DuperemoveTest):
         self.hf_exec(f"update files set flags = flags & ~{KIND_FLAGS}")
         self.run_scan(PARTIAL)
         self.assertRehashed(before, "a", "b", "copy1", "copy2")
+
+    def test_a_refusal_goes_with_the_contents_it_was_about(self):
+        """The bit has the next dedupe try one block of the file first. Asking
+        an unchanged row for its hashes is no reason to forget it."""
+        refused = FILE_FLAGS["FILE_DEDUPE_REFUSED"]
+        self.tree()
+        self.run_scan()
+        self.hf_exec(f"update files set flags = flags & ~{KIND_FLAGS} "
+                     f"| {refused}")
+        self.mkrand("t/b", 256 * KiB)
+        self.run_scan()
+        self.assertEqual(
+            [("a", refused), ("b", 0)],
+            [(os.path.basename(name), flags & refused) for name, flags in
+             self.hf_query("select filename, flags from files order by 1")])
 
     def interrupted(self, *opts):
         self.run_scan(*opts, env=STOP)

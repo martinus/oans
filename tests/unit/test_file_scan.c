@@ -521,6 +521,23 @@ MU_TEST(test_the_last_rows_are_written_when_the_walk_ends) {
 }
 
 /*
+ * Seeding can fail after the walk began (a list on stdin that cannot be read),
+ * and then nothing runs it. The queues used to leak, with exit status 42 under
+ * valgrind.
+ */
+MU_TEST(test_a_walk_that_never_ran_is_freed_with_the_scan) {
+	struct filescan_params params = { .hash_threads = 1, .walk_threads = 1 };
+	struct filescan fs;
+
+	filescan_init(&fs, &params, 0);
+	filescan_walk_begin(&fs);
+	mu_check(fs.walk.dirq != NULL);
+	filescan_free(&fs);
+	mu_check(fs.walk.dirq == NULL);
+	scan_seen_free_files(&fs.seen);
+}
+
+/*
  * The listing read transaction is refreshed once COMMIT_INTERVAL_SEC is up,
  * but the consumer looks at the clock for it only every READ_TICK_FILES
  * files: a snapshot overdue since it opened is still the same one after the
@@ -742,19 +759,20 @@ MU_TEST(test_a_file_that_cannot_be_opened_keeps_its_hashes) {
  * A row from a binary that did not say which hashes it computed: the stored
  * ones tell, once. What they tell is written down, whichever kind this run
  * needs, so a later run that finds the rows deleted by the dedupe phase still
- * knows.
+ * knows. What the row said before stays: the kernel refused this file.
  */
 MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct extent_csum ext = { .loff = 0, .poff = 4096, .len = 4096 };
 	const unsigned int asked = FILE_SCAN_CHECKED | FILE_EXTENT_HASHES |
-				   FILE_HASH_KINDS_KNOWN;
+				   FILE_HASH_KINDS_KNOWN | FILE_DEDUPE_REFUSED;
 	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
 	_cleanup_(file_cleanup) struct file row = {0}, bare = {0};
 	struct walk_stat st, none;
 
 	scratch_make(dir, "older");
-	st = kinds_row(db, dir, 910951, FILE_SCAN_CHECKED, &row);
+	st = kinds_row(db, dir, 910951,
+		       FILE_SCAN_CHECKED | FILE_DEDUPE_REFUSED, &row);
 	none = kinds_row(db, dir, 910952, FILE_SCAN_CHECKED, &bare);
 	mu_check(!dbfile_store_extent_hashes(db, row.id, 1, &ext));
 	{

@@ -15,8 +15,8 @@ rather than refuses.
 """
 
 import json
+import os
 import subprocess
-import shlex
 import unittest
 
 from harness import DUPEREMOVE, DuperemoveTest, requires_reflink
@@ -58,20 +58,75 @@ class ReplayNoDedupeTest(DuperemoveTest):
                 "--dedupe-options=nosame", tree)
         before = self.stored()
         self.dm()
-        line = next(l for l in self.out.splitlines()
-                    if l.strip().startswith("oans "))
-        argv = shlex.split(line.strip())
-        argv[0] = DUPEREMOVE
-        proc = subprocess.run(argv, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True)
+        proc = self.paste()
         self.assertEqual(0, proc.returncode, proc.stdout)
         after = self.stored()
         self.assertEqual(before[1:], after[1:], "a stored setting was lost")
         self.assertEqual(1, after[0], "and -d is stored now")
 
+    def paste(self, cwd=None):
+        """Run the command the last run printed, through a shell."""
+        line = next(l for l in self.out.splitlines()
+                    if l.strip().startswith("oans "))
+        self.assertNotRegex(line, r"[\x00-\x1f\x7f]",
+                            "a control byte reached the terminal")
+        return subprocess.run(
+            ["bash", "-c", 'oans() { "$PASTED_OANS" "$@"; }\n' + line],
+            cwd=cwd, env=dict(os.environ, PASTED_OANS=DUPEREMOVE),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    @requires_reflink
+    def test_the_command_it_prints_can_be_pasted(self):
+        """Names a shell or a terminal would act on: the hashfile was printed
+        unquoted, a root as its display escape, which names another file, and
+        an exclude's escape sequences went to the terminal raw."""
+        odd = "tree a's\n\x1b[31m$(x)\\"
+        self.mkdup(odd + "/a.bin", odd + "/b.bin", 100000)
+        self.hf = self.path("h f;.db")
+        self.dm("-r", "--exclude=n\x1bo \n'", self.path(odd))
+        self.assertDmOk()
+        before = self.stored()
+        roots = self.hf_query("select * from scan_roots")
+        self.dm()
+        proc = self.paste()
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertEqual(before[1:], self.stored()[1:])
+        self.assertEqual(1, self.stored()[0])
+        self.assertEqual(roots, self.hf_query("select * from scan_roots"))
+        self.assertShared(self.path(odd, "a.bin"), self.path(odd, "b.bin"))
+
+    @requires_reflink
+    def test_the_command_it_prints_leaves_out_a_missing_root(self):
+        tree = self._tree()
+        gone = self.path("gone")
+        os.mkdir(gone)
+        self.dm("-r", tree, gone)
+        self.assertDmOk()
+        os.rmdir(gone)
+        self.dm()
+        self.assertIn("leaves out because they no longer exist: 1.", self.out)
+        proc = self.paste()
+        self.assertEqual(0, proc.returncode, proc.stdout)
+
+    @requires_reflink
+    def test_the_command_it_prints_keeps_an_empty_root(self):
+        """It may be a mount point. Left out of the command, it would be out
+        of the stored configuration for good; run now, the command prunes its
+        files either way, so the hint says to wait."""
+        tree = self._tree()
+        self.write("disk/f", b"f" * 8192)
+        self.dm("-r", tree, self.path("disk"))
+        self.assertDmOk()
+        roots = self.hf_query("select * from scan_roots")
+        os.unlink(self.path("disk/f"))
+        self.dm()
+        self.assertIn("that are empty now: 1.", self.out)
+        proc = self.paste()
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertEqual(roots, self.hf_query("select * from scan_roots"))
+
     def stored(self):
-        return (self.hf_scalar("select keyval from config "
-                               "where keyname = 'opt_run_dedupe'"),
+        return (self.hf_config("opt_run_dedupe"),
                 self.hf_query("select * from scan_excludes"),
                 self.hf_query("select keyname, keyval from config "
                               "where keyname like 'opt_%' "

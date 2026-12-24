@@ -180,10 +180,11 @@ static void sc_roots(struct scan_config *sc, const char *const *roots, int n)
  * each survivor once. With every root gone, none survives.
  */
 MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0}, away2 = {0};
 	char dir[PATH_MAX], a_buf[PATH_MAX], b_buf[PATH_MAX];
 	char *a, *b, *gone, *also_gone, *want;
 	struct scan_config sc = {0}, all_gone = {0};
-	int live, dropped = -1, live2, dropped2 = -1;
+	int live, live2;
 	char *out[2], *err[2];
 	struct capture c;
 
@@ -205,23 +206,29 @@ MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
 	}
 
 	capture_start(&c);
-	live = drop_missing_roots(&sc, &dropped);
+	live = drop_missing_roots(&sc, &away);
 	capture_stop(&c, &out[0], &err[0]);
 	capture_start(&c);
-	live2 = drop_missing_roots(&all_gone, &dropped2);
+	live2 = drop_missing_roots(&all_gone, &away2);
 	capture_stop(&c, &out[1], &err[1]);
 	scratch_remove(dir);
 
 	mu_assert_int_eq(2, live);
-	mu_assert_int_eq(1, dropped);
 	mu_assert_int_eq(2, sc.nroots);
 	mu_assert_string_eq(a, sc.roots[0]);
 	mu_assert_string_eq(b, sc.roots[1]);
 	mu_assert_string_eq(want, err[0]);
 	mu_assert_string_eq("", out[0]);
 
+	/* The dropped one, and only it, is away: the prune keeps its rows. */
+	mu_assert_int_eq(1, away.n);
+	mu_assert_int_eq(1, away.missing);
+	mu_assert_string_eq(gone, away.roots[0].path);
+	mu_check(away.roots[0].missing);
+	mu_assert_int_eq(2, away2.n);
+
 	mu_assert_int_eq(0, live2);
-	mu_assert_int_eq(2, dropped2);
+	mu_assert_int_eq(2, away2.missing);
 	mu_assert_int_eq(0, all_gone.nroots);
 	scan_config_free(&sc);
 	scan_config_free(&all_gone);
@@ -237,65 +244,251 @@ MU_TEST(test_scan_config_missing_roots_are_dropped_and_counted) {
 }
 
 /*
+ * An unmounted filesystem usually leaves its mount point, so an empty
+ * directory is away as well; it is still scanned, and not counted as missing
+ * (whether it is one the hashfile has files of shows at the prune). A
+ * directory with anything in it, or a root that is a file, is there.
+ */
+MU_TEST(test_scan_config_an_empty_root_is_away_but_scanned) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0};
+	char dir[PATH_MAX], file[PATH_MAX], *empty, *full;
+	struct scan_config sc = {0};
+	int live;
+	struct capture c;
+	char *out, *err;
+
+	scratch_make(dir, "scancfg");
+	empty = g_strdup_printf("%s/empty", dir);
+	full = g_strdup_printf("%s/full", dir);
+	if (mkdir(empty, 0755) || mkdir(full, 0755))
+		abort();
+	scratch_file(dir, "full/.hidden", 0, 0, file);
+	{
+		const char *const r[] = { full, empty, file };
+
+		sc_roots(&sc, r, 3);
+	}
+	capture_start(&c);
+	live = drop_missing_roots(&sc, &away);
+	capture_stop(&c, &out, &err);
+	scratch_remove(dir);
+
+	mu_assert_int_eq(3, live);
+	mu_assert_int_eq(0, away.missing);
+	mu_assert_string_eq("", err);
+	mu_assert_int_eq(1, away.n);
+	mu_assert_string_eq(empty, away.roots[0].path);
+	mu_check(!away.roots[0].missing);
+	scan_config_free(&sc);
+	g_free(empty);
+	g_free(full);
+	g_free(out);
+	g_free(err);
+}
+
+/* What a stored config's replay leaves behind, for the hint's two tests. */
+struct sc_replayed {
+	struct options	o;
+	int		ret;
+	char		*out, *err;
+};
+
+static void sc_replayed_free(struct sc_replayed *r)
+{
+	g_free(r->out);
+	g_free(r->err);
+}
+
+/* Store `sc` in a fresh hashfile `path` and replay it. */
+static void sc_store_and_replay(struct scan_config *sc, char *path,
+				struct sc_replayed *r)
+{
+	struct scan_config replay = {0};
+	struct dbhandle *db = dbfile_open_handle(path);
+	struct capture c;
+	struct prune_keep away = {0};
+	int saved_q = quiet;
+
+	if (!db || dbfile_store_scan_config(db, sc))
+		abort();
+	memset(r, 0, sizeof(*r));
+	r->o.hashfile = path;
+	quiet = 1;
+	exclude_free();
+	capture_start(&c);
+	r->ret = replay_scan_config(db, &r->o, &replay, &away);
+	capture_stop(&c, &r->out, &r->err);
+	quiet = saved_q;
+	dbfile_close_handle(db);
+	scan_config_free(&replay);
+	prune_keep_free(&away);
+}
+
+/*
  * A stored config without -d replays as a hash-only job, which looks like a
  * healthy one forever (#169), so the replay says so with the command that
- * fixes it - carrying every stored setting, the excludes shell-quoted and
- * the roots escaped and quoted (#285). With -d stored it says nothing. The
- * options land in the run's config either way.
+ * fixes it - carrying every stored setting (#285), each word quoted for the
+ * shell it is pasted into. With -d stored it says nothing. The options land in
+ * the run's config either way.
  */
 MU_TEST(test_scan_config_a_replay_without_d_prints_the_whole_command) {
-	char *roots[] = { "/data/x", "/r\x1bX" };
-	char *excludes[] = { "*.tmp", "a b" };
+	char dir[PATH_MAX], root_a[PATH_MAX], root_b[PATH_MAX], *path, *want;
+	char *roots[] = { root_a, root_b };
+	char *excludes[] = { "*.tmp", "a b", "e\033c" };
 	struct scan_config sc = {
 		.recurse = 1, .min_filesize = 4096, .dedupe_same_file = 1,
 		.roots = roots, .nroots = 2,
-		.excludes = excludes, .nexcludes = 2,
+		.excludes = excludes, .nexcludes = 3,
 	};
-	struct options o = { .hashfile = "/h.db", .dedupe_same_file = true,
-			     .min_filesize = 1 };
-	struct options o_d = { .hashfile = "/h.db" };
-	char *out[2], *err[2];
+	_cleanup_(sc_replayed_free) struct sc_replayed r = {0}, r_d = {0};
 	bool excluded, excluded_spaced;
-	struct capture c;
-	int ret[2];
 
-	exclude_free();
-	capture_start(&c);
-	ret[0] = apply_scan_config(&o, &sc);
-	capture_stop(&c, &out[0], &err[0]);
+	scratch_make(dir, "scancfg");
+	scratch_file(dir, "x", 1, 'a', root_a);
+	scratch_file(dir, "r\x1bX\n", 1, 'b', root_b);
+	path = g_strdup_printf("%s/h f.db", dir);
+
+	sc_store_and_replay(&sc, path, &r);
 	exclude_compile();
 	excluded = is_excluded("/data/x/f.tmp", false);
 	excluded_spaced = is_excluded("/data/x/a b", false);
-	exclude_free();
 	sc.run_dedupe = 1;
-	capture_start(&c);
-	ret[1] = apply_scan_config(&o_d, &sc);
-	capture_stop(&c, &out[1], &err[1]);
+	sc_store_and_replay(&sc, path, &r_d);
 	exclude_free();
+	scratch_remove(dir);
 
-	mu_assert_int_eq(0, ret[0]);
-	mu_assert_string_eq("", out[0]);
-	mu_assert_string_eq(
-		"WARNING: the stored configuration for /h.db has no -d, so this "
-		"run will hash but not deduplicate.\n"
+	want = g_strdup_printf(
+		"WARNING: the stored configuration for %1$s/h f.db has no -d, "
+		"so this run will hash but not deduplicate.\n"
 		"         Re-run once with -d and the paths to update it:\n"
-		"           oans -r -d --min-filesize=4096 --hashfile=/h.db "
-		"--exclude='*.tmp' --exclude='a b' '/data/x' '/r\\x1bX'\n",
-		err[0]);
-	mu_check(o.recurse_dirs);
-	mu_check(o.min_filesize == 4096);
-	mu_assert_int_eq(0, o.run_dedupe);
+		"           oans -r -d --min-filesize=4096 "
+		"--hashfile='%1$s/h f.db' --exclude='*.tmp' --exclude='a b' "
+		"--exclude=$'e\\033c' %1$s/x $'%1$s/r\\033X\\012'\n", dir);
+	mu_assert_int_eq(0, r.ret);
+	mu_assert_string_eq("", r.out);
+	mu_assert_string_eq(want, r.err);
+	mu_check(r.o.recurse_dirs);
+	mu_check(r.o.min_filesize == 4096);
+	mu_assert_int_eq(0, r.o.run_dedupe);
 	mu_check(excluded);
 	mu_check(excluded_spaced);
 
-	mu_assert_int_eq(0, ret[1]);
-	mu_assert_string_eq("", out[1]);
-	mu_assert_string_eq("", err[1]);
-	mu_assert_int_eq(1, o_d.run_dedupe);
-	for (int i = 0; i < 2; i++) {
-		g_free(out[i]);
-		g_free(err[i]);
+	mu_assert_int_eq(0, r_d.ret);
+	mu_assert_string_eq("", r_d.out);
+	mu_assert_string_eq("", r_d.err);
+	mu_assert_int_eq(1, r_d.o.run_dedupe);
+	g_free(want);
+	g_free(path);
+}
+
+/*
+ * The printed command names only roots that are there: with a missing one it
+ * exited 2 and stored a config without that root, unsaid. The hint says so
+ * instead, and with no root left there is no command to print.
+ */
+MU_TEST(test_scan_config_the_printed_command_leaves_out_missing_roots) {
+	char dir[PATH_MAX], root[PATH_MAX], *path, *want;
+	char *gone, *gone2;
+	struct scan_config sc = { .recurse = 1, .min_filesize = 1,
+				  .dedupe_same_file = 1 };
+	_cleanup_(sc_replayed_free) struct sc_replayed one = {0}, two = {0},
+							  all = {0};
+
+	scratch_make(dir, "scancfg");
+	scratch_file(dir, "x", 1, 'a', root);
+	gone = g_strdup_printf("%s/gone", dir);
+	gone2 = g_strdup_printf("%s/gone2", dir);
+	path = g_strdup_printf("%s/h.db", dir);
+	{
+		char *r1[] = { gone, root }, *r2[] = { gone, root, gone2 };
+
+		sc.roots = r1;
+		sc.nroots = 2;
+		sc_store_and_replay(&sc, path, &one);
+		sc.roots = r2;
+		sc.nroots = 3;
+		sc_store_and_replay(&sc, path, &two);
+		sc.nroots = 1;
+		sc_store_and_replay(&sc, path, &all);
 	}
+	exclude_free();
+	scratch_remove(dir);
+
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/x\n         Stored paths it leaves out because they no longer "
+		"exist: 1. To keep them, wait until they are back.\n", dir);
+	mu_assert_int_eq(0, one.ret);
+	mu_check(g_str_has_suffix(one.err, want));
+	g_free(want);
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/x\n         Stored paths it leaves out because they no longer "
+		"exist: 2. To keep them, wait until they are back.\n", dir);
+	mu_assert_int_eq(0, two.ret);
+	mu_check(g_str_has_suffix(two.err, want));
+	g_free(want);
+	mu_assert_int_eq(1, all.ret);
+	mu_check(!strstr(all.err, "Re-run once"));
+	g_free(gone);
+	g_free(gone2);
+	g_free(path);
+}
+
+/*
+ * A root that is an empty directory, perhaps a mount point, stays in the
+ * command: left out, it would be out of the stored config for good. The command
+ * prunes its rows though, so the hint says to wait; a missing root is counted
+ * in its own line only.
+ */
+MU_TEST(test_scan_config_the_printed_command_keeps_empty_roots) {
+	char dir[PATH_MAX], root[PATH_MAX], *path, *want;
+	char *gone, *empty, *empty2;
+	struct scan_config sc = { .recurse = 1, .min_filesize = 1,
+				  .dedupe_same_file = 1 };
+	_cleanup_(sc_replayed_free) struct sc_replayed one = {0}, two = {0};
+
+	scratch_make(dir, "scancfg");
+	scratch_file(dir, "x", 1, 'a', root);
+	gone = g_strdup_printf("%s/gone", dir);
+	empty = g_strdup_printf("%s/empty", dir);
+	empty2 = g_strdup_printf("%s/empty2", dir);
+	path = g_strdup_printf("%s/h.db", dir);
+	if (mkdir(empty, 0700) || mkdir(empty2, 0700))
+		abort();
+	{
+		char *r1[] = { root, empty }, *r2[] = { gone, empty, empty2 };
+
+		sc.roots = r1;
+		sc.nroots = 2;
+		sc_store_and_replay(&sc, path, &one);
+		sc.roots = r2;
+		sc.nroots = 3;
+		sc_store_and_replay(&sc, path, &two);
+	}
+	exclude_free();
+	rmdir(empty);
+	rmdir(empty2);
+	scratch_remove(dir);
+
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/x %1$s/empty\n         Paths in it that are empty now: 1. If a "
+		"filesystem is not mounted there, wait until it is back, or its "
+		"files are hashed again.\n", dir);
+	mu_assert_int_eq(0, one.ret);
+	mu_check(g_str_has_suffix(one.err, want));
+	g_free(want);
+	want = g_strdup_printf("           oans -r -d --hashfile=%1$s/h.db "
+		"%1$s/empty %1$s/empty2\n         Stored paths it leaves out "
+		"because they no longer exist: 1. To keep them, wait until they "
+		"are back.\n         Paths in it that are empty now: 2. If a "
+		"filesystem is not mounted there, wait until it is back, or its "
+		"files are hashed again.\n", dir);
+	mu_assert_int_eq(0, two.ret);
+	mu_check(g_str_has_suffix(two.err, want));
+	g_free(want);
+	g_free(gone);
+	g_free(empty);
+	g_free(empty2);
+	g_free(path);
 }
 
 /* A stored pattern that no longer parses stops the replay: this is the
@@ -334,6 +527,8 @@ MU_TEST(test_scan_config_a_stored_pattern_that_no_longer_parses_stops) {
  * hashfile with nothing stored refuses with the command that records it.
  */
 MU_TEST(test_scan_config_store_then_replay) {
+	_cleanup_(prune_keep_free) struct prune_keep away = {0},
+		away_gone = {0}, away_none = {0};
 	char dir[PATH_MAX], *path, *root, *root_dotted, *missing, *empty_path;
 	char *want, *roots[2];
 	char *excludes[] = { "*.o" };
@@ -344,8 +539,7 @@ MU_TEST(test_scan_config_store_then_replay) {
 	};
 	struct options o = {0}, o_gone = {0}, o_empty = {0};
 	struct scan_config replay = {0}, gone = {0}, none = {0};
-	int ret[3], dropped = -1, dropped_gone = -1, dropped_none = -1;
-	int saved_q = quiet;
+	int ret[3], saved_q = quiet;
 	char *out[4], *err[4];
 	struct dbhandle *db;
 	struct capture c;
@@ -372,21 +566,21 @@ MU_TEST(test_scan_config_store_then_replay) {
 
 	exclude_free();
 	capture_start(&c);
-	ret[0] = replay_scan_config(db, &o, &replay, &dropped);
+	ret[0] = replay_scan_config(db, &o, &replay, &away);
 	capture_stop(&c, &out[1], &err[1]);
 	exclude_free();
 
 	if (rmdir(root))
 		abort();
 	capture_start(&c);
-	ret[1] = replay_scan_config(db, &o_gone, &gone, &dropped_gone);
+	ret[1] = replay_scan_config(db, &o_gone, &gone, &away_gone);
 	capture_stop(&c, &out[2], &err[2]);
 	exclude_free();
 	dbfile_close_handle(db);
 
 	db = dbfile_open_handle(empty_path);
 	capture_start(&c);
-	ret[2] = replay_scan_config(db, &o_empty, &none, &dropped_none);
+	ret[2] = replay_scan_config(db, &o_empty, &none, &away_none);
 	capture_stop(&c, &out[3], &err[3]);
 	exclude_free();
 	dbfile_close_handle(db);
@@ -400,7 +594,7 @@ MU_TEST(test_scan_config_store_then_replay) {
 	mu_assert_string_eq(want, err[0]);
 
 	mu_assert_int_eq(0, ret[0]);
-	mu_assert_int_eq(0, dropped);
+	mu_assert_int_eq(0, away.missing);
 	mu_assert_int_eq(1, replay.nroots);
 	mu_assert_string_eq(root, replay.roots[0]);
 	mu_assert_int_eq(1, replay.nexcludes);
@@ -414,7 +608,7 @@ MU_TEST(test_scan_config_store_then_replay) {
 	mu_assert_string_eq("", err[1]);
 
 	mu_assert_int_eq(1, ret[1]);
-	mu_assert_int_eq(1, dropped_gone);
+	mu_assert_int_eq(1, away_gone.missing);
 	mu_assert_string_eq("", out[2]);
 	g_free(want);
 	want = g_strdup_printf("Warning: stored path \"%s\" no longer "
@@ -455,6 +649,7 @@ MU_TEST(test_scan_config_store_then_replay) {
  * alone. A good one answers 0 with the root, printing nothing under -q.
  */
 MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
+	struct prune_keep away[3] = { 0 };
 	char dir[PATH_MAX], *path, *root, *roots[1];
 	char *excludes[] = { "*.ok", "[" };
 	const char *refusal = "Error: could not read the stored scan "
@@ -466,8 +661,7 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 	};
 	struct options o[3] = { 0 };
 	struct scan_config replay[3] = { 0 };
-	int ret[3], dropped[3] = { -1, -1, -1 };
-	int saved_q = quiet;
+	int ret[3], saved_q = quiet;
 	char *out[3], *err[3];
 	struct dbhandle *db;
 	struct capture c;
@@ -488,7 +682,7 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 
 	exclude_free();
 	capture_start(&c);
-	ret[0] = replay_scan_config(db, &o[0], &replay[0], &dropped[0]);
+	ret[0] = replay_scan_config(db, &o[0], &replay[0], &away[0]);
 	capture_stop(&c, &out[0], &err[0]);
 	exclude_free();
 
@@ -497,14 +691,14 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 		abort();
 	quiet = 1;
 	capture_start(&c);
-	ret[2] = replay_scan_config(db, &o[2], &replay[2], &dropped[2]);
+	ret[2] = replay_scan_config(db, &o[2], &replay[2], &away[2]);
 	capture_stop(&c, &out[2], &err[2]);
 	exclude_free();
 	quiet = 0;
 
 	exec(db, "DROP TABLE scan_excludes");
 	capture_start(&c);
-	ret[1] = replay_scan_config(db, &o[1], &replay[1], &dropped[1]);
+	ret[1] = replay_scan_config(db, &o[1], &replay[1], &away[1]);
 	capture_stop(&c, &out[1], &err[1]);
 	exclude_free();
 	dbfile_close_handle(db);
@@ -515,7 +709,8 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 	mu_assert_string_eq("", out[0]);
 	mu_check(strstr(err[0], "Error: stored --exclude pattern from a "
 			"previous run is no longer valid"));
-	mu_assert_int_eq(-1, dropped[0]);	/* stopped before the roots */
+	/* Stopped before the roots: the empty one is not looked at. */
+	mu_assert_int_eq(0, away[0].n);
 
 	mu_assert_int_eq(1, ret[1]);
 	mu_assert_string_eq("", out[1]);
@@ -523,13 +718,14 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 	mu_check(len >= strlen(refusal));
 	/* The reason is the last thing said: nothing went on to the roots. */
 	mu_assert_string_eq(refusal, err[1] + len - strlen(refusal));
-	mu_assert_int_eq(-1, dropped[1]);
+	mu_assert_int_eq(0, away[1].n);
 	mu_assert_int_eq(0, replay[1].nroots);
 
 	mu_assert_int_eq(0, ret[2]);
 	mu_assert_string_eq("", out[2]);
 	mu_assert_string_eq("", err[2]);
-	mu_assert_int_eq(0, dropped[2]);
+	mu_assert_int_eq(1, away[2].n);
+	mu_assert_int_eq(0, away[2].missing);
 	mu_assert_int_eq(1, replay[2].nroots);
 	mu_assert_string_eq(root, replay[2].roots[0]);
 	mu_assert_int_eq(1, o[2].run_dedupe);
@@ -537,9 +733,55 @@ MU_TEST(test_scan_config_a_replay_stops_on_what_it_cannot_apply) {
 
 	for (int i = 0; i < 3; i++) {
 		scan_config_free(&replay[i]);
+		prune_keep_free(&away[i]);
 		g_free(out[i]);
 		g_free(err[i]);
 	}
 	g_free(root);
+	g_free(path);
+}
+
+/*
+ * The question asked before the hashfile is opened, which may rebuild it: yes
+ * in silence with a stored configuration, no with the reason without one or
+ * with one that cannot be read.
+ */
+MU_TEST(test_scan_config_can_replay_asks_before_the_open) {
+	char dir[PATH_MAX], *path, *want, *out[3], *err[3];
+	struct scan_config sc = { .recurse = 1 };
+	struct dbhandle *db;
+	struct capture c;
+	bool can[3];
+
+	scratch_make(dir, "canreplay");
+	path = g_strdup_printf("%s/h.db", dir);
+	for (int i = 0; i < 3; i++) {
+		db = dbfile_open_handle(path);
+		if (!db || (i == 1 && dbfile_store_scan_config(db, &sc)))
+			abort();
+		if (i == 2)
+			exec(db, "drop table scan_roots");
+		dbfile_close_handle(db);
+		capture_start(&c);
+		can[i] = can_replay(path);
+		capture_stop(&c, &out[i], &err[i]);
+	}
+	scratch_remove(dir);
+	want = g_strdup_printf("  oans -dr --hashfile=%s <dir>...\n", path);
+
+	mu_check(!can[0]);
+	mu_check(g_str_has_prefix(err[0], "Error: no files given and the "
+				  "hashfile has no stored scan configuration"));
+	mu_check(g_str_has_suffix(err[0], want));
+	mu_check(can[1]);
+	mu_assert_string_eq("", err[1]);
+	mu_check(!can[2]);
+	mu_check(g_str_has_suffix(err[2], "Error: could not read the stored "
+			"scan configuration; refusing to replay it.\n"));
+	for (int i = 0; i < 3; i++) {
+		g_free(out[i]);
+		g_free(err[i]);
+	}
+	g_free(want);
 	g_free(path);
 }

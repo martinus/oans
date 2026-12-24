@@ -177,6 +177,33 @@ class HashResumeTest(_Resume):
         self.assertEqual(expected, self.fingerprints(),
                          "a corrupted checkpoint changed the hashes")
 
+    def test_a_checkpoint_with_a_damaged_count_is_discarded(self):
+        """The header is this build's, the state behind it is not sound: its
+        count of buffered bytes sent the hash past the end of its buffer."""
+        tree = self.build_tree()
+        expected = self.scan_straight_through(tree)
+        self.drop_hashfile()
+        self.interrupt_after_one_checkpoint(tree)
+
+        # 16 bytes of header, then XXH3_state_t: three 64-byte aligned arrays
+        # (64 + 192 + 256 bytes), then bufferedSize.
+        at = 16 + 512
+        rows = self.hf_query("select fileid, state from scan_checkpoints")
+        self.assertTrue(rows)
+        for fileid, state in rows:
+            self.assertLessEqual(
+                int.from_bytes(state[at:at + 4], "little"), 256)
+            self.hf_exec("update scan_checkpoints set state = ? "
+                         "where fileid = ?",
+                         (state[:at] + b"\xf0\xff\xff\xff" + state[at + 4:],
+                          fileid))
+
+        self.scan(tree)
+        self.assertDmOk()
+        self.assertEqual(0, self.hf_count("scan_checkpoints"))
+        self.assertEqual(expected, self.fingerprints(),
+                         "a damaged checkpoint changed the hashes")
+
     def test_a_moved_extent_invalidates_the_checkpoint(self):
         """A checkpoint taken mid-extent carries that extent's part-finished
         digest, which means nothing if the extent is no longer there. mtime and
@@ -211,9 +238,9 @@ class HashResumeTest(_Resume):
 
     def build_gap_tree(self):
         tail = os.urandom(3 * MiB)
-        self.make_sparse("tree/gap", os.urandom(self.GAP_START),
-                         self.GAP_END - self.GAP_START, tail)
-        self.write("tree/ref", tail)      # the tail's bytes, as its own extent
+        self.head_and_tail("tree/gap", os.urandom(self.GAP_START), tail,
+                           hole=self.GAP_END - self.GAP_START)
+        self.contiguous("tree/ref", tail, max_extents=1)    # the tail's bytes
         self.sync()
         recs = [(l, n) for l, _p, n, _fl in
                 fiemap_extents(self.path("tree/gap")) if l == self.GAP_END]

@@ -12,10 +12,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include <glib.h>
+
 #include "debug.h"
 #include "longpath.h"
 #include "dbfile.h"
 #include "prune.h"
+#include "util.h"
 
 /* stat(), or a test's stand-in that sets errno without a filesystem. */
 typedef int (*prune_stat_fn)(const char *path, struct stat *st);
@@ -44,6 +47,43 @@ static bool path_is_gone(prune_stat_fn stat_fn, const char *path)
 static bool path_is_below(const char *path, const char *dir, size_t len)
 {
 	return dir && strncmp(path, dir, len) == 0 && path[len] == '/';
+}
+
+void prune_keep_add(struct prune_keep *k, const char *path, bool missing)
+{
+	k->roots = g_renew(struct prune_keep_root, k->roots, k->n + 1);
+	k->roots[k->n++] = (struct prune_keep_root){
+		.path = g_strdup(path), .missing = missing,
+	};
+	k->missing += missing;
+}
+
+void prune_keep_free(struct prune_keep *k)
+{
+	for (int i = 0; i < k->n; i++)
+		g_free(k->roots[i].path);
+	g_free(k->roots);
+	*k = (struct prune_keep){0};
+}
+
+struct prune_keep_root *prune_keep_find(const struct prune_keep *k,
+					const char *path)
+{
+	for (int i = 0; i < k->n; i++) {
+		struct prune_keep_root *r = &k->roots[i];
+
+		if (path_at_or_below(path, r->path))
+			return r;
+	}
+	return NULL;
+}
+
+bool prune_keep_any(const struct prune_keep *k)
+{
+	for (int i = 0; i < k->n; i++)
+		if (k->roots[i].rows)
+			return true;
+	return false;
 }
 
 /*
@@ -90,15 +130,41 @@ static int prune_collect(struct prune_walk *w, int64_t fileid)
 	return 0;
 }
 
+/*
+ * Whether the root away at `path` was a file, and is deleted rather than
+ * unmounted: `path` is a files row, so it was no directory, and the directory
+ * it was in is still there.
+ */
+static bool root_file_is_gone(const struct prune_walk *w,
+			      const struct prune_keep_root *r, const char *path)
+{
+	_cleanup_(freep) char *dir = NULL;
+
+	if (strcmp(path, r->path))
+		return false;
+	dir = gone_ancestor(w->stat_fn, path);
+	return !dir;
+}
+
 /* One files row: collect its id if the file is gone or rejected. */
 static int prune_row(const struct dbfile_path_row *row, void *priv)
 {
 	struct prune_walk *w = priv;
 	const char *fn = row->filename;
+	struct prune_keep_root *kept = NULL;
 	bool below;
 
 	if (!fn)
 		return 0;
+
+	/* First: what is missing or odd below a root that is away proves
+	 * nothing, so neither the stat() nor the scan is asked. */
+	if (w->report->keep)
+		kept = prune_keep_find(w->report->keep, fn);
+	if (kept && !root_file_is_gone(w, kept, fn)) {
+		kept->rows++;
+		return 0;
+	}
 
 	/*
 	 * Rows come roughly in walk order, so a deleted tree's files are

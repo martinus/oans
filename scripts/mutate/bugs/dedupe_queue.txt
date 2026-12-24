@@ -70,6 +70,7 @@
 			.fileid	= extent->e_file->fileid,
 			.loff	= extent->e_loff,
 			.poff	= extent->e_poff,
+			.accepted = extent->e_accepted,
 		};
 	}
 ===
@@ -82,8 +83,17 @@
 			.fileid	= extent->e_file->fileid,
 			.loff	= extent->e_loff,
 			.poff	= loaded,
+			.accepted = extent->e_accepted,
 		};
 	}
+>>>
+
+# a member the kernel took again is not named to the sink
+# Not a shipped bug. Caught by
+# test_dedupe_io_forgives_a_member_the_kernel_takes_again.
+<<<
+			.accepted = extent->e_accepted,
+===
 >>>
 
 # the rows carry the target's poff, not each member's rescanned one

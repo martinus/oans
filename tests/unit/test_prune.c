@@ -347,3 +347,115 @@ MU_TEST(test_prune_keeps_what_still_exists) {
 
 	unlink(present);
 }
+
+/*
+ * A stored root a replay found missing or empty is probably not mounted: the
+ * rows of it and below it stay, uncounted among the gone and without a stat(),
+ * and each root counts its own. A name that only starts like the root is no
+ * part of it, and a root the hashfile has no row of kept nothing.
+ */
+MU_TEST(test_prune_keeps_the_rows_of_a_root_that_is_away) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(prune_keep_free) struct prune_keep keep = {0}, none = {0};
+	struct prune_report pr = { .keep = &keep }, pr_none = { .keep = &none };
+	g_autoptr(GString) log = g_string_new("");
+	static const struct fake_path fs[] = {
+		{ "/mnt/x-other", ENOENT },
+	};
+
+	USE_FAKE_FS(fs);
+	put_file(db, "/absent/a/f", 1, 1);
+	put_file(db, "/absent/a/sub/g", 2, 1);
+	put_file(db, "/absent/d/b", 3, 1);		/* the root is a file */
+	put_file(db, "/absent/c/f", 4, 1);	/* no root: gone */
+	put_file(db, "/absent/a2/f", 5, 1);	/* not below /absent/a */
+	put_file(db, "/mnt/x-other", 6, 1);
+
+	prune_keep_add(&keep, "/mnt/x", false);
+	mu_check(!prune_keep_any(&keep));
+	prune_keep_add(&keep, "/absent/a", true);
+	prune_keep_add(&keep, "/absent/d/b", false);
+	stat_log = log;
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr) == 3);
+	stat_log = NULL;
+	mu_check(!strstr(log->str, "/absent/a/") &&
+		 !strstr(log->str, "/absent/d/b"));
+	mu_check(has_file(db, "/absent/a/f") && has_file(db, "/absent/a/sub/g"));
+	mu_check(has_file(db, "/absent/d/b"));
+	mu_check(rows(db, "files") == 3);
+	mu_check(keep.roots[0].rows == 0);
+	mu_check(keep.roots[1].rows == 2 && keep.roots[1].missing);
+	mu_check(keep.roots[2].rows == 1 && !keep.roots[2].missing);
+	mu_check(prune_keep_any(&keep));
+	mu_check(pr.in_gone_dirs == 2);
+	free(pr.gone_dir);
+
+	/* With no such root, an explicit run, they go. */
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr_none) == 3);
+	mu_check(rows(db, "files") == 0);
+	free(pr_none.gone_dir);
+}
+
+/*
+ * The scan has no say about a row of a root that is away either: what is at the
+ * path now is the bare mount point. Nor is it asked, or counted for the row. A
+ * root that was a single file and has another kind of thing at its path is the
+ * exception a deleted one is, and there the scan decides.
+ */
+MU_TEST(test_prune_a_root_that_is_away_keeps_what_the_scan_rejects) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(prune_keep_free) struct prune_keep keep = {0};
+	_cleanup_(prune_report_free) struct prune_report pr = { .keep = &keep };
+	g_autoptr(GString) log = g_string_new("");
+	const struct prune_oracles ask = { .reject = rejects_subvol_7,
+					   .ctx = log };
+
+	fake_fs_n = 0;
+	put_row(db, "/mnt/away/out", 1, 7, 10, 1);
+	put_row(db, "/absent/away/out", 2, 7, 10, 1);
+	put_row(db, "/mnt/here/out", 4, 7, 10, 1);
+	put_row(db, "/mnt/file", 5, 7, 10, 1);
+	prune_keep_add(&keep, "/mnt/away", false);
+	prune_keep_add(&keep, "/absent/away", true);
+	prune_keep_add(&keep, "/mnt/file", false);
+
+	mu_check(prune_missing(db, &ask, fake_stat, &pr) == 2);
+	mu_assert_string_eq("/mnt/here/out:4:7 /mnt/file:5:7 ", log->str);
+	mu_check(pr.rejected == 2);
+	mu_check(pr.in_gone_dirs == 0);
+	mu_check(has_file(db, "/mnt/away/out"));
+	mu_check(has_file(db, "/absent/away/out"));
+	mu_check(rows(db, "files") == 2);
+	mu_check(keep.roots[0].rows == 1 && keep.roots[1].rows == 1);
+	mu_check(keep.roots[2].rows == 0);
+}
+
+/*
+ * A root that was a single file, missing with its directory still there, was
+ * deleted, not unmounted: its row goes like any deleted file's, or it stayed
+ * for good. One whose directory went with it is kept, and a file that shares
+ * only the root's directory is not the root.
+ */
+MU_TEST(test_prune_removes_a_deleted_root_that_was_a_file) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(prune_keep_free) struct prune_keep keep = {0};
+	struct prune_report pr = { .keep = &keep };
+	static const struct fake_path fs[] = {
+		{ "/mnt/root", ENOENT },
+		{ "/mnt/dir", ENOENT }, { "/mnt/dir/f", ENOENT },
+	};
+
+	USE_FAKE_FS(fs);
+	put_file(db, "/mnt/root", 1, 1);
+	put_file(db, "/absent/d/root", 2, 1);
+	put_file(db, "/mnt/dir/f", 3, 1);
+	prune_keep_add(&keep, "/mnt/root", true);
+	prune_keep_add(&keep, "/absent/d/root", true);
+	prune_keep_add(&keep, "/mnt/dir", true);
+	mu_check(prune_missing(db, &ask_nothing, fake_stat, &pr) == 1);
+	mu_check(!has_file(db, "/mnt/root"));
+	mu_check(has_file(db, "/absent/d/root") && has_file(db, "/mnt/dir/f"));
+	mu_check(keep.roots[0].rows == 0);
+	mu_check(keep.roots[1].rows == 1 && keep.roots[2].rows == 1);
+	free(pr.gone_dir);
+}

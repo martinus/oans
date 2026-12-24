@@ -73,7 +73,7 @@ TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
 		progress_tty.c progress_json.c progress_printer.c \
 		fs_lock.c scan_walk.c hash_core.c scan_hash.c run_dedupe.c \
 		dedupe_plan.c dedupe_queue.c \
-		dedupe.c cli.c report.c scan_config.c hashfile_admin.c \
+		dedupe.c dedupe_io.c cli.c report.c scan_config.c hashfile_admin.c \
 		dedupe_driver.c dedupe_report.c scan_stats.c layout_copy.c
 TEST_SKIP    := $(addprefix src/,$(TEST_INLINED:.c=.o)) src/oans.o
 TEST_LINKED  := $(filter-out $(TEST_SKIP),$(OBJECTS))
@@ -323,6 +323,8 @@ lint: check-headers
 	@python3 scripts/test_bench.py
 	@python3 scripts/test_live_block_capture.py
 	@python3 scripts/lint-build-flags.py
+	@python3 scripts/lint-options.py
+	@python3 scripts/test_lint_options.py
 	@python3 scripts/lint-test-registry.py
 	@python3 scripts/lint-mutate-core.py
 	@python3 scripts/mutate/test_report.py
