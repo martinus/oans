@@ -94,7 +94,9 @@ out:
 int dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
 			   uint64_t *hashed)
 {
-	return query_figure(db, "select ifnull(sum(size),0) from files",
+	/* total(), a double (exact to 2^53), because sum() fails the query past
+	 * 2^63: a few sparse files are enough. */
+	return query_figure(db, "select cast(total(size) as integer) from files",
 			    logical) ||
 	       query_figure(db, "select count(*) from files "
 			    "where digest is not null", hashed);

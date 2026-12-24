@@ -377,6 +377,7 @@ MU_TEST_SUITE(test_suite) {
 	 * file empty. */
 	MU_RUN(test_dbfile_report_dup_summary_counts_what_the_dedupe_would_load);
 	MU_RUN(test_dbfile_report_size_summary_reads_every_size);
+	MU_RUN(test_dbfile_report_file_totals_past_an_int64);
 	MU_RUN(test_dbfile_report_size_summary_reads_no_more_than_it_counted);
 	MU_RUN(test_dbfile_report_identity_reads_the_header);
 	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_ones_newest_first);
