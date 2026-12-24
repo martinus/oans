@@ -133,6 +133,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_has_hole);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
+	MU_RUN(test_fiemap_maps_share_by_address);
+	MU_RUN(test_fiemap_maps_share_by_compressed_extent);
 	MU_RUN(test_fiemap_storage_cuts_records_to_the_range);
 	MU_RUN(test_fiemap_storage_of_a_compressed_extent);
 	MU_RUN(test_fiemap_data_covers_every_record_in_whole_blocks);
@@ -469,6 +471,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_sanitize_ctrl_is_identity_on_ordinary_names);
 	MU_RUN(test_prop_checksum_resumes_at_any_split);
 	MU_RUN(test_prop_checksum_refuses_any_damaged_header);
+	MU_RUN(test_prop_maps_share_exactly_when_every_block_does);
 	MU_RUN(test_prop_maps_share_with_themselves);
 	MU_RUN(test_prop_maps_never_share_without_a_real_address);
 	MU_RUN(test_prop_what_a_dedupe_frees_is_what_only_the_destination_is_on);

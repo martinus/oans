@@ -16,16 +16,22 @@
 
 # ---------------------------------------------------------------- #186
 
-# a split tail reads as "not shared", so the file is resubmitted forever
-# The destination's last record was split by an earlier dedupe stopping on a
-# block boundary, where the target has one record. Requiring the two to end
-# together is the record-for-record comparison #186 was about: nothing is
-# freed, and the summary still reports the bytes the kernel compared.
+# a boundary only one side has reads as "not shared"
+# The records of one storage begin and end in other places for each file: a
+# request that ended inside an extent cuts the destination's record, a copy of
+# part of an extent has its own. Such a file was resubmitted by every run, which
+# frees nothing (#186, then #471 for ranges that go on behind the boundary).
+# Caught by test_fiemap_maps_share_by_address and
+# test_prop_maps_share_exactly_when_every_block_does.
 <<<
-		if (ra != rb && pos < len)
-			return false;
+		pos += MIN(ea->fe_logical + ea->fe_length - a,
+			   eb->fe_logical + eb->fe_length - b);
 ===
-		if (ra != rb)
+		uint64_t ra = ea->fe_logical + ea->fe_length - a;
+		uint64_t rb = eb->fe_logical + eb->fe_length - b;
+
+		pos += MIN(ra, rb);
+		if (ra != rb && pos < len)
 			return false;
 >>>
 
@@ -46,17 +52,14 @@
 			return false;
 >>>
 
-# the physical address is compared with an offset added to it
-# On a compressed extent fe_physical addresses the extent as a whole, so
-# arithmetic on it is meaningless - the comment above this line says so. The
-# result is two ranges declared shared that are not, and a dedupe skipped that
-# was real.
+# the address of a compressed extent gets an offset added
+# It names the extent as a whole, so the sum is another extent's address or
+# none: two ranges are declared shared that are not, and a dedupe that was real
+# is skipped. Caught by test_fiemap_maps_share_by_compressed_extent.
 <<<
-		if (pa != pb || ea->fe_physical != eb->fe_physical)
-			return false;
+	if (a->fe_flags & FIEMAP_EXTENT_ENCODED)
+		return a->fe_physical == b->fe_physical;
 ===
-		if (ea->fe_physical + pa != eb->fe_physical + pb)
-			return false;
 >>>
 
 # a record with no usable address is compared anyway
@@ -64,8 +67,42 @@
 # and inline records have none at all. Comparing them means comparing zeroes,
 # and two files with an unwritten extent each would read as sharing it.
 <<<
-		if ((ea->fe_flags | eb->fe_flags) & FIEMAP_NO_PHYS)
-			return false;
+	if ((a->fe_flags | b->fe_flags) & FIEMAP_NO_PHYS)
+		return false;
+===
+>>>
+
+# ---------------------------------------------------------------- #471
+
+# a record that begins elsewhere in the extent is another extent
+# A file copied from the middle of an extent has a record that begins there, the
+# source's begins at the extent. Caught by test_fiemap_maps_share_by_address.
+<<<
+	return a->fe_physical + (a_off - a->fe_logical) ==
+	       b->fe_physical + (b_off - b->fe_logical);
+===
+	return a->fe_physical == b->fe_physical &&
+	       a_off - a->fe_logical == b_off - b->fe_logical;
+>>>
+
+# two parts of one compressed extent are different storage
+# What the check did until #471. Caught by
+# test_fiemap_maps_share_by_compressed_extent.
+<<<
+		return a->fe_physical == b->fe_physical;
+===
+		return a->fe_physical == b->fe_physical &&
+		       a_off - a->fe_logical == b_off - b->fe_logical;
+>>>
+
+# ---------------------------------------------------------------- not shipped
+
+# a compressed extent is compared with an uncompressed one
+# An address means the extent for one and a place on disk for the other. Caught
+# by test_fiemap_maps_share_by_compressed_extent.
+<<<
+	if ((a->fe_flags ^ b->fe_flags) & FIEMAP_EXTENT_ENCODED)
+		return false;
 ===
 >>>
 

@@ -57,18 +57,22 @@ int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 			size_t start_off, size_t end_off, uint64_t *shared);
 
 /*
- * True if [dest_off, dest_off+len) described by `dm` already resolves to the
- * same stored extents as [tgt_off, tgt_off+len) described by `tgt` - i.e. the
- * two ranges share all their storage, so deduping them would be a byte-for-byte
- * no-op. Both maps come from do_fiemap_range(); a caller comparing one target
- * against many destinations fetches the target's once.
+ * True if [dest_off, dest_off+len) described by `dm` is already on the stored
+ * extents [tgt_off, tgt_off+len) described by `tgt` is on, place by place, so
+ * deduping them would free nothing. Both maps come from do_fiemap_range(); a
+ * caller comparing one target against many destinations fetches the target's
+ * once.
  *
- * Compares coverage, not extent records: the same storage may be described
- * with different record boundaries in each file. Matching holes count as
- * shared, and so do two ranges that are all hole. Conservative otherwise -
- * returns false on any missing map, any difference it cannot prove away, or any
- * extent without a real physical location - so a caller only ever skips a
- * genuine no-op, never a real dedupe.
+ * Only for ranges with equal digests: of a compressed extent it is not known
+ * which part a range refers to, so two parts of one count as shared whatever
+ * they hold. Skipping such a pair loses nothing, also if a digest is stale: the
+ * target keeps the whole extent on disk.
+ *
+ * Compares storage, not extent records: it may be described with different
+ * record boundaries in each file. Matching holes count as shared, and so do two
+ * ranges that are all hole. Conservative otherwise - returns false on any
+ * missing map, any difference it cannot prove away, or any extent without a
+ * real physical location.
  *
  * `len` must be what the kernel would actually dedupe, i.e. run it through
  * dedupe_shareable_len() first. A trailing partial block is never shared, so
