@@ -105,9 +105,9 @@ struct dbhandle {
  * A member in a read-only subvolume, because the kernel will not write into one
  * (#172); then one with a hole, because its copies store the hole's zeroes and
  * give them back only when they are deduped against it; then the least
- * fragmented, whose extents every copy inherits; then the lowest id. Every
- * column stays as it is while a dedupe phase runs. Defined once because the loader and the work
- * estimate must elect the same file, or the progress total is wrong.
+ * fragmented, whose extents every copy inherits; then the lowest id. No column
+ * changes while a dedupe phase runs. Defined once because the loader and the
+ * work estimate must elect the same file, or the progress total is wrong.
  *
  * F prefixes the columns: "" or an alias with its dot, as a string literal.
  */
