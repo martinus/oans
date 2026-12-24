@@ -16,15 +16,24 @@ from harness import (DuperemoveTest, requires_reflink, DUPEREMOVE,
 
 
 class ProgressJsonTest(DuperemoveTest):
-    def _run(self, *args):
+    def _run(self, *args, env=None, hashfile=None):
         """Run oans with --progress=json, stdout/stderr captured separately."""
-        cmd = [DUPEREMOVE, "-q", "--io-threads=4", "--hashfile", self.hf,
-               "--progress=json", *args]
+        skip_without_hooks(env)
+        cmd = [DUPEREMOVE, "-q", "--io-threads=4", "--hashfile",
+               hashfile or self.hf, "--progress=json", *args]
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True)
-        # Every non-blank stderr line must be a JSON object.
-        events = [json.loads(ln) for ln in p.stderr.splitlines() if ln.strip()]
+                           text=True, env=dict(os.environ, **(env or {})))
+        # Every non-blank stderr line must be a JSON object, except that a run
+        # that did not succeed says there why.
+        events = [json.loads(ln) for ln in p.stderr.splitlines()
+                  if ln.strip() and (p.returncode == 0 or ln.startswith("{"))]
         return p, events
+
+    def _last_hashing(self, events):
+        """(files, files_total, bytes, bytes_total) of the scan's last record."""
+        last = [e for e in events if e.get("phase") == "hashing"][-1]
+        return (last["files"], last["files_total"], last["bytes"],
+                last["bytes_total"])
 
     def _dupe_tree(self, n=8, size=200_000):
         for i in range(n):
@@ -112,16 +121,11 @@ class ProgressJsonTest(DuperemoveTest):
     def _ends_with_done(self, *args, env=None, hashfile=None):
         """Run a run that need not succeed; its one done event, checked to be
         the last line and to carry the status the process exited with."""
-        skip_without_hooks(env)
-        p = subprocess.run(
-            [DUPEREMOVE, "-q", "--hash-threads=2", "--progress=json",
-             "--hashfile", hashfile or self.hf, *args],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env=dict(os.environ, **(env or {})))
-        lines = p.stderr.splitlines()
-        self.assertEqual(1, sum('"event":"done"' in ln for ln in lines),
+        p, events = self._run("--hash-threads=2", *args, env=env,
+                              hashfile=hashfile)
+        self.assertEqual(1, sum(e.get("event") == "done" for e in events),
                          p.stderr)
-        done = json.loads(lines[-1])
+        done = json.loads(p.stderr.splitlines()[-1])
         self.assertEqual("done", done["event"])
         self.assertEqual(p.returncode, done["exit_status"], p.stderr)
         for k in ("elapsed_sec", "files_scanned", "groups_deduped",
@@ -169,23 +173,15 @@ class ProgressJsonTest(DuperemoveTest):
     def test_a_scan_stopped_inside_a_file_does_not_end_at_100_percent(self):
         """big is held after its first 1 MiB until small's end has raised the
         signal (test_interrupt_resume.py); its unread rest was credited."""
-        env = {"DUPEREMOVE_INTERRUPT_AFTER": "1",
-               "DUPEREMOVE_INTERRUPT_HOLD": "1"}
-        skip_without_hooks(env)
         big = self.write("big", os.urandom(8 << 20))
         small = self.write("small", os.urandom(65536))
         self.sync()
-        p = subprocess.run(
-            [DUPEREMOVE, "-q", "--hash-threads=2", "--progress=json",
-             "--hashfile", self.hf, big, small],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env=dict(os.environ, **env))
+        p, events = self._run("--hash-threads=2", big, small,
+                              env={"DUPEREMOVE_INTERRUPT_AFTER": "1",
+                                   "DUPEREMOVE_INTERRUPT_HOLD": "1"})
         self.assertEqual(130, p.returncode, p.stderr)
-        events = [json.loads(ln) for ln in p.stderr.splitlines()]
-        last = [e for e in events if e.get("phase") == "hashing"][-1]
         self.assertEqual((1, 2, (1 << 20) + 65536, (8 << 20) + 65536),
-                         (last["files"], last["files_total"], last["bytes"],
-                          last["bytes_total"]))
+                         self._last_hashing(events))
         self.assertEqual(1, events[-1]["files_scanned"])
 
     def test_the_last_hashing_record_is_complete(self):
@@ -193,10 +189,8 @@ class ProgressJsonTest(DuperemoveTest):
             self.write(f"tree/f{i}", os.urandom(65536))
         self.sync()
         _p, events = self._run("-r", self.path("tree"))
-        last = [e for e in events if e.get("phase") == "hashing"][-1]
         self.assertEqual((8, 8, 8 * 65536, 8 * 65536),
-                         (last["files"], last["files_total"], last["bytes"],
-                          last["bytes_total"]))
+                         self._last_hashing(events))
 
     @requires_reflink
     def test_tty_stdout_has_no_progress_block(self):
