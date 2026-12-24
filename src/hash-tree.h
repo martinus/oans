@@ -55,8 +55,8 @@ struct file_block {
 		BLOCK_KEPT,		/* stays, may be a source */
 		BLOCK_MOVED,		/* in a recorded run, onto another */
 	} __attribute__((packed)) b_state;
-	uint8_t		b_uses;		/* as a source of file b_used_by */
-	uint32_t	b_used_by;	/* a file's number in the search */
+	uint8_t		b_uses;		/* as a source of area b_used_by */
+	uint32_t	b_used_by;	/* an area's number in the search */
 
 	/* All blocks with this hash: on dupe_blocks_list->dl_list. */
 	struct list_head	b_list;

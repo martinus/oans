@@ -235,7 +235,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_a_block_moves_once_and_onto_one_that_stays);
 	MU_RUN(test_the_search_moves_only_blocks_inside_its_extents);
 	MU_RUN(test_a_run_never_overlaps_its_source);
-	MU_RUN(test_a_source_is_used_a_limited_number_of_times_per_file);
+	MU_RUN(test_a_source_is_used_a_limited_number_of_times_per_area);
+	MU_RUN(test_a_large_area_folds_behind_any_number_of_copies);
+	MU_RUN(test_single_blocks_all_move_onto_the_first);
 	MU_RUN(test_the_first_of_many_versions_is_the_source);
 	MU_RUN(test_the_copies_looked_at_are_limited);
 	MU_RUN(test_equal_runs_with_two_sources_are_two_groups);

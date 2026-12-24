@@ -153,26 +153,40 @@ static inline struct file_block *adjacent_block(struct file_block *b)
 	return next && next->b_loff == b->b_loff + blocksize ? next : NULL;
 }
 
+/* The block directly before @b if it has the same content, or NULL. */
+static inline struct file_block *same_block_before(struct file_block *b)
+{
+	struct rb_node *node = rb_prev(&b->b_file_next);
+	struct file_block *prev;
+
+	if (!node)
+		return NULL;
+	prev = rb_entry(node, struct file_block, b_file_next);
+	return prev->b_loff + blocksize == b->b_loff &&
+	       prev->b_parent == b->b_parent ? prev : NULL;
+}
+
 /*
  * How many of a block's copies the search for a source looks at. A block of
  * zeroes can have millions; the first one in the list is always a source,
- * unless this file is or has used it.
+ * unless this area is or has used it.
  */
 #define SEARCH_MAX_COPIES	64
 
 /*
- * How often blocks of one file move onto one source block. Without a limit a
- * single block of zeroes at the start of the list becomes the storage of every
- * block of a large zeroed area, one request and one reference each.
+ * How often blocks of one area, neighbours of equal content, move onto one
+ * source block. Without a limit a single block of zeroes at the start of the
+ * list becomes the storage of every block of a large zeroed area, one request
+ * and one reference each.
  */
 #define SEARCH_MAX_USES		16
 
-/* Whether blocks of the file with number @file_no may move onto @b. */
-static bool may_be_source(const struct file_block *b, unsigned int file_no)
+/* Whether blocks of the area with number @area may move onto @b. */
+static bool may_be_source(const struct file_block *b, unsigned int area)
 {
 	if (b->b_state != BLOCK_FIXED && b->b_state != BLOCK_KEPT)
 		return false;
-	return b->b_used_by != file_no || b->b_uses < SEARCH_MAX_USES;
+	return b->b_used_by != area || b->b_uses < SEARCH_MAX_USES;
 }
 
 /*
@@ -181,7 +195,7 @@ static bool may_be_source(const struct file_block *b, unsigned int file_no)
  * blocks than lie between the two then repeat with that distance.
  */
 static uint64_t run_length(struct file_block *x, struct file_block *src,
-			   unsigned int file_no)
+			   unsigned int area)
 {
 	const struct filerec *file = x->b_file;
 	const uint64_t from = x->b_loff;
@@ -190,7 +204,7 @@ static uint64_t run_length(struct file_block *x, struct file_block *src,
 
 	while (x && src && x->b_state == BLOCK_TODO &&
 	       x->b_parent == src->b_parent) {
-		if (!may_be_source(src, file_no) &&
+		if (!may_be_source(src, area) &&
 		    !(may_overlap && src->b_loff >= from &&
 		      src->b_state == BLOCK_TODO))
 			break;
@@ -203,7 +217,7 @@ static uint64_t run_length(struct file_block *x, struct file_block *src,
 
 /* Move @n blocks from @x on onto those from @src on. Returns the next one. */
 static struct file_block *move_run(struct file_block *x, struct file_block *src,
-				   uint64_t n, unsigned int file_no,
+				   uint64_t n, unsigned int area,
 				   struct results_tree *res)
 {
 	struct file_block *start[2] = { src, x }, *end[2] = { src, x };
@@ -214,8 +228,8 @@ static struct file_block *move_run(struct file_block *x, struct file_block *src,
 		end[0] = src;
 		end[1] = x;
 		x->b_state = BLOCK_MOVED;
-		if (src->b_used_by != file_no) {
-			src->b_used_by = file_no;
+		if (src->b_used_by != area) {
+			src->b_used_by = area;
 			src->b_uses = 0;
 		}
 		src->b_uses++;
@@ -228,61 +242,77 @@ static struct file_block *move_run(struct file_block *x, struct file_block *src,
 }
 
 /*
- * Settle the blocks from @x, a BLOCK_TODO one, on: they move onto the longest
- * run found among @x's copies, or @x stays. Returns the block to go on with.
+ * What a run found @x blocks after @src is good for: @keep blocks that stay,
+ * then @move that move onto those from @src on.
  *
- * Every copy looked at costs no more steps than the longest run has blocks,
- * and at least half of those are settled, so the whole search is linear in the
- * blocks.
+ * The kernel refuses a range that overlaps its source. So a run longer than the
+ * distance is cut to it, and one of at least twice the distance (zeroes: any)
+ * is folded in the middle: one request, not one per period.
  */
-static struct file_block *settle_run(struct file_block *x, unsigned int file_no,
+struct run_use {
+	struct file_block	*src;
+	uint64_t		keep;
+	uint64_t		move;
+};
+
+static struct run_use use_run(const struct file_block *x, struct file_block *src,
+			      uint64_t len)
+{
+	struct run_use use = { .src = src, .move = len };
+	uint64_t dist;
+
+	if (src->b_file != x->b_file || src->b_loff > x->b_loff)
+		return use;
+	dist = (x->b_loff - src->b_loff) / blocksize;
+	if (len >= 2 * dist)
+		use.keep = (dist + len + 2 * dist - 1) / (2 * dist) * dist - dist;
+	use.move = len - use.keep;
+	if (use.move > dist + use.keep)
+		use.move = dist + use.keep;
+	return use;
+}
+
+/*
+ * Settle the blocks from @x, a BLOCK_TODO one, on: they move onto what is the
+ * longest run among @x's copies, or @x stays. Returns the block to go on with.
+ *
+ * Every copy looked at costs no more than about twice the steps of the blocks
+ * that are settled, so the whole search is linear in the blocks.
+ */
+static struct file_block *settle_run(struct file_block *x, unsigned int area,
 				     struct results_tree *res)
 {
-	struct file_block *copy, *best = NULL;
-	uint64_t len = 0, dist;
+	struct file_block *copy, *before = NULL;
+	struct run_use use, best = { 0 };
 	unsigned int looked_at = 0;
 
 	list_for_each_entry(copy, &x->b_parent->dl_list, b_list) {
-		uint64_t n;
-
 		if (++looked_at > SEARCH_MAX_COPIES)
 			break;
 		if (!search.params.same_file && copy->b_file == x->b_file)
 			continue;
-		if (!may_be_source(copy, file_no))	/* @x is not one yet */
+		if (!may_be_source(copy, area))		/* @x is not one yet */
 			continue;
-		n = run_length(x, copy, file_no);
-		if (n > len) {
-			best = copy;
-			len = n;
-		}
+		use = use_run(x, copy, run_length(x, copy, area));
+		if (use.move > best.move)
+			best = use;
 	}
 
-	if (!best) {
+	/* What is left of an area that used up its sources folds onto itself. */
+	if (!best.src && search.params.same_file)
+		before = same_block_before(x);
+	if (before && may_be_source(before, area))
+		best = use_run(x, before, run_length(x, before, area));
+
+	if (!best.src) {
 		x->b_state = BLOCK_KEPT;
 		return next_block(x);
 	}
-
-	if (best->b_file != x->b_file || best->b_loff > x->b_loff)
-		return move_run(x, best, len, file_no, res);
-
-	/*
-	 * The kernel refuses a range that overlaps its source. Blocks that
-	 * repeat many times (zeroes: every block) are not cut to one period but
-	 * folded in the middle: the first half stays, and the second one moves
-	 * onto it when the search gets there.
-	 */
-	dist = (x->b_loff - best->b_loff) / blocksize;
-	if (len >= 2 * dist) {
-		uint64_t keep = (dist + len + 2 * dist - 1) / (2 * dist) * dist;
-
-		for (keep -= dist; keep; keep--) {
-			x->b_state = BLOCK_KEPT;
-			x = next_block(x);
-		}
-		return x;
+	for (; best.keep; best.keep--) {
+		x->b_state = BLOCK_KEPT;
+		x = next_block(x);
 	}
-	return move_run(x, best, len < dist ? len : dist, file_no, res);
+	return move_run(x, best.src, best.move, area, res);
 }
 
 /*
@@ -294,17 +324,22 @@ static struct file_block *settle_run(struct file_block *x, unsigned int file_no,
 static void settle_blocks(struct results_tree *res)
 {
 	struct filerec *file;
-	unsigned int file_no = 0;
+	unsigned int area = 0;
 
 	/* Oldest first, the order of the copy lists: SEARCH_MAX_COPIES counts
 	 * on the first entry being settled. */
 	list_for_each_entry_reverse(file, &filerec_head, rec_list) {
 		struct file_block *b = first_filerec_block_from(file, 0);
 
-		file_no++;
-		while (b)
-			b = b->b_state == BLOCK_TODO ?
-				settle_run(b, file_no, res) : next_block(b);
+		while (b) {
+			if (b->b_state != BLOCK_TODO) {
+				b = next_block(b);
+				continue;
+			}
+			if (!same_block_before(b))
+				area++;
+			b = settle_run(b, area, res);
+		}
 	}
 }
 

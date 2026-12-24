@@ -111,10 +111,8 @@ static struct filerec *fd_file(struct fd_fixture *f, int64_t id,
 			       const unsigned int *digests, unsigned int n,
 			       uint64_t tail)
 {
-	uint64_t offs[8];
+	g_autofree uint64_t *offs = g_new(uint64_t, n);
 
-	if (n > ARRAY_SIZE(offs))
-		abort();
 	for (unsigned int i = 0; i < n; i++)
 		offs[i] = FD_BLOCK * i;
 	return fd_file_at(f, id, digests, offs, n, tail);
@@ -501,35 +499,79 @@ MU_TEST(test_a_run_never_overlaps_its_source) {
 }
 
 /*
- * One block is the source of at most SEARCH_MAX_USES blocks of a file, but of
- * any number of files'. The rest of the file's stays, and is itself a source.
+ * One block is the source of at most SEARCH_MAX_USES blocks of an area of equal
+ * ones. What is left of the area folds onto itself, or stays if a file's own
+ * blocks do not count.
  */
-MU_TEST(test_a_source_is_used_a_limited_number_of_times_per_file) {
-	_cleanup_(fd_end) struct fd_fixture f;
+MU_TEST(test_a_source_is_used_a_limited_number_of_times_per_area) {
+	static unsigned int zeroes[SEARCH_MAX_USES * 2];
 	static const unsigned int one[] = { 1 };
-	static unsigned int many[SEARCH_MAX_USES + 1];
-	static uint64_t offs[SEARCH_MAX_USES + 1];
-	const uint64_t last = FD_BLOCK * 2 * SEARCH_MAX_USES;
-	struct filerec *a, *b, *c;
+	const uint64_t left = FD_BLOCK * SEARCH_MAX_USES;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(zeroes); i++)
+		zeroes[i] = 1;
+	for (unsigned int same = 0; same < 2; same++) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		struct filerec *a, *b;
+
+		fd_begin(&f);
+		a = fd_file(&f, 1, one, 1, 0);
+		b = fd_file(&f, 2, zeroes, ARRAY_SIZE(zeroes), 0);
+		fd_mark(b, 0, b->size);
+		fd_settle(&f, same);
+
+		mu_check(f.res.num_dupes == 1 + same);
+		for (uint64_t loff = 0; loff < left; loff += FD_BLOCK)
+			mu_check(fd_source_is(fd_group_of(&f, b, loff), a, 0,
+					      FD_BLOCK));
+		mu_check(!same ||
+			 fd_source_is(fd_group_of(&f, b, left + left / 2), b,
+				      left, left / 2));
+	}
+}
+
+/*
+ * The same for the first copies in the list, which may be another file's, too
+ * many to find one's own among them.
+ */
+MU_TEST(test_a_large_area_folds_behind_any_number_of_copies) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	enum { FULL = SEARCH_MAX_COPIES * SEARCH_MAX_USES, AREA = FULL + 100 };
+	static unsigned int zeroes[AREA];
+	static uint64_t offs[SEARCH_MAX_COPIES];
+	struct filerec *b;
+
+	for (unsigned int i = 0; i < AREA; i++)
+		zeroes[i] = 1;
+	for (unsigned int i = 0; i < ARRAY_SIZE(offs); i++)
+		offs[i] = FD_BLOCK * 2 * i;	/* no two adjacent */
+	fd_begin(&f);
+	fd_file_at(&f, 1, zeroes, offs, ARRAY_SIZE(offs), 0);
+	b = fd_file(&f, 2, zeroes, AREA, 0);
+	fd_mark(b, 0, b->size);
+	fd_settle(&f, true);
+	mu_check(f.res.num_dupes == SEARCH_MAX_COPIES + 1);
+	mu_check(fd_source_is(fd_group_of(&f, b, FD_BLOCK * (FULL + 50)), b,
+			      FD_BLOCK * FULL, FD_BLOCK * 50));
+}
+
+/* Equal blocks that are no neighbours are areas of their own. */
+MU_TEST(test_single_blocks_all_move_onto_the_first) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	static unsigned int many[SEARCH_MAX_USES * SEARCH_MAX_COPIES];
+	static uint64_t offs[ARRAY_SIZE(many)];
+	struct filerec *a;
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(many); i++) {
 		many[i] = 1;
-		offs[i] = FD_BLOCK * 2 * i;	/* no two adjacent */
+		offs[i] = FD_BLOCK * 2 * i;
 	}
 	fd_begin(&f);
-	a = fd_file(&f, 1, one, 1, 0);
-	b = fd_file_at(&f, 2, many, offs, ARRAY_SIZE(many), 0);
-	c = fd_file(&f, 3, one, 1, 0);
-	fd_mark(b, 0, b->size);
-	fd_mark(c, 0, c->size);
+	a = fd_file_at(&f, 1, many, offs, ARRAY_SIZE(many), 0);
+	fd_mark(a, 0, a->size);
 	fd_settle(&f, true);
-
-	mu_check(f.res.num_dupes == 1);
 	mu_check(fd_source_is(only_group(&f.res), a, 0, FD_BLOCK));
-	mu_check(only_group(&f.res)->de_num_dupes == 1 + SEARCH_MAX_USES + 1);
-	mu_check(fd_group_of(&f, b, last - FD_BLOCK * 2));
-	mu_check(!fd_group_of(&f, b, last));
-	mu_check(fd_group_of(&f, c, 0));
+	mu_check(only_group(&f.res)->de_num_dupes == ARRAY_SIZE(many));
 }
 
 /*

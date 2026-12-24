@@ -73,18 +73,18 @@
 # The kernel refuses the request, and the blocks count as moved. Caught by
 # test_a_run_never_overlaps_its_source.
 <<<
-	return move_run(x, best, len < dist ? len : dist, file_no, res);
+	if (use.move > dist + use.keep)
+		use.move = dist + use.keep;
 ===
-	return move_run(x, best, len, file_no, res);
 >>>
 
 # a repeating area is cut to one period
 # Zeroes have a period of one block: the area becomes a request per block.
 # Caught by test_a_run_never_overlaps_its_source.
 <<<
-	if (len >= 2 * dist) {
+	if (len >= 2 * dist)
 ===
-	if (0) {
+	if (0)
 >>>
 
 # a file's own copies are taken without same-file matching
@@ -106,20 +106,40 @@
 ===
 >>>
 
-# one block is the storage of every zero block of a file
-# Caught by test_a_source_is_used_a_limited_number_of_times_per_file.
+# one block is the storage of a whole area of zeroes
+# Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
 <<<
-	return b->b_used_by != file_no || b->b_uses < SEARCH_MAX_USES;
+	return b->b_used_by != area || b->b_uses < SEARCH_MAX_USES;
 ===
 	return true;
 >>>
 
-# a source is used up for all files at once
-# Caught by test_a_source_is_used_a_limited_number_of_times_per_file.
+# a source is used up for all areas at once
+# Of files where every second block is zeroes, 1 of 32 MiB was freed. Caught by
+# test_single_blocks_all_move_onto_the_first.
 <<<
-	return b->b_used_by != file_no || b->b_uses < SEARCH_MAX_USES;
+			if (!same_block_before(b))
+				area++;
 ===
-	return b->b_uses < SEARCH_MAX_USES;
+			if (!area)
+				area++;
+>>>
+
+# what is left of a large area stays
+# Its own blocks are not among the first copies in the list. Caught by
+# test_a_large_area_folds_behind_any_number_of_copies.
+<<<
+	if (!best.src && search.params.same_file)
+		before = same_block_before(x);
+===
+>>>
+
+# an area folds without same-file matching
+# Caught by test_a_source_is_used_a_limited_number_of_times_per_area.
+<<<
+	if (!best.src && search.params.same_file)
+===
+	if (!best.src)
 >>>
 
 # ---------------------------------------------------------------- what may move
