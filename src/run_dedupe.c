@@ -295,6 +295,7 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 	ph->env.leading_spaces = 0;
 	g_mutex_init(&ph->env.freed_lock);
 	ph->env.freed = (struct range_set){ 0 };
+	ph->env.freed_changes = 0;
 	ph->env.tally.dest_deduped = 0;
 	ph->env.tally.dest_changed = 0;
 	ph->env.tally.dest_differs = 0;

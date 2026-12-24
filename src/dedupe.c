@@ -312,25 +312,24 @@ static void add_dedupe_request(struct dedupe_ctxt *ctxt,
 
 /*
  * The first position at or after `pos` where a file of the request has data,
- * or the request's end; *end is where that stretch of data ends, short holes
- * included, or a place past what one round takes.
+ * or the request's end; *end, if asked for, is where that stretch of data ends,
+ * short holes included, or a place past what one round takes.
  */
 static uint64_t next_data(const struct dedupe_ctxt *ctxt, uint64_t pos,
 			  uint64_t *end)
 {
 	struct range r = { pos, ctxt->orig_len }, next;
 
-	*end = ctxt->orig_len;
 	if (ctxt->data) {
 		if (!range_set_next(ctxt->data, pos, &r))
-			return ctxt->orig_len;
-		while (r.end - pos < DEDUPE_ROUND_LEN &&
+			r.start = r.end = ctxt->orig_len;
+		while (end && r.end - pos < DEDUPE_ROUND_LEN &&
 		       range_set_next(ctxt->data, r.end, &next) &&
 		       next.start - r.end < SHORT_HOLE)
 			r.end = next.end;
 	}
-	if (r.end < *end)
-		*end = r.end;
+	if (end)
+		*end = r.end < ctxt->orig_len ? r.end : ctxt->orig_len;
 	if (r.start < pos)
 		return pos;
 	return r.start < ctxt->orig_len ? r.start : ctxt->orig_len;
@@ -385,10 +384,10 @@ static void populate_dedupe_request(struct dedupe_ctxt *ctxt,
 static uint64_t queue_or_complete(struct dedupe_ctxt *ctxt,
 				  struct dedupe_req *req, bool done)
 {
-	uint64_t end, from = req->req_pos;
+	uint64_t from = req->req_pos;
 
 	if (!done)
-		req->req_pos = next_data(ctxt, from, &end);
+		req->req_pos = next_data(ctxt, from, NULL);
 	/* In whole blocks, less than one left only gets EINVAL. */
 	if (ctxt->aligned && ctxt->orig_len - req->req_pos <
 	    cached_blocksize(ctxt->io, ctxt->ioctl_file->fd))
@@ -414,16 +413,16 @@ static bool ends_at_eof(const struct dedupe_ctxt *ctxt, int fd, uint64_t end)
  * How much of what the kernel says it deduped for `req` it did share. It takes
  * the last, partial block of a range only if both files end there, and leaves
  * it out without a word when one does not: the target shrank, or grew, since
- * the scan.
+ * the scan. `src_eof` is where the round ends if the source does too, else 0.
  */
 static uint64_t bytes_shared(const struct dedupe_ctxt *ctxt,
-			     const struct dedupe_req *req, uint64_t bytes)
+			     const struct dedupe_req *req, uint64_t bytes,
+			     uint64_t src_eof)
 {
 	uint64_t tail = bytes % cached_blocksize(ctxt->io, ctxt->ioctl_file->fd);
 	uint64_t end = req->req_pos + bytes;
 
-	if (!tail || (ends_at_eof(ctxt, ctxt->ioctl_file->fd,
-				  ctxt->orig_file_off + end) &&
+	if (!tail || (end == src_eof &&
 		      ends_at_eof(ctxt, req->req_file->fd, req->req_loff + end)))
 		return bytes;
 	return bytes - tail;
@@ -441,13 +440,19 @@ static uint64_t process_dedupes(struct dedupe_ctxt *ctxt,
 {
 	struct file_dedupe_range_info *info;
 	struct dedupe_req *req, *tmp;
-	uint64_t moved = 0;
+	uint64_t moved = 0, src_eof = 0;
+	uint64_t end = same->src_offset + same->src_length;
+
+	/* Asked once for all of them, and only if it matters. */
+	if (same->src_length % cached_blocksize(ctxt->io, ctxt->ioctl_file->fd) &&
+	    ends_at_eof(ctxt, ctxt->ioctl_file->fd, end))
+		src_eof = end - ctxt->orig_file_off;
 
 	list_for_each_entry_safe(req, tmp, &ctxt->in_progress, req_list) {
 		uint64_t shared;
 
 		info = &same->info[req->req_idx];
-		shared = bytes_shared(ctxt, req, info->bytes_deduped);
+		shared = bytes_shared(ctxt, req, info->bytes_deduped, src_eof);
 		if (shared)
 			req->req_shared = req->req_pos + shared;
 		req->req_pos += info->bytes_deduped;

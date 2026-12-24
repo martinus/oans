@@ -308,41 +308,40 @@ int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
 	return 0;
 }
 
+/* The part of record `e` inside [off, off + len), relative to `off`. False when
+ * there is none. */
+static bool record_in_range(const struct fiemap_extent *e, uint64_t off,
+			    uint64_t len, struct range *r)
+{
+	uint64_t end = e->fe_logical + e->fe_length;
+
+	if (end <= off || e->fe_logical >= off + len)
+		return false;
+	r->start = e->fe_logical > off ? e->fe_logical - off : 0;
+	r->end = end - off < len ? end - off : len;
+	return true;
+}
+
 int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 			size_t start_off, size_t end_off, uint64_t *shared)
 {
 	_cleanup_(freep) struct fiemap *fiemap = NULL;
-	struct fiemap_extent *extent;
-
-	size_t extent_loff;
-	size_t extent_end;
 
 	abort_on(start_off >= end_off);
 
-	fiemap = do_fiemap_range(io, fd, start_off, end_off - start_off);
-	if (!fiemap) {
-		*shared = 0;
-		return 0;
-	}
-
 	*shared = 0;
+	fiemap = do_fiemap_range(io, fd, start_off, end_off - start_off);
+	if (!fiemap)
+		return 0;
 
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
-		extent = &fiemap->fm_extents[i];
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+		struct range r;
 
-		extent_end = extent->fe_logical + extent->fe_length;
-		extent_loff = extent->fe_logical;
-
-		if (start_off <= extent_end && end_off >= extent_loff) {
-			if (!(extent->fe_flags & FIEMAP_EXTENT_DELALLOC)
-					&& extent->fe_flags & FIEMAP_EXTENT_SHARED) {
-				if (extent_loff < start_off)
-					extent_loff = start_off;
-				if (end_off < extent_end)
-					extent_end = end_off;
-				*shared += extent_end - extent_loff;
-			}
-		}
+		if ((e->fe_flags & FIEMAP_EXTENT_SHARED) &&
+		    !(e->fe_flags & FIEMAP_EXTENT_DELALLOC) &&
+		    record_in_range(e, start_off, end_off - start_off, &r))
+			*shared += r.end - r.start;
 	}
 	return 0;
 }
@@ -439,20 +438,6 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 		if (ra != rb && pos < len)
 			return false;
 	}
-	return true;
-}
-
-/* The part of record `e` inside [off, off + len), relative to `off`. False when
- * there is none. */
-static bool record_in_range(const struct fiemap_extent *e, uint64_t off,
-			    uint64_t len, struct range *r)
-{
-	uint64_t end = e->fe_logical + e->fe_length;
-
-	if (end <= off || e->fe_logical >= off + len)
-		return false;
-	r->start = e->fe_logical > off ? e->fe_logical - off : 0;
-	r->end = end - off < len ? end - off : len;
 	return true;
 }
 

@@ -64,7 +64,7 @@ paths:
   - `filerec` registry (`filerec_head`, `filerec_by_fileid`, `num_filerecs`, `filerec_fd_mutex`): the model's one table of files, walked by the block-hash search and freed by `filerec_free_unreferenced()`.
   - `find_dupes search`, `search_delay_us`: the partial-mode search, whose pool the dedupe queue's #123 check reads with no context (`extents_search_idle()`). `find_dupes db` is a `__thread` handle, one per worker.
   - `allocs_*` (`filerec`, `hash-tree`, `results-tree`): process-wide allocation counters for `print_mem_stats()`.
-  - Per-thread scratch: the `_hs`, `_gu`, `_hd`, `_str` buffers behind `pretty_size()`-style macros, and `dedupe buf`. Each call site owns one `__thread` buffer, so they are not shared state.
+  - Per-thread scratch: the `_hs`, `_gu`, `_hd`, `_str` buffers behind `pretty_size()`-style macros. Each call site owns one `__thread` buffer, so they are not shared state.
 - A new global: if it belongs to one run, scan or phase, make it a member of the struct above that owns it. Only a kind in this list gets a `statics.allow` line.
 
 ## Which build it reads

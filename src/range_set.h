@@ -8,7 +8,7 @@
 /*
  * A set of 64-bit positions, stored as sorted ranges that neither overlap nor
  * touch. The dedupe phase keeps two kinds: the storage a run has freed
- * (reclaimed.h), which can reach millions of ranges, and where one request has
+ * (struct dedupe_env), which can reach millions of ranges, and where one request has
  * data (struct dedupe_ctxt), mostly a single range.
  *
  * The ranges sit in sorted arrays of at most RANGE_LEAF_MAX, so a change moves

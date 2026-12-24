@@ -251,7 +251,7 @@ void pscan_set_file(struct pscan_thread *slot, const char *path,
 
 /*
  * Read back the accumulated totals (for the end-of-run summary). reclaimed is
- * the honest disk-freed amount (kernel-deduped bytes); net_shared is the fiemap
+ * the storage the run freed (account_freed(), dedupe_plan.c); net_shared is the fiemap
  * "net change in shared extents" diagnostic and may be NULL if not needed.
  */
 void pdedupe_counters(uint64_t *groups, uint64_t *reclaimed, uint64_t *net_shared);
