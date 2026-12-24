@@ -31,35 +31,20 @@ BATCH_SIZE = "2"
 FILES_PER_PASS = "2"
 FILES = 12
 # How many files must end up on one physical extent for the run to have proven
-# anything. Not FILES: the head/tail split rides on an fsync-forced extent
-# boundary, and a file whose writeback merged the two never joins the group at
-# all -- with 12 files that all-or-nothing assertion failed on the ASAN leg
-# while both plain btrfs legs passed. A class of 4 cannot fit in one -B 2
-# generation, so it provably spans at least two windows, which is the whole
-# point; the slack absorbs a file or two laid out differently.
+# anything. A class of 4 cannot fit in one -B 2 generation, so it provably spans
+# at least two windows, which is the whole point.
 MIN_SHARED = 4
 
 
 @requires_btrfs
 class PartialCrossWindowTest(DuperemoveTest):
-    # The head/tail split relies on an fsync-forced extent boundary: see
-    # DuperemoveTest.serial.
+    # Counts files per physical extent: see DuperemoveTest.serial.
     serial = True
-
-    def _mkfile(self, rel, head, tail):
-        """A unique head, an fsync to force an extent boundary, shared tail."""
-        p = self.path(rel)
-        with open(p, "wb") as f:
-            f.write(head)
-            f.flush()
-            os.fsync(f.fileno())
-            f.write(tail)
-        return p
 
     def test_a_cross_window_group_survives_the_partial_mode_drain(self):
         tail = os.urandom(2 * MiB)
         for i in range(FILES):
-            self._mkfile(f"f{i:02d}.bin", os.urandom(2 * MiB), tail)
+            self.head_and_tail(f"f{i:02d}.bin", os.urandom(2 * MiB), tail)
         self.sync()
 
         self.dm("-rd", self.work, "--dedupe-options=partial",
