@@ -24,7 +24,7 @@ import stat
 import subprocess
 import unittest
 
-from harness import DUPEREMOVE, REPO_DIR, DuperemoveTest
+from harness import DUPEREMOVE, REPO_DIR, DuperemoveTest, requires_reflink
 
 EXIT_INCOMPLETE = 2
 
@@ -134,6 +134,23 @@ class ExitStatusTest(DuperemoveTest):
                 ["sh", "-c", 'exec "$@" >&-', "sh", DUPEREMOVE, "--hashfile",
                  self.hf, *args], stderr=subprocess.PIPE, text=True)
             self.assertEqual(want, p.returncode, f"{args}: {p.stderr}")
+
+    @requires_reflink
+    def test_a_closed_descriptor_leaves_the_scanned_files_alone(self):
+        """With 0, 1 or 2 closed a scanned file could take the number and what
+        is printed: the probe and the dedupe open files for writing. In memory,
+        so no hashfile takes it first."""
+        data = os.urandom(200_000)
+        want = {self.write(f"t/{n}", data) for n in "abc"}
+        self.sync()
+        for shut in ("<&-", ">&-", "2>&-", "<&- >&- 2>&-"):
+            subprocess.run(
+                ["sh", "-c", f'exec "$@" {shut}', "sh", DUPEREMOVE, "-rdv",
+                 "--progress=json", self.path("t")],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for name in want:
+                with open(name, "rb") as f:
+                    self.assertEqual(data, f.read(), f"{shut}: {name}")
 
     def _into_a_closed_pipe(self, *args, **kw):
         r, w = os.pipe()

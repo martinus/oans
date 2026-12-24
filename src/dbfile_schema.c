@@ -129,27 +129,6 @@ static void dbfile_stamp_application_id(sqlite3 *db)
 	sqlite3_exec(db, sql, NULL, NULL, NULL);
 }
 
-/*
- * One integer from `sql`, or 0 when it returns no row. Unlike
- * dbfile_query_u64(), a failure is an error rather than a 0: "no such table"
- * and "file is not a database" must not read as "empty".
- */
-static int query_i64(sqlite3 *db, const char *sql, int64_t *out)
-{
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-
-	*out = 0;
-	if (ret)
-		return ret;
-	ret = sqlite3_step(stmt);
-	if (ret == SQLITE_ROW) {
-		*out = sqlite3_column_int64(stmt, 0);
-		return 0;
-	}
-	return ret == SQLITE_DONE ? 0 : ret;
-}
-
 enum hashfile_kind {
 	HASHFILE_NEW,		/* empty: no schema, no brand */
 	HASHFILE_OURS,		/* carries the oans brand */

@@ -9,6 +9,18 @@
  * descriptors (capture_start(), fixtures.h).
  */
 
+/* What was on stdout when the last handle was closed, in bytes. */
+static off_t rp_printed_at_close;
+
+void rp_close_handle(struct dbhandle *db)
+{
+	if (db) {
+		fflush(stdout);
+		rp_printed_at_close = lseek(STDOUT_FILENO, 0, SEEK_CUR);
+	}
+	dbfile_close_handle(db);
+}
+
 /* A hashfile `name` in a fresh scratch directory `dir`; its path in `path`. */
 static struct dbhandle *rp_hashfile(char *dir, const char *name, char **path)
 {
@@ -158,8 +170,8 @@ MU_TEST(test_report_a_history_row_shows_a_degraded_run) {
 
 	rp_set_tz_utc(&tz);
 	capture_start(&c);
-	print_history_row(&degraded, NULL);
-	print_history_row(&healthy, NULL);
+	print_history_row(&degraded);
+	print_history_row(&healthy);
 	capture_stop(&c, &out, &err);
 	rp_restore_tz(tz);
 
@@ -719,6 +731,131 @@ MU_TEST(test_report_figures_are_one_snapshot_while_a_scan_commits) {
 }
 
 /*
+ * A report reads everything, closes the hashfile and prints then: somebody
+ * looking at a pager for an hour would otherwise keep a running scan from
+ * reusing its WAL for as long.
+ */
+MU_TEST(test_report_the_hashfile_is_closed_before_the_first_line) {
+	int (*const report[3])(char *) = {
+		print_metrics_json, print_hashfile_stats, print_hashfile_history,
+	};
+	char dir[PATH_MAX], *path, *out[3], *err[3];
+	struct dbhandle *db = rp_hashfile(dir, "paused.db", &path);
+	struct capture c;
+	off_t printed[3];
+	int ret[3];
+
+	rp_fill(db);
+	rp_store_config(db, 1, 0);
+	dbfile_close_handle(db);
+	for (int i = 0; i < 3; i++) {
+		rp_printed_at_close = -1;
+		capture_start(&c);
+		ret[i] = report[i](path);
+		capture_stop(&c, &out[i], &err[i]);
+		printed[i] = rp_printed_at_close;
+	}
+	scratch_remove(dir);
+	g_free(path);
+
+	for (int i = 0; i < 3; i++) {
+		mu_assert_int_eq(0, ret[i]);
+		mu_check(strlen(out[i]) > 0);
+		mu_check(printed[i] == 0);
+		g_free(out[i]);
+		g_free(err[i]);
+	}
+}
+
+/*
+ * Fails the rp_fail_at'th statement of every connection opened while it is an
+ * auto extension: SQLite calls the trace as the statement starts, and stops it
+ * at its next look at the interrupt flag. One too short to look succeeds.
+ */
+static unsigned int rp_fail_at, rp_statements;
+
+static int rp_fail(unsigned int type [[maybe_unused]], void *db,
+		   void *stmt [[maybe_unused]], void *sql [[maybe_unused]])
+{
+	if (++rp_statements == rp_fail_at)
+		sqlite3_interrupt(db);
+	return 0;
+}
+
+static int rp_fail_open(sqlite3 *db, char **err [[maybe_unused]],
+			const void *api [[maybe_unused]])
+{
+	return sqlite3_trace_v2(db, SQLITE_TRACE_STMT, rp_fail, db);
+}
+
+/* The report without --stats' last section, which is about this run's time. */
+static char *rp_figures(char *out)
+{
+	char *timing = strstr(out, "\ntiming\n");
+
+	if (timing)
+		*timing = '\0';
+	return out;
+}
+
+/*
+ * Whichever query of a report fails, it prints no figure and says why: a 0
+ * for what could not be read reached the dashboard as "nothing tracked", with
+ * exit 0. Each statement in turn is made to fail; `failed` counts the runs
+ * that noticed, and every other run printed what an undisturbed one does.
+ */
+MU_TEST(test_report_a_query_that_fails_is_an_error_and_not_a_zero) {
+	void (*ext)(void) = (void (*)(void))rp_fail_open;
+	int (*const report[3])(char *) = {
+		print_metrics_json, print_hashfile_stats, print_hashfile_history,
+	};
+	/* The queries of its own each report has; opening the hashfile and
+	 * loading the stored config are more. */
+	static const unsigned int queries[3] = { 8, 5, 3 };
+	char dir[PATH_MAX], *path, *want, *out, *err;
+	struct dbhandle *db = rp_hashfile(dir, "bad.db", &path);
+	unsigned int failed[3] = {0}, wrong[3] = {0};
+	struct capture c;
+	int ret;
+
+	rp_fill(db);
+	rp_store_config(db, 1, 0);
+	dbfile_close_handle(db);
+	for (int i = 0; i < 3; i++) {
+		capture_start(&c);
+		if (report[i](path))
+			abort();
+		capture_stop(&c, &want, &err);
+		g_free(err);
+		rp_figures(want);
+		rp_fail_at = 0;
+		do {
+			rp_fail_at++;
+			rp_statements = 0;
+			sqlite3_auto_extension(ext);
+			capture_start(&c);
+			ret = report[i](path);
+			capture_stop(&c, &out, &err);
+			sqlite3_cancel_auto_extension(ext);
+			if (ret)
+				failed[i]++;
+			if (ret ? *out || !*err : strcmp(want, rp_figures(out)))
+				wrong[i]++;
+			g_free(out);
+			g_free(err);
+		} while (rp_statements >= rp_fail_at);
+		g_free(want);
+	}
+	scratch_remove(dir);
+	g_free(path);
+
+	for (int i = 0; i < 3; i++) {
+		mu_assert_int_eq(0, wrong[i]);
+		mu_check(failed[i] >= queries[i]);
+	}
+}
+
+/*
  * Printed to a full disk (/dev/full), the output is lost and stdout_lost()
  * says so. Into a pipe nobody reads (`oans ... | head`, with SIGPIPE ignored)
  * the write fails too, but nobody missed anything: false, and silent.
@@ -758,40 +895,51 @@ MU_TEST(test_report_lost_output_is_noticed_but_not_a_gone_reader) {
 }
 
 /*
- * With stdout closed the next open() is fd 1, and what oans prints would go
- * into that file. stdout_claim() puts something there no write succeeds on,
- * also when stdin is closed and the first free number is 0; and it leaves an
- * open stdout alone.
+ * With stdin, stdout or stderr closed the next open() takes its number, and
+ * what oans prints would go into that file. std_fds_claim() puts something
+ * there that no write succeeds on, nor a read, whichever of them are closed;
+ * and it leaves an open one alone.
  */
-MU_TEST(test_report_a_closed_stdout_is_not_the_next_file_opened) {
-	int in = dup(STDIN_FILENO), mode[3], next[3];
-	struct capture c;
-	char *out, *err;
+MU_TEST(test_report_a_closed_standard_fd_is_not_the_next_file_opened) {
+	int saved[3], next[8];
+	bool kept[8] = {0}, useless[8] = {0};
+	char byte = 0;
 
-	capture_start(&c);
-	for (int i = 0; i < 3; i++) {
-		if (i)
-			close(STDOUT_FILENO);
-		if (i == 2)
-			close(STDIN_FILENO);
-		stdout_claim();
-		mode[i] = fcntl(STDOUT_FILENO, F_GETFL);
-		next[i] = open("/dev/null", O_RDWR);
-		if (next[i] != STDOUT_FILENO)
-			close(next[i]);
+	fflush(stdout);
+	fflush(stderr);
+	for (int fd = 0; fd < 3; fd++)
+		saved[fd] = fcntl(fd, F_DUPFD, 10);
+	for (int closed = 0; closed < 8; closed++) {
+		struct stat was[3], is[3];
+
+		for (int fd = 0; fd < 3; fd++) {
+			dup2(saved[fd], fd);
+			fstat(fd, &was[fd]);
+		}
+		for (int fd = 0; fd < 3; fd++)
+			if (closed & (1 << fd))
+				close(fd);
+		std_fds_claim();
+		next[closed] = open("/dev/null", O_RDWR);
+		close(next[closed]);
+		kept[closed] = useless[closed] = true;
+		for (int fd = 0; fd < 3; fd++) {
+			if (fstat(fd, &is[fd]))
+				kept[closed] = false;
+			else if (closed & (1 << fd))
+				useless[closed] &= write(fd, "x", 1) < 0 &&
+						   read(fd, &byte, 1) < 0;
+			else
+				kept[closed] &= was[fd].st_ino == is[fd].st_ino;
+		}
 	}
-	capture_stop(&c, &out, &err);
-	if (in >= 0) {
-		dup2(in, STDIN_FILENO);
-		close(in);
+	for (int fd = 0; fd < 3; fd++) {
+		dup2(saved[fd], fd);
+		close(saved[fd]);
 	}
 
-	mu_check((mode[0] & O_ACCMODE) == O_RDWR);	/* the capture's file */
-	for (int i = 1; i < 3; i++) {
-		mu_check(mode[i] >= 0 && (mode[i] & O_ACCMODE) == O_RDONLY);
-		mu_check(next[i] != STDOUT_FILENO);
+	for (int closed = 0; closed < 8; closed++) {
+		mu_check(next[closed] > STDERR_FILENO);
+		mu_check(kept[closed] && useless[closed]);
 	}
-	mu_assert_int_eq(STDIN_FILENO, next[2]);
-	g_free(out);
-	g_free(err);
 }

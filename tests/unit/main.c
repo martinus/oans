@@ -292,7 +292,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_report_size_summary_reads_every_size);
 	MU_RUN(test_dbfile_report_size_summary_reads_no_more_than_it_counted);
 	MU_RUN(test_dbfile_report_identity_reads_the_header);
-	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_twenty_newest_first);
+	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_ones_newest_first);
 	MU_RUN(test_dbfile_report_remove_file_checked_tells_none_from_one);
 	/* The scan writer (dbfile_scan.c). Each holds a reader open across its
 	 * writer and closes both, so it leaves the file empty too. */
@@ -481,13 +481,15 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_report_json_metrics_of_a_hashfile);
 	MU_RUN(test_report_history_of_a_hashfile);
 	MU_RUN(test_report_figures_are_one_snapshot_while_a_scan_commits);
+	MU_RUN(test_report_the_hashfile_is_closed_before_the_first_line);
+	MU_RUN(test_report_a_query_that_fails_is_an_error_and_not_a_zero);
 	MU_RUN(test_report_list_escapes_the_names);
 	MU_RUN(test_report_stats_show_the_stored_scan_and_unused_block_hashes);
 	MU_RUN(test_report_a_missing_hashfile_is_not_created);
 	MU_RUN(test_report_prune_block_hashes_measures_after_closing);
 	MU_RUN(test_report_scan_skips_error_buckets_always_the_rest_with_v);
 	MU_RUN(test_report_lost_output_is_noticed_but_not_a_gone_reader);
-	MU_RUN(test_report_a_closed_stdout_is_not_the_next_file_opened);
+	MU_RUN(test_report_a_closed_standard_fd_is_not_the_next_file_opened);
 	MU_RUN(test_hashfile_admin_exists_names_what_is_missing);
 	MU_RUN(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses);
 	MU_RUN(test_hashfile_admin_rm_reads_names_from_stdin);

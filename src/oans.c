@@ -299,7 +299,7 @@ int main(int argc, char **argv)
 	 */
 	static char stdbuf[BUFSIZ];
 
-	stdout_claim();	/* before anything opens a file */
+	std_fds_claim();	/* before anything opens a file */
 	setvbuf(stdout, stdbuf, _IOLBF, BUFSIZ);
 
 	/* Before any thread starts: every message prints above the live

@@ -13,6 +13,11 @@
 
 struct dbhandle;
 
+/*
+ * Each function here answers 0 or, with a message printed, nonzero: a figure
+ * that could not be read must not pass for a 0.
+ */
+
 /* The SQLite header facts --stats shows next to the stored config. */
 struct dbfile_identity {
 	uint64_t	app_id;		/* PRAGMA application_id */
@@ -20,7 +25,7 @@ struct dbfile_identity {
 	uint64_t	page_count;
 	uint64_t	freelist;	/* free pages, reclaimed by a VACUUM */
 };
-void dbfile_get_identity(struct dbhandle *db, struct dbfile_identity *id);
+int dbfile_get_identity(struct dbhandle *db, struct dbfile_identity *id);
 
 /*
  * File-size figures for --stats over `files` rows (dbfile_get_stats()'s
@@ -34,12 +39,12 @@ struct dbfile_size_summary {
 	uint64_t	largest;
 	uint64_t	median;
 };
-void dbfile_get_size_summary(struct dbhandle *db, uint64_t files,
-			     struct dbfile_size_summary *out);
+int dbfile_get_size_summary(struct dbhandle *db, uint64_t files,
+			    struct dbfile_size_summary *out);
 
 /* --json's two file aggregates: sum of sizes, and files with a digest. */
-void dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
-			    uint64_t *hashed);
+int dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
+			   uint64_t *hashed);
 
 /* One whole-file duplicate group; `path` is malloc'd (or NULL) for the caller. */
 struct dbfile_dup_group {
@@ -54,11 +59,12 @@ struct dbfile_dup_group {
  * duplicate totals - groups, files in them, and reclaimable logical bytes.
  * When top != NULL it also fills the top `top_cap` groups by reclaimable bytes
  * (example path = the group's shortest filename) and sets *ntop. Callers
- * wanting only the totals pass top = NULL. Shared by --stats and --json.
+ * wanting only the totals pass top = NULL. Shared by --stats and --json. After
+ * a failure there is no path to free.
  */
-void dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
-			uint64_t *dupfiles, uint64_t *reclaim,
-			struct dbfile_dup_group *top, int top_cap, int *ntop);
+int dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
+		       uint64_t *dupfiles, uint64_t *reclaim,
+		       struct dbfile_dup_group *top, int top_cap, int *ntop);
 
 /* One run_history row as --history lists it. */
 struct dbfile_run_row {
@@ -69,12 +75,10 @@ struct dbfile_run_row {
 	bool		deduped;
 	int64_t		skipped;	/* the four error-skip buckets, summed */
 };
-typedef void (*dbfile_run_row_func)(const struct dbfile_run_row *row,
-				    void *arg);
 
-/* Call func on the 20 most recent runs, newest first. */
-void dbfile_iter_recent_runs(struct dbhandle *db, dbfile_run_row_func func,
-			     void *arg);
+/* The `cap` most recent runs, newest first, into `rows`; how many in *n. */
+int dbfile_get_recent_runs(struct dbhandle *db, struct dbfile_run_row *rows,
+			   int cap, int *n);
 
 /*
  * -R: remove the row of `filename`, spelled as the walk stores it. Returns 1

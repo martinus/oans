@@ -76,9 +76,9 @@
 # job's, it tells the user to throw away what the next run needs. Caught by
 # test_report_stats_show_the_stored_scan_and_unused_block_hashes.
 <<<
-		if (have > 0 && !sc.do_block_hash)
+	if (r.st.num_b_hashes && r.have_sc && !sc->do_block_hash)
 ===
-		if (have > 0)
+	if (r.st.num_b_hashes && r.have_sc)
 >>>
 
 # --prune-block-hashes measures before closing
@@ -121,15 +121,37 @@
 	return false;
 >>>
 
-# a closed stdout is the next file opened
-# Whatever oans opened first became fd 1, the filesystem probe's writable
-# descriptor of a scanned file among them. Caught by
-# test_report_a_closed_stdout_is_not_the_next_file_opened.
+# a closed standard descriptor is the next file opened
+# Whatever oans opened first took the number, and with it what is printed.
+# Caught by test_report_a_closed_standard_fd_is_not_the_next_file_opened.
 <<<
-	if (fcntl(STDOUT_FILENO, F_GETFD) != -1)
-		return;
+			(void)!open("/", O_RDONLY | O_DIRECTORY);
 ===
-	return;
+			;
+>>>
+
+# ---------------------------------------------------------------- queries
+
+# --json prints zeros for counts it could not read
+# With exit 0, so an alarm on the figures never fired. Caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+<<<
+	    dbfile_get_stats(db, &st) ||
+===
+	    (dbfile_get_stats(db, &st), false) ||
+>>>
+
+# --stats prints zeros for counts it could not read
+# As --json did. Caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+<<<
+	ret = dbfile_get_stats(db, &r->st);
+	if (!ret)
+		ret = dbfile_get_size_summary
+===
+	dbfile_get_stats(db, &r->st);
+	if (!ret)
+		ret = dbfile_get_size_summary
 >>>
 
 # ---------------------------------------------------------------- not shipped
@@ -144,12 +166,52 @@
 ===
 >>>
 
-# With stdin closed too, stdout stays closed
-# Not a shipped bug: written with stdout_claim(). The open takes number 0.
-# Caught by test_report_a_closed_stdout_is_not_the_next_file_opened.
+# Only a closed stdout is claimed
+# Not a shipped bug: the first version of std_fds_claim(). Caught by
+# test_report_a_closed_standard_fd_is_not_the_next_file_opened.
 <<<
-	dup2(fd, STDOUT_FILENO);
+	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
 ===
+	for (int fd = STDOUT_FILENO; fd <= STDOUT_FILENO; fd++)
+>>>
+
+# --json prints with its read transaction open
+# Not a shipped bug: written with the one transaction per report. A pager left
+# open kept a running scan from reusing its WAL. The next two are the same.
+# Caught by test_report_the_hashfile_is_closed_before_the_first_line.
+<<<
+	/* See open_report(). */
+	dbfile_close_handle(db);
+	db = NULL;
+===
+>>>
+
+# --stats prints with its read transaction open
+# Not a shipped bug, see above. Caught by
+# test_report_the_hashfile_is_closed_before_the_first_line.
+<<<
+	if (!db || stats_report_read(db, &r))
+		return -1;
+	/* Before the first line: see open_report(). */
+	dbfile_close_handle(db);
+	db = NULL;
+===
+	if (!db || stats_report_read(db, &r))
+		return -1;
+>>>
+
+# --history prints with its read transaction open
+# Not a shipped bug, see above. Caught by
+# test_report_the_hashfile_is_closed_before_the_first_line.
+<<<
+	    dbfile_get_recent_runs(db, rows, ARRAY_SIZE(rows), &nrows))
+		return -1;
+	/* Before the first line: see open_report(). */
+	dbfile_close_handle(db);
+	db = NULL;
+===
+	    dbfile_get_recent_runs(db, rows, ARRAY_SIZE(rows), &nrows))
+		return -1;
 >>>
 
 # The summary credits the copied bytes to the wrong count

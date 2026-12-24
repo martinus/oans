@@ -17,60 +17,99 @@
 #include "dbfile_int.h"
 #include "dbfile_report.h"
 
-void dbfile_get_identity(struct dbhandle *db, struct dbfile_identity *id)
+/* One figure of a report, by a query that returns one integer. */
+static int query_figure(struct dbhandle *db, const char *sql, uint64_t *out)
 {
-	sqlite3 *sq = db->db;
+	int64_t v;
+	int ret = query_i64(db->db, sql, &v);
 
-	id->app_id = dbfile_query_u64(sq, "PRAGMA application_id");
-	id->page_size = dbfile_query_u64(sq, "PRAGMA page_size");
-	id->page_count = dbfile_query_u64(sq, "PRAGMA page_count");
-	id->freelist = dbfile_query_u64(sq, "PRAGMA freelist_count");
+	*out = v;
+	if (ret)
+		perror_sqlite(ret, sql);
+	return ret;
+}
+
+int dbfile_get_identity(struct dbhandle *db, struct dbfile_identity *id)
+{
+	int ret = query_figure(db, "PRAGMA application_id", &id->app_id);
+
+	if (!ret)
+		ret = query_figure(db, "PRAGMA page_size", &id->page_size);
+	if (!ret)
+		ret = query_figure(db, "PRAGMA page_count", &id->page_count);
+	if (!ret)
+		ret = query_figure(db, "PRAGMA freelist_count", &id->freelist);
+	return ret;
+}
+
+/* The size summary out of memory: a query per figure, the median sorted in
+ * SQL. */
+static int size_summary_by_query(struct dbhandle *db,
+				 struct dbfile_size_summary *out)
+{
+	int ret = dbfile_get_file_totals(db, &out->logical, &out->hashed);
+
+	if (!ret)
+		ret = query_figure(db, "select ifnull(max(size),0) from files",
+				   &out->largest);
+	if (!ret)
+		ret = query_figure(db, "select size from files order by size "
+			"limit 1 offset (select (count(*)-1)/2 from files)",
+			&out->median);
+	return ret;
 }
 
 /*
  * An in-memory qsort beats a second SQLite "order by size" over millions of
  * rows, which is otherwise the most expensive query in the report.
  */
-void dbfile_get_size_summary(struct dbhandle *db, uint64_t files,
-			     struct dbfile_size_summary *out)
+int dbfile_get_size_summary(struct dbhandle *db, uint64_t files,
+			    struct dbfile_size_summary *out)
 {
-	sqlite3 *sq = db->db;
 	uint64_t *sizes = files ? malloc(files * sizeof(*sizes)) : NULL;
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *s = NULL;
 	size_t n = 0;
+	int ret;
 
 	memset(out, 0, sizeof(*out));
-	if (sizes && sqlite3_prepare_v2(sq,
-		"select size, digest is not null from files",
-		-1, &s, NULL) == SQLITE_OK) {
-		while (n < files && sqlite3_step(s) == SQLITE_ROW) {
-			uint64_t sz = sqlite3_column_int64(s, 0);
+	if (!sizes)
+		return size_summary_by_query(db, out);
 
-			sizes[n++] = sz;
-			out->logical += sz;
-			if (sz > out->largest)
-				out->largest = sz;
-			if (sqlite3_column_int(s, 1))
-				out->hashed++;
-		}
-		qsort(sizes, n, sizeof(*sizes), cmp_u64);
-		out->median = n ? sizes[n / 2] : 0;
-	} else {
-		/* OOM: fall back to per-figure queries (median sorts in SQL). */
-		out->hashed  = dbfile_query_u64(sq, "select count(*) from files where digest is not null");
-		out->logical = dbfile_query_u64(sq, "select ifnull(sum(size),0) from files");
-		out->largest = dbfile_query_u64(sq, "select ifnull(max(size),0) from files");
-		out->median  = dbfile_query_u64(sq, "select size from files order by size "
-			"limit 1 offset (select (count(*)-1)/2 from files)");
+	ret = sqlite3_prepare_v2(db->db,
+		"select size, digest is not null from files", -1, &s, NULL);
+	if (ret)
+		goto out;
+	while (n < files && (ret = sqlite3_step(s)) == SQLITE_ROW) {
+		uint64_t sz = sqlite3_column_int64(s, 0);
+
+		sizes[n++] = sz;
+		out->logical += sz;
+		if (sz > out->largest)
+			out->largest = sz;
+		if (sqlite3_column_int(s, 1))
+			out->hashed++;
 	}
+	if (ret == SQLITE_ROW || ret == SQLITE_DONE)
+		ret = 0;
+	qsort(sizes, n, sizeof(*sizes), cmp_u64);
+	out->median = n ? sizes[n / 2] : 0;
+out:
+	if (ret)
+		perror_sqlite(ret, "reading the file sizes");
 	free(sizes);
+	return ret;
 }
 
-void dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
-			    uint64_t *hashed)
+int dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
+			   uint64_t *hashed)
 {
-	*logical = dbfile_query_u64(db->db, "select ifnull(sum(size),0) from files");
-	*hashed = dbfile_query_u64(db->db, "select count(*) from files where digest is not null");
+	int ret = query_figure(db, "select ifnull(sum(size),0) from files",
+			       logical);
+
+	if (!ret)
+		ret = query_figure(db, "select count(*) from files "
+				   "where digest is not null", hashed);
+	return ret;
 }
 
 /*
@@ -81,9 +120,9 @@ void dbfile_get_file_totals(struct dbhandle *db, uint64_t *logical,
  * files are never deduped, so they are filtered out before grouping.
  */
 _Static_assert(FILE_INLINED == 1, "the summary SQL spells FILE_INLINED as 1");
-void dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
-			uint64_t *dupfiles, uint64_t *reclaim,
-			struct dbfile_dup_group *top, int top_cap, int *ntop)
+int dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
+		       uint64_t *dupfiles, uint64_t *reclaim,
+		       struct dbfile_dup_group *top, int top_cap, int *ntop)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *s = NULL;
 	/* The example-path column and ordering are only needed for the top-N. */
@@ -95,13 +134,15 @@ void dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
 		"select size, count(*) c, (count(*)-1)*size w from files "
 		"where digest is not null and not (flags & 1) "
 		"group by digest, size having c > 1";
+	int ret;
 
 	*groups = *dupfiles = *reclaim = 0;
 	if (ntop)
 		*ntop = 0;
-	if (sqlite3_prepare_v2(db->db, sql, -1, &s, NULL) != SQLITE_OK)
-		return;
-	while (sqlite3_step(s) == SQLITE_ROW) {
+	ret = sqlite3_prepare_v2(db->db, sql, -1, &s, NULL);
+	if (ret)
+		goto err;
+	while ((ret = sqlite3_step(s)) == SQLITE_ROW) {
 		uint64_t c = sqlite3_column_int64(s, 1);
 		uint64_t w = sqlite3_column_int64(s, 2);
 
@@ -118,26 +159,37 @@ void dbfile_dup_summary(struct dbhandle *db, uint64_t *groups,
 			(*ntop)++;
 		}
 	}
+	if (ret == SQLITE_DONE)
+		return 0;
+err:
+	perror_sqlite(ret, "summing up the duplicates");
+	while (top && *ntop)
+		free(top[--*ntop].path);
+	return ret;
 }
 
 /*
  * A hashfile older than the skip columns reads them as 0 through the TEMP VIEW
- * that dbfile_open_handle_ro() creates. A failed prepare lists nothing, as it
- * always has: the summary above it is already printed.
+ * that dbfile_open_handle_ro() creates.
  */
-void dbfile_iter_recent_runs(struct dbhandle *db, dbfile_run_row_func func,
-			     void *arg)
+int dbfile_get_recent_runs(struct dbhandle *db, struct dbfile_run_row *rows,
+			   int cap, int *n)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int ret;
 
-	if (sqlite3_prepare_v2(db->db,
+	*n = 0;
+	ret = sqlite3_prepare_v2(db->db,
 		"select ts, reclaimed, duration_ms, files_scanned, deduped, "
 		"skip_permission + skip_unreadable + skip_path_too_long "
 		"+ skip_unsupported_fs "
-		"from run_history order by rowid desc limit 20", -1, &stmt, NULL) != SQLITE_OK)
-		return;
-	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		struct dbfile_run_row row = {
+		"from run_history order by rowid desc limit ?1", -1, &stmt, NULL);
+	if (!ret)
+		ret = sqlite3_bind_int(stmt, 1, cap);
+	if (ret)
+		goto err;
+	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW)
+		rows[(*n)++] = (struct dbfile_run_row){
 			.ts = sqlite3_column_int64(stmt, 0),
 			.reclaimed = sqlite3_column_int64(stmt, 1),
 			.duration_ms = sqlite3_column_int64(stmt, 2),
@@ -145,9 +197,11 @@ void dbfile_iter_recent_runs(struct dbhandle *db, dbfile_run_row_func func,
 			.deduped = sqlite3_column_int(stmt, 4) != 0,
 			.skipped = sqlite3_column_int64(stmt, 5),
 		};
-
-		func(&row, arg);
-	}
+	if (ret == SQLITE_DONE)
+		return 0;
+err:
+	perror_sqlite(ret, "reading the recent runs");
+	return ret;
 }
 
 /*

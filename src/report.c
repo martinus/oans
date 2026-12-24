@@ -88,6 +88,76 @@ static void fmt_localtime(int64_t ts, const char *fmt, char *buf, size_t n)
 }
 
 /*
+ * Open the hashfile for a report mode; NULL once it said why not.
+ *
+ * What is read through the handle is one transaction, and while that is open a
+ * running scan cannot reuse its WAL. Printing can block for as long as somebody
+ * looks at a pager, or for good after a Ctrl-Z, so a report reads everything,
+ * closes the handle and prints then. -L cannot: it is a line per file.
+ */
+static struct dbhandle *open_report(char *filename)
+{
+	struct dbhandle *db = dbfile_open_handle_ro(filename);
+
+	if (!db)
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: Could not open \"%s\"\n", filename);
+	return db;
+}
+
+/* Everything --stats prints, read before the first line of it. */
+struct stats_report {
+	struct dbfile_config		cfg;
+	struct dbfile_identity		id;
+	struct scan_config		sc;
+	int				have_sc;
+	struct dbfile_stats		st;
+	struct dbfile_size_summary	sz;
+	uint64_t			groups, dupfiles, reclaim;
+	struct dbfile_dup_group		top[10];
+	int				ntop;
+	double				t_load, t_analysis;
+};
+
+static void stats_report_free(struct stats_report *r)
+{
+	scan_config_free(&r->sc);
+	while (r->ntop)
+		free(r->top[--r->ntop].path);
+}
+
+/* Answers 0, or nonzero once the query that failed said why. */
+static int stats_report_read(struct dbhandle *db, struct stats_report *r)
+{
+	double t0;
+	int ret = dbfile_get_config(db, &r->cfg);
+
+	if (!ret)
+		ret = dbfile_get_identity(db, &r->id);
+	if (ret)
+		return ret;
+	r->have_sc = dbfile_load_scan_config(db, &r->sc);
+	if (r->have_sc < 0)
+		return r->have_sc;
+
+	/* files: count/hashed/logical/largest/median, one scan of the sizes. */
+	t0 = g_get_monotonic_time() / 1e6;
+	ret = dbfile_get_stats(db, &r->st);
+	if (!ret)
+		ret = dbfile_get_size_summary(db, r->st.num_files, &r->sz);
+	r->t_load = g_get_monotonic_time() / 1e6 - t0;
+	if (ret)
+		return ret;
+
+	/* whole-file duplicates: one group-by feeds every figure. */
+	t0 = g_get_monotonic_time() / 1e6;
+	ret = dbfile_dup_summary(db, &r->groups, &r->dupfiles, &r->reclaim,
+				 r->top, ARRAY_SIZE(r->top), &r->ntop);
+	r->t_analysis = g_get_monotonic_time() / 1e6 - t0;
+	return ret;
+}
+
+/*
  * Print a human-readable report about a hashfile (folds in the old hashstats
  * tool): identity, contents, how much whole-file duplication it records, and
  * how long the load and the duplicate-analysis queries took on this hashfile.
@@ -95,38 +165,27 @@ static void fmt_localtime(int64_t ts, const char *fmt, char *buf, size_t n)
 int print_hashfile_stats(char *filename)
 {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
-	struct dbfile_config cfg;
-	struct dbfile_stats st = {0};
-	struct dbfile_identity id;
-	struct dbfile_size_summary sz;
+	_cleanup_(stats_report_free) struct stats_report r = {0};
+	const struct dbfile_config *cfg = &r.cfg;
+	const struct dbfile_identity *id = &r.id;
+	const struct scan_config *sc = &r.sc;
 	struct stat sb;
-	struct dbfile_dup_group top[10];
 	char uuid_str[37] = "";
 	char htype[9] = "", b1[16], b2[16];
-	int k, ntop = 0, i;
+	int k, i;
 	uint64_t files, hashed, unhashed, logical;
-	uint64_t groups = 0, dupfiles = 0, reclaim = 0;
-	double t0, t_load, t_analysis;
 
-	db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
+	db = open_report(filename);
+	if (!db || stats_report_read(db, &r))
 		return -1;
-	}
-	if (dbfile_get_config(db, &cfg))
-		return -1;
+	/* Before the first line: see open_report(). */
+	dbfile_close_handle(db);
+	db = NULL;
 
-	/*
-	 * Print each section as its data becomes ready, so on a large hashfile
-	 * the identity shows instantly instead of after the whole (seconds-long)
-	 * analysis. --- identity: config + a few pragmas, effectively free. ---
-	 */
-	uuid_unparse(cfg.fs_uuid, uuid_str);
-	memcpy(htype, cfg.hash_type, 8);
+	uuid_unparse(cfg->fs_uuid, uuid_str);
+	memcpy(htype, cfg->hash_type, 8);
 	for (k = 7; k >= 0 && (htype[k] == ' ' || htype[k] == '\0'); k--)
 		htype[k] = '\0';
-	dbfile_get_identity(db, &id);
 
 	/* escape-ok: oans's own --hashfile argument. */
 	printf("%s%soans hashfile%s  %s", col_bold, col_blue, col_reset, filename);
@@ -134,62 +193,46 @@ int print_hashfile_stats(char *filename)
 	if (stat(filename, &sb) == 0)
 		printf("  %s(%s on disk)%s", col_dim, human_size(sb.st_size), col_reset);
 	printf("\n");
-	printf("  %sformat%s          %d.%d%s\n", col_dim, col_reset, cfg.major,
-	       cfg.minor, id.app_id == OANS_APP_ID ? "  (oans)" : "");
+	printf("  %sformat%s          %d.%d%s\n", col_dim, col_reset, cfg->major,
+	       cfg->minor, id->app_id == OANS_APP_ID ? "  (oans)" : "");
 	printf("  %shashing%s         %s, %s blocks\n", col_dim, col_reset,
-	       htype, human_size(cfg.blocksize));
+	       htype, human_size(cfg->blocksize));
 	printf("  %sfilesystem%s      %s\n", col_dim, col_reset, uuid_str);
-	if (id.page_count > 0)
+	if (id->page_count > 0)
 		printf("  %sfree space%s      %s   %s(%.1f%% of the file, reclaimed by a VACUUM)%s\n",
-		       col_dim, col_reset, human_size(id.freelist * id.page_size),
-		       col_dim, 100.0 * id.freelist / id.page_count, col_reset);
-	fflush(stdout);
+		       col_dim, col_reset, human_size(id->freelist * id->page_size),
+		       col_dim, 100.0 * id->freelist / id->page_count, col_reset);
 
 	/* --- stored scan config (self-describing hashfile), if any --- */
-	{
-		struct scan_config sc;
-		int have = dbfile_load_scan_config(db, &sc);
+	if (r.have_sc) {
+		char *opts = scan_config_options_str(sc);
 
-		/* The load printed why; a report must not read it as "none". */
-		if (have < 0)
-			return -1;
-		if (have > 0) {
-			char *opts = scan_config_options_str(&sc);
+		/* escape-ok: the hashfile is oans's own --hashfile
+		 * argument, not a name found in a scanned tree. */
+		printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
+		       col_bold, col_blue, col_reset, col_dim, filename, col_reset);
+		printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
+		free(opts);
+		for (i = 0; i < sc->nroots; i++) {
+			declare_display_path(disp, sc->roots[i]);
 
-			/* escape-ok: the hashfile is oans's own --hashfile
-			 * argument, not a name found in a scanned tree. */
-			printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
-			       col_bold, col_blue, col_reset, col_dim, filename, col_reset);
-			printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
-			free(opts);
-			for (i = 0; i < sc.nroots; i++) {
-				declare_display_path(disp, sc.roots[i]);
+			printf("  %s%s%s %s\n", col_dim,
+			       i == 0 ? "paths      " : "           ",
+			       col_reset, disp);
+		}
+		for (i = 0; i < sc->nexcludes; i++) {
+			declare_display_path(disp, sc->excludes[i]);
 
-				printf("  %s%s%s %s\n", col_dim,
-				       i == 0 ? "paths      " : "           ",
-				       col_reset, disp);
-			}
-			for (i = 0; i < sc.nexcludes; i++) {
-				declare_display_path(disp, sc.excludes[i]);
-
-				printf("  %s%s%s %s\n", col_dim,
-				       i == 0 ? "excludes   " : "           ",
-				       col_reset, disp);
-			}
-			fflush(stdout);
-			scan_config_free(&sc);
+			printf("  %s%s%s %s\n", col_dim,
+			       i == 0 ? "excludes   " : "           ",
+			       col_reset, disp);
 		}
 	}
 
-	/* files: count/hashed/logical/largest/median, one scan of the sizes. */
-	t0 = g_get_monotonic_time() / 1e6;
-	dbfile_get_stats(db, &st);
-	files = st.num_files;
-	dbfile_get_size_summary(db, files, &sz);
-	hashed = sz.hashed;
-	logical = sz.logical;
+	files = r.st.num_files;
+	hashed = r.sz.hashed;
+	logical = r.sz.logical;
 	unhashed = files - hashed;
-	t_load = g_get_monotonic_time() / 1e6 - t0;
 
 	printf("\n%s%sfiles%s\n", col_bold, col_blue, col_reset);
 	printf("  %stracked%s         %"PRIu64"\n", col_dim, col_reset, files);
@@ -197,8 +240,8 @@ int print_hashfile_stats(char *filename)
 	if (unhashed)
 		printf("  %sunread%s          %"PRIu64"   %s(no file digest: unique size, or hashing not finished)%s\n",
 		       col_dim, col_reset, unhashed, col_dim, col_reset);
-	printf("  %sextent hashes%s   %"PRIu64"\n", col_dim, col_reset, st.num_e_hashes);
-	printf("  %sblock hashes%s    %"PRIu64, col_dim, col_reset, st.num_b_hashes);
+	printf("  %sextent hashes%s   %"PRIu64"\n", col_dim, col_reset, r.st.num_e_hashes);
+	printf("  %sblock hashes%s    %"PRIu64, col_dim, col_reset, r.st.num_b_hashes);
 	/*
 	 * Block hashes only serve --dedupe-options=partial. If the stored scan
 	 * config no longer uses it they are dead weight that no future run will
@@ -206,62 +249,45 @@ int print_hashfile_stats(char *filename)
 	 * file is re-hashed, which on a stable tree never happens (#160). Say so
 	 * here, where the user is already looking at what the hashfile costs.
 	 */
-	if (st.num_b_hashes) {
-		struct scan_config sc = {0};
-		int have = dbfile_load_scan_config(db, &sc);
-
-		/* >0 means a config was loaded, 0 that none is stored. */
-		if (have < 0)
-			return -1;
-		if (have > 0 && !sc.do_block_hash)
-			printf("   %s(unused by the stored config; "
-			       "--prune-block-hashes reclaims them)%s",
-			       col_yellow, col_reset);
-		scan_config_free(&sc);
-	}
+	if (r.st.num_b_hashes && r.have_sc && !sc->do_block_hash)
+		printf("   %s(unused by the stored config; "
+		       "--prune-block-hashes reclaims them)%s",
+		       col_yellow, col_reset);
 	printf("\n");
 	printf("  %slogical data%s    %s\n", col_dim, col_reset, human_size(logical));
 	printf("  %sfile sizes%s      avg %s", col_dim, col_reset,
 	       human_size(files ? logical / files : 0));
-	printf(" %s·%s median %s", col_dim, col_reset, human_size(sz.median));
-	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(sz.largest));
-	fflush(stdout);
-
-	/* --- whole-file duplicates: ONE group-by feeds every figure below --- */
-	t0 = g_get_monotonic_time() / 1e6;
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 10, &ntop);
-	t_analysis = g_get_monotonic_time() / 1e6 - t0;
+	printf(" %s·%s median %s", col_dim, col_reset, human_size(r.sz.median));
+	printf(" %s·%s largest %s\n", col_dim, col_reset, human_size(r.sz.largest));
 
 	printf("\n%s%swhole-file duplicates%s\n", col_bold, col_blue, col_reset);
-	printf("  %sgroups%s          %"PRIu64"\n", col_dim, col_reset, groups);
-	printf("  %sfiles in groups%s %"PRIu64"\n", col_dim, col_reset, dupfiles);
+	printf("  %sgroups%s          %"PRIu64"\n", col_dim, col_reset, r.groups);
+	printf("  %sfiles in groups%s %"PRIu64"\n", col_dim, col_reset, r.dupfiles);
 	printf("  %sduplicated%s      %s%s%s   %s(%.1f%% of tracked data; logical - already"
 	       " freed if deduped, see --history)%s\n",
-	       col_dim, col_reset, col_green, human_size(reclaim), col_reset,
-	       col_dim, logical ? 100.0 * reclaim / logical : 0.0, col_reset);
-	if (ntop)
+	       col_dim, col_reset, col_green, human_size(r.reclaim), col_reset,
+	       col_dim, logical ? 100.0 * r.reclaim / logical : 0.0, col_reset);
+	if (r.ntop)
 		printf("  %stop groups%s      %ssize x copies · duplicated · example%s\n",
 		       col_dim, col_reset, col_dim, col_reset);
-	for (i = 0; i < ntop; i++) {
+	for (i = 0; i < r.ntop; i++) {
 		char szb[48], wb[32];
 
-		snprintf(szb, sizeof(szb), "%s x %"PRIu64, human_size(top[i].size),
-			 top[i].count);
-		snprintf(wb, sizeof(wb), "%s", human_size(top[i].waste));
-		const char *raw = top[i].path ? top[i].path : "";
+		snprintf(szb, sizeof(szb), "%s x %"PRIu64, human_size(r.top[i].size),
+			 r.top[i].count);
+		snprintf(wb, sizeof(wb), "%s", human_size(r.top[i].waste));
+		const char *raw = r.top[i].path ? r.top[i].path : "";
 		declare_display_path(example, raw);
 
 		printf("    %-18s %s%10s%s  %s\n", szb, col_dim, wb, col_reset,
 		       example);
-		free(top[i].path);
 	}
-	fflush(stdout);
 
 	printf("\n%s%stiming%s\n", col_bold, col_blue, col_reset);
 	printf("  %sload%s            %s\n", col_dim, col_reset,
-	       fmt_dur(b1, sizeof(b1), t_load));
+	       fmt_dur(b1, sizeof(b1), r.t_load));
 	printf("  %sdup analysis%s    %s   %s(the group-by over %"PRIu64" files)%s\n",
-	       col_dim, col_reset, fmt_dur(b2, sizeof(b2), t_analysis),
+	       col_dim, col_reset, fmt_dur(b2, sizeof(b2), r.t_analysis),
 	       col_dim, hashed, col_reset);
 	return 0;
 }
@@ -302,8 +328,7 @@ static void print_json_str(const char *s)
 }
 
 /* One --history timeline row. */
-static void print_history_row(const struct dbfile_run_row *row,
-			      void *arg [[maybe_unused]])
+static void print_history_row(const struct dbfile_run_row *row)
 {
 	char when[32];
 
@@ -325,17 +350,18 @@ static void print_history_row(const struct dbfile_run_row *row,
 int print_hashfile_history(char *filename)
 {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct dbfile_run_row rows[20];
 	struct run_summary sum;
 	char since[32];
+	int nrows;
 
-	db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
+	db = open_report(filename);
+	if (!db || dbfile_get_run_summary(db, &sum) ||
+	    dbfile_get_recent_runs(db, rows, ARRAY_SIZE(rows), &nrows))
 		return -1;
-	}
-	if (dbfile_get_run_summary(db, &sum))
-		return -1;
+	/* Before the first line: see open_report(). */
+	dbfile_close_handle(db);
+	db = NULL;
 
 	/* escape-ok: oans's own --hashfile argument. */
 	printf("%s%soans history%s  %s\n", col_bold, col_blue, col_reset, filename);
@@ -354,7 +380,8 @@ int print_hashfile_history(char *filename)
 
 	printf("\n  %srecent%s   %sdate · reclaimed · elapsed · files · mode%s\n",
 	       col_dim, col_reset, col_dim, col_reset);
-	dbfile_iter_recent_runs(db, print_history_row, NULL);
+	for (int i = 0; i < nrows; i++)
+		print_history_row(&rows[i]);
 	return 0;
 }
 
@@ -368,22 +395,22 @@ int print_metrics_json(char *filename)
 	uint64_t logical, hashed, groups, dupfiles, reclaimable;
 	int have_sc;
 
-	db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
+	db = open_report(filename);
+	if (!db)
 		return -1;
-	}
-	if (dbfile_get_config(db, &cfg) || dbfile_get_run_summary(db, &sum))
+	/* All of it before the first byte, so a failure leaves no half object. */
+	if (dbfile_get_config(db, &cfg) || dbfile_get_run_summary(db, &sum) ||
+	    dbfile_get_stats(db, &st) ||
+	    dbfile_get_file_totals(db, &logical, &hashed) ||
+	    dbfile_dup_summary(db, &groups, &dupfiles, &reclaimable, NULL, 0,
+			       NULL))
 		return -1;
-	/* Before the first byte of output, so a failure leaves no half object. */
 	have_sc = dbfile_load_scan_config(db, &sc);
 	if (have_sc < 0)
 		return -1;
-	dbfile_get_stats(db, &st);
-
-	dbfile_get_file_totals(db, &logical, &hashed);
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaimable, NULL, 0, NULL);
+	/* See open_report(). */
+	dbfile_close_handle(db);
+	db = NULL;
 
 	printf("{\n  \"hashfile\": ");
 	print_json_str(filename);
@@ -516,37 +543,27 @@ int prune_block_hashes(char *filename)
 
 int list_db_files(char *filename)
 {
-	int ret;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = open_report(filename);
 
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = dbfile_open_handle_ro(filename);
-	if (!db) {
-		/* escape-ok: oans's own --hashfile argument. */
-		eprintf("Error: Could not open \"%s\"\n", filename);
-		return -1;
-	}
-
-	ret = dbfile_iter_files(db, &print_file);
-	return ret;
+	/* Prints as it reads, see open_report(). */
+	return db ? dbfile_iter_files(db, &print_file) : -1;
 }
 
 /*
- * Without this the next open() would become fd 1 and take the output: the
- * filesystem probe opens a scanned file for writing. A read-only /dev/null
- * there fails every write instead, which stdout_lost() reports.
+ * The next open() would otherwise become the closed one of 0, 1 and 2 and take
+ * what is printed: the filesystem probe opens a scanned file for writing.
+ * SQLite puts /dev/null there when a file of its own gets such a number, which
+ * happens to come before the scan; this does not depend on it. The root
+ * directory is always there, and neither a read nor a write of it succeeds, so
+ * stdout_lost() and a file list on stdin fail as on a closed one.
  */
-void stdout_claim(void)
+void std_fds_claim(void)
 {
-	int fd;
-
-	if (fcntl(STDOUT_FILENO, F_GETFD) != -1)
-		return;
-	/* longpath-ok: a fixed name, never a scanned file. */
-	fd = open("/dev/null", O_RDONLY);
-	if (fd < 0 || fd == STDOUT_FILENO)
-		return;
-	/* stdin is closed too, and took the lower number */
-	dup2(fd, STDOUT_FILENO);
-	close(fd);
+	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+		/* The lowest free number is fd: those below it are taken. */
+		if (fcntl(fd, F_GETFD) == -1)
+			/* longpath-ok: a fixed name, never a scanned file. */
+			(void)!open("/", O_RDONLY | O_DIRECTORY);
 }
 
 /*
