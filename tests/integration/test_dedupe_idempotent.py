@@ -17,7 +17,7 @@ import fcntl
 import os
 import struct
 import subprocess
-from harness import (DuperemoveTest, fiemap_extents, requires_btrfs,
+from harness import (BTRFS, DuperemoveTest, fiemap_extents, requires_btrfs,
                      requires_reflink)
 
 KiB = 1 << 10
@@ -142,8 +142,12 @@ class DedupeIdempotentTest(DuperemoveTest):
         self.dm("-rd", "-b", "4K", "--dedupe-options=partial",
                 self.path("tree"), hashfile=False, quiet=False)
         self.assertDmOk()
-        self.assertIn("Files deduped 0", " ".join(self.out.split()))
-        self.assertEqual(1, self.already_shared(), self.out)
+        out = " ".join(self.out.split())
+        self.assertIn("Files deduped 0 Duplicate groups 1 ", out)
+        # XFS ends a's record where the sharing does, so the pair is an extent
+        # group, culled by its stored address before this is counted.
+        if BTRFS:
+            self.assertEqual(1, self.already_shared(), self.out)
 
     @requires_btrfs
     def test_request_that_ends_inside_a_compressed_extent(self):
