@@ -14,13 +14,10 @@ import resource
 import signal
 import sqlite3
 import subprocess
-import time
 
 import hashfile_fixtures as fx
-from harness import (DUPEREMOVE, DuperemoveTest, _settle_scratch,
-                     requires_reflink)
-
-OANS_APP_ID = 0x6F616E73  # ascii "oans"
+from harness import (DUPEREMOVE, OANS_APP_ID, DuperemoveTest,
+                     _settle_scratch, requires_reflink)
 
 
 def limit_file_size(limit):
@@ -45,20 +42,6 @@ class HashfileOpenTest(DuperemoveTest):
         these many runs takes minutes on a busy disk."""
         return super().dm(*args, settle=settle, **kwargs)
 
-    def limited(self, limit, *args):
-        """Run oans under a file size limit, as dm() otherwise does."""
-        proc = subprocess.run(
-            [DUPEREMOVE, "-q", "--io-threads=4", "--hashfile", self.hf, *args],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            timeout=60, restore_signals=False,
-            preexec_fn=limit_file_size(limit))
-        self.out, self.rc = proc.stdout, proc.returncode
-        self.assertNoSanitizerReport(self.out)
-
-    def config(self, key):
-        return self.hf_scalar("select keyval from config where keyname = ?",
-                              (key,))
-
     def set_config(self, key, value):
         self.hf_exec("update config set keyval = ? where keyname = ?",
                      (value, key))
@@ -73,7 +56,8 @@ class HashfileOpenTest(DuperemoveTest):
         for limit in range(4096, 200 * 1024, 12 * 1024):
             with self.subTest(limit=limit):
                 self.drop_hashfile()
-                self.limited(limit, "-r", self.tree)
+                self.dm("-r", self.tree, timeout=60,
+                        preexec_fn=limit_file_size(limit))
                 self.assertIn(self.rc, (0, 1), self.out)
                 self.assertNotIn("Recreating", self.out)
                 if self.rc:
@@ -91,22 +75,20 @@ class HashfileOpenTest(DuperemoveTest):
         self.hf_exec("pragma application_id = 0")    # to be rebuilt
         os.chmod(self.hf, 0o640)
         size = os.path.getsize(self.hf)
-        failed = 0
         for limit in (4096, 32 * 1024, 40 * 1024, 48 * 1024):
             with self.subTest(limit=limit):
                 self.assertLess(limit, size, "the rebuild would fit")
-                self.limited(limit, "-r", self.tree)
+                self.dm("-r", self.tree, timeout=60,
+                        preexec_fn=limit_file_size(limit))
                 self.assertEqual(1, self.rc, self.out)
-                failed += 1
                 self.assertEqual(0, self.hf_scalar("pragma application_id"))
                 self.assertEqual(8, self.hf_count("files"))
-                self.assertEqual(4096, self.config("opt_min_filesize"))
+                self.assertEqual(4096, self.hf_config("opt_min_filesize"))
                 self.assertEqual(0o640, os.stat(self.hf).st_mode & 0o777)
-        self.assertEqual(4, failed)
         self.dm()       # and the scheduled job goes on as before
         self.assertDmOk()
         self.assertIn("Recreating", self.out)
-        self.assertEqual(4096, self.config("opt_min_filesize"))
+        self.assertEqual(4096, self.hf_config("opt_min_filesize"))
 
     # -- left by a first run that died -----------------------------------------
 
@@ -151,8 +133,8 @@ class HashfileOpenTest(DuperemoveTest):
         self.dm()
         self.assertDmOk()
         self.assertIn("Recreating", self.out)
-        self.assertEqual(0, self.config("version_minor"))
-        self.assertEqual(8192, self.config("block_size"))
+        self.assertEqual(0, self.hf_config("version_minor"))
+        self.assertEqual(8192, self.hf_config("block_size"))
         self.assertEqual(7, self.hf_count("files"))
         self.assertEqual([(self.tree,)],
                          self.hf_query("select path from scan_roots"))
@@ -165,7 +147,7 @@ class HashfileOpenTest(DuperemoveTest):
         self.set_config("version_minor", 1)
         self.dm("-b", "16K")
         self.assertDmOk("a rebuild with -b")
-        self.assertEqual(16384, self.config("block_size"))
+        self.assertEqual(16384, self.hf_config("block_size"))
 
     def test_two_runs_rebuild_an_old_file_once(self):
         """Both found it old, and the second to get the write lock dropped the
@@ -182,12 +164,12 @@ class HashfileOpenTest(DuperemoveTest):
                      self.tree],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True))
-            # Long enough for both to have looked and to wait for the lock.
-            # A slow machine makes this test pass for nothing, never fail.
-            time.sleep(0.5)
+            # Both have looked at the file, and wait to write it.
+            blocked = self._wait_until_blocked_on(self.hf, *procs)
         finally:
             con.close()
         outs = [p.communicate(timeout=60)[0] for p in procs]
+        self.assertTrue(blocked, outs)
         self.assertEqual([0, 0], [p.returncode for p in procs], outs)
         self.assertEqual(1, sum("Recreating" in out for out in outs), outs)
         self.assertEqual(8, self.hf_count("files"))
@@ -308,8 +290,7 @@ class DedupeWriteFailureTest(DuperemoveTest):
         self.assertDmOk()
 
     def watermark(self):
-        return self.hf_scalar("select keyval from config "
-                              "where keyname = 'dedupe_sequence'")
+        return self.hf_config("dedupe_sequence")
 
     def check(self, trigger):
         before = self.watermark()
