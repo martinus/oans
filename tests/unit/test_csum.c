@@ -80,9 +80,8 @@ MU_TEST(test_running_checksum_repoints_the_secret_on_restore) {
 }
 
 /*
- * A buffer that cannot hold the state is refused and left alone. The caller is
- * the checkpoint writer, and a short buffer there would otherwise be a write
- * past whatever it had allocated.
+ * A state with a field XXH3 never writes is refused: a buffer fill or a stripe
+ * count past its bound makes the next update read or write past an end.
  */
 MU_TEST(test_running_checksum_refuses_a_damaged_state) {
 	size_t len = running_checksum_state_size();
@@ -129,6 +128,11 @@ MU_TEST(test_running_checksum_refuses_a_damaged_state) {
 		mu_check(taken[i] == (i >= 6));
 }
 
+/*
+ * A buffer that cannot hold the state is refused and left alone. The caller is
+ * the checkpoint writer, and a short buffer there would otherwise be a write
+ * past whatever it had allocated.
+ */
 MU_TEST(test_running_checksum_save_refuses_a_short_buffer) {
 	size_t len = running_checksum_state_size();
 	_cleanup_(freep) unsigned char *buf = malloc(len);
