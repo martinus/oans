@@ -963,6 +963,25 @@ static void fk_group(struct dedupe_batch *b, bool whole_file,
 	}
 }
 
+/* The same for one extent pair, each at block at[i] of its file. */
+static void fk_pair_at(struct dedupe_batch *b, const int *idx,
+		       const uint64_t *at, uint64_t len)
+{
+	unsigned char digest[DIGEST_LEN] = { 1 };
+
+	for (int i = 0; i < 2; i++) {
+		struct fk_file *f = &fk.files[idx[i]];
+		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
+						  f->size);
+
+		if (!rec || insert_one_result(dedupe_batch_extents(b), digest,
+					      rec, at[i] * FK_BS, len,
+					      f->phys[at[i]]))
+			abort();
+		rec->ino = fk_scanned_ino(idx[i]);
+	}
+}
+
 /* Push both trees of `b` and seal it, as stream_duplicates() does. */
 static void fk_push_seal(struct dedupe_batch *b)
 {
@@ -3048,6 +3067,35 @@ MU_TEST(test_dedupe_io_counts_no_tail_a_shrunk_target_lost) {
 }
 
 /*
+ * A target that now ends before the range, or just at its start, has nothing to
+ * ask about; the kernel would refuse the whole call.
+ */
+MU_TEST(test_dedupe_io_asks_nothing_past_the_end_of_a_shrunk_target) {
+	const uint64_t len = 2 * FK_BS, at[2] = { 4, 7 };
+	int idx[2];
+
+	for (uint64_t left = 3; left <= 4; left++) {
+		_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+		struct dedupe_batch *b;
+		struct dedupe_report r;
+
+		fk_copies(idx, 2, 10 * FK_BS);
+		fk.files[idx[0]].shrink_at = 3;
+		fk.files[idx[0]].shrink_to = left * FK_BS;
+		fk_begin(&run);
+		b = dedupe_begin_batch(&rd_phase, 1);
+		fk_pair_at(b, idx, at, len);
+		fk_push_seal(b);
+		r = fk_end(&run);
+		mu_assert_int_eq(0, fk.ncalls);
+		mu_check(r.dest_changed == 1 && r.dest_errors == 0);
+		mu_check(r.dest_deduped == 0 && r.reclaimed == 0);
+		mu_check(rs_retries_are(idx, 2));
+		mu_check(fk_all_closed());
+	}
+}
+
+/*
  * A hole in the target and in every destination is neither asked about nor
  * read, however long: each call covers one stretch of data. What a hole faces
  * anywhere is asked. A second run finds it all shared.
@@ -3090,28 +3138,20 @@ MU_TEST(test_dedupe_io_passes_over_a_hole_of_all_files) {
 MU_TEST(test_dedupe_io_finds_holes_and_storage_inside_the_files) {
 	const uint64_t blocks = 200, len = blocks * FK_BS, size = 2 * len;
 	const uint64_t at[2] = { 4, 7 };
-	unsigned char digest[DIGEST_LEN] = { 1 };
 	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
 	struct dedupe_batch *b;
 	struct dedupe_report r;
 	int idx[2];
 
 	fk_copies(idx, 2, size);
+	for (int i = 0; i < 2; i++) {
+		fk.files[idx[i]].tok[at[i]] = 77;
+		fk.files[idx[i]].tok[at[i] + blocks - 1] = 78;
+		fk_punch(idx[i], at[i] + 1, blocks - 2);
+	}
 	fk_begin(&run);
 	b = dedupe_begin_batch(&rd_phase, 1);
-	for (int i = 0; i < 2; i++) {
-		struct fk_file *f = &fk.files[idx[i]];
-		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
-						  size);
-
-		f->tok[at[i]] = 77;
-		f->tok[at[i] + blocks - 1] = 78;
-		fk_punch(idx[i], at[i] + 1, blocks - 2);
-		mu_check(rec && !insert_one_result(dedupe_batch_extents(b),
-						   digest, rec, at[i] * FK_BS,
-						   len, f->phys[at[i]]));
-		rec->ino = fk_scanned_ino(idx[i]);
-	}
+	fk_pair_at(b, idx, at, len);
 	fk_push_seal(b);
 	r = fk_end(&run);
 
