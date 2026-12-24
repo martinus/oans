@@ -15,7 +15,9 @@ Dedupe progress is byte-weighted:
 - `--dedupe-options=partial` groups add via `pdedupe_add_pushed_work()`; `total = max(upfront, pushed)`.
 - `--progress=json` emits `work_done_bytes`/`work_total_bytes` raw; `pdedupe_end()` emits a final `done == total` record.
 - The scan's side: `pscan_join()` emits a final hashing record, `bytes == bytes_total` after a complete scan. Whoever finishes a file without reading it credits `total_scanned_bytes` too, not only its row's `file_scanned_bytes`: `pscan_finish_file()` tops up from the row, so a full row credits nothing (`layout_copy_try()` stopped a tree of snapshots at the share that was read).
+  - A file the run gives up on (`HASH_STOPPED`) gets neither the top-up nor a file count, so the last record of an interrupted or failed scan is below 100%. Pinned by `test_a_scan_stopped_inside_a_file_does_not_end_at_100_percent`.
 - The done event is printed once, last in `main()`, with the final `exit_status`, so failed and interrupted runs have it too; `run()` fills `struct run_result` for it. Printed inside `run()`, every early return skipped it. Pinned by `test_every_run_ends_with_one_done_event`.
+  - Its `files_scanned` is the files queued (`pscan_files_scanned()`), but the files hashed or copied when the scan was cut short (`files_done()`). `run_history` takes the same number and never sees the second: such a run records none.
 - #184, #270: `dbfile_count_dupe_work()` (once per phase) runs one query per kind (whole-file, extent), each giving count and sum, grouping only rows newer than `first_seq` with one older-member probe per group (#265; `hashfile-sqlite.md`). `seq_lo == 0` has no window, no probe. Not a `WHERE` on the group key (#184): 12.5 s at 100% new.
 - The group estimate is per-run, like `dd.done`, for `max(estimate, queued)`.
 - `process_duplicates()` skips the call at `passes == 0`: insurance for a failed best-effort `dbfile_create_search_indexes()`.

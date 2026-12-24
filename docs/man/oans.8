@@ -582,10 +582,15 @@ its end finishes with a hashing line whose \f[CR]bytes\f[R] equals
 \f[CR]bytes_total\f[R].
 The final line is
 \f[CR]{\(dqevent\(dq:\(dqdone\(dq,\(dqelapsed_sec\(dq:...,\(dqfiles_scanned\(dq:...,\(dqgroups_deduped\(dq:...,\(dqreclaimed_bytes\(dq:...,\(dqexit_status\(dq:...}\f[R].
-Every run ends with it, also one that failed or was interrupted:
-\f[CR]exit_status\f[R] is what \f[CR]oans\f[R] exits with (see \f[I]EXIT
-STATUS\f[R]), and the other fields say what was done until then.
-Only a command line that \f[CR]oans\f[R] refuses prints none.
+A scan or dedupe run ends with it also when it failed or was
+interrupted: \f[CR]exit_status\f[R] is what \f[CR]oans\f[R] exits with
+(see \f[I]EXIT STATUS\f[R]), and the other fields say what was done
+until then: \f[CR]files_scanned\f[R] is the files that needed hashing,
+or of a scan that was cut short the ones it had hashed.
+A run killed outright prints none, by a second Ctrl\-C or by
+\f[B]SIGPIPE\f[R] when the reader of its output is gone; nor does a
+command line that \f[CR]oans\f[R] refuses, or a report mode such as
+\f[B]\-\-json\f[R].
 Fields that are not yet known (an ETA, a rate) are omitted; a consumer
 reading a line at a time can ignore any line that is not valid JSON.
 Diagnostics share standard error with the stream (an unreadable file, a

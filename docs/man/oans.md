@@ -487,10 +487,13 @@ to, a replay included.
     was read, so a scan that ran to its end finishes with a hashing line whose
     `bytes` equals `bytes_total`. The final line is
     `{"event":"done","elapsed_sec":...,"files_scanned":...,"groups_deduped":...,"reclaimed_bytes":...,"exit_status":...}`.
-    Every run ends with it, also one that failed or was interrupted:
+    A scan or dedupe run ends with it also when it failed or was interrupted:
     `exit_status` is what `oans` exits with (see *EXIT STATUS*), and the other
-    fields say what was done until then. Only a command line that `oans`
-    refuses prints none.
+    fields say what was done until then: `files_scanned` is the files that
+    needed hashing, or of a scan that was cut short the ones it had hashed. A
+    run killed outright prints none, by a second Ctrl-C or by **SIGPIPE** when
+    the reader of its output is gone; nor does a command line that `oans`
+    refuses, or a report mode such as **\--json**.
     Fields that are not yet known (an ETA, a rate) are omitted; a consumer
     reading a line at a time can ignore any line that is not valid JSON.
     Diagnostics share standard error with the stream (an unreadable file, a

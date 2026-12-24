@@ -150,13 +150,43 @@ class ProgressJsonTest(DuperemoveTest):
         done = self._ends_with_done("-r", d, hashfile="/nonexistent/x.db")
         self.assertEqual(1, done["exit_status"])
 
-    def test_an_interrupted_run_ends_with_a_done_event(self):
-        for i in range(40):
-            self.write(f"tree/f{i}", os.urandom(65536))
+    def test_an_interrupted_run_counts_the_files_it_hashed(self):
+        """Not the ones it queued: a run stopped after a few files said it had
+        scanned them all."""
+        n = 200
+        for i in range(n):
+            self.write(f"tree/f{i}", os.urandom(4096))
         self.sync()
         done = self._ends_with_done("-r", self.path("tree"),
                                     env={"DUPEREMOVE_INTERRUPT_AFTER": "3"})
         self.assertEqual(130, done["exit_status"])
+        hashed = self.hf_scalar(
+            "select count(*) from files where digest is not null")
+        self.assertEqual(hashed, done["files_scanned"])
+        self.assertGreaterEqual(hashed, 3)
+        self.assertLess(hashed, n)
+
+    def test_a_scan_stopped_inside_a_file_does_not_end_at_100_percent(self):
+        """big is held after its first 1 MiB until small's end has raised the
+        signal (test_interrupt_resume.py); its unread rest was credited."""
+        env = {"DUPEREMOVE_INTERRUPT_AFTER": "1",
+               "DUPEREMOVE_INTERRUPT_HOLD": "1"}
+        skip_without_hooks(env)
+        big = self.write("big", os.urandom(8 << 20))
+        small = self.write("small", os.urandom(65536))
+        self.sync()
+        p = subprocess.run(
+            [DUPEREMOVE, "-q", "--hash-threads=2", "--progress=json",
+             "--hashfile", self.hf, big, small],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ, **env))
+        self.assertEqual(130, p.returncode, p.stderr)
+        events = [json.loads(ln) for ln in p.stderr.splitlines()]
+        last = [e for e in events if e.get("phase") == "hashing"][-1]
+        self.assertEqual((1, 2, (1 << 20) + 65536, (8 << 20) + 65536),
+                         (last["files"], last["files_total"], last["bytes"],
+                          last["bytes_total"]))
+        self.assertEqual(1, events[-1]["files_scanned"])
 
     def test_the_last_hashing_record_is_complete(self):
         for i in range(8):

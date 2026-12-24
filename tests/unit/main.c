@@ -164,6 +164,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_a_copied_layout_credits_the_files_bytes);
+	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);
@@ -503,6 +504,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes);
 	MU_RUN(test_dedupe_driver_partial_mode_commits_each_group);
+	MU_RUN(test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
 }
 
