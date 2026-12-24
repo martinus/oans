@@ -109,10 +109,10 @@ class PruneBlockHashesTest(DuperemoveTest):
 
     def test_pruning_keeps_the_hashfile_usable(self):
         """Only block hashes go, and each file's flag that says it has them
-        (FILE_BLOCK_HASHES, 0x40): files and extents survive untouched."""
+        (FILE_BLOCK_HASHES, 0x80): files and extents survive untouched."""
         self._seed_with_partial()
         files = ("select id, filename, ino, subvol, size, mtime, "
-                 "quote(digest), flags & ~0x40 from files order by id")
+                 "quote(digest), flags & ~0x80 from files order by id")
         files_before = self.hf_query(files)
         extents_before = self.extents_fingerprint()
 

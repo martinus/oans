@@ -61,14 +61,14 @@
  * rows, and whole-file dedupe deletes its members' extent rows. On a row with a
  * checkpoint and no digest they say what the interrupted run computed.
  */
-#define FILE_EXTENT_HASHES	0x0020
-#define FILE_BLOCK_HASHES	0x0040
+#define FILE_EXTENT_HASHES	0x0040
+#define FILE_BLOCK_HASHES	0x0080
 
 /*
  * The two bits above are set or cleared on purpose. Without it a binary that
  * did not know them wrote the row, and the stored rows are asked once
  * (dbfile_stored_hash_kinds()).
  */
-#define FILE_HASH_KINDS_KNOWN	0x0080
+#define FILE_HASH_KINDS_KNOWN	0x0100
 
 #endif

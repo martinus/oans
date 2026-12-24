@@ -17,8 +17,9 @@ PARTIAL = "--dedupe-options=partial"
 WHOLE = "--dedupe-options=only_whole_files"
 STOP = {"DUPEREMOVE_CHECKPOINT_BYTES": str(MiB),
         "DUPEREMOVE_CHECKPOINT_STOP": "1"}
-# The files.flags bits an older binary knew (src/file_flags.h).
-OLD_FLAGS = 0x1f
+# The files.flags bits that say which hashes a row has (src/file_flags.h); an
+# older binary knew none of them.
+KIND_FLAGS = 0x1c0
 
 
 @requires_reflink
@@ -144,16 +145,16 @@ class HashKindsTest(DuperemoveTest):
         self.mkdup("t/copy1", "t/copy2", 256 * KiB)
         self.sync()
         self.run_scan("-d")
-        self.hf_exec(f"update files set flags = flags & {OLD_FLAGS}")
+        self.hf_exec(f"update files set flags = flags & ~{KIND_FLAGS}")
         before = self.rows()
 
         # Nothing is missing, though copy1 and copy2 have no extent rows.
         self.run_scan()
         self.assertRehashed(before)
         self.assertEqual(4, self.hf_scalar(
-            f"select count(*) from files where flags > {OLD_FLAGS}"),
+            f"select count(*) from files where flags & {KIND_FLAGS}"),
             "what was found out is not written down")
-        self.hf_exec(f"update files set flags = flags & {OLD_FLAGS}")
+        self.hf_exec(f"update files set flags = flags & ~{KIND_FLAGS}")
         self.run_scan(PARTIAL)
         self.assertRehashed(before, "a", "b", "copy1", "copy2")
 
