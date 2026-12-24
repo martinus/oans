@@ -267,7 +267,7 @@ MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
 /*
  * The files to try again that cannot be stored are a failed write of the
  * phase: the run fails, and the watermark in the file stays below them. A group
- * whose target is gone is one to try again.
+ * whose target was replaced is one to try again.
  */
 MU_TEST(test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run) {
 	char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
@@ -289,9 +289,9 @@ MU_TEST(test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run) {
 		scratch_file(dir, name, 8192, 'x', f);
 		if (stat(f, &st))
 			abort();
-		put_dupe(db, f, st.st_ino, 1, 8192, 9, 0, i ? 2 : 1);
-		if (!i && unlink(f))		/* the fewest extents: the target */
-			abort();
+		/* The target, which has the fewest extents, was replaced. */
+		put_dupe(db, f, st.st_ino + (i ? 0 : 1000), 1, 8192, 9, 0,
+			 i ? 2 : 1);
 	}
 	dd.config.dedupe_seq = 4;
 	if (dbfile_sync_config(db, &dd.config))
