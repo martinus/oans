@@ -701,23 +701,21 @@ static unsigned int row_kinds(struct dbhandle *db, const struct file *row)
 }
 
 /*
- * Whether the row is of a hashed file without extent hashes, as the dedupe
- * leaves the members of a whole-file group (dbfile_remove_extent_hashes()). An
- * only_whole_files run stores none either.
+ * Whether the row, which has the kinds `has` (row_kinds()), is of a hashed file
+ * without extent hashes, as the dedupe leaves the members of a whole-file group
+ * (dbfile_remove_extent_hashes()). An only_whole_files run stores none either.
  */
-static bool row_was_deduped(const struct file *row)
+static bool row_was_deduped(const struct file *row, unsigned int has)
 {
-	return row->digest_valid &&
-	       (row->flags & (FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES |
-			      FILE_INLINED)) == FILE_HASH_KINDS_KNOWN;
+	return row->digest_valid && !(has & (FILE_EXTENT_HASHES | FILE_INLINED));
 }
 
 /*
  * Whether the row of an unchanged file, hashed to its end, can stand. It needs
- * every kind of hash this run computes: the file is not hashed again, so a run
- * with other --dedupe-options than the one that hashed it would find nothing in
- * it. A file that cannot be opened keeps the hashes it has, as in
- * scan_row_ok(): hashing would only lose them.
+ * every kind of hash this run computes (`has` is its row_kinds()): the file is
+ * not hashed again, so a run with other --dedupe-options than the one that
+ * hashed it would find nothing in it. A file that cannot be opened keeps the
+ * hashes it has, as in scan_row_ok(): hashing would only lose them.
  *
  * One that lacks only the extent hashes stands for now: rehash_lone_files()
  * decides, once the walk has seen its copies.
@@ -725,13 +723,13 @@ static bool row_was_deduped(const struct file *row)
  * What an older binary's row turned out to have is written down, so it is asked
  * once.
  */
-static bool row_is_current(struct filescan *fs, struct dbhandle *db,
-			   const char *path, const struct file *row)
+static bool row_is_current(struct filescan *fs, const char *path,
+			   const struct file *row, unsigned int has)
 {
-	unsigned int has = row_kinds(db, row), mark = has & ~row->flags;
+	unsigned int mark = has & ~row->flags;
 	unsigned int lacks = hash_core_kinds(&fs->params.hash) & ~has;
 
-	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row))) {
+	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
 		_cleanup_(closefd) int fd = open_or_skip(fs, path);
 
 		return fd == -1;
@@ -773,6 +771,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 	int ret;
 	_cleanup_(file_cleanup) struct file dbfile = {0,};
 	bool file_renamed, unchanged, current, resumed = false;
+	unsigned int has;
 	struct scan_resume resume = {0,};
 	struct dbfile_lock_stats lock0;
 	uint64_t t0;
@@ -860,9 +859,10 @@ static int __scan_file(struct filescan *fs, const char *path,
 	unchanged = dbfile.mtime == st->mtime
 		    && dbfile.size == st->size;
 
+	has = dbfile.digest_valid ? row_kinds(db, &dbfile) : 0;
 	current = unchanged && dbfile.digest_valid && !file_renamed &&
-		  row_is_current(fs, db, path, &dbfile);
-	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+		  row_is_current(fs, path, &dbfile, has);
+	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
 		scan_seen_deduped(&fs->seen, (unsigned char *)dbfile.digest,
 				  st->ino, dbfile.subvol, current);
 
@@ -970,9 +970,11 @@ static void rehash_lone_files(struct filescan *fs, struct dbhandle *db)
 		_cleanup_(closefd) int fd = -1;
 
 		scan_read_tick(fs, db);
-		/* The row may have gone to a file renamed to its name. */
+		/* The row may have gone to a file renamed to its name. An older
+		 * binary's is asked again: its new bits may still be in the
+		 * writer's batch. */
 		if (dbfile_describe_file(db, ino, subvol, &row) || !row.id ||
-		    !row_was_deduped(&row) ||
+		    !row_was_deduped(&row, row_kinds(db, &row)) ||
 		    dbfile_in_whole_file_group(db, row.id))
 			continue;
 		/* Keeps what it has when it cannot be read. */

@@ -128,6 +128,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_seeded_file_is_scanned_once);
 	MU_RUN(test_a_row_lacking_a_needed_kind_is_not_up_to_date);
 	MU_RUN(test_a_deduped_file_left_alone_is_hashed_again);
+	MU_RUN(test_an_older_binarys_deduped_file_is_treated_as_this_ones);
+	MU_RUN(test_an_older_row_is_looked_at_in_the_run_that_marks_it);
 	MU_RUN(test_an_only_whole_files_run_leaves_a_deduped_file_alone);
 	MU_RUN(test_a_file_that_cannot_be_opened_keeps_its_hashes);
 	MU_RUN(test_an_older_row_is_asked_for_its_hashes_once);

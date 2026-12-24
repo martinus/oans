@@ -697,14 +697,15 @@ name = 'config') or "
 
 # ------------------------------------------------- an older row's hashes
 
-# a whole-file member of an older hashfile counts as lacking its extent hashes
-# Not a shipped bug: whole-file dedupe deleted those rows, so the first run after
-# an upgrade hashes every duplicate again. Caught by
+# a whole-file member of an older hashfile counts as having extent hashes
+# Not shipped: the first version of FILE_HASH_KINDS_KNOWN did it, so that an
+# upgrade does not hash every duplicate again. But the answer is stored, and a
+# file whose copies go later never got its extent hashes back (#469). Caught by
 # test_dbfile_stored_hash_kinds_go_by_the_rows.
 <<<
-"or " FILEDUP_MEMBER_IF_INDEXED("f") ", "				\
+"or exists (select 1 from extents where fileid = f.id), "		\
 ===
-"or 0, "								\
+"or exists (select 1 from extents where fileid = f.id) or " FILEDUP_MEMBER("f") ", " \
 >>>
 
 # the search for a copy reads the whole table without the index
@@ -712,9 +713,11 @@ name = 'config') or "
 # index, the next ordinary run read every row once per file. Caught by
 # test_dbfile_in_whole_file_group_asks_for_a_copy.
 <<<
-"select " FILEDUP_MEMBER_IF_INDEXED("f") "from files f where f.id = ?1;"
+"		where name = 'idx_files_digest_size') "			\
+"	then " FILEDUP_MEMBER("f") " else 0 end "			\
 ===
-"select " FILEDUP_MEMBER("f") "from files f where f.id = ?1;"
+"		where 1) "						\
+"	then " FILEDUP_MEMBER("f") " else 0 end "			\
 >>>
 
 # an inlined file counts as lacking the block hashes no run stores

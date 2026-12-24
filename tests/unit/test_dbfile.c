@@ -1518,10 +1518,11 @@ MU_TEST(test_dbfile_stored_hash_kinds_go_by_the_rows) {
 	mu_check(dbfile_stored_hash_kinds(db, m1) == 0);
 	mu_check(dbfile_stored_hash_kinds(db, 999) == 0);
 
+	/* m1 and m2 are a group whose extent rows a dedupe deleted. */
 	mu_check(!dbfile_create_search_indexes(db));
-	mu_check(dbfile_stored_hash_kinds(db, m1) == e);
-	mu_check(dbfile_stored_hash_kinds(db, m2) == e);
-	mu_check(dbfile_stored_hash_kinds(db, none) == 0);
+	mu_check(dbfile_in_whole_file_group(db, m1));
+	mu_check(dbfile_stored_hash_kinds(db, m1) == 0);
+	mu_check(dbfile_stored_hash_kinds(db, m2) == 0);
 }
 
 /* Whether the hashfile knows a whole-file copy of the file: an inlined one is

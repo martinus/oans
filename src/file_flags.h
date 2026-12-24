@@ -91,7 +91,9 @@
  * earlier one did not compute (another --dedupe-options, or
  * --prune-block-hashes since) hashes the file again, once. A flag, because the
  * rows alone cannot tell: a file of zeroes under --skip-zeroes has no block
- * rows, and whole-file dedupe deletes its members' extent rows. On a row with a
+ * rows, one of preallocated extents no extent rows. What deletes a file's rows
+ * of a kind clears its bit: whole-file dedupe does so with its members' extent
+ * hashes, which they need again only once their copies are gone. On a row with a
  * checkpoint and no digest they say what the interrupted run computed.
  */
 #define FILE_EXTENT_HASHES	0x0040
@@ -100,7 +102,8 @@
 /*
  * The two bits above are set or cleared on purpose. Without it a binary that
  * did not know them wrote the row, and the stored rows are asked once
- * (dbfile_stored_hash_kinds()).
+ * (dbfile_stored_hash_kinds()): a member it deduped has no extent hashes, as if
+ * this one had.
  */
 #define FILE_HASH_KINDS_KNOWN	0x0100
 

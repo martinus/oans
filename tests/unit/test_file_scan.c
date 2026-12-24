@@ -796,9 +796,10 @@ MU_TEST(test_a_row_lacking_a_needed_kind_is_not_up_to_date) {
  * whether the walk came across it or only the hashfile knows it; also when the
  * copy is hashed again in this run and has no row to be found by, as it may
  * turn out the same. One left alone is hashed again, in a generation of this
- * run, unless it cannot be opened.
+ * run, unless it cannot be opened. `known` is what the rows say of their kinds.
  */
-MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
+static void deduped_files_left_alone(unsigned int known)
+{
 	enum { PAIR1, PAIR2, SEEN, UNSEEN, CHANGED, ITS_COPY, ALONE, GONE, N };
 	static const unsigned char group[N] = { 1, 1, 2, 2, 3, 3, 4, 5 };
 	const uint64_t ino = 910970;
@@ -808,6 +809,7 @@ MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
 	g_autofree char *gone = NULL;
 	_cleanup_(rb_free) struct filescan fs;
 	struct walk_stat st[N];
+	struct file row[N] = {0};
 	struct capture cap;
 	int before;
 
@@ -816,28 +818,30 @@ MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
 	fs.params.hash.extent_hashes = true;
 	fs.watermark = 7;
 	mu_check(!dbfile_create_search_indexes(db));
-	capture_start(&cap);
+	/* All rows first: an older binary's gets its bits written during the
+	 * scan, and the open batch would lock this handle out. */
 	for (int i = 0; i < N; i++) {
-		_cleanup_(file_cleanup) struct file row = {0};
 		unsigned char digest[DIGEST_LEN];
 
-		st[i] = kinds_row(db, dir, ino + i, 0, &row);
+		st[i] = kinds_row(db, dir, ino + i, 0, &row[i]);
 		digest_of(digest, 200 + group[i]);
-		if (dbfile_update_scanned_file(db, row.id, digest,
-					       FILE_SCAN_CHECKED |
-					       FILE_HASH_KINDS_KNOWN, 1))
+		if (dbfile_update_scanned_file(db, row[i].id, digest,
+					       FILE_SCAN_CHECKED | known, 1))
 			abort();
-		if (i == CHANGED)
-			st[i].mtime++;
-		if (i == GONE) {
-			unlink(row.filename);
-			gone = g_strdup(row.filename);
-		}
-		if (i != UNSEEN)
-			__scan_file(&fs, row.filename, db, &st[i]);
-		if (i == ALONE)		/* below two roots */
-			__scan_file(&fs, row.filename, db, &st[i]);
 	}
+	st[CHANGED].mtime++;
+	unlink(row[GONE].filename);
+	gone = g_strdup(row[GONE].filename);
+	capture_start(&cap);
+	for (int i = 0; i < N; i++) {
+		if (i != UNSEEN)
+			__scan_file(&fs, row[i].filename, db, &st[i]);
+		if (i == ALONE)		/* below two roots */
+			__scan_file(&fs, row[i].filename, db, &st[i]);
+		file_cleanup(&row[i]);
+	}
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(NULL);
 	before = (int)fs.rows.n;
 	exec(db, "delete from files where ino = 910974");	/* CHANGED */
 	rehash_lone_files(&fs, db);
@@ -851,6 +855,45 @@ MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
 	mu_check(fs.rows.rows[1].f.mtime == st[ALONE].mtime);
 	mu_check(strstr(err, gone) != NULL);
 	mu_check(fs.seen.nlone == 0);
+}
+
+MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
+	deduped_files_left_alone(FILE_HASH_KINDS_KNOWN);
+}
+
+/* 1.16.1 and older deleted the extent rows as well, and said nothing. */
+MU_TEST(test_an_older_binarys_deduped_file_is_treated_as_this_ones) {
+	deduped_files_left_alone(0);
+}
+
+/*
+ * ... and is hashed again by the run that finds it alone, on disk too, where
+ * the listing's snapshot does not show what the writer noted of its hashes.
+ */
+MU_TEST(test_an_older_row_is_looked_at_in_the_run_that_marks_it) {
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(file_cleanup) struct file row = {0};
+	_cleanup_(rb_free) struct filescan fs;
+	g_autofree char *path = NULL;
+	struct walk_stat st;
+
+	scratch_make(dir, "older");
+	path = g_strdup_printf("%s/hashfile", dir);
+	db = dbfile_open_handle(path);
+	if (!db)
+		abort();
+	st = kinds_row(db, dir, 910990, FILE_SCAN_CHECKED, &row);
+	rb_init(&fs);
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(path);
+	fs.params.hash.extent_hashes = true;
+	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_check(!(kinds_stored(db, 910990) & FILE_HASH_KINDS_KNOWN));
+	rehash_lone_files(&fs, db);
+	mu_assert_int_eq(1, fs.rows.n);
+	scan_read_flush(&fs);
 }
 
 /* An only_whole_files run has no use for extent hashes, and looks for no copy. */
@@ -903,8 +946,8 @@ MU_TEST(test_a_file_that_cannot_be_opened_keeps_its_hashes) {
 /*
  * A row from a binary that did not say which hashes it computed: the stored
  * ones tell, once. What they tell is written down, whichever kind this run
- * needs, so a later run that finds the rows deleted by the dedupe phase still
- * knows. What the row said before stays: the kernel refused this file.
+ * needs, and a later run goes by that. What the row said before stays: the
+ * kernel refused this file.
  */
 MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
@@ -936,6 +979,10 @@ MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	fs.params.hash.extent_hashes = true;
 	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
 	mu_assert_int_eq(0, fs.rows.n);
+	/* Without either kind, as a deduped file: settled after the walk. */
 	mu_assert_int_eq(0, __scan_file(&fs, bare.filename, db, &none));
+	mu_assert_int_eq(0, fs.rows.n);
+	rehash_lone_files(&fs, db);
 	mu_assert_int_eq(1, fs.rows.n);
+	mu_check(fs.rows.rows[0].f.ino == 910952);
 }

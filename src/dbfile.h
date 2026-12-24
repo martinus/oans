@@ -568,8 +568,9 @@ int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
 /*
  * The kinds of hashes a file has, as FILE_EXTENT_HASHES and FILE_BLOCK_HASHES,
  * read from its rows: for a row without FILE_HASH_KINDS_KNOWN. An inlined file
- * has both, as no run stores rows for it. So does a member of a whole-file
- * group have its extent hashes: the dedupe phase deleted the rows. 0 on error,
+ * has both, as no run stores rows for it. A deduped member of a whole-file group
+ * has no extent hashes: that phase deleted them, and the scan looks whether it
+ * still has a copy before it hashes it again (rehash_lone_files()). 0 on error,
  * which costs hashing the file again.
  */
 unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);

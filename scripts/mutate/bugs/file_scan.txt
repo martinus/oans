@@ -328,7 +328,7 @@
 # block-level duplicate, and an ordinary run after an only_whole_files one no
 # extent. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
 <<<
-	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row))) {
+	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
 ===
 	if (lacks && 0) {
 >>>
@@ -437,19 +437,19 @@
 # Not shipped, as are the rest: on every run, since its next dedupe deletes the
 # extent rows again. Caught by the same test.
 <<<
-		    !row_was_deduped(&row) ||
+		    !row_was_deduped(&row, row_kinds(db, &row)) ||
 		    dbfile_in_whole_file_group(db, row.id))
 ===
-		    !row_was_deduped(&row))
+		    !row_was_deduped(&row, row_kinds(db, &row)))
 >>>
 
 # a copy that is hashed again in this run is not counted
 # A pair of which one file is touched before every run had the other hashed on
 # every run too. Caught by the same test.
 <<<
-	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
 ===
-	if (current && fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+	if (current && fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
 >>>
 
 # a file left alone keeps its generation
@@ -463,16 +463,27 @@
 # On every run, since it stores no extent hashes. Caught by
 # test_an_only_whole_files_run_leaves_a_deduped_file_alone.
 <<<
-	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile))
+	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
 ===
-	if (row_was_deduped(&dbfile))
+	if (row_was_deduped(&dbfile, has))
 >>>
 
 # a deduped file is hashed again with its copies still there
 # Every rerun hashed every duplicate. Caught by
 # test_a_deduped_file_left_alone_is_hashed_again.
 <<<
-	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row))) {
+	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
 ===
 	if (lacks) {
+>>>
+
+# an older binary's row is not looked at in the run that marks it
+# Its new bits are in the writer's batch, the listing's snapshot has the old
+# ones: the file left alone is hashed again a run late. Caught by
+# test_an_older_row_is_looked_at_in_the_run_that_marks_it.
+<<<
+		    !row_was_deduped(&row, row_kinds(db, &row)) ||
+===
+		    !(row.flags & FILE_HASH_KINDS_KNOWN) ||
+		    !row_was_deduped(&row, row.flags) ||
 >>>

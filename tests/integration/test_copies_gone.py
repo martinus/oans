@@ -12,10 +12,15 @@ from harness import DuperemoveTest, FILE_FLAGS, requires_reflink
 
 KiB, MiB = 1 << 10, 1 << 20
 EXTENTS = FILE_FLAGS["FILE_EXTENT_HASHES"]
+KIND_FLAGS = (EXTENTS | FILE_FLAGS["FILE_BLOCK_HASHES"] |
+              FILE_FLAGS["FILE_HASH_KINDS_KNOWN"])
+PARTIAL = "--dedupe-options=partial"
+WHOLE = "--dedupe-options=only_whole_files"
 
 
-@requires_reflink
-class CopiesGoneTest(DuperemoveTest):
+class DedupedPairTest(DuperemoveTest):
+    """a and b, deduped as whole files, and what a run does to their rows."""
+
     def setUp(self):
         super().setUp()
         self.shared = os.urandom(MiB)
@@ -59,6 +64,9 @@ class CopiesGoneTest(DuperemoveTest):
         """c's shared extent, behind its own head, is a's."""
         self.assertShared(self.a, c)
 
+
+@requires_reflink
+class CopiesGoneTest(DedupedPairTest):
     def test_the_rows_say_what_they_have(self):
         self.assertFalse(self.claims_extents(self.a))
         self.assertSettled()
@@ -125,29 +133,143 @@ class CopiesGoneTest(DuperemoveTest):
         self.assertSettled()
 
     def test_partial_mode_and_pruned_block_hashes(self):
-        partial = "--dedupe-options=partial"
-        self.run_dedupe(partial)
-        self.assertSettled(partial)
+        self.run_dedupe(PARTIAL)
+        self.assertSettled(PARTIAL)
         self.dm("--prune-block-hashes")
         self.assertDmOk()
         before = self.rows()
-        self.run_dedupe(partial)
+        self.run_dedupe(PARTIAL)
         self.assertNotIn(before[self.a], self.rows().values())
         os.unlink(self.b)
-        self.run_dedupe(partial)
-        self.run_dedupe(partial)
+        self.run_dedupe(PARTIAL)
+        self.run_dedupe(PARTIAL)
         self.assertTrue(self.claims_extents(self.a))
-        self.assertSettled(partial)
+        self.assertSettled(PARTIAL)
 
     def test_whole_file_runs_leave_it_alone(self):
-        whole = "--dedupe-options=only_whole_files"
         os.unlink(self.b)
-        self.run_dedupe(whole)
-        self.assertSettled(whole)
+        self.run_dedupe(WHOLE)
+        self.assertSettled(WHOLE)
         self.assertFalse(self.claims_extents(self.a))
         self.run_dedupe()
         self.assertTrue(self.claims_extents(self.a))
         self.assertSettled()
+
+
+@requires_reflink
+class OlderReleaseTest(DedupedPairTest):
+    """The same rows without the bits that say which hashes they have, which
+    1.16.1 and older did not know. (test_hashfile_compat.py has the same from
+    hashfiles such releases wrote.)"""
+
+    def forget_kinds(self):
+        self.hf_exec(f"update files set flags = flags & ~{KIND_FLAGS}")
+
+    def hashed(self, *opts):
+        """The names of the files a run hashes."""
+        before = self.rows()
+        self.run_dedupe(*opts)
+        return sorted(os.path.basename(n) for n, i in self.rows().items()
+                      if before.get(n) != i)
+
+    def assertHashed(self, names, *opts):
+        """... by the first run after the upgrade, and none by the next."""
+        self.forget_kinds()
+        self.assertEqual(names, self.hashed(*opts))
+        self.assertEqual([], self.hashed(*opts))
+
+    def test_files_with_their_copies_are_left_alone(self):
+        self.write("t/single", os.urandom(MiB))
+        self.sync()
+        self.run_dedupe()
+        self.assertHashed([])
+        self.assertFalse(self.claims_extents(self.a))
+        self.assertTrue(self.claims_extents(self.path("t/single")))
+
+    def test_a_copy_deleted_after_the_upgrade(self):
+        self.assertHashed([])
+        os.unlink(self.b)
+        c = self.copy("t/c", os.urandom(128 * KiB))
+        self.sync()
+        self.assertEqual(["c"], self.hashed())
+        self.assertEqual(["a"], self.hashed())
+        self.assertTailShared(c)
+        self.assertSettled()
+
+    def test_a_copy_the_older_release_forgot(self):
+        """Its row is gone at the upgrade: the first run hashes a."""
+        os.unlink(self.b)
+        c = self.copy("t/c", os.urandom(128 * KiB))
+        self.sync()
+        self.run_dedupe()
+        self.assertNotShared(self.a, c)
+        self.assertHashed(["a"])
+        self.assertTailShared(c)
+
+    def test_a_copy_outside_the_scan(self):
+        os.makedirs(self.path("u"))
+        os.rename(self.b, self.path("u/b"))
+        self.dm("-dr", self.path("t"), self.path("u"))
+        self.assertDmOk()
+        self.assertHashed([])
+
+    def test_a_pair_not_deduped_yet(self):
+        """It has its extent hashes."""
+        self.mkdup("t/new1", "t/new2", MiB)
+        self.sync()
+        self.dm("-r", self.path("t"))
+        self.assertDmOk()
+        self.forget_kinds()
+        self.dm("-r", self.path("t"))
+        self.assertDmOk()
+        self.assertTrue(self.claims_extents(self.path("t/new1")))
+        self.assertFalse(self.claims_extents(self.a))
+
+    def test_files_without_a_row_to_go_by(self):
+        """Nothing tells what an older release computed for a file whose hashes
+        have no rows, so it is hashed again, once: zeroes for the block hashes
+        under --skip-zeroes, preallocated extents for the extent hashes."""
+        self.write("t/zeroes", bytes(MiB))
+        with open(self.path("t/prealloc"), "wb") as f:
+            os.posix_fallocate(f.fileno(), 0, 2 * MiB)
+        self.sync()
+        self.run_dedupe("--skip-zeroes")
+        self.assertHashed(["prealloc"], "--skip-zeroes")
+        self.run_dedupe("--skip-zeroes", PARTIAL)
+        self.assertHashed(["prealloc", "zeroes"], "--skip-zeroes", PARTIAL)
+
+    def test_a_switch_of_the_dedupe_options(self):
+        self.write("t/single", os.urandom(MiB))
+        self.sync()
+        self.run_dedupe()
+        self.assertHashed([], WHOLE)
+        self.assertEqual([], self.hashed())
+        self.assertHashed(["a", "b", "single"], PARTIAL)
+        self.assertEqual([], self.hashed())
+
+    def test_files_an_only_whole_files_run_hashed(self):
+        """They have no extent hashes either: the pair stands, as any pair."""
+        self.write("t/single", os.urandom(MiB))
+        self.sync()
+        os.unlink(self.hf)
+        self.run_dedupe(WHOLE)
+        self.assertHashed([], WHOLE)
+        self.assertHashed(["single"])
+
+    def test_a_hashfile_no_dedupe_touched(self):
+        os.unlink(self.hf)
+        self.dm("-qr", self.path("t"))
+        self.assertDmOk()
+        self.assertEqual(0, self.hf_scalar(
+            "select count(*) from sqlite_master "
+            "where name = 'idx_files_digest_size'"))
+        before = self.rows()
+        self.forget_kinds()
+        self.dm("-qr", self.path("t"))
+        self.assertDmOk()
+        self.assertEqual(before, self.rows())
+        self.assertTrue(self.claims_extents(self.a))
+        self.assertHashed([])
 
 
 if __name__ == "__main__":
