@@ -104,9 +104,12 @@ file is recorded once.
     **resumable**.
 
     If *FILE* does not exist it is created. A hashfile from `duperemove` or an
-    older `oans` is rebuilt; any other existing database is refused and left
-    untouched (exit status 1), since a mistyped path can name another
-    program's data. If it exists, `oans` compares the
+    older `oans` is rebuilt, and so is one with a damaged block size or dedupe
+    sequence: every file is hashed again, and the stored scan configuration
+    (see below) is kept. A rebuild that fails, on a full disk for example,
+    leaves the old hashfile as it was (exit status 1). Any other existing
+    database is refused and left untouched (exit status 1), since a mistyped
+    path can name another program's data. If it exists, `oans` compares the
     stored size/mtime of each recorded path and re-hashes only what changed.
     Paths that no longer exist on disk are pruned automatically (by existence,
     so files merely outside the paths scanned this run are kept); the database
@@ -128,7 +131,9 @@ file is recorded once.
     run replays as read-only forever, so `oans` warns on such a replay and
     prints the command to update it. If none of the stored paths still exist `oans` refuses rather
     than prune every entry — guarding against, e.g., an unmounted drive — while
-    individually missing paths are skipped with a warning.
+    individually missing paths are skipped with a warning. A hashfile without
+    a stored configuration, such as one from `duperemove`, is refused and left
+    as it is.
 
     When deduping from a hashfile, files that have not changed since they were
     last deduped are skipped.
@@ -675,8 +680,8 @@ See `docs/nas-quickstart.md` in the source tree for the full walkthrough.
   ~ Success.
 
 **1**
-  ~ A fatal error: invalid options, a hashfile that could not be opened, a
-    replay in which *none* of the stored paths still exist (`oans` refuses that
+  ~ A fatal error: invalid options, a hashfile that could not be opened or
+    written, a replay in which *none* of the stored paths still exist (`oans` refuses that
     rather than let the prune empty the hashfile), or a write to the hashfile
     that failed during the scan and took the files hashed in the last few
     seconds with it. The next run hashes those files again.

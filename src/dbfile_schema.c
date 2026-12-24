@@ -11,10 +11,10 @@
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
-#include <unistd.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pwd.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <sqlite3.h>
 #include <glib.h>
@@ -23,9 +23,6 @@
 #include "debug.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
-
-static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
-				     bool readonly, int lookaside);
 
 /*
  * Explain why a hashfile could not be opened. SQLite collapses most failures
@@ -120,13 +117,12 @@ static int dbfile_get_dbpath(sqlite3 *db, char *path)
 	return 0;
 }
 
-/* Best-effort: a read-only handle can't write the header, which is fine. */
-static void dbfile_stamp_application_id(sqlite3 *db)
+static int dbfile_stamp_application_id(sqlite3 *db)
 {
 	char sql[64];
 
 	snprintf(sql, sizeof(sql), "PRAGMA application_id = %d;", OANS_APP_ID);
-	sqlite3_exec(db, sql, NULL, NULL, NULL);
+	return dbfile_exec(db, sql);
 }
 
 /*
@@ -153,17 +149,21 @@ static int query_i64(sqlite3 *db, const char *sql, int64_t *out)
 enum hashfile_kind {
 	HASHFILE_NEW,		/* empty: no schema, no brand */
 	HASHFILE_OURS,		/* carries the oans brand */
-	HASHFILE_OLD,		/* an unbranded duperemove or pre-brand oans one */
+	HASHFILE_OLD,		/* an unbranded duperemove or pre-brand oans one,
+				 * or what is left of a first run that died */
 	HASHFILE_FOREIGN,	/* anything else: not ours to touch */
 };
+
+static int is_stranded(sqlite3 *db, bool *stranded);
 
 /*
  * What `db` is, asked before anything writes to it (#275). A mistyped
  * --hashfile can name another program's database, and every step of opening
  * one writes: the journal mode, the tables, the brand, and on a failed check
- * the unlink that recreates it. So only a file that is empty, or that is
+ * the rebuild that drops every table. So only a file that is empty, or that is
  * provably a hashfile, may reach them. An unbranded hashfile is recognised by
- * the config row every duperemove and oans version wrote.
+ * the config row every duperemove and oans version wrote, or by holding nothing
+ * but empty tables oans created (is_stranded()).
  *
  * Returns an SQLite error for a file that could not be asked - locked past the
  * busy timeout, say - so that it is never mistaken for a foreign one. A file
@@ -200,6 +200,14 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	ret = query_i64(db, "select count(*) from config where "
 			"keyname = 'version_major';", &v);
 	if (!ret && v)
+		*kind = HASHFILE_OLD;
+	if (ret || v)
+		return ret;
+
+	bool stranded;
+
+	ret = is_stranded(db, &stranded);
+	if (!ret && stranded)
 		*kind = HASHFILE_OLD;
 	return ret;
 }
@@ -289,7 +297,6 @@ static int dbfile_check(sqlite3 *db, struct dbfile_config *cfg)
 		return EIO;
 	}
 
-
 	if (strncasecmp(cfg->hash_type, HASH_TYPE, 8)) {
 		/* escape-ok: the hashfile is oans's own --hashfile argument,
 		 * not a name found in a scanned tree. */
@@ -301,14 +308,44 @@ static int dbfile_check(sqlite3 *db, struct dbfile_config *cfg)
 		return EINVAL;
 	}
 
-	if (cfg->blocksize != blocksize) {
-		vprintf("Using blocksize %uK from hashfile (%uK "
-			"blocksize requested).\n", cfg->blocksize/1024,
-			blocksize/1024);
-		blocksize = cfg->blocksize;
-	}
-
 	return 0;
+}
+
+/*
+ * What in the hashfile no oans wrote and this run could not work with, or NULL.
+ * Each of these once ran on: a block size of 0 divides by zero, and a
+ * generation past DEDUPE_SEQ_MAX is walked to window by window, wraps around,
+ * or comes back negative, below every watermark and so never deduped. The
+ * block size need not be one -b accepts today: older versions took any number
+ * in the range.
+ */
+static const char *hashfile_damage(sqlite3 *db, const struct dbfile_config *cfg)
+{
+	char sql[160];
+
+	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE)
+		return "its block size is out of range";
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX)
+		return "its dedupe sequence is out of range";
+
+	/* Two probes of idx_files_dedupeseq, not one scan. */
+	snprintf(sql, sizeof(sql), "select exists(select 1 from files where "
+		 "dedupe_seq > %d) or exists(select 1 from files where "
+		 "dedupe_seq < 0);", DEDUPE_SEQ_MAX);
+	if (dbfile_query_u64(db, sql))
+		return "a file's dedupe sequence is out of range";
+	return NULL;
+}
+
+/*
+ * Add a column, or find it there: "duplicate column name" is an SQLITE_ERROR,
+ * which a full disk or a lock is not.
+ */
+static int add_column(sqlite3 *db, const char *sql)
+{
+	int ret = sqlite3_exec(db, sql, NULL, NULL, NULL);
+
+	return ret == SQLITE_ERROR ? 0 : ret;
 }
 
 static int create_tables(sqlite3 *db)
@@ -328,11 +365,13 @@ static int create_tables(sqlite3 *db)
  * opened by name to dedupe), but UNIQUE is enforced on the hash so its
  * automatic index costs 8 bytes/row instead of a second copy of every path.
  */
-#define	CREATE_TABLE_FILES						\
+#define	CREATE_FILES_HEAD	/* as is_stranded() compares it */	\
 "CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY NOT NULL, "	\
 "filename TEXT NOT NULL, path_hash INTEGER NOT NULL, "			\
 "ino INTEGER, subvol INTEGER, size INTEGER, "				\
-"mtime INTEGER, dedupe_seq INTEGER, digest BLOB, "			\
+"mtime INTEGER, dedupe_seq INTEGER, digest BLOB, "
+#define	CREATE_TABLE_FILES						\
+CREATE_FILES_HEAD							\
 "flags INTEGER, UNIQUE(ino, subvol), UNIQUE(path_hash));"
 	ret = sqlite3_exec(db, CREATE_TABLE_FILES, NULL, NULL, NULL);
 	if (ret)
@@ -408,12 +447,14 @@ static int create_tables(sqlite3 *db)
 	 * One row per oans run (see dbfile_record_run): a timeline of what each
 	 * run reclaimed, for `--history` and the `--json` metrics export.
 	 */
-#define CREATE_TABLE_RUN_HISTORY					\
+#define CREATE_RUN_HISTORY_V12	/* the columns v1.2.0 began with */	\
 "CREATE TABLE IF NOT EXISTS run_history("				\
 "ts INTEGER NOT NULL, duration_ms INTEGER NOT NULL, "			\
 "files_scanned INTEGER NOT NULL, reclaimed INTEGER NOT NULL, "		\
 "groups INTEGER NOT NULL, kernel_bytes INTEGER NOT NULL, "		\
-"deduped INTEGER NOT NULL, "						\
+"deduped INTEGER NOT NULL"
+#define CREATE_TABLE_RUN_HISTORY					\
+CREATE_RUN_HISTORY_V12 ", "						\
 "skip_permission INTEGER NOT NULL DEFAULT 0, "				\
 "skip_unreadable INTEGER NOT NULL DEFAULT 0, "				\
 "skip_path_too_long INTEGER NOT NULL DEFAULT 0, "			\
@@ -432,8 +473,8 @@ static int create_tables(sqlite3 *db)
 	 * binary simply never selects these columns.
 	 *
 	 * "duplicate column name" is the expected steady state - every open
-	 * after the first hits it - so the error is discarded rather than
-	 * probed for with a PRAGMA table_info round-trip.
+	 * after the first hits it - so add_column() takes it for success
+	 * rather than probe with a PRAGMA table_info round-trip.
 	 */
 	/*
 	 * Extent count as of the scan that recorded the file. The dedupe phase
@@ -444,8 +485,9 @@ static int create_tables(sqlite3 *db)
 	 * hashfile gets the column with 0 everywhere, which ranks purely by
 	 * id, and an older binary never selects it.
 	 */
-	sqlite3_exec(db, "ALTER TABLE files ADD COLUMN nr_extents INTEGER NOT NULL DEFAULT 0",
-		     NULL, NULL, NULL);
+	ret = add_column(db, "ALTER TABLE files ADD COLUMN nr_extents INTEGER NOT NULL DEFAULT 0");
+	if (ret)
+		goto out;
 
 	static const char * const run_history_adds[] = {
 		"ALTER TABLE run_history ADD COLUMN skip_permission INTEGER NOT NULL DEFAULT 0",
@@ -454,15 +496,83 @@ static int create_tables(sqlite3 *db)
 		"ALTER TABLE run_history ADD COLUMN skip_unsupported_fs INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE run_history ADD COLUMN readonly_subvols INTEGER NOT NULL DEFAULT 0",
 	};
-	for (unsigned int i = 0; i < ARRAY_SIZE(run_history_adds); i++)
-		sqlite3_exec(db, run_history_adds[i], NULL, NULL, NULL);
-	ret = SQLITE_OK;
+	for (unsigned int i = 0; !ret && i < ARRAY_SIZE(run_history_adds); i++)
+		ret = add_column(db, run_history_adds[i]);
 
 out:
 	if (ret)
 		perror_sqlite(ret, "creating database tables");
 
 	return ret;
+}
+
+/*
+ * Whether an unbranded database is what a first run of oans 1.16.1 or older
+ * left when it died while creating the hashfile: it committed each table by
+ * itself, then the brand, then the config rows, so a kill or a full disk in
+ * between left tables that every later run took for another program's.
+ *
+ * Told apart from one by two things together: every object in it is a table
+ * oans creates, down to the text of its CREATE statement (which no version has
+ * changed except by adding columns), or an index on one; and no table has a
+ * row, so rebuilding it loses nothing.
+ */
+static int is_stranded(sqlite3 *db, bool *stranded)
+{
+	static const char * const creates[] = {
+		CREATE_TABLE_CONFIG, CREATE_FILES_HEAD, CREATE_TABLE_EXTENTS,
+		CREATE_TABLE_BLOCKS, CREATE_TABLE_SCAN_ROOTS,
+		CREATE_TABLE_SCAN_EXCLUDES, CREATE_TABLE_SCAN_CHECKPOINTS,
+		CREATE_RUN_HISTORY_V12,
+	};
+	static const char created[] = "CREATE TABLE IF NOT EXISTS ";
+	static const char stored[] = "CREATE TABLE ";	/* as SQLite keeps it */
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int64_t v;
+	int ret;
+
+	*stranded = false;
+	ret = query_i64(db, "select count(*) from sqlite_master where "
+			"type not in ('table', 'index') or (type = 'index' and "
+			"name not like 'sqlite_autoindex_%' and "
+			"name <> 'idx_files_dedupeseq');", &v);
+	if (ret || v)
+		return ret;
+
+	ret = sqlite3_prepare_v2(db, "select sql, "
+		"printf('select exists(select 1 from \"%w\");', name) "
+		"from sqlite_master where type = 'table';", -1, &stmt, NULL);
+	if (ret)
+		return ret;
+	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const char *sql = (const char *)sqlite3_column_text(stmt, 0);
+		bool ours = false;
+
+		if (!sql || strncmp(sql, stored, strlen(stored)))
+			return 0;
+		sql += strlen(stored);
+		for (unsigned int i = 0; i < ARRAY_SIZE(creates); i++) {
+			const char *c = creates[i] + strlen(created);
+			size_t len = strlen(c);
+
+			/* SQLite keeps the text without the ";". A table
+			 * ALTER added columns to has a creates[] entry that
+			 * ends where it puts them. */
+			if (c[len - 1] == ';')
+				len--;
+			ours |= !strncmp(sql, c, len);
+		}
+		if (!ours)
+			return 0;
+		ret = query_i64(db, (const char *)sqlite3_column_text(stmt, 1),
+				&v);
+		if (ret || v)
+			return ret;
+	}
+	if (ret != SQLITE_DONE)
+		return ret;
+	*stranded = true;
+	return 0;
 }
 
 static int create_indexes(sqlite3 *db)
@@ -580,12 +690,128 @@ static int dbfile_set_modes(sqlite3 *db, bool readonly)
  */
 bool hashfile_rebuilt;
 
-static int dbfile_prepare(sqlite3 **db_p, bool readonly, int lookaside)
+/* Every table and index of the current format, the brand, and the config. */
+static int init_schema(sqlite3 *db, struct dbfile_config *cfg)
 {
-	sqlite3 *db = *db_p;
+	int64_t app_id;
+	int ret;
+
+	ret = create_tables(db);
+	if (!ret)
+		ret = create_indexes(db);
+	if (!ret)
+		ret = query_i64(db, "PRAGMA application_id;", &app_id);
+	if (ret)
+		return ret;
+
+	/*
+	 * dbfile_identify() let only an empty file or one to rebuild through
+	 * unbranded, so one without the brand here is new and ours: brand it
+	 * before the strict check below. (The in-memory database is new on its
+	 * first handle.)
+	 */
+	if (app_id == 0) {
+		ret = dbfile_stamp_application_id(db);
+		if (ret)
+			return ret;
+		hashfile_rebuilt = true;
+	}
+	return read_config(db, cfg);
+}
+
+/*
+ * Drop every table and view, indexes with them, and the brand. `files` goes
+ * last: once no table references it, SQLite drops it without deleting its rows
+ * one by one.
+ */
+static int drop_schema(sqlite3 *db)
+{
+	char **drops;
+	int n, ret;
+
+	ret = load_string_rows(db, "select printf('drop %s \"%w\";', type, name) "
+			       "from sqlite_master where type in ('table', "
+			       "'view') and name not like 'sqlite\\_%' escape "
+			       "'\\' order by type = 'table', name = 'files';",
+			       &drops, &n);
+	if (ret)
+		return ret;
+	for (int i = 0; i < n; i++) {
+		if (!ret)
+			ret = dbfile_exec(db, drops[i]);
+		free(drops[i]);
+	}
+	free(drops);
+	return ret ? ret : dbfile_exec(db, "PRAGMA application_id = 0;");
+}
+
+/* dbfile_prepare()'s work, in its transaction. */
+static int prepare_in_trans(sqlite3 *db, bool rebuild)
+{
 	struct dbfile_config cfg;
 	int ret;
-	char dbpath[PATH_MAX + 1];
+
+	if (!rebuild) {
+		const char *damage = NULL;
+
+		ret = init_schema(db, &cfg);
+		if (ret)
+			return ret;
+		rebuild = dbfile_check(db, &cfg) != 0;
+		if (!rebuild)
+			damage = hashfile_damage(db, &cfg);
+		if (damage) {
+			eprintf("The hashfile is damaged: %s. Every file is "
+				"hashed again.\n", damage);
+			rebuild = true;
+		}
+	}
+
+	if (rebuild) {
+		struct scan_config sc;
+		int have;
+
+		eprintf("Recreating hashfile ..\n");
+		/*
+		 * A scheduled job replays this: it must outlive the rebuild,
+		 * and one that cannot be read stops it.
+		 */
+		have = read_scan_config(db, &sc);
+		ret = have < 0 ? SQLITE_ERROR : drop_schema(db);
+		if (!ret)
+			ret = init_schema(db, &cfg);
+		if (!ret && have > 0)
+			ret = write_scan_config(db, &sc);
+		scan_config_free(&sc);
+		if (ret)
+			return ret;
+	}
+
+	if (cfg.blocksize != blocksize) {
+		vprintf("Using blocksize %uK from hashfile (%uK "
+			"blocksize requested).\n", cfg.blocksize/1024,
+			blocksize/1024);
+		blocksize = cfg.blocksize;
+	}
+
+	/* May store the default config, if fields were missing
+	 * or if the database did not exist
+	 */
+	return __dbfile_sync_config(db, &cfg);
+}
+
+/*
+ * Bring the hashfile to the current format: create it, upgrade it, or, with
+ * `rebuild` or when this binary cannot use what is in it, start it over.
+ *
+ * All in one transaction. A run that dies or fails to write anywhere in here
+ * leaves the file as it was: still empty, still the old format, or still
+ * holding every row and the stored scan config of a file to be rebuilt. The
+ * rebuild drops the tables rather than the file for the same reason.
+ */
+static int dbfile_prepare(sqlite3 *db, bool readonly, bool rebuild)
+{
+	int ret;
 
 	/*
 	 * Read-only open (report modes: --stats/--history/--json/-L): verify the
@@ -595,83 +821,26 @@ static int dbfile_prepare(sqlite3 **db_p, bool readonly, int lookaside)
 	 * for the WAL write lock (and never clobber a foreign file).
 	 */
 	if (readonly) {
+		struct dbfile_config cfg;
+
 		if (read_config(db, &cfg))
 			return -1;
 		return dbfile_check(db, &cfg);
 	}
 
-	ret = create_tables(db);
-	if (ret) {
-		perror_sqlite(ret, "creating tables");
-		return ret;
-	}
-
-	ret = create_indexes(db);
-	if (ret) {
-		perror_sqlite(ret, "creating indexes");
-		return ret;
-	}
-
-	ret = dbfile_get_dbpath(db, dbpath);
+	/* The write lock at once: taken after a read, it could not be waited
+	 * for once another process had written in between. */
+	ret = dbfile_exec(db, "begin immediate");
 	if (ret)
 		return ret;
-
-	/*
-	 * dbfile_identify() let only an empty file through unbranded, so one
-	 * without the brand here is new and ours: brand it before the strict
-	 * check below. (The in-memory database is new on its first handle.)
-	 */
-	if (dbfile_query_u64(db, "PRAGMA application_id;") == 0) {
-		dbfile_stamp_application_id(db);
-		hashfile_rebuilt = true;
-	}
-
-	ret = read_config(db, &cfg);
-	if (ret) {
-		perror_sqlite(ret, "reading initial db config");
-		return ret;
-	}
-
-	ret = dbfile_check(db, &cfg);
-	if (ret && strcmp("(null)", dbpath) != 0) {
-		eprintf("Recreating hashfile ..\n");
-		sqlite3_close(db);
-		/* longpath-ok: the hashfile itself. */
-	ret = unlink(dbpath);
-		if ( ret && errno != ENOENT) {
-			ret = errno;
-			eprintf("Error %d while unlinking old "
-				"db file \"%s\" : %s\n", ret, dbpath,
-				strerror(ret));
-			return ret;
-		}
-
-		/*
-		 * Hand the freshly-opened handle back to the caller: dbfile_prepare
-		 * took *db_p by reference precisely so this replacement propagates.
-		 * The old handle was just closed above; returning it (as the by-value
-		 * version did) left the caller using freed memory and leaking this new
-		 * one.
-		 */
-		db = __dbfile_open_handle(dbpath, false, false, lookaside);
-		*db_p = db;
-		if (!db)
-			return -1;
-		return dbfile_prepare(db_p, false, lookaside);
-	}
-
-	/* May store the default config, if fields were missing
-	 * or if the database did not exist
-	 */
-	ret = __dbfile_sync_config(db, &cfg);
-	if (ret) {
-		perror_sqlite(ret, "sync db config");
-		return ret;
-	}
-
-	return 0;
+	ret = prepare_in_trans(db, rebuild);
+	if (!ret)
+		ret = dbfile_commit_trans(db);
+	/* SQLite may have rolled back by itself, on a full disk say. */
+	if (ret && !sqlite3_get_autocommit(db))
+		dbfile_abort_trans(db);
+	return ret;
 }
-
 
 #define MEMDB_FILENAME		"file::memory:?cache=shared"
 #define OPEN_FLAGS		(SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX|SQLITE_OPEN_URI)
@@ -757,6 +926,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 {
 	int ret;
 	sqlite3 *db;
+	bool rebuild = false;
 
 	bool memdb = !filename;
 
@@ -840,19 +1010,9 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 				sqlite3_close(db);
 				return NULL;
 			}
-			eprintf("Recreating hashfile ..\n");
-			sqlite3_close(db);
-			/* longpath-ok: the hashfile itself. */
-			if (unlink(filename) && errno != ENOENT) {
-				ret = errno;
-				/* escape-ok: oans's own --hashfile argument. */
-				eprintf("Error %d while unlinking old db file "
-					"\"%s\" : %s\n", ret, filename,
-					strerror(ret));
-				return NULL;
-			}
-			return __dbfile_open_handle(filename, true, false,
-						    lookaside);
+			make_new_hashfile_private(db);
+			rebuild = true;
+			break;
 		case HASHFILE_FOREIGN:
 			/* escape-ok: oans's own --hashfile argument. */
 			if (app_id)
@@ -870,13 +1030,13 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	}
 
 	ret = dbfile_set_modes(db, readonly);
+	if (!ret)
+		ret = dbfile_prepare(db, readonly, rebuild);
 	if (ret) {
-		sqlite3_close(db);
-		return NULL;
-	}
-
-	ret = dbfile_prepare(&db, readonly, lookaside);
-	if (ret) {
+		if (!readonly)
+			/* escape-ok: oans's own --hashfile argument. */
+			eprintf("Error: cannot write hashfile %s: %s\n",
+				filename, sqlite3_errstr(ret));
 		sqlite3_close(db);
 		return NULL;
 	}
@@ -1296,6 +1456,29 @@ struct dbhandle *dbfile_open_scan_writer(char *filename)
 struct dbhandle *dbfile_open_handle_ro(char *filename)
 {
 	return open_handle(filename, true, 0);
+}
+
+int dbfile_has_scan_config(char *filename)
+{
+	enum hashfile_kind kind;
+	struct scan_config sc;
+	int64_t app_id;
+	sqlite3 *db;
+	int have = 1;
+
+	if (!sqlite3_open_v2(filename, &db, OPEN_FLAGS, NULL)) {
+		sqlite3_busy_timeout(db, 30000);
+		if (!dbfile_identify(db, &app_id, &kind)) {
+			if (kind == HASHFILE_NEW) {
+				have = 0;
+			} else if (kind != HASHFILE_FOREIGN) {
+				have = read_scan_config(db, &sc);
+				scan_config_free(&sc);
+			}
+		}
+	}
+	sqlite3_close(db);
+	return have;
 }
 
 /*

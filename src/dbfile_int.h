@@ -17,6 +17,7 @@
 #include "debug.h"
 
 struct dbfile_config;
+struct scan_config;
 
 struct stmts {
 	sqlite3_stmt *insert_block;
@@ -114,6 +115,10 @@ struct dbhandle {
 int read_config(sqlite3 *db, struct dbfile_config *cfg);	/* dbfile_history.c */
 int load_string_rows(sqlite3 *db, const char *sql,
 		     char ***out, int *nout);			/* dbfile_history.c */
+/* dbfile_load_scan_config() and dbfile_store_scan_config() on a raw handle, the
+ * store in the caller's transaction (dbfile_history.c). */
+int read_scan_config(sqlite3 *db, struct scan_config *sc);
+int write_scan_config(sqlite3 *db, const struct scan_config *sc);
 /* Set when this run built the hashfile from scratch (dbfile_schema.c). */
 extern bool hashfile_rebuilt;
 

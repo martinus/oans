@@ -436,7 +436,10 @@ Every hashfile carries `PRAGMA application_id` set to `"oans"`, and
 before anything is written: an empty file becomes a new hashfile, an oans
 hashfile is opened, an old duperemove hashfile is rebuilt by a scan, and
 anything else (a mistyped `--hashfile` naming another program's database) is
-refused untouched.
+refused untouched. Creating, upgrading or rebuilding the file is one
+transaction (`dbfile_prepare()`), so a run that dies or finds the disk full in
+the middle leaves the file as it was. A rebuild drops the tables and keeps the
+stored scan configuration.
 
 The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
 [`dbfile.h`](../src/dbfile.h), 5.0 today. A hashfile with another version is

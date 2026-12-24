@@ -33,7 +33,7 @@ paths:
 - `adopt_resume()` (`scan_hash.c`) refuses a checkpoint without extent state past the start of a data extent (#281): an `only_whole_files` checkpoint resumed by a default run stored a partial extent digest.
 - Mark it seen (`scan_seen_mark_inode` + `scan_seen_mark_file`, done by `__scan_file()`) or two workers hash it. Pinned via `run_history.files_scanned` (2 instead of 1).
 - Seed after the roots, before the walkers and the consume loop. `scan_file()` (`scan_roots_add()`) seeds every root first, and `check_root()` locks the filesystem there, so `walk_would_reach()`'s `fs_lock_same_fs()` has a lock to check against (it aborts on none). Queued then, they precede everything the walkers find (only regular-file roots come earlier). The walkers start next and open no hashfile connection: they never read it.
-- Open no handle while a write transaction is held: `dbfile_open_handle()` (`CREATE TABLE IF NOT EXISTS`) then cannot get the write lock and aborts.
+- Open no handle while a write transaction is held: `dbfile_open_handle()` (`begin immediate`) then cannot get the write lock and fails after the busy timeout.
 
 # Interrupts and hooks
 

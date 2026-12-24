@@ -24,6 +24,13 @@ struct dbfile_config;
 #define DB_FILE_MINOR	0
 
 /*
+ * The highest scan generation (files.dedupe_seq, config dedupe_sequence):
+ * dbfile_store_file_info() stores a signed int. A hashfile with one past it, or
+ * below 0, is damaged and is rebuilt when a scan opens it.
+ */
+#define DEDUPE_SEQ_MAX	INT32_MAX
+
+/*
  * SQLite application_id stamped into every oans hashfile ("oans" in ASCII).
  * oans requires this brand: dbfile_check() refuses any hashfile that does not
  * carry it (a foreign file, or a pre-brand/duperemove one). A brand-new empty
@@ -98,6 +105,14 @@ struct dbhandle *dbfile_open_handle(char *filename);
 /* Read-only open for report modes: no writes, safe to run while another oans
  * is deduping the same hashfile. NULL if missing or not an oans hashfile. */
 struct dbhandle *dbfile_open_handle_ro(char *filename);
+/*
+ * Whether a bare `oans --hashfile=X` finds a scan configuration in `filename`
+ * to replay: 1, 0 for none, < 0 when it could not be read (and why was
+ * printed). Asked before dbfile_open_handle(), which creates, upgrades or
+ * rebuilds the file: a replay that has to be refused must leave it alone. 1
+ * also for a file that open refuses, which then says why.
+ */
+int dbfile_has_scan_config(char *filename);
 void dbfile_close_handle(struct dbhandle *db);
 
 /*

@@ -92,9 +92,10 @@
 ===
 >>>
 
-# any config table makes a database an old hashfile, to be unlinked
-# An unbranded hashfile is rebuilt, which starts with unlink(). A config table
-# is a common name; the version_major row is what only a hashfile has.
+# any config table makes a database an old hashfile, to be emptied
+# An unbranded hashfile is rebuilt, which starts with dropping every table. A
+# config table is a common name; the version_major row is what only a hashfile
+# has.
 <<<
 	if (!ret && v)
 		*kind = HASHFILE_OLD;
@@ -353,4 +354,190 @@
 	return open_handle(filename, false, HANDLE_LOOKASIDE_SLOTS);
 ===
 	return open_handle(filename, false, 0);
+>>>
+
+# ---------------------------------------------------------------- the open
+
+# what a killed first run left is another program's
+# Shipped up to 1.16.1, which made such files and refused them ever after.
+# Caught by test_dbfile_identify_knows_what_a_killed_first_run_left.
+<<<
+	if (!ret && stranded)
+		*kind = HASHFILE_OLD;
+===
+	(void)stranded;
+>>>
+
+# a half-made hashfile is known by its table names alone
+# Not shipped, as are the next two: a rebuild drops every table, so what it
+# takes for oans's leftovers must be nobody else's data. Caught by the same test.
+<<<
+		if (!ours)
+			return 0;
+===
+>>>
+
+# a half-made hashfile may have rows
+<<<
+		if (ret || v)
+			return ret;
+	}
+	if (ret != SQLITE_DONE)
+===
+		if (ret)
+			return ret;
+	}
+	if (ret != SQLITE_DONE)
+>>>
+
+# a half-made hashfile may have views and triggers of somebody's
+<<<
+			"type not in ('table', 'index') or (type = 'index' and "
+===
+			"(type = 'index' and "
+>>>
+
+# the files table with its added column is not oans's
+# Never shipped: ALTER puts a new column before the constraints, so comparing
+# the whole statement refuses a run killed after the upgrade. Caught by
+# test_dbfile_identify_knows_what_a_killed_first_run_left.
+<<<
+		CREATE_TABLE_CONFIG, CREATE_FILES_HEAD, CREATE_TABLE_EXTENTS,
+===
+		CREATE_TABLE_CONFIG, CREATE_TABLE_FILES, CREATE_TABLE_EXTENTS,
+>>>
+
+# the hashfile is created statement by statement
+# Shipped up to 1.16.1: a kill or a full disk between two of them left tables
+# without the brand. Caught by
+# test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file.
+<<<
+	ret = dbfile_exec(db, "begin immediate");
+	if (ret)
+		return ret;
+	ret = prepare_in_trans(db, rebuild);
+	if (!ret)
+		ret = dbfile_commit_trans(db);
+===
+	ret = prepare_in_trans(db, rebuild);
+>>>
+
+# an open that failed keeps its transaction
+# Not shipped. The connection is closed next, which rolls back; but nothing
+# says so there. Caught by the same test.
+<<<
+	if (ret && !sqlite3_get_autocommit(db))
+		dbfile_abort_trans(db);
+===
+>>>
+
+# the rebuild commits the empty file before it fills it
+# The shape shipped up to 1.16.1, which unlinked the old file first: a full
+# disk then left neither. Caught by
+# test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
+<<< additive
+		if (!ret)
+			ret = init_schema(db, &cfg);
+		if (!ret && have > 0)
+===
+		if (!ret)
+			ret = dbfile_exec(db, "commit; begin immediate");
+		if (!ret)
+			ret = init_schema(db, &cfg);
+		if (!ret && have > 0)
+>>>
+
+# the rebuild loses the scan configuration
+# Shipped up to 1.16.1: a scheduled bare replay then failed on every run after
+# an upgrade that rebuilt its hashfile. Caught by
+# test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
+<<<
+		if (!ret && have > 0)
+			ret = write_scan_config(db, &sc);
+===
+>>>
+
+# a scan configuration that cannot be read is dropped in silence
+# Never shipped: the rebuild went on without it. Caught by the same test, which
+# compares every success with an undisturbed one.
+<<<
+		ret = have < 0 ? SQLITE_ERROR : drop_schema(db);
+===
+		ret = drop_schema(db);
+>>>
+
+# a failed ALTER always means the column is there
+# Shipped up to 1.16.1, which ignored its result: on a full disk the hashfile
+# had the brand and not the column. Caught by
+# test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file.
+<<<
+	return ret == SQLITE_ERROR ? 0 : ret;
+===
+	return ret ? 0 : ret;
+>>>
+
+# any block size is believed
+# Shipped up to 1.16.1, as was the next one: 0 divided by zero. Caught by
+# test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE)
+		return "its block size is out of range";
+===
+>>>
+
+# any generation is believed
+<<<
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX)
+		return "its dedupe sequence is out of range";
+===
+>>>
+
+# any file's generation is believed
+<<<
+	if (dbfile_query_u64(db, sql))
+		return "a file's dedupe sequence is out of range";
+===
+>>>
+
+# a block size only an older oans took is damage
+# Never shipped: -b wants a multiple of 4K today, 1.0 took 5000. Such a file
+# would be rehashed for nothing. Caught by the same test.
+<<<
+	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE)
+===
+	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE ||
+	    cfg->blocksize % MIN_BLOCKSIZE)
+>>>
+
+# an open that cannot write does not say which file
+# Shipped up to 1.16.1, after it had recreated the file 616 times. Caught by
+# test_dbfile_an_open_that_cannot_write_says_so_once.
+<<<
+	if (ret) {
+		if (!readonly)
+			/* escape-ok: oans's own --hashfile argument. */
+===
+	if (ret) {
+		if (0)
+			/* escape-ok: oans's own --hashfile argument. */
+>>>
+
+# an empty hashfile has something to replay
+# Not shipped: written with dbfile_has_scan_config(). Caught by
+# test_dbfile_has_scan_config_asks_without_writing.
+<<<
+			if (kind == HASHFILE_NEW) {
+				have = 0;
+===
+			if (kind == HASHFILE_NEW) {
+				have = 1;
+>>>
+
+# the run hashes with the block size asked for, not the hashfile's
+# Not shipped: the adoption moved here from dbfile_check(). Half the stored
+# block hashes would then be of another size. Caught by
+# test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+		blocksize = cfg.blocksize;
+===
 >>>

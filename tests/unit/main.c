@@ -252,6 +252,13 @@ MU_TEST_SUITE(test_suite) {
 	 * here only to be read beside the format it pins. */
 	MU_RUN(test_dbfile_the_format_matches_the_golden_file);
 	MU_RUN(test_dbfile_identify_touches_only_what_is_ours);
+	MU_RUN(test_dbfile_identify_knows_what_a_killed_first_run_left);
+	MU_RUN(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file);
+	MU_RUN(test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file);
+	MU_RUN(test_dbfile_a_rebuild_without_a_scan_config_stores_none);
+	MU_RUN(test_dbfile_a_scan_rebuilds_a_damaged_hashfile);
+	MU_RUN(test_dbfile_an_open_that_cannot_write_says_so_once);
+	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
 	MU_RUN(test_dbfile_removing_a_file_takes_its_hashes);
@@ -504,6 +511,7 @@ MU_TEST_SUITE(test_suite) {
 int main(int argc [[maybe_unused]], char *argv[]) {
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
+	MU_RUN(test_scan_config_can_replay_asks_before_the_open);
 	init_filerec();		/* this thread owns the filerec registry */
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);

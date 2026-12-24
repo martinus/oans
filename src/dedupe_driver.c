@@ -138,7 +138,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 * the same thing, so decide once. */
 	bool want_progress = !quiet || cfg->progress_json;
 
-	filescan_init(fs, &params, dd->config.dedupe_seq);
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+		return 1;
 	filescan_walk_begin(fs);
 	if (want_progress)
 		pscan_run();

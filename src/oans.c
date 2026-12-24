@@ -240,8 +240,9 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	 * path then left an empty hashfile behind (#284).
 	 */
 	if (req->nfiles == 0 && !req->stdin_list &&
-	    !hashfile_exists(req->opts.hashfile,
-			     "no files given to scan or replay"))
+	    (!hashfile_exists(req->opts.hashfile,
+			      "no files given to scan or replay") ||
+	     !can_replay(req->opts.hashfile)))
 		return 1;
 
 	*db = dbfile_open_handle(req->opts.hashfile);

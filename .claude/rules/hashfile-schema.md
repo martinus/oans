@@ -4,6 +4,7 @@ paths:
   - "src/dbfile_{schema,history,maint,report}.c"
   - "tests/integration/test_appid.py"
   - "tests/integration/test_hashfile_mode.py"
+  - "tests/integration/test_hashfile_open.py"
   - "tests/integration/test_readonly_reports.py"
   - "tests/integration/test_hashfile_compat.py"
   - "tests/integration/hashfile_fixtures.py"
@@ -18,10 +19,16 @@ paths:
 - Version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in `dbfile.h` (5.0); every hashfile gets `PRAGMA application_id = OANS_APP_ID` ("oans").
 - `dbfile_identify()` runs before anything writes (#275), because every open step writes and a mistyped `--hashfile` may name another program's database:
   - empty (no schema, application_id 0): new, branded;
-  - our brand: ours; a failed `dbfile_check()` recreates it;
+  - our brand: ours; a scan rebuilds it on a failed `dbfile_check()` or on `hashfile_damage()` (below);
   - unbranded with `config` row `version_major`: duperemove/pre-brand oans, rebuilt by a scan, refused by a report;
+  - unbranded, nothing but empty tables with oans's own CREATE text (`is_stranded()`): what a first run of 1.16.1 or older left when it died before the brand; as the line above. One row, or one foreign table, view, trigger or index, makes it foreign. `ALTER TABLE ADD COLUMN` writes the new column before the table constraints, not at the end, so an altered table is compared only up to there (`CREATE_FILES_HEAD`, `CREATE_RUN_HISTORY_V12`): give the next altered table such a macro.
   - anything else, including another brand: refused untouched, exit 1.
   - A lock is not an answer: set the busy timeout first; only `SQLITE_NOTADB` means foreign, other errors are reported as themselves.
+- Creating, upgrading and rebuilding is one `begin immediate` transaction (`dbfile_prepare()`; only the journal mode and `chmod` are outside). Add no commit, and no step whose failure is ignored: the shipped version committed table by table, so a kill left a file every later run refused, and rebuilt by unlink and recursion, so a full disk ended in a stack overflow with the old file gone.
+  - A rebuild drops the tables in place (`drop_schema()`) and writes the scan config back (`read_scan_config()`/`write_scan_config()`); a config that cannot be read fails the open.
+  - `add_column()` ignores only `SQLITE_ERROR` ("duplicate column name").
+  - Tests fail every step in turn through `sqlite3_set_authorizer()` (`deny_each_step()`, `test_dbfile.c`) and compare the database with what it was. Leave `SQLITE_FUNCTION` out: refused, it reads as a plain `SQLITE_ERROR`. `test_hashfile_open.py` does it with `RLIMIT_FSIZE` and SIGXFSZ ignored, which SQLite reports as a full disk.
+- `hashfile_damage()` rebuilds on values no version wrote and the run could not work with: a block size outside `MIN_BLOCKSIZE`..`MAX_BLOCKSIZE` (range only: older versions took 5000), a generation outside 0..`DEDUPE_SEQ_MAX`. `get_config_uint()` reads a value that does not fit as `UINT_MAX`, or its low 32 bits pass as sound. A report does not check: it uses neither. A checkpoint's state is checked where it is restored (`hash-resume.md`).
 - A report writes nothing: no `PRAGMA journal_mode = WAL`, no `create_tables()`, only the three `count_*` statements `dbfile_get_stats()` uses (others may name columns old hashfiles lack; that broke `--json`). For old `run_history` (no table in v1.1.x, five columns short in v1.2-v1.6) it creates a `TEMP VIEW run_history` reading missing columns as 0.
 - Bump `DB_FILE_MINOR` only for changes an old binary could misread, because `dbfile_check()` rebuilds on a differing `minor` (full re-scan). Never for additive changes (`CREATE TABLE IF NOT EXISTS`, optional `config` key; `create_tables()` runs every open) or removed keys (`autotune_io_threads`, left by `--autotune`).
 - A from-scratch build sets `hashfile_rebuilt` -> `dbfile_maybe_vacuum()` forces one `VACUUM` (un-vacuumed is ~15-20% larger); incremental runs vacuum only at >=25% free.

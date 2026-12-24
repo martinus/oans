@@ -1,0 +1,197 @@
+"""Opening a hashfile that cannot be written, is damaged, or was left half
+made by a run that died.
+
+Everything the open does to the file is one transaction, so whatever stops it
+leaves the file as it was. The unit suite fails every single step of it
+(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file and its
+neighbours); these run the binary against a file size limit, which SQLite
+reports as it does a full disk, and against hashfiles damaged between runs.
+"""
+
+import os
+import resource
+import signal
+import sqlite3
+import subprocess
+
+import hashfile_fixtures as fx
+from harness import DUPEREMOVE, DuperemoveTest, _settle_scratch
+
+OANS_APP_ID = 0x6F616E73  # ascii "oans"
+
+
+def limit_file_size(limit):
+    """preexec_fn: no file past `limit` bytes, and an error rather than a
+    signal for a write that would grow one."""
+    def set_limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    return set_limit
+
+
+class HashfileOpenTest(DuperemoveTest):
+    def setUp(self):
+        super().setUp()
+        for i in range(8):
+            self.mkrand(f"tree/f{i}", 65536)
+        self.tree = os.path.realpath(self.path("tree"))
+        _settle_scratch()
+
+    def dm(self, *args, settle=False, **kwargs):
+        """The tree is on disk since setUp(), and a syncfs() before each of
+        these many runs takes minutes on a busy disk."""
+        return super().dm(*args, settle=settle, **kwargs)
+
+    def limited(self, limit, *args):
+        """Run oans under a file size limit, as dm() otherwise does."""
+        proc = subprocess.run(
+            [DUPEREMOVE, "-q", "--io-threads=4", "--hashfile", self.hf, *args],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            timeout=60, restore_signals=False,
+            preexec_fn=limit_file_size(limit))
+        self.out, self.rc = proc.stdout, proc.returncode
+        self.assertNoSanitizerReport(self.out)
+
+    def config(self, key):
+        return self.hf_scalar("select keyval from config where keyname = ?",
+                              (key,))
+
+    def set_config(self, key, value):
+        self.hf_exec("update config set keyval = ? where keyname = ?",
+                     (value, key))
+
+    # -- a full disk -----------------------------------------------------------
+
+    def test_a_first_run_on_a_full_disk_fails_and_the_next_one_works(self):
+        """It called itself until the stack ran out, aborted, or left a file
+        every later run refused, depending on how much still fitted."""
+        failed = 0
+        for limit in range(0, 200 * 1024, 12 * 1024):
+            with self.subTest(limit=limit):
+                self.drop_hashfile()
+                self.limited(limit, "-r", self.tree)
+                self.assertIn(self.rc, (0, 1), self.out)
+                self.assertNotIn("Recreating", self.out)
+                if self.rc:
+                    failed += 1
+                    self.assertIn("rror", self.out)
+                self.scan(self.tree)
+                self.assertDmOk("the run after it")
+                self.assertNotIn("Recreating", self.out)
+                self.assertEqual(8, self.hf_count("files"))
+        self.assertGreater(failed, 4, "the limits reached no write")
+
+    def test_a_rebuild_on_a_full_disk_keeps_the_old_file(self):
+        self.scan(self.tree, "--min-filesize=4096")
+        self.assertDmOk()
+        self.hf_exec("pragma application_id = 0")    # to be rebuilt
+        size = os.path.getsize(self.hf)
+        failed = 0
+        for limit in (4096, 32 * 1024, 40 * 1024, 48 * 1024):
+            with self.subTest(limit=limit):
+                self.assertLess(limit, size, "the rebuild would fit")
+                self.limited(limit, "-r", self.tree)
+                self.assertEqual(1, self.rc, self.out)
+                failed += 1
+                self.assertEqual(0, self.hf_scalar("pragma application_id"))
+                self.assertEqual(8, self.hf_count("files"))
+                self.assertEqual(4096, self.config("opt_min_filesize"))
+        self.assertEqual(4, failed)
+        self.dm()       # and the scheduled job goes on as before
+        self.assertDmOk()
+        self.assertIn("Recreating", self.out)
+        self.assertEqual(4096, self.config("opt_min_filesize"))
+
+    # -- left by a first run that died -----------------------------------------
+
+    def test_a_file_a_killed_first_run_left_is_rebuilt(self):
+        """Up to 1.16.1 the tables were committed before the brand."""
+        self.scan(self.tree)
+        con = sqlite3.connect(self.hf)
+        try:
+            creates = [r[0] for r in con.execute(
+                "select sql from sqlite_master where sql is not null and "
+                "name not like 'idx_%digest%' order by rowid")]
+        finally:
+            con.close()
+        self.assertGreater(len(creates), 8)
+        for n in (1, 2, len(creates)):
+            with self.subTest(objects=n):
+                self.drop_hashfile()
+                con = sqlite3.connect(self.hf)
+                try:
+                    con.executescript(";".join(creates[:n]))
+                finally:
+                    con.close()
+                self.scan(self.tree)
+                self.assertDmOk()
+                self.assertIn("Recreating", self.out)
+                self.assertEqual(8, self.hf_count("files"))
+                self.assertEqual(OANS_APP_ID,
+                                 self.hf_scalar("pragma application_id"))
+
+    # -- a bare replay ---------------------------------------------------------
+
+    def test_a_bare_replay_rebuilds_with_the_stored_configuration(self):
+        """A hashfile of another format version is rebuilt. That emptied it
+        and only then looked for the configuration to replay."""
+        self.write("tree/small", b"x" * 5000)
+        _settle_scratch()
+        self.scan(self.tree, "--min-filesize=8192", "--exclude", "f7")
+        self.assertDmOk()
+        self.assertEqual(7, self.hf_count("files"))
+        self.set_config("version_minor", 1)
+        self.dm()
+        self.assertDmOk()
+        self.assertIn("Recreating", self.out)
+        self.assertEqual(0, self.config("version_minor"))
+        self.assertEqual(7, self.hf_count("files"))
+        self.assertEqual([(self.tree,)],
+                         self.hf_query("select path from scan_roots"))
+
+        self.dm()
+        self.assertDmOk("the next one")
+        self.assertNotIn("Recreating", self.out)
+        self.assertEqual(7, self.hf_count("files"))
+
+    def test_a_refused_bare_replay_leaves_the_file_alone(self):
+        """duperemove stores no configuration, so there is nothing to replay
+        and no reason to rebuild its file."""
+        fx.write_tree(self.tree)
+        _settle_scratch()
+        reference = os.path.join(self.work, "reference.db")
+        self.dm("-r", "--hashfile", reference, self.tree, hashfile=False)
+        fx.materialise(fx.read_fixture("duperemove-0.15"), self.hf, self.tree,
+                       reference)
+        empty = os.path.join(self.work, "empty.db")
+        self.write("empty.db", b"")
+        for path in (self.hf, empty):
+            with self.subTest(path=path):
+                with open(path, "rb") as f:
+                    before = f.read()
+                self.dm("--hashfile", path, hashfile=False)
+                self.assertEqual(1, self.rc, self.out)
+                self.assertIn("no stored scan configuration", self.out)
+                self.assertNotIn("Recreating", self.out)
+                with open(path, "rb") as f:
+                    self.assertEqual(before, f.read())
+
+    # -- damaged values --------------------------------------------------------
+
+    def test_damaged_values_are_rehashed(self):
+        """A block size of 0 divided by zero; a generation past the 32nd bit
+        was walked to a window at a time."""
+        self.scan(self.tree)
+        want = self.fingerprints()
+        for sql in ("update config set keyval = 0 where keyname = 'block_size'",
+                    "update config set keyval = 4294967296000 "
+                    "where keyname = 'dedupe_sequence'",
+                    "update files set dedupe_seq = 4000000000 where id = 3"):
+            with self.subTest(sql=sql):
+                self.hf_exec(sql)
+                self.dm("-r", self.tree, timeout=60)
+                self.assertDmOk()
+                self.assertIn("The hashfile is damaged: ", self.out)
+                self.assertEqual(want, self.fingerprints())
+                self.dm("-r", self.tree)
+                self.assertNotIn("damaged", self.out)

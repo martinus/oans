@@ -151,3 +151,13 @@
 			root, strerror(errno));
 ===
 >>>
+
+# a hashfile without a stored configuration can be replayed
+# Shipped up to 1.16.1: the bare replay opened, and so emptied, a duperemove
+# hashfile before it found nothing to replay. Caught by
+# test_scan_config_can_replay_asks_before_the_open.
+<<<
+	return !replay_refused(dbfile_has_scan_config(hashfile), hashfile);
+===
+	return dbfile_has_scan_config(hashfile) >= 0;
+>>>

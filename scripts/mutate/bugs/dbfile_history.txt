@@ -90,3 +90,13 @@
 ===
 		memcpy(val, local ? (const void *)local : "", len);
 >>>
+
+# a damaged number is read as its low 32 bits
+# Shipped up to 1.16.1: a block size of 2^32 + 4096 read as 4096 and a
+# watermark of 2^32 + 1 as 1, so the damage went unnoticed. Caught by
+# test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+	*val = v < 0 || v > UINT_MAX ? UINT_MAX : (unsigned int)v;
+===
+	*val = (unsigned int)v;
+>>>
