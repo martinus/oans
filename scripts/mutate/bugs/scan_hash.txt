@@ -6,9 +6,9 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_hash.txt
 #
-# No block is a shipped bug: the first two were written for #373, to show the
-# queue's tests can fail, the rest with the batch; each says so. The tests are
-# in tests/unit/test_scan_hash.c.
+# The blocks up to "shipped bugs" were written for #373, to show the queue's
+# tests can fail, and with the batch; each says so. The tests are in
+# tests/unit/test_scan_hash.c.
 
 # The smallest bucket goes first
 # Not a shipped bug: the dispatch read from the wrong end. A huge file found
@@ -165,6 +165,129 @@
 <<<
 	pscan_files_done(wk->slot, b->n);
 ===
+>>>
+
+# ---------------------------------------------------------------- shipped bugs
+
+# A donor for the layout copy is not checked for changes
+# Written to between its map and its last read, its digest is of bytes its clone
+# never held, and the clone kept it for good.
+# Caught by test_a_file_changed_while_hashed_is_no_donor.
+<<<
+	has_layout_key = has_layout_key && donor_unchanged(&watch, job.fd);
+===
+>>>
+
+# The check goes by size and mtime
+# Not shipped: a write that puts the mtime back (rsync -t, touch -d) moves only
+# ctime. Caught by test_a_file_changed_while_hashed_is_no_donor.
+<<<
+	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim) &&
+	       timespec_ns(&st.st_ctim) == timespec_ns(&w->st.st_ctim);
+===
+	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim);
+>>>
+
+# The watch starts after the map is taken
+# Not shipped: a write between the two moves the file off the extents mapped,
+# which are the clone's. Caught by test_a_file_changed_while_hashed_is_no_donor.
+<<<
+	if (layout_copy_wanted(cfg->layout, hc.filesize))
+		donor_watch_begin(&watch, job.fd, file);
+
+	t0 = phase_now(ph);
+	hc.fiemap = do_fiemap(job.fd);
+	err = errno;
+===
+	t0 = phase_now(ph);
+	hc.fiemap = do_fiemap(job.fd);
+	err = errno;
+	if (layout_copy_wanted(cfg->layout, hc.filesize))
+		donor_watch_begin(&watch, job.fd, file);
+>>>
+
+# A file changed in the current clock tick is watched
+# Not shipped: the next write leaves the same ctime and is not seen.
+# Caught by test_donor_watch_needs_a_settled_file.
+<<<
+		timespec_ns(&w->st.st_ctim) < timespec_ns(&now) &&
+===
+>>>
+
+# A resumed file is a donor whatever its head was hashed from
+# Not shipped. Caught by test_donor_watch_needs_a_settled_file.
+<<<
+		(!file->resume || timespec_ns(&w->st.st_mtim) == file->mtime);
+===
+		true;
+>>>
+
+# A failed checkpoint drops the rows it carried
+# They were marked as stored within the unit that is rolled back, and the file
+# was marked as hashed without them.
+# Caught by test_a_failed_checkpoint_keeps_its_rows_staged.
+<<<
+	if (ret)
+		return ret;
+	hc->rows.extents_index = 0;
+	hash_rows_blocks_stored(&hc->rows);
+	return 0;
+===
+	hc->rows.extents_index = 0;
+	hash_rows_blocks_stored(&hc->rows);
+	return ret;
+>>>
+
+# A file whose extents cannot be mapped is not counted
+# The run ends as a complete one. Caught by
+# test_a_file_that_cannot_be_mapped_is_named_and_counted.
+<<<
+				"Skipping.\n", disp, strerror(err));
+			filescan_count_errno_skip(cfg->stats, err);
+===
+				"Skipping.\n", disp, strerror(err));
+>>>
+
+# A hashed file's row does not say that it has a hole
+# Not shipped: a dense copy, being less fragmented, is then elected over it and
+# the holes are filled with references to zeroes on disk. Caught by
+# test_a_row_says_that_its_file_has_a_hole.
+<<<
+		.flags = hash_core_row_flags(&hc.p, hc.fiemap, hc.filesize) |
+===
+		.flags = FILE_SCAN_CHECKED | hash_core_kinds(&hc.p) |
+>>>
+
+# a checkpoint does not say which hashes its run computed
+# A partial run resumes an ordinary one's checkpoint and leaves everything before
+# it without block hashes. Caught by
+# test_a_checkpoint_says_which_hashes_its_run_computed.
+<<<
+	if (!ret)
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->flags);
+	return ret;
+===
+	return ret;
+>>>
+
+# a checkpoint keeps the kinds of the run it carried on from
+# Not a shipped bug: an ordinary run resuming a partial one claims block hashes
+# for the part it hashed without them. Caught by the same test.
+<<<
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->flags);
+===
+		ret = dbfile_add_file_flags(wdb, u->fileid, u->flags);
+>>>
+
+# a checkpoint without extent state is resumed inside a data extent
+# #281: the extent's digest covered only the part from the offset on, for good.
+# Caught by test_a_resume_needs_the_extents_before_it.
+<<<
+		   e->fe_logical < r->off &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+===
+		   e->fe_logical < r->off && r->ext_len &&
+		   !(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
 >>>
 
 # a file stopped midway is credited whole

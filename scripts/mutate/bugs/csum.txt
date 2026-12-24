@@ -15,12 +15,12 @@
 # legitimate within one build and meaningless across two. A distro upgrade is
 # what actually delivers this bug.
 <<<
-	if (!state_version(hdr.magic) ||
+	if (hdr.magic != CSUM_STATE_MAGIC ||
 	    hdr.xxh_version != XXH_versionNumber() ||
 	    hdr.state_size != sizeof(XXH3_state_t))
 		return NULL;
 ===
-	if (!state_version(hdr.magic))
+	if (hdr.magic != CSUM_STATE_MAGIC)
 		return NULL;
 >>>
 
@@ -70,28 +70,27 @@
 ===
 >>>
 
-# a state an older binary saved reads as one this binary saved
-# The version is how the scan tells an extent state that may hold the zeroes
-# of a hole it read from one that cannot; read as current, such a state is
-# resumed and its wrong digest kept for good.
+# a state of another generation is restored
+# "OANSCSM1" and "OANSCSM2" are from binaries that hashed a hole into their
+# digests; resumed, the wrong digest is kept for good. Caught by
+# test_running_checksum_refuses_another_generation.
 <<<
-	case CSUM_STATE_MAGIC_V1:
-		return 1;
+	if (hdr.magic != CSUM_STATE_MAGIC ||
+	    hdr.xxh_version
 ===
-	case CSUM_STATE_MAGIC_V1:
-		return 2;
->>>
-
-# a state is saved with the older binaries' version
-# Every checkpoint this binary writes is then taken for one an older binary
-# wrote, and an interrupted extent behind a hole starts over on every run.
-<<<
-				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC,
-===
-				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC_V1,
+	if (hdr.xxh_version
 >>>
 
 # ---------------------------------------------------------------- not shipped
+
+# this binary's magic is one flipped bit from the older ones
+# "3" is one bit from "1" and "2": a damaged header reads as a state of this
+# binary, whose digests hold no hole.
+<<<
+#define CSUM_STATE_MAGIC	0x4f414e5343534d34ULL	/* "OANSCSM4" */
+===
+#define CSUM_STATE_MAGIC	0x4f414e5343534d33ULL	/* "OANSCSM4" */
+>>>
 
 # Not shipped: written with the reused checksum states (#413), where one state
 # hashes extent after extent and file after file.
@@ -106,4 +105,14 @@
 	XXH3_128bits_reset(xxh_state(c));
 ===
 	XXH3_128bits_reset(xxh_state(c));
+>>>
+
+# a saved state is trusted once its header is right
+# Shipped up to 1.16.1: a damaged count of buffered bytes sent XXH3 past the end
+# of its buffer, a crash on every run until the hashfile was deleted. Caught by
+# test_running_checksum_refuses_a_damaged_state.
+<<<
+	if (!state_is_sound(&saved, state)) {
+===
+	if (false && !state_is_sound(&saved, state)) {
 >>>

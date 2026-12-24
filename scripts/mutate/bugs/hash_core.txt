@@ -11,16 +11,135 @@
 
 # ---------------------------------------------------------------- #87
 
-# a skipped hole leaves no trace in the file digest
-# The descriptor is what keeps two files with the same data but different
-# sparse layouts apart, now that the hole's zeroes are never read.
+# a run in a file past zero_max leaves no trace in the file digest
+# The descriptor is what tells two files with the same data around runs of
+# different places or lengths apart, now that the zeroes are not hashed.
 <<<
-			uint64_t desc[2] = { hc->off, hole_length };
-			add_to_running_checksum(&hc->file_csum,
-						(unsigned char *)desc, sizeof(desc));
+		add_to_running_checksum(&hc->file_csum, (unsigned char *)desc,
+					sizeof(desc));
 ===
-			uint64_t desc[2] = { hc->off, hole_length };
-			(void)desc;
+		(void)desc;
+>>>
+
+# a hole goes into the digest as its offset and length, whatever its length
+# What shipped with #87: a file with a hole and its copy with the zeroes
+# written out or preallocated had different digests, and never formed a group.
+<<<
+		*desc = hc->zeroes_as_desc;
+===
+		*desc = run->hole;
+>>>
+
+# the limit on hashed zeroes is one per run, not one per file
+# Not shipped. A disk image has a little data every few hundred MiB, so no run
+# is long and a terabyte of zeroes is hashed after all.
+<<<
+	return filesize - data > zero_max;
+===
+	(void)data;
+	for (unsigned int i = 0; i + 1 < fiemap->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+
+		if (e[1].fe_logical - e->fe_logical - e->fe_length > zero_max)
+			return true;
+	}
+	return false;
+>>>
+
+# a preallocated extent counts as data against the limit
+# Not shipped. A hole and a preallocated range of the same length then differ:
+# one file is past the limit and the other is not.
+<<<
+		if (e->fe_flags & FIEMAP_EXTENT_UNWRITTEN ||
+		    e->fe_logical >= filesize)
+===
+		if (e->fe_logical >= filesize)
+>>>
+
+# a run starts wherever a read ended
+# With a -b that does not divide READ_BUF_LEN that is inside a block, and the
+# descriptor's offset is one no file with other extents can have.
+<<<
+	if (hc->off % hc->p.blocksize && !hc->p.old_digests)
+		return false;
+===
+>>>
+
+# the search for the next run steps off the block grid
+# Not shipped. A checkpoint can lie within a block. Resumed there, the read stops
+# before a run that does not start, and the file is taken for shortened.
+<<<
+	size_t b = (from + bsize - 1) / bsize * bsize;
+===
+	size_t b = from;
+>>>
+
+# the recheck trusts a descriptor that may start off the block grid
+# A row of an older binary then keeps an offset no newer digest can hold.
+<<<
+		if (as_desc ? run.prealloc || READ_BUF_LEN % bsize : run.hole)
+===
+		if (as_desc ? run.prealloc : run.hole)
+>>>
+
+# no interrupt is polled within a run of zeroes
+# Not shipped: Ctrl+C then waits for up to a second of hashing per file.
+<<<
+			if (more && hc->sink.pass &&
+			    hc->sink.pass(hc->sink.arg, hc))
+				return HASH_STOPPED;
+===
+>>>
+
+# the recheck misses a hole next to a preallocated extent
+# A row whose digest holds a hole's offset is then kept for good.
+<<<
+		if (as_desc ? run.prealloc || READ_BUF_LEN % bsize : run.hole)
+===
+		if (!as_desc && run.hole && !run.prealloc)
+>>>
+
+# the recheck passes over inline data before a hole
+# Such a file was hashed as zeroes from its first byte, so two with different
+# data have one digest until they are hashed again.
+<<<
+		if (e->fe_flags & FIEMAP_EXTENT_DATA_INLINE &&
+		    e->fe_logical + e->fe_length < filesize)
+			return true;
+===
+>>>
+
+# ---------------------------------------------------------------- checkpoints
+
+# a checkpoint within a block is resumed by waiting for the whole block
+# With -b 96K a run without block digests leaves one at 1 MiB. A partial-mode
+# run that resumes it, with a run of zeroes behind that block, reads up to the
+# run and never has a whole block: it spun for ever.
+<<<
+	pos = (bsize - hc->off % bsize) % bsize;
+===
+	pos = 0;
+>>>
+
+# ---------------------------------------------------------------- hash kinds
+
+# a run claims extent hashes it does not compute
+# Not a shipped bug: an ordinary run after an only_whole_files one takes every
+# file for up to date. Caught by test_scan_hash_kinds_follow_the_parameters.
+<<<
+	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
+===
+	       FILE_EXTENT_HASHES |
+>>>
+
+# a run's rows do not say that they know their hashes
+# Not a shipped bug: every later run asks the stored rows, which for a file
+# without any (zeroes under --skip-zeroes) means hashing it again each time.
+# Caught by test_scan_hash_kinds_follow_the_parameters.
+<<<
+	return FILE_HASH_KINDS_KNOWN |
+===
+	return
 >>>
 
 # ---------------------------------------------------------------- #134
@@ -40,19 +159,47 @@
 # The final partial block maps no data, so nothing reads it: the file never
 # reaches its size and is reported as changed on every run.
 <<<
-	if (!e)
-		return hc->filesize - hc->off;
+	size_t pos = off, end = filesize;
 ===
-	if (!e)
-		return (hc->filesize - hc->off) / bsize * bsize;
+	size_t pos = off, end = filesize / bsize * bsize;
+>>>
+
+# a trailing hole runs on to an extent past EOF
+# After fallocate -n beyond the end, the scan stepped past the size and the
+# file was reported as changed on every run.
+<<<
+			if (e->fe_logical < filesize)
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
+===
+			end = MAX(pos, e->fe_logical) / bsize * bsize;
 >>>
 
 # ---------------------------------------------------------------- #273
 
-# a buffer that reaches a preallocated extent is faked whole, data and all
-# The upstream shape: data extents are walked past, and the first preallocated
-# one decides for the whole buffer. Two files with different data before the
-# same preallocated tail then get one digest.
+# a run without data goes on over the data after it
+# The upstream shape: a buffer that reached a preallocated extent was filled
+# with zeroes whole, data and all. Two files with different data beside the same
+# preallocated extent then get one digest.
+<<<
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
+===
+				end = MIN(filesize, e->fe_logical +
+						    e->fe_length) / bsize * bsize;
+>>>
+
+# an inline extent counts as one without data
+# A small file grown by truncate() then hashes as zeroes from its first byte.
+<<<
+		if (!(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN)) {
+			/* The block of its first byte is read whole. */
+===
+		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+			/* The block of its first byte is read whole. */
+>>>
+
+# a block that reaches an inline extent gets no digest, data and all
+# The same walk over the extents, for the block digests: data extents are
+# passed over, and the first other one decides for the whole block.
 <<<
 		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS))
 			return false;
@@ -65,7 +212,7 @@
 
 # on a hole, an extent past the end of the area decides for it
 # get_extent() answers the *next* extent for an offset in a hole, which can
-# start megabytes after the buffer ends.
+# start megabytes after the block ends.
 <<<
 		if (!e || e->fe_logical >= end)
 ===
@@ -112,21 +259,22 @@
 # buffer holds the hole as zeroes. Hashed in, one extent behind holes of
 # different sizes got a different digest each time.
 <<<
-		if (file_off < extent->fe_logical && !hc->p.old_hole_digests) {
+		if (file_off < extent->fe_logical && !hc->p.old_digests) {
 ===
 		if (0) {
 >>>
 
 # ---------------------------------------------------------------- #290, -b 96K
 
-# a faked buffer advances by the buffer size, not by whole blocks
-# -b need not divide the 1 MiB buffer. With 96K, every block after a faked
-# preallocated run is hashed at an offset off the grid a plain read uses, so
+# a preallocated run ends on the default block grid, not on the -b one
+# It once advanced by the 1 MiB buffer, which -b 96K does not divide. Every
+# block after the run is then hashed at an offset a plain read does not use, so
 # it matches no other file's blocks.
 <<<
-	size_t fake = buffer->size - buffer->size % hc->p.blocksize;
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
 ===
-	size_t fake = buffer->size;
+				end = MAX(pos, e->fe_logical) /
+				      DEFAULT_BLOCKSIZE * DEFAULT_BLOCKSIZE;
 >>>
 
 # ---------------------------------------------------------------- #161
@@ -169,13 +317,23 @@
 		}
 >>>
 
-# a fake that runs past EOF is taken
-# A preallocated tail shorter than the buffer, ending at EOF: faked whole, the
-# scan ends beyond the size and the file is skipped as changed.
+# a preallocated tail is stepped over whole, past EOF
+# The scan ends beyond the size and the file is skipped as changed.
 <<<
-			&& hc->off + fake <= hc->filesize) {
+	if (end <= off)
+		return (struct zero_run){0};
 ===
-			&& hc->off - fake <= hc->filesize) {
+	if (MAX(end, pos) <= off)
+		return (struct zero_run){0};
+	end = MAX(end, pos);
+>>>
+
+# a read goes on into a run without data
+# Its zeroes are hashed with the data before it, and again as a run.
+<<<
+	if (want > hc->read_cap - pos)
+		want = hc->read_cap - pos;
+===
 >>>
 
 # a preallocated extent's row keeps what its slot held
@@ -191,12 +349,11 @@
 >>>
 
 # a hole of exactly one block is not a whole-block hole
-# The block ending where the next extent starts on the grid is read and hashed
-# as zeroes instead of skipped with a descriptor (#87).
+# The block ending where the next extent starts on the grid is read (#87).
 <<<
-	return !e || e->fe_logical >= off + bsize;
+	if (end <= off)
 ===
-	return !e || e->fe_logical > off + bsize;
+	if (end <= off + bsize)
 >>>
 
 # the read after leftovers asks for a whole buffer on top of them
@@ -209,6 +366,18 @@
 >>>
 
 # ---------------------------------------------------------------- not shipped
+
+# Not shipped: the test hook that hashes as binaries before
+# FILE_ZERO_RUN_CHECKED did, without which no test meets their checkpoints.
+
+# the old digests' descriptor runs on over a preallocated extent
+# Caught by test_hash_core_old_digests_describe_each_hole.
+<<<
+	return e ? MIN(run->len, e->fe_logical / bsize * bsize - hc->off) :
+		   run->len;
+===
+	return run->len;
+>>>
 
 # Not shipped: written with the core's own checksum states (#413), which it
 # reuses from extent to extent instead of allocating one per extent.

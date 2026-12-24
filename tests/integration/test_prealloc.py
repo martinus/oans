@@ -8,15 +8,15 @@ by definition.
 """
 
 import os
-from harness import (DuperemoveTest, fiemap_extents, preallocate_past_eof,
-                     requires_reflink)
+from harness import (DuperemoveTest, FILE_FLAGS, fiemap_extents,
+                     preallocate_past_eof, punch_hole, requires_reflink)
 
 FIEMAP_EXTENT_UNWRITTEN = 0x0800
 
 MiB = 1024 * 1024
 
 
-class PreallocTest(DuperemoveTest):
+class _Prealloc(DuperemoveTest):
     def prealloc(self, relpath, head, gap, length):
         """`head`, then `gap` bytes of hole, then `length` preallocated bytes."""
         p = self.path(relpath)
@@ -35,6 +35,8 @@ class PreallocTest(DuperemoveTest):
             "select hex(digest) from files where filename like ?",
             ("%/" + name,))
 
+
+class PreallocTest(_Prealloc):
     def test_data_next_to_a_preallocated_tail_is_hashed(self):
         a, b = os.urandom(512 * 1024), os.urandom(512 * 1024)
         self.prealloc("tree/a", a, 0, 512 * 1024)
@@ -48,9 +50,9 @@ class PreallocTest(DuperemoveTest):
                          "the digest describes the bytes, not zeroes")
 
     def test_blocks_after_a_preallocated_buffer_stay_on_the_block_grid(self):
-        """A buffer that is all preallocated is skipped, not read. With a -b
-        that does not divide the 1 MiB buffer, skipping all of it moved every
-        later block off the grid a plain read uses, so the data after it was
+        """Preallocated blocks are skipped, not read. With a -b that does not
+        divide the 1 MiB buffer, skipping a buffer of them moved every later
+        block off the grid a plain read uses, so the data after it was
         hashed at offsets no written-out copy has."""
         bs = 96 * 1024
         head, tail = os.urandom(100 * 1024), os.urandom(512 * 1024)
@@ -116,6 +118,84 @@ class PreallocTest(DuperemoveTest):
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from files where not (flags & 4)"),
             "both rows are marked, so the next run asks nothing")
+
+
+class ZeroRunTest(_Prealloc):
+    """The same zeroes written out, preallocated and as a hole."""
+
+    # Each file is built for its physical shape; see DuperemoveTest.serial.
+    serial = True
+
+    # One content, 1 MiB of zeroes at the head, in the middle and at the end,
+    # and every way to store such a run. "mixed" is preallocated in its first
+    # half and a hole in its second.
+    RUN = MiB
+    KINDS = ("written", "preallocated", "hole", "mixed")
+
+    def zero_run_twins(self):
+        """tree/<kind>-<n> for each place and kind, all with the same bytes;
+        returns the names. Skips when a layout did not come out."""
+        d1, d2 = os.urandom(MiB), os.urandom(MiB)
+        content = bytes(self.RUN) + d1 + bytes(self.RUN) + d2 + bytes(self.RUN)
+        names = ["dense"]
+        self.write("tree/dense", content)
+        for place, at in (("head", 0), ("middle", 2 * MiB), ("tail", 4 * MiB)):
+            for kind in self.KINDS[1:]:
+                p = self.write(f"tree/{kind}-{place}", content)
+                with open(p, "r+b") as f:
+                    os.fsync(f.fileno())
+                    punch_hole(f.fileno(), at, self.RUN)
+                    if kind != "hole":
+                        os.posix_fallocate(
+                            f.fileno(), at,
+                            self.RUN if kind == "preallocated"
+                            else self.RUN // 2)
+                names.append(f"{kind}-{place}")
+        self.sync()
+        for name in names[1:]:
+            recs = fiemap_extents(self.path("tree", name))
+            unwritten = sum(n for _l, _p, n, fl in recs
+                            if fl & FIEMAP_EXTENT_UNWRITTEN)
+            want = {"hole": 0, "mixed": self.RUN // 2,
+                    "preallocated": self.RUN}[name.split("-")[0]]
+            if unwritten != want or sum(r[2] for r in recs) - want > 4 * MiB:
+                self.skipTest(f"{name} did not get its layout: {recs}")
+        return names
+
+    def test_zeroes_have_one_digest_however_they_are_stored(self):
+        """A hole used to go into the digest as its offset and length, and a
+        preallocated extent as zeroes, so equal files never formed a group."""
+        names = self.zero_run_twins()
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+        digests = {n: self.digest(n) for n in names}
+        self.assertNotIn(None, digests.values())
+        self.assertEqual(1, len(set(digests.values())), digests)
+
+    def test_rows_with_a_hole_in_their_digest_are_rehashed_once(self):
+        """An older binary's row is rehashed if the file has a whole block of
+        hole, and only marked otherwise. Either way it says afterwards what a
+        new one says, which hashes it has included."""
+        names = self.zero_run_twins()
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+        right = self.digest("dense")
+        wrong = "00" * 16
+        flags = "select filename, flags from files order by 1"
+        new = self.hf_query(flags)
+        older = (FILE_FLAGS["FILE_UNWRITTEN_CHECKED"] |
+                 FILE_FLAGS["FILE_EOF_EXTENT_CHECKED"] |
+                 FILE_FLAGS["FILE_HOLE_EXTENT_CHECKED"])
+        self.hf_exec(f"update files set flags = {older}, digest = x'{wrong}'")
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+        self.assertEqual(
+            {n: right if n.startswith(("hole", "mixed")) else wrong
+             for n in names},
+            {n: self.digest(n) for n in names},
+            "only the files with a hole were hashed again")
+        self.assertEqual(new, self.hf_query(flags),
+                         "every row is marked, so the next run asks nothing")
 
 
 @requires_reflink

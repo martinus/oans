@@ -17,7 +17,8 @@
  *     the ignore file's directory; there is no ignore file here, so any-depth
  *     is the closest useful analogue - write a leading '/' to anchor.)
  *   - A trailing '/' restricts the pattern to directories.
- *   - `*` matches any run of characters except '/', `?` matches one non-'/'
+ *   - `*` matches any run of characters except '/' (at least one where it is a
+ *     whole path component: `*` + '/tmp' does not match `/tmp`), `?` matches one non-'/'
  *     character, `[abc]` / `[a-z]` / `[!a-z]` are character classes, and `**`
  *     crosses directory boundaries. A backslash makes the next character
  *     literal, inside a class too.
@@ -49,8 +50,9 @@ struct glob_set *glob_set_new(void);
 
 /*
  * Add a gitignore-style pattern. Returns 0 on success, non-zero if the pattern
- * is malformed (an unterminated character class); on failure *err is set to a
- * message the caller owns and must release with g_free().
+ * is malformed (an unterminated character class) or too long for PCRE2; on
+ * failure *err is set to a message that names it, which the caller owns and must
+ * release with g_free().
  */
 int glob_set_add(struct glob_set *gs, const char *pattern, char **err);
 
@@ -66,27 +68,29 @@ void glob_set_add_literal(struct glob_set *gs, const char *path);
  * Compile the added patterns into the matching automaton. Must be called after
  * the last add and before the first match. After it returns the set is
  * read-only apart from the internal match flags, which are atomic, so the
- * concurrent walker threads need no lock. Returns 0 on success; on failure
- * *err is set to a message the caller owns and must release with g_free().
+ * concurrent walker threads need no lock. Cannot fail, however many patterns
+ * there are: glob_set_add() compiled each.
  */
-int glob_set_compile(struct glob_set *gs, char **err);
+void glob_set_compile(struct glob_set *gs);
 
 /*
  * True if `path` (absolute) is matched. `is_dir` selects whether trailing-'/'
  * directory-only patterns apply. When it matches and `which` is non-NULL,
- * *which is set to the matching pattern, owned by the set, for diagnostics.
+ * *which is set to the first matching pattern, owned by the set, for
+ * diagnostics; the others that match count for glob_set_stat() as well.
  */
 bool glob_set_match(struct glob_set *gs, const char *path, bool is_dir,
 		    const char **which);
 
 /*
- * Whether a pattern has matched anything, indexed over the *user's* patterns in
- * add order, so callers can report one that never matched. Entries added via
+ * Whether a pattern has matched nothing, indexed over the *user's* patterns in
+ * add order, so callers can report it. False too for one that was not tried on
+ * every excluded path (glob.c, OVERLAP_TRIES_MAX): nothing is known of it. Entries added via
  * glob_set_add_literal() are oans's own and are skipped. Returns false once `i`
  * runs past the end.
  */
 bool glob_set_stat(const struct glob_set *gs, unsigned int i,
-		   const char **pattern, bool *matched);
+		   const char **pattern, bool *unmatched);
 
 void glob_set_free(struct glob_set *gs);
 

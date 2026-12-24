@@ -38,6 +38,14 @@
 "                  0) "							\
 >>>
 
+# the estimate elects another target than the loader
+# It ranked by its own copy of the order; here that copy misses the hole.
+<<<
+"	order by " FILES_TARGET_ORDER("t.") " limit 1)"
+===
+"	order by (t.flags & 2) desc, t.nr_extents, t.id limit 1)"
+>>>
+
 # ---------------------------------------------------------------- #238
 
 # a failed load publishes the buffer it was about to free
@@ -112,4 +120,26 @@
 "cast(total(min(w, " G_STRINGIFY(PDEDUPE_GROUP_WORK_MAX) ")) as integer)"
 ===
 "coalesce(sum(w), 0)"
+>>>
+
+# the next generation is the one asked about
+# Not shipped: written with dbfile_next_dedupe_seq(). The dedupe phase then
+# loads the window it has just loaded, forever. Caught by
+# test_dbfile_next_dedupe_seq_skips_empty_generations.
+<<<
+		 "select min(dedupe_seq) from files where dedupe_seq > %u;",
+===
+		 "select min(dedupe_seq) from files where dedupe_seq >= %u;",
+>>>
+
+# a failed look for the next generation finds none
+# Never shipped. Caught by the same test.
+<<<
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return ret;
+===
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return 0;
 >>>

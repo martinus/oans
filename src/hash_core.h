@@ -14,12 +14,14 @@
  * What a digest is (each rule has broken before; see .claude/rules/
  * prealloc-holes.md and hash-resume.md):
  *
- * - The file digest takes every byte the file reads back, in order, except
- *   runs of whole hash blocks that map no data (holes, #87): for one of those
- *   it takes a 16-byte (offset, length) descriptor instead. A partial-block
- *   hole is read, as zeroes. A run of preallocated (UNWRITTEN) or inline
- *   extents a whole read buffer long is faked as zeroes, never a buffer that
- *   holds a byte of data (#273).
+ * - The file digest takes every byte the file reads back, in order, however
+ *   the file is laid out: written zeroes, a preallocated (UNWRITTEN) extent and
+ *   a hole of the same length give the same digest. A run of whole hash blocks
+ *   that hold no data (holes and preallocated extents, in any mix) is not read;
+ *   its zeroes are hashed from memory. Only in a file with more than
+ *   hash_params.zero_max bytes without data does each run go in as a 16-byte
+ *   (offset, length) descriptor (#87), so there the digest does tell a run
+ *   from written zeroes.
  * - An extent digest covers the extent's bytes up to EOF and nothing else: not
  *   the hole before it (#315), and the extent holding EOF gets its row however
  *   far it runs past the size, LAST or not (#314). A preallocated extent gets
@@ -83,9 +85,6 @@ struct hash_buffer {
 
 	/* Size of the unprocessed data left in the buf */
 	size_t dl_len;
-
-	/* Set to true if the buffer is zeroed */
-	bool faked;
 };
 
 /*
@@ -111,6 +110,17 @@ struct hash_rows {
 	uint64_t blocks_flushed;
 };
 
+/*
+ * The most bytes without data (holes and preallocated extents, by the extent
+ * map) a file may have for its digest to take them as the zeroes they read back
+ * as. Hashing zeroes runs at about 18 GiB/s and needs no I/O, so this costs a
+ * file at most a second, where the 1 TiB behind `truncate -s 1T` would take a
+ * minute (#87). Per file, not per run: a disk image has a little metadata every
+ * few hundred MiB. A stored digest depends on it: changing it needs a recheck
+ * bit like FILE_ZERO_RUN_CHECKED (file_flags.h).
+ */
+#define HASH_ZERO_MAX		(16ULL << 30)
+
 /* How to hash: the same for every file of a run. */
 struct hash_params {
 	unsigned int blocksize;		/* -b */
@@ -118,12 +128,14 @@ struct hash_params {
 	bool block_hashes;		/* digest every block (partial mode) */
 	bool skip_zeroes;		/* ... but no block of zeroes */
 	bool extent_hashes;		/* digest every extent (not only_whole_files) */
+	uint64_t zero_max;		/* HASH_ZERO_MAX, or a test's */
 	/*
-	 * DUPEREMOVE_OLD_HOLE_DIGESTS: hash a hole the scan reads into the next
-	 * extent's digest, as binaries before FILE_HOLE_EXTENT_CHECKED did.
-	 * Must agree with running_checksum_save()'s own read of the hook.
+	 * DUPEREMOVE_OLD_HOLE_DIGESTS: hash holes as the binaries before
+	 * FILE_HOLE_EXTENT_CHECKED did. One the scan reads goes into the next
+	 * extent's digest, and a run of whole blocks into the file digest as a
+	 * descriptor however short it is (FILE_ZERO_RUN_CHECKED).
 	 */
-	bool old_hole_digests;
+	bool old_digests;
 };
 
 /* Where the bytes come from. */
@@ -146,14 +158,15 @@ struct hash_sink {
 		      unsigned int n);
 	/*
 	 * `bytes` more of the file are done: read and hashed as whole blocks,
-	 * or skipped as a hole (a final partial block hashed as a block is
-	 * not reported). May be NULL.
+	 * or known to hold no data (a final partial block hashed as a block
+	 * is not reported). May be NULL.
 	 */
 	void (*progress)(void *arg, uint64_t bytes);
 	/*
-	 * After every pass that read data short of EOF, with hc->off past it:
-	 * where a caller checkpoints (hash_core_save()) or gives up. Nonzero
-	 * stops the file (HASH_STOPPED). May be NULL.
+	 * After every pass that read data short of EOF, and every few MiB
+	 * within a run of blocks without data, with hc->off past it: where a
+	 * caller checkpoints (hash_core_save()) or gives up. Nonzero stops the
+	 * file (HASH_STOPPED). May be NULL.
 	 */
 	int (*pass)(void *arg, struct hash_core *hc);
 	void *arg;
@@ -171,12 +184,13 @@ struct hash_core {
 
 	size_t filesize;
 	size_t off; /* file offset of the last processed bytes */
-	size_t read_cap; /* offset of the next all-hole block: reads stop here (see fill_buffer) */
+	size_t read_cap; /* offset of the next block without data: reads stop here (see fill_buffer) */
 	struct fiemap *fiemap;		/* the caller's; never freed here */
 	unsigned int extent_cursor; /* resume hint for get_extent() */
 	struct hash_rows rows;
 	int error;			/* errno of HASH_READ_FAILED */
 	bool extent_open;		/* an extent digest is in flight */
+	bool zeroes_as_desc;		/* the file is past zero_max */
 	/*
 	 * The digests in flight, held here so a file allocates no hash state
 	 * (#413): the file's from hash_core_start() to hash_core_finish(), the
@@ -263,11 +277,33 @@ void hash_rows_free(struct hash_rows *rows);
 struct hash_rows hash_core_take_rows(struct hash_core *hc);
 
 /*
- * Whether a binary older than FILE_HOLE_EXTENT_CHECKED read the gap before
- * extent `i` into its digest, at hash block size `bsize`. Erring wide costs
- * one rehash.
+ * The kinds of hashes a run with these parameters computes, as bits of
+ * files.flags (file_flags.h): FILE_HASH_KINDS_KNOWN with FILE_*_HASHES.
  */
-bool hash_core_hole_read_before(const struct fiemap *fiemap, unsigned int i,
-				unsigned int bsize);
+unsigned int hash_core_kinds(const struct hash_params *p);
+
+/* The bits a recheck of a row against its file's map earns: FILE_SCAN_CHECKED,
+ * and FILE_HAS_HOLE if it has one. */
+unsigned int hash_core_map_flags(const struct fiemap *fiemap, size_t filesize);
+
+/* Both: what the row of a file says that was hashed with `p` by this map, to
+ * its end or to a checkpoint, or that has its hashes from one that was. */
+unsigned int hash_core_row_flags(const struct hash_params *p,
+				 const struct fiemap *fiemap, size_t filesize);
+
+/*
+ * Whether a binary older than FILE_HOLE_EXTENT_CHECKED may have read a hole into
+ * the digest of a data extent of a file with this map, at hash block size
+ * `bsize`. Erring wide costs one rehash.
+ */
+bool hash_core_extent_digests_changed(const struct fiemap *fiemap,
+				      unsigned int bsize, size_t filesize);
+
+/*
+ * Whether a binary older than FILE_ZERO_RUN_CHECKED gave a file with this map
+ * another file digest than this one does. Erring wide costs one rehash.
+ */
+bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
+				 unsigned int bsize, uint64_t zero_max);
 
 #endif	/* __HASH_CORE_H__ */

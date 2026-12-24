@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <limits.h>
 #include <sqlite3.h>
 
 #include "csum.h"
@@ -14,7 +15,7 @@
 #include "dbfile.h"
 #include "dbfile_int.h"
 
-static void dbfile_config_defaults(struct dbfile_config *cfg)
+void dbfile_config_defaults(struct dbfile_config *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->blocksize = blocksize;
@@ -143,28 +144,25 @@ static int replace_string_rows(sqlite3 *db, const char *insert_sql,
 	for (i = 0; i < n; i++) {
 		sqlite3_reset(stmt);
 		ret = sqlite3_bind_text(stmt, 1, vals[i], -1, SQLITE_STATIC);
-		if (!ret && sqlite3_step(stmt) != SQLITE_DONE)
-			ret = -1;
 		if (ret)
+			return ret;
+		ret = sqlite3_step(stmt);
+		if (ret != SQLITE_DONE)
 			return ret;
 	}
 	return 0;
 }
 
-int dbfile_store_scan_config(struct dbhandle *dbh, const struct scan_config *sc)
+/* Store `sc` in the caller's transaction. */
+int write_scan_config(sqlite3 *db, const struct scan_config *sc)
 {
-	sqlite3 *db = dbh->db;
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
 	int ret;
-
-	ret = sqlite3_exec(db, "begin transaction", NULL, NULL, NULL);
-	if (ret)
-		return ret;
 
 	ret = sqlite3_prepare_v2(db,
 		"insert or replace into config values (?1, ?2)", -1, &stmt, NULL);
 	if (ret)
-		goto err;
+		return ret;
 
 	/* A marker row lets load distinguish "stored" from "never stored". */
 	if ((ret = sync_config_int(stmt, "scan_config", 1)) ||
@@ -178,17 +176,29 @@ int dbfile_store_scan_config(struct dbhandle *dbh, const struct scan_config *sc)
 	    (ret = sync_config_int(stmt, "opt_dedupe_same_file", sc->dedupe_same_file)) ||
 	    (ret = sync_config_int(stmt, "opt_min_filesize", (int64_t)sc->min_filesize)) ||
 	    (ret = sync_config_int(stmt, "opt_max_filesize", (int64_t)sc->max_filesize)))
-		goto err;
+		return ret;
 
 	ret = replace_string_rows(db,
 		"insert into scan_roots(path) values (?1)",
 		"delete from scan_roots", sc->roots, sc->nroots);
 	if (ret)
-		goto err;
+		return ret;
 
-	ret = replace_string_rows(db,
+	return replace_string_rows(db,
 		"insert into scan_excludes(pattern) values (?1)",
 		"delete from scan_excludes", sc->excludes, sc->nexcludes);
+}
+
+int dbfile_store_scan_config(struct dbhandle *dbh, const struct scan_config *sc)
+{
+	sqlite3 *db = dbh->db;
+	int ret;
+
+	ret = sqlite3_exec(db, "begin transaction", NULL, NULL, NULL);
+	if (ret)
+		return ret;
+
+	ret = write_scan_config(db, sc);
 	if (ret)
 		goto err;
 
@@ -242,7 +252,11 @@ int load_string_rows(sqlite3 *db, const char *sql,
 
 int dbfile_load_scan_config(struct dbhandle *dbh, struct scan_config *sc)
 {
-	sqlite3 *db = dbh->db;
+	return read_scan_config(dbh->db, sc);
+}
+
+int read_scan_config(sqlite3 *db, struct scan_config *sc)
+{
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
 	int present = 0, ret;
 	int64_t mfs = 0;
@@ -363,8 +377,9 @@ int dbfile_record_run(struct dbhandle *dbh, const struct run_record *r)
 	sqlite3_bind_int64(stmt, 11, r->skip_unsupported_fs);
 	sqlite3_bind_int64(stmt, 12, r->readonly_subvols);
 
-	if (sqlite3_step(stmt) != SQLITE_DONE)
-		ret = -1;
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_DONE)
+		ret = 0;
 out:
 	if (ret)
 		perror_sqlite(ret, "recording run history");
@@ -430,22 +445,9 @@ int dbfile_get_run_summary(struct dbhandle *dbh, struct run_summary *s)
 	return 0;
 }
 
-static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val)
-{
-	int64_t v = val ? *val : 0;	/* preserve caller's default if no row */
-	int ret = get_config_int64(stmt, name, val ? &v : NULL);
-
-	if (val)
-		*val = (int)v;
-	return ret;
-}
-
 static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
 {
 	int ret;
-
-	if (!val)
-		return 0;
 
 	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
 	if (ret) {
@@ -463,6 +465,41 @@ static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
 
 	sqlite3_reset(stmt);
 	return 0;
+}
+
+/*
+ * A value from min to max. One outside - a damaged hashfile - reads as max,
+ * which none of the numbers read this way may be, instead of as whatever its
+ * low 32 bits say.
+ */
+static int get_config_ranged(sqlite3_stmt *stmt, const char *name,
+			     int64_t min, int64_t max, int64_t *val)
+{
+	int ret = get_config_int64(stmt, name, val);
+
+	if (*val < min || *val > max)
+		*val = max;
+	return ret;
+}
+
+/* Both keep the caller's value when there is no row. */
+static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val)
+{
+	int64_t v = *val;
+	int ret = get_config_ranged(stmt, name, INT_MIN, INT_MAX, &v);
+
+	*val = v;
+	return ret;
+}
+
+static int get_config_uint(sqlite3_stmt *stmt, const char *name,
+			   unsigned int *val)
+{
+	int64_t v = *val;
+	int ret = get_config_ranged(stmt, name, 0, UINT_MAX, &v);
+
+	*val = v;
+	return ret;
 }
 
 static int get_config_text(sqlite3_stmt *stmt, const char *name, char *val, int len)
@@ -519,7 +556,7 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 		goto out;
 	}
 
-	ret = get_config_int(stmt, "block_size", (int *)&cfg->blocksize);
+	ret = get_config_uint(stmt, "block_size", &cfg->blocksize);
 	if (ret)
 		goto out;
 
@@ -535,7 +572,7 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
-	ret = get_config_int(stmt, "dedupe_sequence", (int *)&cfg->dedupe_seq);
+	ret = get_config_uint(stmt, "dedupe_sequence", &cfg->dedupe_seq);
 	if (ret)
 		goto out;
 

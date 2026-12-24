@@ -122,14 +122,25 @@ runs \f[B]incremental\f[R] and \f[B]resumable\f[R].
 .RS
 .PP
 If \f[I]FILE\f[R] does not exist it is created.
-A hashfile from \f[CR]duperemove\f[R] or an older \f[CR]oans\f[R] is
-rebuilt; any other existing database is refused and left untouched (exit
-status 1), since a mistyped path can name another program\(cqs data.
+A scan rebuilds a hashfile from \f[CR]duperemove\f[R] or an older
+\f[CR]oans\f[R], and one with a damaged block size or dedupe sequence:
+every file is hashed again.
+The stored scan configuration (see below) is kept, and so is the block
+size unless \f[B]\-b\f[R] is given.
+A rebuild that fails, on a full disk for example, leaves the old
+hashfile as it was (exit status 1).
+Any other existing database is refused and left untouched (exit status
+1), since a mistyped path can name another program\(cqs data.
 If it exists, \f[CR]oans\f[R] compares the stored size/mtime of each
 recorded path and re\-hashes only what changed.
 Paths that no longer exist on disk are pruned automatically (by
-existence, so files merely outside the paths scanned this run are kept);
-the database is compacted once enough of it is free.
+existence, so files merely outside the paths scanned this run are kept).
+Files inside those paths that this run\(cqs options leave out
+(\f[B]\-\-exclude\f[R], the size limits,
+\f[B]\-\-skip\-readonly\-subvols\f[R]), or that are no regular files any
+more, are dropped as well, so they take no part in deduplication; a
+later run that lets them in again re\-hashes them.
+The database is compacted once enough of it is free.
 .PP
 New files are added to the hashfile only when they are reachable from
 the \f[I]file\f[R] arguments, so normally you pass the same paths and
@@ -138,7 +149,8 @@ Discovery is efficient and visits each file once, even ones already
 stored.
 .PP
 Because the hashfile also records the run\(cqs options, paths, and
-\f[B]\-\-exclude\f[R] patterns, you need not repeat them:
+\f[B]\-\-exclude\f[R] patterns (unless none of its paths could be
+scanned), you need not repeat them:
 \f[B]\f[CB]oans \-\-hashfile=FILE\f[B]\f[R] with no \f[I]file\f[R]
 arguments \f[B]replays the last run\f[R].
 The stored settings \- \f[B]\-r\f[R], \f[B]\-d\f[R], the size limits,
@@ -155,6 +167,17 @@ replay and prints the command to update it.
 If none of the stored paths still exist \f[CR]oans\f[R] refuses rather
 than prune every entry \(em guarding against, e.g., an unmounted drive
 \(em while individually missing paths are skipped with a warning.
+A hashfile without a stored configuration, such as one from
+\f[CR]duperemove\f[R], is refused and left as it is.
+.PP
+A replay also keeps the entries below a stored path that is missing or
+is an empty directory: it is probably a filesystem that is not mounted
+right now.
+It says so and exits \f[B]2\f[R].
+If the files are really gone, a run that names the paths still there
+removes their entries.
+A stored path that was a single file is removed like any deleted file
+while its directory is still there.
 .PP
 When deduping from a hashfile, files that have not changed since they
 were last deduped are skipped.
@@ -188,6 +211,8 @@ Skip regular files smaller than \f[I]SIZE\f[R] bytes (suffixes
 Trees full of tiny files scan much faster this way, since such files
 rarely dedupe usefully.
 Default \f[B]1\f[R], which skips only empty files.
+Skipped files already in the hashfile are dropped from it, so lowering
+the limit later means re\-hashing them.
 .TP
 \f[B]\-\-max\-filesize\f[R]=\f[I]SIZE\f[R]
 Skip regular files larger than \f[I]SIZE\f[R] bytes (suffixes
@@ -200,12 +225,9 @@ It is an error to give a \f[I]SIZE\f[R] below
 \f[B]\-\-min\-filesize\f[R], since nothing could then be scanned.
 .RS
 .PP
-Like \f[B]\-\-min\-filesize\f[R], this shapes only what is
-\f[I]scanned\f[R].
-A file hashed by an earlier run and excluded by a later
-\f[B]\-\-max\-filesize\f[R] keeps its rows until it is deleted from disk
-\(em pruning is by existence, not by whether a run covered the file \(em
-so it is simply not re\-scanned, and never re\-deduped.
+Like \f[B]\-\-min\-filesize\f[R], this drops the skipped files an
+earlier run stored in the hashfile, so they are never deduped; raising
+or removing the limit later means re\-hashing them.
 .RE
 .TP
 \f[B]\-\-skip\-zeroes\f[R]
@@ -242,11 +264,13 @@ A \f[B]trailing \f[CB]/\f[B]\f[R] restricts the pattern to directories,
 so \f[CR]\-\-exclude \(aqcache/\(aq\f[R] skips directories named
 \f[CR]cache\f[R] but keeps files of that name.
 .IP \(bu 2
-\f[CR]*\f[R] matches any run of characters \f[B]except
-\f[CB]/\f[B]\f[R], \f[CR]?\f[R] matches one non\-\f[CR]/\f[R] character,
-\f[CR][a\-z]\f[R], \f[CR][!a\-z]\f[R] and POSIX classes such as
-\f[CR][[:digit:]]\f[R] match one non\-\f[CR]/\f[R] character, and
-\f[CR]**\f[R] crosses directory boundaries.
+\f[CR]*\f[R] matches any run of characters \f[B]except \f[CB]/\f[B]\f[R]
+(at least one where it stands for a whole directory or file name:
+\f[CR]*/tmp\f[R] does not match \f[CR]/tmp\f[R]), \f[CR]?\f[R] matches
+one non\-\f[CR]/\f[R] character, \f[CR][a\-z]\f[R], \f[CR][!a\-z]\f[R]
+and POSIX classes such as \f[CR][[:digit:]]\f[R] match one
+non\-\f[CR]/\f[R] character, and \f[CR]**\f[R] crosses directory
+boundaries.
 A name that is not valid UTF\-8 (an old Latin\-1 name, say) is matched
 byte by byte, so there \f[CR]?\f[R] matches one byte.
 A \f[CR]\(rs\f[R] makes the next character literal, inside a class too:
@@ -260,10 +284,20 @@ a backslash as \f[CR][\(rs\(rs]\f[R].
 Excluding a directory prunes the walk there, so naming a directory also
 skips everything inside it \(em there is no need to add a wildcard for
 its contents.
+A path given as an argument is scanned even when it lies inside an
+excluded directory, since naming it is explicit; the patterns still
+apply to that path itself and to everything below it.
 Negation (\f[CR]!\f[R]) is not supported.
 .PP
-A pattern that matches nothing during the scan is reported as a warning;
-a malformed one (an unterminated \f[CR][\f[R]) is an error and
+Files an earlier run stored in the hashfile and this run excludes are
+dropped from it, so they are not deduped either.
+That includes a pattern given only once, on top of a replay.
+Removing the pattern later means re\-hashing them.
+.PP
+A pattern that matches nothing during the scan is reported as a warning
+(when a very large number of paths is excluded, only if it was checked
+against all of them); a malformed one (an unterminated \f[CR][\f[R], or
+a single pattern of tens of thousands of characters) is an error and
 \f[CR]oans\f[R] refuses to run.
 .PP
 \f[B]Changed in 1.6.0.\f[R] Patterns used to be matched with
@@ -290,6 +324,8 @@ finding dedupe that pure extent matching misses.
 Powerful but CPU\-intensive and larger on disk.
 Default \f[B]off\f[R].
 (This path is under active development and its semantics may change.)
+With a hashfile, the first run with it re\-hashes every file an earlier
+run hashed without it.
 .TP
 \f[B][no]only_whole_files\f[R]
 Restrict dedupe to entire, byte\-identical files, disabling both
@@ -297,6 +333,8 @@ extent\- and block\-level matching.
 The hashfile is smaller and some steps are faster, but less duplication
 is found.
 Default \f[B]off\f[R].
+The first run without it re\-hashes the files hashed with it, whose
+extents were not recorded.
 .RE
 .SS Threads
 Each pool of worker threads has its own option.
@@ -451,13 +489,14 @@ block digests.
 \f[B]\-\-stats\f[R] flags them when the stored scan configuration no
 longer uses partial matching.
 Pruning is explicit rather than automatic because a later
-\f[B]\-\-dedupe\-options=partial\f[R] run must re\-hash the tree to
+\f[B]\-\-dedupe\-options=partial\f[R] run re\-hashes the tree, once, to
 rebuild them.
 .RE
 .TP
 \f[B]\-R\f[R] \f[I]file\f[R]\&...
-Remove the named paths from the hashfile and exit; a single \f[B]\-\f[R]
-reads the list from standard input.
+Remove the named paths from the hashfile and exit; a \f[B]\-\f[R] as the
+only operand reads the list from standard input, one path per line, and
+beside other operands it is a file of that name.
 Requires \f[B]\-\-hashfile\f[R], which must exist, and at least one
 path.
 A relative path is resolved against the current directory first.
@@ -465,6 +504,9 @@ A path the hashfile does not hold is reported, and the exit status is
 then 1.
 (Deleted files are also pruned automatically on the next scan;
 \f[B]\-R\f[R] is for removing paths that still exist.)
+Neither \f[B]\-R\f[R] nor \f[B]\-\-prune\-block\-hashes\f[R] rebuilds a
+hashfile: one that a scan would rebuild because of its version is
+refused.
 .SS Output and information
 .TP
 \f[B]\-\-skip\-readonly\-subvols\f[R], \f[B]\-\-no\-skip\-readonly\-subvols\f[R]
@@ -506,6 +548,9 @@ directory name, so it never fires on a writable directory that merely
 happens to be called \f[CR].snapshots\f[R].
 The number skipped is reported in the run summary and in
 \f[B]\-\-json\f[R]; the choice is stored in the hashfile and replayed.
+Snapshot files an earlier run stored in the hashfile are dropped from
+it, so nothing is deduped against them; turning the option off later
+means re\-hashing them.
 .PP
 A whole\-file group with a member in a read\-only subvolume prefers it
 as the dedupe \f[B]target\f[R], so the writable copies are rewritten to
@@ -661,6 +706,8 @@ size \(em so their hashes were taken over rather than recomputed.
 The digests are exactly what reading them would have produced; a layout
 that differs in any way, including the same storage described with
 different extent boundaries, is simply hashed normally.
+So is a file that shares its layout with one that was written to while
+it was being hashed.
 .PP
 \f[B]Files scanned\f[R] counts every regular file the scan examined,
 with their total size, a file with several hard links once; \f[B]Files
@@ -810,12 +857,16 @@ walkthrough.
 Success.
 .TP
 \f[B]1\f[R]
-A fatal error: invalid options, a hashfile that could not be opened, a
-replay in which \f[I]none\f[R] of the stored paths still exist
-(\f[CR]oans\f[R] refuses that rather than let the prune empty the
-hashfile), or a write to the hashfile that failed during the scan and
-took the files hashed in the last few seconds with it.
+A fatal error: invalid options, a hashfile that could not be opened or
+written, a list on standard input that could not be read, a replay in
+which \f[I]none\f[R] of the stored paths still exist (\f[CR]oans\f[R]
+refuses that rather than let the prune empty the hashfile), or a write
+to the hashfile that failed during the scan and took the files hashed in
+the last few seconds with it.
 The next run hashes those files again.
+Also a write to the hashfile that failed while deduplicating: the run
+finishes, what it deduplicated stays so, and the next run checks those
+files again.
 Also when standard output could not be written (a full disk, a closed
 descriptor), so that a lost report is not taken for a good one; a scan
 or dedupe has done its work nevertheless.
@@ -825,9 +876,12 @@ error.
 \f[B]2\f[R]
 The run completed, but covered \f[B]less than it was asked to\f[R]: a
 path named on the command line could not be resolved or stat\(cqed, lies
-on another filesystem than the first one (one run scans one filesystem),
-or a replayed configuration had lost one of its stored roots.
-Everything else was still scanned and deduplicated.
+on another filesystem than the first one (one run scans one filesystem)
+or on one \f[CR]oans\f[R] cannot identify, or a replayed configuration
+had lost one of its stored roots: missing, or an empty directory
+although the hashfile has files below it.
+Everything else was still scanned and deduplicated; if \f[I]no\f[R] path
+could be scanned, the run stops there and leaves the hashfile as it was.
 Typical causes are a typo, an unmounted path, a renamed share, or a
 shell glob that was quoted by accident.
 .RS
@@ -962,6 +1016,9 @@ An interrupted run is deliberately \f[B]not\f[R] added to
 \f[B]\-\-history\f[R]: it covered whatever part of the tree it reached,
 and recording it would make a partial scan read as a complete one.
 .PP
+A checkpoint left by an older version is not used: the file is hashed
+from the start, once.
+.PP
 A checkpoint is only used if the file\(cqs size and modification time
 are still what they were, which is the same test \f[CR]oans\f[R] applies
 to every file in a hashfile to decide it need not be read again.
@@ -979,12 +1036,24 @@ works on extent boundaries, so files with the same content but a
 different on\-disk extent layout may not match unless block\-level
 matching is enabled with \f[B]\-\-dedupe\-options=partial\f[R].
 .PP
+Zeroes are zeroes, however a file stores them: a sparse file, a
+preallocated one and a copy with the zeroes written out have the same
+hash and are deduplicated as whole files.
+Dedupe then keeps the sparse one as it is and frees the zeroes the other
+copies store.
+The exception is a file with more than 16 GiB of holes and preallocated
+ranges in all: it matches only files that have them in the same places,
+not one with the zeroes written out.
+\f[CR]oans\f[R] 1.16 and older hashed a hole as something other than
+zeroes, so the first run of a newer version on an existing hashfile
+hashes the files with holes again, once.
+.PP
 Files nested arbitrarily deep are supported: \f[CR]oans\f[R] hashes and
 dedupes files whose absolute path exceeds the kernel\(cqs
 \f[CR]PATH_MAX\f[R] (4096 bytes), reaching them by walking down from a
 reachable ancestor.
-The one limit is the \f[B]root you name on the command line\f[R] (or
-feed to \f[B]\-\-file\-list\f[R]): its own absolute path must fit in
+The one limit is the \f[B]root you name on the command line\f[R] (or in
+a list on standard input): its own absolute path must fit in
 \f[CR]PATH_MAX\f[R], since \f[CR]oans\f[R] canonicalises it up front.
 A root over the limit is skipped with an explicit message \(em scan a
 shorter ancestor instead, or bind\-mount the directory somewhere

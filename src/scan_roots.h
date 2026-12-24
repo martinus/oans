@@ -22,9 +22,9 @@ struct scan_walk;
 
 /*
  * Part of struct filescan. The filter's fields are set by filescan_init() and
- * only read after it, on the walker threads too. `paths` is built on the main
- * thread by scan_roots_add() before any walker exists and read there by the
- * seeder, so it needs no lock.
+ * only read after it, on the walker threads too. `roots` is built on the main
+ * thread by scan_roots_add() before any walker exists and only read after that,
+ * so it needs no lock.
  */
 struct scan_rootset {
 	uint64_t	min_filesize;	/* skip regular files smaller than this */
@@ -44,16 +44,17 @@ struct scan_rootset {
 	/* The walk the roots and checkpointed files are seeded into. */
 	struct scan_walk *walk;
 	/*
-	 * The realpath'd roots, in the order given. Only the checkpoint seeder
-	 * reads them: a hashfile may hold checkpoints for trees this run was
-	 * not asked to look at (one hashfile, several roots on different
-	 * days), and hashing those would be scanning what the user did not ask
-	 * for. The walk does not need them; it only ever descends from a root.
+	 * The realpath'd roots, each with what became of it (enum root_kind,
+	 * scan_roots.c). The checkpoint seeder and the prune read them: a
+	 * hashfile may hold rows and checkpoints of trees this run was not
+	 * asked to look at (one hashfile, several roots on different days), and
+	 * those are not this run's to hash or drop. The walkers look an entry
+	 * up, so that a root below another one is not walked twice.
 	 */
-	GPtrArray	*paths;
+	GHashTable	*roots;
 };
 
-/* Start an empty list of roots. Call before scan_roots_add(). */
+/* Start an empty set of roots. Call before scan_roots_add(). */
 void scan_roots_begin(struct scan_rootset *r);
 void scan_roots_free(struct scan_rootset *r);
 
@@ -61,13 +62,15 @@ void scan_roots_free(struct scan_rootset *r);
  * A root the user named: resolve it, filter it, lock onto its filesystem (or
  * check it against the lock), and seed the walk with it. Main thread, before
  * the walkers start. Returns nonzero on fatal errors only; a root that cannot
- * be used is counted (fs_lock_root_unusable()) and skipped.
+ * be used is counted (fs_lock_root_unusable()) and skipped, one named before
+ * is skipped.
  */
-int scan_roots_add(struct scan_rootset *r, char *in_path, struct dbhandle *db);
+int scan_roots_add(struct scan_rootset *r, char *in_path);
 
 /*
- * Whether to take an entry met below a root: the filter, then, for a
- * directory, the locked filesystem. Safe on the walker threads.
+ * Whether to take an entry met below a root: one that is no root itself, passes
+ * the filter and, for a directory, is on the locked filesystem. Counts a skip.
+ * Safe on the walker threads.
  */
 bool scan_roots_admit(const struct scan_rootset *r, const char *path,
 		      const struct statx *st);
@@ -78,6 +81,26 @@ bool scan_roots_admit(const struct scan_rootset *r, const char *path,
  */
 void scan_roots_seed_checkpointed(const struct scan_rootset *r,
 				  struct dbhandle *db);
+
+/*
+ * Whether the walk never takes `path`, by where it lies: under a root it left
+ * out, excluded itself, or below a directory that is excluded, in a read-only
+ * subvolume the run skips, or a symlink by now. False for a path outside the
+ * roots and, without -r, for one deeper than the walk goes: the run was not
+ * asked about those. Stats each directory below the root. Main thread.
+ */
+bool scan_roots_reject_path(const struct scan_rootset *r, const char *path);
+
+/*
+ * Whether a stored row, of inode (ino, subvol) at `path`, describes a file this
+ * run would not take: scan_roots_reject_path(), or by what is at `path` now,
+ * which is no regular file, outside the size limits, in a skipped read-only
+ * subvolume, or another inode. For the prune, about rows the walk did not
+ * confirm: such a row must not reach the dedupe phase. A path that cannot be
+ * stat'ed is not rejected.
+ */
+bool scan_roots_reject_row(const struct scan_rootset *r, const char *path,
+			   uint64_t ino, uint64_t subvol);
 
 /*
  * True when the already-open `fd` lives in a read-only btrfs subvolume. One

@@ -158,6 +158,45 @@ class ExcludeTest(DuperemoveTest):
         self.assertIn('matched nothing', self.out,
                       "a pattern that matches nothing must say so (#147)")
 
+    def test_overlapping_patterns_each_count_as_matched(self):
+        self.mkrand("tree/x.iso", 4000)
+        self.mkrand("tree/keep", 4000)
+        self.scan(self.path("tree"), "--exclude=*.iso", "--exclude=x.iso")
+        self.assertDmOk()
+        self.assertEqual(1, self.hf_count("files"))
+        self.assertNotIn("matched nothing", self.out)
+
+    def test_more_patterns_than_one_regex_holds(self):
+        """PCRE2 refuses a regex over 64 KiB compiled, which many short
+        patterns or a few very long ones reach only together: the run
+        aborted."""
+        self.mkrand("tree/keep", 4000)
+        self.mkrand("tree/drop1599", 4000)
+        many = [f"--exclude=drop{i}" for i in range(1600)]
+        long = [f"--exclude=/{'d' * 9000}{i}*" for i in range(4)]
+        self.scan(self.path("tree"), *many, *long)
+        self.assertDmOk()
+        self.assertEqual(1, self.hf_count("files"))
+
+    def test_a_pattern_too_long_is_a_normal_error(self):
+        self.mkrand("tree/a.bin", 4000)
+        self.dm("-r", "--exclude=" + "d" * 70000 + "*", self.path("tree"))
+        self.assertEqual(1, self.rc, self.out[-300:])
+        self.assertIn('Error: bad exclude pattern "ddd', self.out)
+
+    def test_a_root_named_inside_an_excluded_directory_is_scanned(self):
+        """Naming it is explicit. The exclude still applies to the root
+        itself and to what lies below it."""
+        self.mkrand("tree/cache/sub/a", 4000)
+        self.mkrand("tree/cache/sub/cache/b", 4000)
+        self.mkrand("tree/cache/f", 4000)
+        self.dm("-r", "--exclude=cache", self.path("tree/cache/sub"),
+                self.path("tree/cache/f"), self.path("tree/cache"))
+        self.assertDmOk()
+        self.assertEqual(
+            {self.path("tree/cache/sub/a"), self.path("tree/cache/f")},
+            {r[0] for r in self.hf_query("select filename from files")})
+
     def test_malformed_pattern_is_rejected(self):
         self.mkrand("tree/a.bin", 4000)
         self.dm("-r", "--exclude=f[abc", self.path("tree"))

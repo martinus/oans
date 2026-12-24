@@ -15,9 +15,6 @@
 
 #include "u128set.h"
 
-struct dbhandle;
-struct prune_report;
-
 /* Part of struct filescan. Zeroed is empty. */
 struct scan_seen {
 	/*
@@ -33,7 +30,7 @@ struct scan_seen {
 	struct u128set	links;
 	/*
 	 * Bitset of file ids (rowids) confirmed on disk. Outlives the scan
-	 * writer: the prune reads it once the batch is committed, and frees it.
+	 * writer: the prune reads it once the batch is committed.
 	 */
 	uint64_t	*files;
 	size_t		files_nwords;
@@ -48,7 +45,7 @@ void scan_seen_mark_inode(struct scan_seen *s, uint64_t ino, uint64_t subvol);
 
 /*
  * True the first time (ino, subvol) is asked, false after: one link of a
- * hard-linked inode is counted as scanned. Unlike scan_seen_inode(), it does
+ * hard-linked inode is looked up and counted as scanned. Unlike scan_seen_inode(), it does
  * not depend on whether the scan wrote a row (an up-to-date file gets none).
  */
 bool scan_seen_first_link(struct scan_seen *s, uint64_t ino, uint64_t subvol);
@@ -57,15 +54,7 @@ bool scan_seen_first_link(struct scan_seen *s, uint64_t ino, uint64_t subvol);
 void scan_seen_mark_file(struct scan_seen *s, int64_t id);
 bool scan_seen_file(const struct scan_seen *s, int64_t id);
 
-/*
- * Remove hashfile rows for files deleted from disk since the last scan,
- * skipping the ids this scan saw. Call once the scan writer has committed.
- * Frees the file set. Returns the number pruned, or -1 on error.
- */
-int64_t scan_seen_prune(struct scan_seen *s, struct dbhandle *db,
-			struct prune_report *report);
-
-/* Free the file set; for a run that ends before its prune. */
+/* Free the file set, once the prune has read it or a run ends before that. */
 void scan_seen_free_files(struct scan_seen *s);
 
 #endif	/* __SCAN_SEEN_H__ */

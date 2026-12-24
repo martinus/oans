@@ -61,6 +61,8 @@ static struct {
 	struct rs_group	groups[RS_MAX_GROUPS];
 	unsigned int	ngone;
 	char		gone[RS_MAX_GONE][16];
+	bool		keep_gone;		/* remove_file() keeps the row;
+						 * not reset by rs_reset() */
 	unsigned int	flushes;
 	/* The fake's files handed to retry_files(), how many entries, and how
 	 * many groups were committed at the last call. */
@@ -111,13 +113,14 @@ static void rs_reset(void)
 	g_mutex_unlock(&rs.lock);
 }
 
-static void rs_remove_file(void *arg [[maybe_unused]], const char *filename)
+static bool rs_remove_file(void *arg [[maybe_unused]], const char *filename)
 {
 	g_mutex_lock(&rs.lock);
 	if (rs.ngone < RS_MAX_GONE)
 		snprintf(rs.gone[rs.ngone], sizeof(rs.gone[0]), "%s", filename);
 	rs.ngone++;
 	g_mutex_unlock(&rs.lock);
+	return !rs.keep_gone;
 }
 
 /*
@@ -3672,6 +3675,30 @@ MU_TEST(test_dedupe_sink_forgets_a_member_that_is_gone) {
 	mu_check(rs_row_is(0, 0, idx[0], tgt_phys));
 	mu_check(rs_row_is(0, 1, idx[3], tgt_phys));
 	mu_check(fk_all_closed());
+}
+
+/*
+ * One whose row the sink keeps, its root being away, is tried again by the next
+ * run; one whose row went is not.
+ */
+MU_TEST(test_dedupe_sink_tries_a_kept_gone_member_again) {
+	const uint64_t len = 4 * FK_BS;
+
+	for (int keep = 0; keep < 2; keep++) {
+		int idx[3];
+
+		fk_copies(idx, 3, len);
+		fk.files[idx[1]].gone = true;
+		rs.keep_gone = keep;
+		fk_dedupe_group(true, idx, 3, len);
+		rs.keep_gone = false;
+
+		mu_check(fk_same_storage(idx[2], idx[0], len));
+		mu_assert_int_eq(1, rs.ngone);
+		mu_assert_int_eq(keep, (int)rs.retry_entries);
+		mu_assert_int_eq(keep, rs.retry[idx[1]]);
+		mu_check(fk_all_closed());
+	}
 }
 
 /*

@@ -119,10 +119,8 @@
 # test_fiemap_range_answers_for_the_range_asked_for and
 # test_dedupe_io_dedupes_zeros_against_an_all_hole_target.
 <<<
-	if (count == 0)
-		return calloc(1, sizeof(struct fiemap));
+		return calloc(1, sizeof(struct fiemap));	/* a hole */
 ===
-	if (count == 0)
 		return NULL;
 >>>
 
@@ -160,4 +158,57 @@
 		count = next;
 ===
 		count = fiemap_count_extents(fd, start, length);
+>>>
+
+# ---------------------------------------------------------------- failed ioctls
+
+# a failed count of the map's tail reads as "no more extents"
+# The buffer was full and the kernel would not say what follows: the file was
+# stored with the extents that fit, and counted as scanned.
+<<<
+	if (count_extents(io, fd, from, end - from, 0, &rest))
+		return -1;
+===
+	if (count_extents(io, fd, from, end - from, 0, &rest))
+		return 0;
+>>>
+
+# a failed first count reads as a file without extents
+# The flush it carries (FIEMAP_FLAG_SYNC) did not happen either.
+<<<
+	if (count_extents(io, fd, 0, ~0ULL, FIEMAP_FLAG_SYNC, &count))
+		return NULL;
+===
+	if (count_extents(io, fd, 0, ~0ULL, FIEMAP_FLAG_SYNC, &count))
+		count = 0;
+>>>
+
+# the error behind a missing map is lost
+# Not shipped: freeing the map may clear errno, and the caller names it.
+<<<
+			free(fiemap);
+			errno = err;
+			return NULL;
+===
+			free(fiemap);
+			errno = 0;
+			(void)err;
+			return NULL;
+>>>
+
+# a hole before the first or between two extents is not seen
+# Not shipped: only a file that ends in a hole then counts as sparse.
+<<<
+		if (e->fe_logical > end)
+			return true;
+===
+>>>
+
+# a gap past the size counts as a hole
+# Not shipped: a dense file with preallocated space past its end then outranks
+# the tidier copies as a dedupe target.
+<<<
+	for (unsigned int i = 0; i < fm->fm_mapped_extents && end < size; i++) {
+===
+	for (unsigned int i = 0; i < fm->fm_mapped_extents; i++) {
 >>>

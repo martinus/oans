@@ -156,4 +156,8 @@ unsigned int fiemap_count_extents(int fd, uint64_t start, uint64_t length);
 bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 		       unsigned char *key);
 
+/* Whether part of a file of `size` bytes is a hole: no record covers it. A
+ * preallocated extent is none, its blocks are allocated. */
+bool fiemap_has_hole(const struct fiemap *fm, uint64_t size);
+
 #endif	/* __FIEMAP_H__ */

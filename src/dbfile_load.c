@@ -228,6 +228,23 @@ unsigned int get_max_dedupe_seq(struct dbhandle *db)
 	return sqlite3_column_int64(stmt, 0);
 }
 
+int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
+			   unsigned int *next)
+{
+	char sql[80];
+	int64_t v;
+	int ret;
+
+	snprintf(sql, sizeof(sql),
+		 "select min(dedupe_seq) from files where dedupe_seq > %u;",
+		 seq);
+	ret = dbfile_query_i64(db->db, sql, &v);
+	if (ret)
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return ret;
+}
+
 /*
  * The two queries of dbfile_count_dupe_work(): how many duplicate groups this
  * dedupe phase touches, and how many bytes it will byte-compare.
@@ -277,7 +294,7 @@ unsigned int get_max_dedupe_seq(struct dbhandle *db)
 "(select t.dedupe_seq > ?1 from files t "				\
 "	where t.digest = g.digest and t.size = g.size "			\
 "	and not (t.flags & 1) "						\
-"	order by (t.flags & 2) desc, t.nr_extents, t.id limit 1)"
+"	order by " FILES_TARGET_ORDER("t.") " limit 1)"
 
 #define EXTENTS_OLD_MEMBER						\
 "exists (select 1 " EXTENTS_OLDER_COPY("e") ")"

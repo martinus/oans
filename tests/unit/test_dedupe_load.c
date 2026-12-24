@@ -95,7 +95,8 @@ static const char *elected_target(const char *const names[3],
  * Which member becomes the target, one ranking level per case.
  *
  * A read-only member wins outright: the kernel will not write into one, so it
- * has to be the source rather than a destination (#172). Below that the
+ * has to be the source rather than a destination (#172). Then one with a hole,
+ * which its copies store as zeroes. Below that the
  * least-fragmented member wins, because every copy inherits the target's
  * fragmentation. Both are read from columns fixed at scan time rather than
  * probed live, so every generation window reaches the same answer (#197).
@@ -111,6 +112,27 @@ MU_TEST(test_the_whole_file_target_prefers_readonly_then_fewest_extents) {
 		static const unsigned int nr[3] = { 9, 2, 5 };
 
 		mu_assert_string_eq("/tree/b", elected_target(abc, none, nr));
+	}
+
+	/* One with a hole wins over tidier ones: its copies give the zeroes
+	 * they store back only when they are deduped against it. */
+	{
+		static const unsigned int hole[3] = { 0, 0, FILE_HAS_HOLE };
+		static const unsigned int nr[3] = { 1, 3, 9 };
+
+		mu_assert_string_eq("/tree/c", elected_target(abc, hole, nr));
+	}
+
+	/* ... the tidiest of two, but never over a read-only one. */
+	{
+		static const unsigned int two[3] = { 0, FILE_HAS_HOLE,
+						     FILE_HAS_HOLE };
+		static const unsigned int ro[3] = { FILE_HAS_HOLE, 0,
+						    FILE_RO_SUBVOL };
+		static const unsigned int nr[3] = { 1, 5, 4 };
+
+		mu_assert_string_eq("/tree/c", elected_target(abc, two, nr));
+		mu_assert_string_eq("/tree/c", elected_target(abc, ro, nr));
 	}
 
 	/* A read-only member wins even when it is both later and worse. */
@@ -555,6 +577,19 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		t272_put(db, f, 3);
 		mu_assert_string_eq("c,a,b", t272_load(db, 620, 621, 620));
 		mu_check(t272_work(db, 620) == 2);
+		exec(db, "delete from files where filename like '/t272/%'");
+	}
+
+	/* With a hole: the sparse original of two tidier dense copies. */
+	{
+		static const struct t272 f[] = {
+			{ "/t272/a", 660, 0, 1 }, { "/t272/b", 660, 0, 1 },
+			{ "/t272/c", 661, FILE_HAS_HOLE, 4 },
+		};
+
+		t272_put(db, f, 3);
+		mu_assert_string_eq("c,a,b", t272_load(db, 660, 661, 660));
+		mu_check(t272_work(db, 660) == 2);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
 
@@ -1017,6 +1052,29 @@ MU_TEST(test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush) {
 }
 
 /*
+ * A member that does not open because its root is away (prune.h) is not
+ * deleted: the prune kept its row, and so does the phase. Any other gone
+ * member's row still goes.
+ */
+MU_TEST(test_dedupe_sink_hashfile_keeps_a_gone_member_of_a_root_that_is_away) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	static struct prune_keep_root root = { .path = "/sink/a" };
+	static const struct prune_keep keep = { .roots = &root, .n = 1 };
+	int64_t id[3];
+
+	sink_fixture(db, id);
+	sink_hs.keep = &keep;
+	mu_check(!sink.remove_file(sink.arg, "/sink/a"));
+	mu_check(sink.remove_file(sink.arg, "/sink/b"));
+	mu_check(sink_lock_released());
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/a'") == 1);
+	mu_check(dbfile_query_u64(db->db, "select count(*) from files where "
+				  "filename = '/sink/b'") == 0);
+}
+
+/*
  * Groups share a transaction: it is committed by the group that fills it to
  * max_groups and by flush(); a flush with nothing open commits nothing. (A
  * gone member's removal, which joins it, is the test above's.)
@@ -1224,4 +1282,99 @@ MU_TEST(test_dedupe_sink_hashfile_commits_a_transaction_no_group_comes_to) {
 	mu_check(sink_poff(db, id[1], 0) == 2097152);
 	mu_check(sink_poff(db, id[1], 8192) == 2105344);
 	mu_check(sink_poff(db, id[0], 8192) == 1056768);
+}
+
+/* A group of `id`'s two rows through a sink of its own; whether it failed. */
+static bool sink_fails(struct dbhandle *db, int64_t id, bool whole_file)
+{
+	struct dedupe_sink_ops sink = sink_start(db, UINT64_MAX);
+	struct sink_locked_probe probe;
+
+	sink_commit(&sink, db, whole_file, (struct dedupe_sink_row[]){
+			{ .fileid = id, .loff = 0, .poff = 1048576 },
+			{ .fileid = id, .loff = 8192, .poff = 1056768 },
+		    }, 2, &probe);
+	sink.flush(sink.arg);
+	sink_stop();
+	return sink_hs.failed;
+}
+
+static int sink_refuse_commit(void *arg [[maybe_unused]])
+{
+	return 1;
+}
+
+static int sink_deny_begin(void *arg, int action, const char *a, const char *b,
+			   const char *c, const char *d)
+{
+	(void)arg, (void)b, (void)c, (void)d;
+	return action == SQLITE_TRANSACTION && !strcmp(a, "BEGIN") ?
+		SQLITE_DENY : SQLITE_OK;
+}
+
+/*
+ * Every write of a worker's report that fails - its BEGIN, a row, the COMMIT,
+ * a gone member's removal - is on record in `failed`, which stops the
+ * watermark and fails the run. They were dropped: a full disk during the
+ * dedupe phase exited 0 with the watermark past rows that never landed. A
+ * sink whose writes worked says so.
+ */
+MU_TEST(test_dedupe_sink_hashfile_records_every_failed_write) {
+	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();
+	bool good, good_whole, row, whole, commit, begin, removal, removed;
+	bool released;
+	struct dedupe_sink_ops sink;
+	struct sink_locked_probe probe;
+	int64_t id[3];
+	struct capture c;
+	char *out, *err;
+
+	sink_fixture(db, id);
+	capture_start(&c);
+	good = sink_fails(db, id[0], false);
+	good_whole = sink_fails(db, id[2], true);
+
+	/* The first of two rows: the second one's success must not hide it. */
+	exec(db, "create temp trigger sink_t before update on main.extents "
+		 "when old.loff = 0 begin select raise(abort, 'full'); end");
+	row = sink_fails(db, id[0], false);
+	exec(db, "drop trigger sink_t; create temp trigger sink_t before "
+		 "delete on main.extents begin select raise(abort, 'full'); end");
+	whole = sink_fails(db, id[0], true);
+	exec(db, "drop trigger sink_t");
+
+	sqlite3_commit_hook(db->db, sink_refuse_commit, NULL);
+	commit = sink_fails(db, id[0], false);
+	sqlite3_commit_hook(db->db, NULL, NULL);
+
+	/* BEGIN alone: refused by the authorizer, as SQLITE_BUSY would. */
+	sqlite3_set_authorizer(db->db, sink_deny_begin, NULL);
+	sink = sink_start(db, UINT64_MAX);
+	sink_commit(&sink, db, false, NULL, 0, &probe);
+	sqlite3_set_authorizer(db->db, NULL, NULL);
+	sink_stop();
+	begin = sink_hs.failed;
+
+	sink = sink_start(db, UINT64_MAX);
+	sink.remove_file(sink.arg, "/sink/b");
+	released = sink_lock_released();
+	removed = !sink_hs.failed;
+	exec(db, "create temp trigger sink_t before delete on main.files begin "
+		 "select raise(abort, 'full'); end");
+	sink.remove_file(sink.arg, "/sink/a");
+	released &= sink_lock_released();
+	exec(db, "drop trigger sink_t");
+	sink_stop();
+	removal = sink_hs.failed;
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+
+	mu_check(released);
+	mu_check(!good && !good_whole && removed);
+	mu_check(row);
+	mu_check(whole);
+	mu_check(commit);
+	mu_check(begin);
+	mu_check(removal);
 }

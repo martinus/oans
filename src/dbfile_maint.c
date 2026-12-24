@@ -15,6 +15,7 @@
 
 #include "util.h"
 #include "debug.h"
+#include "file_flags.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
 
@@ -31,8 +32,6 @@
  */
 int dbfile_create_search_indexes(struct dbhandle *db)
 {
-	int ret;
-
 #define CREATE_SEARCH_INDEXES						\
 "create index if not exists idx_blocks_digest on blocks(digest);"	\
 "create index if not exists idx_extents_digest_len on extents(digest, len);" \
@@ -42,10 +41,7 @@ int dbfile_create_search_indexes(struct dbhandle *db)
 "drop index if exists idx_blocks_digest;"				\
 "drop index if exists idx_extents_digest_len;"				\
 "drop index if exists idx_files_digest_size;"
-	ret = sqlite3_exec(db->db, CREATE_SEARCH_INDEXES, NULL, NULL, NULL);
-	if (ret)
-		perror_sqlite(ret, "creating search indexes");
-	return ret;
+	return dbfile_exec(db->db, CREATE_SEARCH_INDEXES);
 }
 
 /*
@@ -63,16 +59,24 @@ int dbfile_create_search_indexes(struct dbhandle *db)
 
 int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 {
-	int64_t before;
-	int ret;
+	int64_t before = (int64_t)dbfile_query_u64(db->db,
+						   "select count(*) from blocks");
 
-	before = (int64_t)dbfile_query_u64(db->db, "select count(*) from blocks");
-	if (!before)
-		return 0;
-
-	ret = sqlite3_exec(db->db, "delete from blocks", NULL, NULL, NULL);
-	if (ret) {
-		perror_sqlite(ret, "deleting block hashes");
+	/*
+	 * In one transaction, so that no row claims block hashes that are gone:
+	 * the next partial run would take it for up to date and find nothing.
+	 * Also with no block hash stored: a binary that did not know the flag
+	 * may have dropped them.
+	 */
+#define CLEAR_BLOCK_HASHES_FLAG						\
+"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
+" where flags & " G_STRINGIFY(FILE_BLOCK_HASHES)
+	if (dbfile_begin_trans(db->db))
+		return -1;
+	if (dbfile_exec(db->db, "delete from blocks") ||
+	    dbfile_exec(db->db, CLEAR_BLOCK_HASHES_FLAG) ||
+	    dbfile_commit_trans(db->db)) {
+		dbfile_abort_trans(db->db);
 		return -1;
 	}
 
@@ -81,11 +85,7 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 
 int dbfile_vacuum(struct dbhandle *db)
 {
-	int ret = sqlite3_exec(db->db, "VACUUM", NULL, NULL, NULL);
-
-	if (ret)
-		perror_sqlite(ret, "vacuuming hashfile");
-	return ret;
+	return dbfile_exec(db->db, "VACUUM");
 }
 
 void dbfile_maybe_vacuum(struct dbhandle *db)
@@ -164,7 +164,8 @@ int dbfile_each_file_path(struct dbhandle *db,
 	struct dbfile_path_row row;
 	int ret;
 
-	ret = sqlite3_prepare_v2(db->db, "select id, filename from files;",
+	ret = sqlite3_prepare_v2(db->db,
+				 "select id, filename, ino, subvol from files;",
 				 -1, &sel, NULL);
 	if (ret) {
 		perror_sqlite(ret, "preparing prune-missing query");
@@ -176,6 +177,8 @@ int dbfile_each_file_path(struct dbhandle *db,
 		if (skip && skip(row.fileid, skip_ctx))
 			continue;
 		row.filename = (const char *)sqlite3_column_text(sel, 1);
+		row.ino = sqlite3_column_int64(sel, 2);
+		row.subvol = sqlite3_column_int64(sel, 3);
 
 		ret = fn(&row, priv);
 		if (ret)

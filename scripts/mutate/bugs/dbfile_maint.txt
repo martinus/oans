@@ -94,3 +94,39 @@
 	{ "scan_checkpoints", "fileid" },
 ===
 >>>
+
+# ----------------------------------------------------- --prune-block-hashes
+
+# dropping the block hashes leaves the rows claiming them
+# Not a shipped bug in this form (no row said so): the next partial run takes
+# every file for up to date and finds nothing. Caught by
+# test_dbfile_dropping_block_hashes_clears_their_flag.
+<<<
+"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
+===
+"update files set flags = flags | " G_STRINGIFY(FILE_BLOCK_HASHES)	\
+>>>
+
+# dropping the block hashes clears every other flag too
+# Not a shipped bug: every file is rechecked and rehashed on the next run, and a
+# read-only member is no longer preferred as the source. Caught by the same test.
+<<<
+"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
+===
+"update files set flags = 0 & " G_STRINGIFY(FILE_BLOCK_HASHES)		\
+>>>
+
+# with no block hash stored the rows go on claiming them
+# An older binary, which did not know the flag, may have dropped them: the next
+# partial run finds nothing. Caught by the same test.
+<<< additive
+	if (dbfile_begin_trans(db->db))
+		return -1;
+	if (dbfile_exec(db->db, "delete from blocks") ||
+===
+	if (!before)
+		return 0;
+	if (dbfile_begin_trans(db->db))
+		return -1;
+	if (dbfile_exec(db->db, "delete from blocks") ||
+>>>

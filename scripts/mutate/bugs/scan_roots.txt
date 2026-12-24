@@ -1,0 +1,163 @@
+# file: src/scan_roots.c
+#
+# Which files a scan reaches, and which stored rows it leaves out, broken on
+# purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_roots.txt
+#
+# The rules for a stored row fail in both directions in silence: one too few
+# and an excluded file is deduped, one too many and a shared hashfile loses the
+# rows of another tree, which reads as a slow next run. The tests are in
+# test_scan_roots.c. Locking a root needs a real filesystem, so check_root() is
+# covered by tests/integration only (test_readonly_subvols.py).
+
+# ---------------------------------------------------------------- not shipped
+
+# The prune asked nothing of the scan before (bugs/prune.txt holds that one);
+# these break the answer it gets now.
+
+# only the file's own name is matched against --exclude
+# Excluding a directory keeps the rows of every file in it. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (is_excluded(d->path, true))
+		return STEP_LEFT_OUT;
+===
+>>>
+
+# a directory is matched as if it were a file
+# "build/" names directories only and would match nothing. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (is_excluded(d->path, true))
+===
+	if (is_excluded(d->path, false))
+>>>
+
+# rows outside the roots are judged by this run's options
+# A hashfile shared between trees loses the other trees' rows. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (!descent_begin(&d, r, path))
+		return REACH_NOT_ASKED;
+===
+	if (!descent_begin(&d, r, path))
+		return is_excluded(path, false) ? REACH_LEFT_OUT : REACH_YES;
+>>>
+
+# rows a run without -r never reaches are judged too
+# Caught by test_scan_roots_without_recurse_a_deeper_path_is_not_judged.
+<<<
+	return r->recurse || !*d->at || !strchr(d->at + 1, '/');
+===
+	return true;
+>>>
+
+# a root the run left out is taken for one it was never given
+# `oans --max-filesize=1M big.img` keeps big.img's row. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (d.root == ROOT_REJECTED)
+		return REACH_LEFT_OUT;
+===
+	if (d.root == ROOT_REJECTED)
+		return REACH_NOT_ASKED;
+>>>
+
+# a root the user named is matched against --exclude again
+# The scan took it, and the prune would drop its row right after. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (descent_at_root(&d))
+		return REACH_YES;		/* whatever its name */
+===
+>>>
+
+# a FIFO, symlink or directory keeps the row of the file it replaced
+# Caught by test_scan_roots_a_row_goes_by_what_is_at_its_path.
+<<<
+	if (!S_ISREG(st.st_mode) ||
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
+===
+	if (S_ISREG(st.st_mode) &&
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
+>>>
+
+# the size limits are not asked
+# Caught by test_scan_roots_a_row_goes_by_what_is_at_its_path.
+<<<
+	if (!S_ISREG(st.st_mode) ||
+	    filter_stat(r, st.st_mode, st.st_size) != SCAN_ADMITTED)
+===
+	if (!S_ISREG(st.st_mode))
+>>>
+
+# a row whose name another file has stays
+# The other file is up to date under another link, so nothing replaces the row,
+# and the dedupe phase opens a file that never had this digest. Caught by
+# test_scan_roots_a_row_goes_by_what_is_at_its_path.
+<<<
+	if (st.st_ino != ino)
+		return true;
+===
+>>>
+
+# the same inode number in another subvolume passes for the file
+# Caught by test_scan_roots_a_row_of_another_subvolume_goes.
+<<<
+	if (fs_lock_get(r->lock)->is_btrfs &&
+	    subvol_cache_get(r->subvols, st.st_dev, &now) && now != subvol)
+		return true;
+===
+	(void)now;
+>>>
+
+# a row in a read-only subvolume stays under --skip-readonly-subvols
+# Caught by test_scan_roots_a_row_in_a_skipped_subvolume_goes.
+<<<
+	return in_skipped_subvol(r, path, st.st_dev);
+===
+	return false;
+>>>
+
+# a row below a directory that is a symlink by now stays
+# The walk does not follow it, but the old path still leads to the file, now
+# outside the tree, and it is deduped. Caught by
+# test_scan_roots_a_row_below_a_symlink_goes.
+<<<
+	if (!S_ISDIR(d->st.st_mode) ||
+	    in_skipped_subvol(d->r, d->path, d->st.st_dev))
+===
+	if (in_skipped_subvol(d->r, d->path, d->st.st_dev))
+>>>
+
+# a row below a directory that is gone is left out by the scan
+# "Dropped 3 files that this scan leaves out" for deleted ones, or for ones on a
+# filesystem that is not mounted. Caught by
+# test_scan_roots_a_row_below_a_symlink_goes.
+<<<
+		return STEP_UNKNOWN;
+===
+		return STEP_LEFT_OUT;
+>>>
+
+# a directory in a read-only subvolume is passed on the way to a row
+# The walk enters none under --skip-readonly-subvols, so a writable subvolume in
+# there is not reached. Caught by
+# test_scan_roots_a_row_in_a_skipped_subvolume_goes.
+<<<
+	if (!S_ISDIR(d->st.st_mode) ||
+	    in_skipped_subvol(d->r, d->path, d->st.st_dev))
+===
+	if (!S_ISDIR(d->st.st_mode))
+>>>
+
+# a root below another one is walked from both
+# "Files scanned 2" for one file. Caught by
+# test_scan_roots_the_walk_leaves_a_root_to_itself.
+<<<
+	if (g_hash_table_size(r->roots) > 1 &&
+	    g_hash_table_contains(r->roots, path))
+		return false;
+===
+>>>

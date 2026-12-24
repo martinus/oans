@@ -38,6 +38,18 @@ class ScanScopeTest(DuperemoveTest):
         self.assertIn("on another filesystem", self.out)
         self.assertEqual(1, self.hf_count("files"), "the first root is scanned")
 
+    def test_a_root_that_cannot_be_locked_is_reported(self):
+        """Its filesystem has no UUID to lock on. Beside a usable root it was
+        dropped with exit 0, and without --debug nothing named it."""
+        other = "/proc/sys/fs"
+        if not os.path.isdir(other):
+            self.skipTest("no /proc/sys/fs")
+        self.mkrand("tree/a", 8000)
+        self.dm("-r", other, self.path("tree"))
+        self.assertEqual(2, self.rc, self.out)
+        self.assertIn("Skipping %s: " % other, self.out)
+        self.assertEqual(1, self.hf_count("files"), "the other is scanned")
+
     def test_a_mount_below_the_root_is_not_an_unsupported_filesystem(self):
         """A run locked on btrfs asked every non-btrfs mount below a root for
         its UUID. A squashfs loop mount has none, so each one printed a
@@ -70,8 +82,7 @@ class ScanScopeTest(DuperemoveTest):
         self.mkrand("tree/a", 8000)
         self.dm("-r", self.path("tree"))
         self.assertEqual(0, self.rc, self.out)
-        real = self.hf_query("select keyval from config "
-                             "where keyname = 'fs_uuid'")[0][0]
+        real = self.hf_config("fs_uuid")
         if isinstance(real, bytes):
             real = real.decode()
         other = "01234567-89ab-cdef-0123-456789abcdef"

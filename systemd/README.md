@@ -120,7 +120,7 @@ and both cases cost one command.
 | Exit | What happened | systemd |
 |---|---|---|
 | 0 | The run completed. | success |
-| 2 | The run completed, but a stored path no longer exists, e.g. an unmounted drive or a renamed share. | failed |
+| 2 | The run completed, but a stored path no longer exists, or is an empty directory although the hashfile has files of it, e.g. an unmounted drive or a renamed share. | failed |
 | 1 | oans refused to run or hit an error, e.g. none of the stored paths exist, or the stored configuration cannot be read. | failed |
 | 130, 143 | Stopped by SIGINT or SIGTERM (`systemctl stop`, a reboot). | success, via `SuccessExitStatus=` |
 | none | The hashfile does not exist. | skipped, recorded as success |

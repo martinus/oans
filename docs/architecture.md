@@ -29,7 +29,7 @@ that `layers.txt` names, and nothing above it.
 | **platform** | Wrappers around the kernel, libc and GLib, and generic data structures: FIEMAP (`fiemap.c`), long paths (`longpath.c`), storage detection (`storage.c`), thread pools (`threads.c`), the run's nice value and I/O class (`priority.c`), the hash functions (`csum.c`) and the hashing core (`hash_core.c`), the rbtree, `u128set.c`, `range_set.c`, and the dedupe workers' system-call table (`dedupe_io.c`). |
 | **model** | The in-memory model of the dedupe phase: files (`filerec.c`), block hashes (`hash-tree.c`), groups of duplicate extents (`results-tree.c`). |
 | **hashfile** | The SQLite hashfile, `dbfile_*.c`. The only layer that speaks SQL. |
-| **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted files (`prune.c`). |
+| **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted and left-out files (`prune.c`). |
 | **front** | `main()` (`oans.c`), the command line (`cli.c`, `opt.h`), the report modes (`report.c`), the stored scan configuration (`scan_config.c`), `-R` and file lists on stdin (`hashfile_admin.c`), and the driver of the scan and dedupe phases (`dedupe_driver.c`). |
 
 **model** and **hashfile** are peers: neither uses the other. They meet in the
@@ -127,7 +127,7 @@ flowchart TD
     end
 
     writer --> db[("hashfile<br/>SQLite in WAL mode")]
-    db --> prep["prune deleted files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
+    db --> prep["prune deleted and left-out files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
     prep -- "without -d" --> print["print the duplicate groups<br/>report_duplicates()<br/>(-q without -v: nothing, the run ends)"]
     prep -- "with -d" --> producer
 
@@ -167,7 +167,10 @@ flowchart TD
    scan writer. Every file gets a *generation* number (see
    [the hashfile](#5-the-hashfile)).
 4. **Find duplicates.** `process_duplicates()` drops the rows of files that
-   are gone from disk ([`prune.c`](../src/prune.c)), builds the search indexes,
+   are gone from disk, and of files below this run's roots that its options
+   leave out ([`prune.c`](../src/prune.c), asking the scan's filter in
+   [`scan_roots.c`](../src/scan_roots.c); a replay keeps those of a stored
+   root that looks unmounted), builds the search indexes,
    and estimates the work for the progress bar. Without `-d`, `-q` (and no
    `-v`) leaves nothing to print, so such a run stops after the prune. The SQL that groups
    identical files and extents is in [`dbfile_load.c`](../src/dbfile_load.c).
@@ -269,13 +272,16 @@ Batches are reaped strictly in order, and only then
 does the stored `dedupe_seq` watermark move past their generations, so after a
 Ctrl+C the hashfile still says exactly which generations are done. The workers'
 hashfile rows share a transaction across groups; the reap commits it before the
-watermark moves. The workers share one more thing, the set of disk ranges the run
-freed so far ([`range_set.c`](../src/range_set.c), in `struct dedupe_env`): after
-each batch of destinations, and with the ioctls behind it, a worker takes the
-set's lock, adds what they left and takes out what its target is on (mapped again
-if another batch freed that meanwhile). "Reclaimed"
-is the size of that set. Files an error kept from being deduped are put back above the
-watermark at the end of the phase ([Generations](#generations)).
+watermark moves. Once one of those writes fails, the watermark stays where it is
+for the rest of the run and the run exits 1. Files an error kept from being
+deduped are put back above the watermark at the end of the phase
+([Generations](#generations)).
+
+The workers share one more thing, the set of disk ranges the run freed so far
+([`range_set.c`](../src/range_set.c), in `struct dedupe_env`): after each batch
+of destinations, and with the ioctls behind it, a worker takes the set's lock,
+adds what they left and takes out what its target is on (mapped again if another
+batch freed that meanwhile). "Reclaimed" is the size of that set.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
@@ -454,11 +460,16 @@ Every hashfile carries `PRAGMA application_id` set to `"oans"`, and
 before anything is written: an empty file becomes a new hashfile, an oans
 hashfile is opened, an old duperemove hashfile is rebuilt by a scan, and
 anything else (a mistyped `--hashfile` naming another program's database) is
-refused untouched.
+refused untouched. Creating, upgrading or rebuilding the file is one
+transaction (`dbfile_prepare()`), so a run that dies or finds the disk full in
+the middle leaves the file as it was. A rebuild drops the tables and keeps the
+stored scan configuration and the block size. Only the scan's first handle
+rebuilds (`dbfile_open_scan_handle()`); every other one refuses the file
+instead.
 
 The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
 [`dbfile.h`](../src/dbfile.h), 5.0 today. A hashfile with another version is
-recreated, so the next scan hashes everything again. The version therefore
+rebuilt, so the next scan hashes everything again. The version therefore
 changes only when an older binary could misread the new format. Additive
 changes (a new table, a new `config` key, a new column with a default) do not
 bump it: a scan applies them when it opens the hashfile. A report (`-L`,

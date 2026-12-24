@@ -1,0 +1,16 @@
+# file: src/longpath.c
+#
+# Opening paths of any length, broken on purpose.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/longpath.txt
+
+# the walker follows a directory that became a symlink after it was listed
+# Files outside the tree are scanned, stored and deduped under names inside it.
+# Caught by test_walk_does_not_follow_a_directory_that_became_a_link.
+<<<
+	int fd = longpath_open(abspath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+				       O_NONBLOCK | O_CLOEXEC);
+===
+	int fd = longpath_open(abspath, O_RDONLY | O_DIRECTORY |
+				       O_NONBLOCK | O_CLOEXEC);
+>>>

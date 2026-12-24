@@ -174,10 +174,20 @@
 # loads it into its groups, finds it gone and skips it again. Caught by
 # test_dedupe_sink_forgets_a_member_that_is_gone.
 <<< additive
-		env->sink->remove_file(env->sink->arg, file->filename);
+		if (!env->sink->remove_file(env->sink->arg, file->filename))
 ===
-		if (p->fate != MEMBER_GONE)
-			env->sink->remove_file(env->sink->arg, file->filename);
+		if (p->fate != MEMBER_GONE &&
+		    !env->sink->remove_file(env->sink->arg, file->filename))
+>>>
+
+# a gone member whose row is kept is not tried again
+# Not shipped: a file that came in while its root was away was never matched with
+# it. Caught by test_dedupe_sink_tries_a_kept_gone_member_again.
+<<<
+		if (!env->sink->remove_file(env->sink->arg, file->filename))
+			plan_retry(plan, file, false);
+===
+		env->sink->remove_file(env->sink->arg, file->filename);
 >>>
 
 # ------------------------------------------------- the members a target is refused for
@@ -249,19 +259,19 @@
 # run's roots) stays the group's target, and every run tries the group again.
 # Caught by test_dedupe_io_reports_the_files_to_try_again.
 <<< additive
-		env->sink->remove_file(env->sink->arg, file->filename);
+		if (!env->sink->remove_file(env->sink->arg, file->filename))
 ===
-		if (p->fate != MEMBER_CHANGED)
-			env->sink->remove_file(env->sink->arg, file->filename);
+		if (p->fate != MEMBER_CHANGED &&
+		    !env->sink->remove_file(env->sink->arg, file->filename))
 >>>
 
 # a target replaced by another file keeps its row
 # Caught by test_dedupe_io_skips_a_member_that_is_another_file.
 <<< additive
-		env->sink->remove_file(env->sink->arg, file->filename);
+		if (!env->sink->remove_file(env->sink->arg, file->filename))
 ===
-		if (p->fate != MEMBER_REPLACED)
-			env->sink->remove_file(env->sink->arg, file->filename);
+		if (p->fate != MEMBER_REPLACED &&
+		    !env->sink->remove_file(env->sink->arg, file->filename))
 >>>
 
 # a target gone or replaced between two batches is a failure

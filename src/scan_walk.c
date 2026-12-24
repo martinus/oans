@@ -80,14 +80,25 @@ struct walk_block {
 	char		data[];
 };
 
+/*
+ * A file's mtime as the hashfile stores it, in nanoseconds. Only ever compared
+ * for equality, so it is computed unsigned and may wrap: a time past 2262 or
+ * before 1677 does not fit a signed 64-bit count, and clamping would give
+ * every such file one mtime and hide its changes.
+ */
+static uint64_t mtime_ns(const struct statx *st)
+{
+	return (uint64_t)st->stx_mtime.tv_sec * 1000000000 +
+	       st->stx_mtime.tv_nsec;
+}
+
 /* What the scan reads of a listed file's statx (struct walk_stat). */
 static void walk_stat_of(struct walk_stat *ws, const struct statx *st)
 {
 	*ws = (struct walk_stat){
 		.ino = st->stx_ino,
 		.size = st->stx_size,
-		.mtime = st->stx_mtime.tv_sec * 1000000000 +
-			 st->stx_mtime.tv_nsec,
+		.mtime = mtime_ns(st),
 		.dev = makedev(st->stx_dev_major, st->stx_dev_minor),
 		.nlink = st->stx_nlink,
 		.uid = st->stx_uid,
@@ -275,6 +286,10 @@ void scan_walk_push_file(struct scan_walk *w, const char *path,
 /*
  * Read one directory: queue subdirs, add regular files to the walker's chain
  * `c` for the consumer.
+ *
+ * It was a directory when it was listed, and may be a symlink by now:
+ * longpath_opendir() refuses that, or files outside the tree would be scanned
+ * under names inside it. A root never is one: scan_roots_add() resolves it.
  */
 static void process_dir(struct scan_walk *w, struct walk_chain *c,
 			const char *path)

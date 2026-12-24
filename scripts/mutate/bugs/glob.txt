@@ -42,13 +42,9 @@
 # distinction between `*` and `**` is the whole of the difference between
 # gitignore syntax and shell globbing.
 <<<
-			if (stars == 1) {
-				g_string_append(re, "[^/]*");
-			} else if (i + stars < len && pat[i + stars] == '/') {
+				g_string_append(re, whole ? "[^/]+" : "[^/]*");
 ===
-			if (stars == 1) {
-				g_string_append(re, ".*");
-			} else if (i + stars < len && pat[i + stars] == '/') {
+				g_string_append(re, whole ? ".+" : ".*");
 >>>
 
 # '?' crosses directory separators
@@ -160,3 +156,88 @@ void glob_set_add_literal(struct glob_set *gs, const char *path)
 		if (0) {
 >>>
 
+
+# ------------------------------------------------ many and overlapping patterns
+
+# only the pattern a path is reported under counts as having matched
+# The second of two overlapping patterns then draws a false "matched nothing"
+# warning. Caught by test_glob_every_matching_pattern_counts.
+<<<
+		if (!found)
+			found = gp;
+===
+		return gp;
+>>>
+
+# a literal that matches hides the other patterns
+# The same false warning, for a pattern that overlaps an exact path. Caught by
+# test_glob_every_matching_pattern_counts.
+<<<
+	gp = attribute(gs, path, is_dir, raw, gp);
+	if (!gp)
+		return false;
+===
+	if (!gp && !(gp = attribute(gs, path, is_dir, raw, NULL)))
+		return false;
+>>>
+
+# patterns too many for one regex are not split
+# About 1,300 short patterns, or 4 very long ones, reach PCRE2's 64 KiB
+# together. That aborted the run; left at one regex they would exclude nothing.
+# Caught by test_glob_any_number_of_patterns_works.
+<<<
+	join_split(res, n / 2, raw, out);
+	join_split(res + n / 2, n - n / 2, raw, out);
+===
+>>>
+
+# every pattern gets a regex of its own (not shipped)
+# Matches the same, at one regex run per pattern and path: the combined regex
+# is what keeps a walk's cost independent of the pattern count. Caught by
+# test_glob_any_number_of_patterns_works.
+<<<
+	joined = join(res, n, raw);
+===
+	joined = NULL;
+>>>
+
+# a joined regex starts with an empty alternative (not shipped)
+# It matches every path, so each one is tried against every pattern: right
+# answers, slowly. Caught by test_glob_any_number_of_patterns_works.
+<<<
+	for (unsigned int i = 0; i < n; i++)
+		g_string_append_printf(all, "%s(?:%s)", i ? "|" : "",
+===
+	for (unsigned int i = 1; i < n; i++)
+		g_string_append_printf(all, "%s(?:%s)", i ? "|" : "",
+>>>
+
+# a star that is a whole component may be empty
+# The any-depth prefix may be empty as well, so a star, '/' and `tmp` excluded
+# /tmp itself. Caught by test_glob_a_star_component_is_never_empty.
+<<<
+			g_string_append(re, whole ? "[^/]+" : "[^/]*");
+===
+			(void)whole;
+			g_string_append(re, "[^/]*");
+>>>
+
+# the search for overlapping patterns never ends
+# A pattern that never matches is tried on every excluded path: three times the
+# cost per path with 1,000 patterns. Caught by
+# test_glob_the_search_for_overlapping_patterns_ends.
+<<<
+			if (spent) {
+===
+			if (0) {
+>>>
+
+# a pattern passed over is said to have matched nothing (not shipped)
+# A false warning, on a tree too large to check it by hand. Caught by
+# test_glob_the_search_for_overlapping_patterns_ends.
+<<<
+				mark_unchecked(gs, i);
+				break;
+===
+				break;
+>>>
