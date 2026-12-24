@@ -248,7 +248,8 @@ static int open_scan(struct run_request *req, struct dedupe_driver *dd,
 	     !can_replay(req->opts.hashfile)))
 		return 1;
 
-	*db = dbfile_open_handle(req->opts.hashfile);
+	*db = dbfile_open_scan_handle(req->opts.hashfile,
+				      req->opts.blocksize_given);
 	if (!*db)
 		return 1;	/* EXIT STATUS in the man page (#284) */
 

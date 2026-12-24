@@ -122,10 +122,11 @@ runs \f[B]incremental\f[R] and \f[B]resumable\f[R].
 .RS
 .PP
 If \f[I]FILE\f[R] does not exist it is created.
-A hashfile from \f[CR]duperemove\f[R] or an older \f[CR]oans\f[R] is
-rebuilt, and so is one with a damaged block size or dedupe sequence:
-every file is hashed again, and the stored scan configuration (see
-below) is kept.
+A scan rebuilds a hashfile from \f[CR]duperemove\f[R] or an older
+\f[CR]oans\f[R], and one with a damaged block size or dedupe sequence:
+every file is hashed again.
+The stored scan configuration (see below) is kept, and so is the block
+size unless \f[B]\-b\f[R] is given.
 A rebuild that fails, on a full disk for example, leaves the old
 hashfile as it was (exit status 1).
 Any other existing database is refused and left untouched (exit status
@@ -470,6 +471,9 @@ A path the hashfile does not hold is reported, and the exit status is
 then 1.
 (Deleted files are also pruned automatically on the next scan;
 \f[B]\-R\f[R] is for removing paths that still exist.)
+Neither \f[B]\-R\f[R] nor \f[B]\-\-prune\-block\-hashes\f[R] rebuilds a
+hashfile: one that a scan would rebuild because of its version is
+refused.
 .SS Output and information
 .TP
 \f[B]\-\-skip\-readonly\-subvols\f[R], \f[B]\-\-no\-skip\-readonly\-subvols\f[R]

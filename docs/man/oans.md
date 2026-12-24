@@ -103,10 +103,11 @@ file is recorded once.
     keeps the memory footprint modest and makes runs **incremental** and
     **resumable**.
 
-    If *FILE* does not exist it is created. A hashfile from `duperemove` or an
-    older `oans` is rebuilt, and so is one with a damaged block size or dedupe
-    sequence: every file is hashed again, and the stored scan configuration
-    (see below) is kept. A rebuild that fails, on a full disk for example,
+    If *FILE* does not exist it is created. A scan rebuilds a hashfile from
+    `duperemove` or an older `oans`, and one with a damaged block size or dedupe
+    sequence: every file is hashed again. The stored scan configuration (see
+    below) is kept, and so is the block size unless **-b** is given. A rebuild
+    that fails, on a full disk for example,
     leaves the old hashfile as it was (exit status 1). Any other existing
     database is refused and left untouched (exit status 1), since a mistyped
     path can name another program's data. If it exists, `oans` compares the
@@ -389,7 +390,8 @@ to, a replay included.
     directory first. A path the hashfile does not
     hold is reported, and the exit status is then 1. (Deleted files are also
     pruned automatically on the next scan; **-R** is for removing paths that
-    still exist.)
+    still exist.) Neither **-R** nor **\--prune-block-hashes** rebuilds a
+    hashfile: one that a scan would rebuild because of its version is refused.
 
 ## Output and information
 

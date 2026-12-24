@@ -351,9 +351,9 @@
 # a rerun mallocs its two cursors and two registers (describe 5.8 -> 5.0 s on
 # 5.4M files). Caught by test_dbfile_a_lookup_runs_in_the_handles_lookaside.
 <<<
-	return open_handle(filename, false, HANDLE_LOOKASIDE_SLOTS);
+		.mode = OPEN_WRITE, .lookaside = HANDLE_LOOKASIDE_SLOTS,
 ===
-	return open_handle(filename, false, 0);
+		.mode = OPEN_WRITE,
 >>>
 
 # ---------------------------------------------------------------- the open
@@ -415,11 +415,133 @@
 	ret = dbfile_exec(db, "begin immediate");
 	if (ret)
 		return ret;
-	ret = prepare_in_trans(db, rebuild);
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+	if (!ret)
+		ret = prepare_in_trans(db, filename, spec, kind == HASHFILE_OLD);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 ===
-	ret = prepare_in_trans(db, rebuild);
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+	if (!ret)
+		ret = prepare_in_trans(db, filename, spec, kind == HASHFILE_OLD);
+>>>
+
+# what the file is, is asked before the write lock only
+# Never shipped, as are the next ones: of two runs that both found an old file,
+# the second dropped the tables the first had just filled. Caught by
+# test_dbfile_a_file_another_run_rebuilt_meanwhile_stays.
+<<<
+	ret = dbfile_exec(db, "begin immediate");
+	if (ret)
+		return ret;
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+===
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (ret)
+		return ret;
+	ret = dbfile_exec(db, "begin immediate");
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+>>>
+
+# a file that became another program's while waiting for the lock is taken
+<<<
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+===
+>>>
+
+# -R rebuilds a file of another version, and one with no brand
+# Shipped up to 1.16.1: every row went, not the one path. Caught by
+# test_dbfile_only_a_scans_open_rebuilds, as are the next three.
+<<<
+		if (rebuild && spec->mode != OPEN_SCAN) {
+===
+		if (0) {
+>>>
+
+# -R takes duperemove's file for one to start over
+<<<
+		if (mode == OPEN_SCAN)
+			return true;
+===
+		if (mode != OPEN_REPORT)
+			return true;
+>>>
+
+# -R looks for damage, and rebuilds
+# Never shipped. The dedupe phase's second handle did too, and emptied the file
+# in the middle of the run.
+<<<
+		if (!rebuild && spec->mode == OPEN_SCAN) {
+===
+		if (!rebuild) {
+>>>
+
+# a handle opened for writing is a scan's
+<<<
+		.mode = OPEN_WRITE, .lookaside = HANDLE_LOOKASIDE_SLOTS,
+===
+		.mode = OPEN_SCAN, .lookaside = HANDLE_LOOKASIDE_SLOTS,
+>>>
+
+# a rebuild goes back to the default block size
+# Shipped up to 1.16.1: a scheduled job made with -b 4K hashed at 128K from then
+# on. Caught by test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode, as are
+# the next three.
+<<<
+	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
+		cfg->blocksize = old.blocksize;
+===
+	(void)old;
+>>>
+
+# a rebuild ignores -b
+<<<
+	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
+===
+	if (blocksize_sound(old.blocksize))
+>>>
+
+# a rebuild keeps a damaged block size
+<<<
+	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
+===
+	if (!spec->blocksize_given)
+>>>
+
+# an old file's mode changes before its rebuild does
+# Never shipped: one that failed left it 0600.
+<<<
+		if (kind == HASHFILE_NEW)
+			make_new_hashfile_private(db);
+===
+		if (kind == HASHFILE_NEW || kind == HASHFILE_OLD)
+			make_new_hashfile_private(db);
+>>>
+
+# a rebuild stopped by the stored configuration does not say so
+# Never shipped: it read "unknown error". Caught by
+# test_dbfile_a_rebuild_names_an_unreadable_scan_config.
+<<<
+	if (have < 0) {
+		/* escape-ok: oans's own --hashfile argument. */
+===
+	if (have < 0)
+		return SQLITE_ERROR;
+	if (0) {
+		/* escape-ok: oans's own --hashfile argument. */
+>>>
+
+# an open that said why it failed adds that it cannot write
+<<<
+		if (!readonly && ret > 0)
+===
+		if (!readonly)
 >>>
 
 # an open that failed keeps its transaction
@@ -436,15 +558,15 @@
 # disk then left neither. Caught by
 # test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
 <<< additive
-		if (!ret)
-			ret = init_schema(db, &cfg);
-		if (!ret && have > 0)
+	if (!ret)
+		ret = init_schema(db, cfg);
+	if (!ret && have > 0)
 ===
-		if (!ret)
-			ret = dbfile_exec(db, "commit; begin immediate");
-		if (!ret)
-			ret = init_schema(db, &cfg);
-		if (!ret && have > 0)
+	if (!ret)
+		ret = dbfile_exec(db, "commit; begin immediate");
+	if (!ret)
+		ret = init_schema(db, cfg);
+	if (!ret && have > 0)
 >>>
 
 # the rebuild loses the scan configuration
@@ -452,8 +574,8 @@
 # an upgrade that rebuilt its hashfile. Caught by
 # test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
 <<<
-		if (!ret && have > 0)
-			ret = write_scan_config(db, &sc);
+	if (!ret && have > 0)
+		ret = write_scan_config(db, &sc);
 ===
 >>>
 
@@ -461,9 +583,9 @@
 # Never shipped: the rebuild went on without it. Caught by the same test, which
 # compares every success with an undisturbed one.
 <<<
-		ret = have < 0 ? SQLITE_ERROR : drop_schema(db);
+	if (have < 0) {
 ===
-		ret = drop_schema(db);
+	if (0) {
 >>>
 
 # a failed ALTER always means the column is there
@@ -480,33 +602,52 @@
 # Shipped up to 1.16.1, as was the next one: 0 divided by zero. Caught by
 # test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
 <<<
-	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE)
-		return "its block size is out of range";
+	if (!blocksize_sound(cfg->blocksize)) {
 ===
+	if (0) {
 >>>
 
 # any generation is believed
 <<<
-	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX)
-		return "its dedupe sequence is out of range";
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX) {
 ===
+	if (0) {
 >>>
 
 # any file's generation is believed
 <<<
-	if (dbfile_query_u64(db, sql))
-		return "a file's dedupe sequence is out of range";
+	if (!ret && bad)
+		*damage = "a file's dedupe sequence is out of range";
 ===
+>>>
+
+# a generation just below what an int holds is legal
+# Never shipped: the next scan then numbers its files past it, and they are
+# stored as negative. Caught by the same test.
+<<<
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX) {
+===
+	if (cfg->dedupe_seq > INT32_MAX) {
+>>>
+
+# a look for damage that fails finds none
+# Never shipped. Caught by test_dbfile_a_damage_check_that_fails_fails_the_open.
+<<<
+		*damage = "a file's dedupe sequence is out of range";
+	return ret;
+===
+		*damage = "a file's dedupe sequence is out of range";
+	return 0;
 >>>
 
 # a block size only an older oans took is damage
 # Never shipped: -b wants a multiple of 4K today, 1.0 took 5000. Such a file
 # would be rehashed for nothing. Caught by the same test.
 <<<
-	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE)
+	return bs >= MIN_BLOCKSIZE && bs <= MAX_BLOCKSIZE;
 ===
-	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE ||
-	    cfg->blocksize % MIN_BLOCKSIZE)
+	return bs >= MIN_BLOCKSIZE && bs <= MAX_BLOCKSIZE &&
+	       bs % MIN_BLOCKSIZE == 0;
 >>>
 
 # an open that cannot write does not say which file
@@ -514,7 +655,7 @@
 # test_dbfile_an_open_that_cannot_write_says_so_once.
 <<<
 	if (ret) {
-		if (!readonly)
+		if (!readonly && ret > 0)
 			/* escape-ok: oans's own --hashfile argument. */
 ===
 	if (ret) {

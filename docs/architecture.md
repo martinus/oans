@@ -440,7 +440,9 @@ anything else (a mistyped `--hashfile` naming another program's database) is
 refused untouched. Creating, upgrading or rebuilding the file is one
 transaction (`dbfile_prepare()`), so a run that dies or finds the disk full in
 the middle leaves the file as it was. A rebuild drops the tables and keeps the
-stored scan configuration.
+stored scan configuration and the block size. Only the scan's first handle
+rebuilds (`dbfile_open_scan_handle()`); every other one refuses the file
+instead.
 
 The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
 [`dbfile.h`](../src/dbfile.h), 5.0 today. A hashfile with another version is

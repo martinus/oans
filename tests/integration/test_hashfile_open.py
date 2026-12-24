@@ -14,6 +14,7 @@ import resource
 import signal
 import sqlite3
 import subprocess
+import time
 
 import hashfile_fixtures as fx
 from harness import (DUPEREMOVE, DuperemoveTest, _settle_scratch,
@@ -88,6 +89,7 @@ class HashfileOpenTest(DuperemoveTest):
         self.scan(self.tree, "--min-filesize=4096")
         self.assertDmOk()
         self.hf_exec("pragma application_id = 0")    # to be rebuilt
+        os.chmod(self.hf, 0o640)
         size = os.path.getsize(self.hf)
         failed = 0
         for limit in (4096, 32 * 1024, 40 * 1024, 48 * 1024):
@@ -99,6 +101,7 @@ class HashfileOpenTest(DuperemoveTest):
                 self.assertEqual(0, self.hf_scalar("pragma application_id"))
                 self.assertEqual(8, self.hf_count("files"))
                 self.assertEqual(4096, self.config("opt_min_filesize"))
+                self.assertEqual(0o640, os.stat(self.hf).st_mode & 0o777)
         self.assertEqual(4, failed)
         self.dm()       # and the scheduled job goes on as before
         self.assertDmOk()
@@ -140,7 +143,8 @@ class HashfileOpenTest(DuperemoveTest):
         and only then looked for the configuration to replay."""
         self.write("tree/small", b"x" * 5000)
         _settle_scratch()
-        self.scan(self.tree, "--min-filesize=8192", "--exclude", "f7")
+        self.scan(self.tree, "-b", "8K", "--min-filesize=8192",
+                  "--exclude", "f7")
         self.assertDmOk()
         self.assertEqual(7, self.hf_count("files"))
         self.set_config("version_minor", 1)
@@ -148,6 +152,7 @@ class HashfileOpenTest(DuperemoveTest):
         self.assertDmOk()
         self.assertIn("Recreating", self.out)
         self.assertEqual(0, self.config("version_minor"))
+        self.assertEqual(8192, self.config("block_size"))
         self.assertEqual(7, self.hf_count("files"))
         self.assertEqual([(self.tree,)],
                          self.hf_query("select path from scan_roots"))
@@ -156,6 +161,36 @@ class HashfileOpenTest(DuperemoveTest):
         self.assertDmOk("the next one")
         self.assertNotIn("Recreating", self.out)
         self.assertEqual(7, self.hf_count("files"))
+
+        self.set_config("version_minor", 1)
+        self.dm("-b", "16K")
+        self.assertDmOk("a rebuild with -b")
+        self.assertEqual(16384, self.config("block_size"))
+
+    def test_two_runs_rebuild_an_old_file_once(self):
+        """Both found it old, and the second to get the write lock dropped the
+        rows of the first."""
+        self.scan(self.tree)
+        self.hf_exec("pragma application_id = 0")
+        con = sqlite3.connect(self.hf, isolation_level=None)
+        procs = []
+        try:
+            con.execute("begin immediate")
+            for _ in range(2):
+                procs.append(subprocess.Popen(
+                    [DUPEREMOVE, "--io-threads=2", "--hashfile", self.hf, "-r",
+                     self.tree],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True))
+            # Long enough for both to have looked and to wait for the lock.
+            # A slow machine makes this test pass for nothing, never fail.
+            time.sleep(0.5)
+        finally:
+            con.close()
+        outs = [p.communicate(timeout=60)[0] for p in procs]
+        self.assertEqual([0, 0], [p.returncode for p in procs], outs)
+        self.assertEqual(1, sum("Recreating" in out for out in outs), outs)
+        self.assertEqual(8, self.hf_count("files"))
 
     def test_a_refused_bare_replay_leaves_the_file_alone(self):
         """duperemove stores no configuration, so there is nothing to replay
@@ -179,6 +214,39 @@ class HashfileOpenTest(DuperemoveTest):
                 with open(path, "rb") as f:
                     self.assertEqual(before, f.read())
 
+    # -- commands that are no scan ---------------------------------------------
+
+    def test_only_a_scan_rebuilds(self):
+        """-R and --prune-block-hashes emptied a file they were asked to take
+        one path, or the block hashes, out of."""
+        gone = os.path.join(self.tree, "f0")
+        for sql, works in (
+                ("update files set dedupe_seq = -1 where id = 3", True),
+                ("update config set keyval = 0 "
+                 "where keyname = 'block_size'", True),
+                ("update config set keyval = 1 "
+                 "where keyname = 'version_minor'", False),
+                ("pragma application_id = 0", False)):
+            with self.subTest(sql=sql):
+                self.drop_hashfile()
+                self.scan(self.tree, "--dedupe-options=partial")
+                self.assertDmOk()
+                extents = self.hf_count("extents")
+                self.assertGreater(self.hf_count("blocks"), 0)
+                self.hf_exec(sql)
+
+                self.dm("--prune-block-hashes")
+                self.assertEqual(0 if works else 1, self.rc, self.out)
+                self.assertEqual(not works, self.hf_count("blocks") > 0)
+                self.assertEqual(extents, self.hf_count("extents"))
+                self.assertEqual(8, self.hf_count("files"))
+
+                self.dm("-R", gone)
+                self.assertEqual(0 if works else 1, self.rc, self.out)
+                self.assertEqual(7 if works else 8, self.hf_count("files"))
+                self.assertNotIn("Recreating", self.out)
+                self.assertEqual(not works, "a scan rebuilds it" in self.out)
+
     # -- damaged values --------------------------------------------------------
 
     def test_damaged_values_are_rehashed(self):
@@ -200,13 +268,32 @@ class HashfileOpenTest(DuperemoveTest):
                 self.assertNotIn("damaged", self.out)
 
     def test_a_far_off_generation_takes_no_time(self):
-        """The highest legal one: 2^31 generations, all but two empty."""
+        """The highest legal one: 2^30 generations, all but two empty."""
         self.scan(self.tree)
-        self.hf_exec("update files set dedupe_seq = 2147483647 where id = 3")
+        self.hf_exec("update files set dedupe_seq = 1073741823 where id = 3")
         # -v: a -q run without -d or -v loads nothing.
         self.dm("-rv", self.tree, timeout=60)
         self.assertDmOk()
         self.assertNotIn("damaged", self.out)
+
+    def test_a_watermark_at_the_top_is_rebuilt_before_the_scan(self):
+        """It passed, the scan stored the next generation as a negative number,
+        and the dedupe phase's own handle then took the file for damaged and
+        emptied it under the run."""
+        self.scan(self.tree)
+        for top in (2147483647, 2147483646):
+            with self.subTest(top=top):
+                self.set_config("dedupe_sequence", top)
+                self.mkrand("tree/new", 65536)
+                _settle_scratch()
+                self.dm("-rd", self.tree)
+                self.assertDmOk()
+                self.assertEqual(1, self.out.count("The hashfile is damaged"))
+                self.assertEqual(9, self.hf_count("files"))
+                self.assertEqual(0, self.hf_scalar(
+                    "select count(*) from files where dedupe_seq < 1"))
+                self.assertEqual(0, self.hf_scalar(
+                    "select count(*) from files where digest is null"))
 
 
 @requires_reflink

@@ -253,6 +253,7 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 				return CLI_EXIT_FAILURE;
 			}
 			blocksize = (unsigned int)bs;
+			o->blocksize_given = true;
 			break;
 		}
 		case 'd':

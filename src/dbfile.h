@@ -24,11 +24,13 @@ struct dbfile_config;
 #define DB_FILE_MINOR	0
 
 /*
- * The highest scan generation (files.dedupe_seq, config dedupe_sequence):
- * dbfile_store_file_info() stores a signed int. A hashfile with one past it, or
- * below 0, is damaged and is rebuilt when a scan opens it.
+ * The highest scan generation (files.dedupe_seq, config dedupe_sequence) a scan
+ * starts from: a hashfile with one past it, or below 0, is damaged and is
+ * rebuilt when a scan opens it. dbfile_store_file_info() stores a signed int;
+ * the other half of its range is room for the generations of one run, up to one
+ * per file (-B 1).
  */
-#define DEDUPE_SEQ_MAX	INT32_MAX
+#define DEDUPE_SEQ_MAX	(INT32_MAX / 2)
 
 /*
  * SQLite application_id stamped into every oans hashfile ("oans" in ASCII).
@@ -101,14 +103,26 @@ int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
  * the first open (sqlite3_config(); a later call keeps SQLite's defaults).
  */
 void dbfile_sqlite_config(void);
+/*
+ * Open the hashfile to write to it (NULL: the in-memory one), creating or
+ * upgrading it. One that would have to be rebuilt is refused and left as it is:
+ * that is dbfile_open_scan_handle()'s.
+ */
 struct dbhandle *dbfile_open_handle(char *filename);
+/*
+ * A scan's first open of its hashfile. It alone may start the file over, when
+ * this binary cannot use what is in it: another version's, duperemove's, or
+ * damaged. The rebuilt file keeps the stored scan configuration and the block
+ * size, or takes `blocksize` when -b set it (@blocksize_given).
+ */
+struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given);
 /* Read-only open for report modes: no writes, safe to run while another oans
  * is deduping the same hashfile. NULL if missing or not an oans hashfile. */
 struct dbhandle *dbfile_open_handle_ro(char *filename);
 /*
  * Whether a bare `oans --hashfile=X` finds a scan configuration in `filename`
  * to replay: 1, 0 for none, < 0 when it could not be read (and why was
- * printed). Asked before dbfile_open_handle(), which creates, upgrades or
+ * printed). Asked before dbfile_open_scan_handle(), which creates, upgrades or
  * rebuilds the file: a replay that has to be refused must leave it alone. 1
  * also for a file that open refuses, which then says why.
  */

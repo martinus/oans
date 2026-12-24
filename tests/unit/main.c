@@ -255,8 +255,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_identify_knows_what_a_killed_first_run_left);
 	MU_RUN(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file);
 	MU_RUN(test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file);
+	MU_RUN(test_dbfile_a_damage_check_that_fails_fails_the_open);
 	MU_RUN(test_dbfile_a_rebuild_without_a_scan_config_stores_none);
 	MU_RUN(test_dbfile_a_scan_rebuilds_a_damaged_hashfile);
+	MU_RUN(test_dbfile_only_a_scans_open_rebuilds);
+	MU_RUN(test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode);
+	MU_RUN(test_dbfile_a_file_another_run_rebuilt_meanwhile_stays);
+	MU_RUN(test_dbfile_a_rebuild_names_an_unreadable_scan_config);
 	MU_RUN(test_dbfile_an_open_that_cannot_write_says_so_once);
 	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);

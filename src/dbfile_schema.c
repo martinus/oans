@@ -125,27 +125,6 @@ static int dbfile_stamp_application_id(sqlite3 *db)
 	return dbfile_exec(db, sql);
 }
 
-/*
- * One integer from `sql`, or 0 when it returns no row. Unlike
- * dbfile_query_u64(), a failure is an error rather than a 0: "no such table"
- * and "file is not a database" must not read as "empty".
- */
-static int query_i64(sqlite3 *db, const char *sql, int64_t *out)
-{
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-
-	*out = 0;
-	if (ret)
-		return ret;
-	ret = sqlite3_step(stmt);
-	if (ret == SQLITE_ROW) {
-		*out = sqlite3_column_int64(stmt, 0);
-		return 0;
-	}
-	return ret == SQLITE_DONE ? 0 : ret;
-}
-
 enum hashfile_kind {
 	HASHFILE_NEW,		/* empty: no schema, no brand */
 	HASHFILE_OURS,		/* carries the oans brand */
@@ -176,7 +155,7 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	int ret;
 
 	*kind = HASHFILE_FOREIGN;
-	ret = query_i64(db, "PRAGMA application_id;", app_id);
+	ret = dbfile_query_i64(db, "PRAGMA application_id;", app_id);
 	if (ret)
 		return ret == SQLITE_NOTADB ? 0 : ret;
 	if (*app_id == OANS_APP_ID) {
@@ -186,18 +165,18 @@ static int dbfile_identify(sqlite3 *db, int64_t *app_id,
 	if (*app_id != 0)
 		return 0;
 
-	ret = query_i64(db, "select count(*) from sqlite_master;", &v);
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master;", &v);
 	if (ret || v == 0) {
 		if (!ret)
 			*kind = HASHFILE_NEW;
 		return ret;
 	}
 
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type = 'table' and name = 'config';", &v);
 	if (ret || v == 0)
 		return ret;
-	ret = query_i64(db, "select count(*) from config where "
+	ret = dbfile_query_i64(db, "select count(*) from config where "
 			"keyname = 'version_major';", &v);
 	if (!ret && v)
 		*kind = HASHFILE_OLD;
@@ -231,7 +210,7 @@ static int shadow_run_history(sqlite3 *db)
 	unsigned int missing = 0;
 	int ret;
 
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type = 'table' and name = 'run_history';", &table);
 	if (ret)
 		return ret;
@@ -244,7 +223,7 @@ static int shadow_run_history(sqlite3 *db)
 			"pragma_table_info('run_history') where name = %Q;",
 			cols[i]);
 
-		ret = q ? query_i64(db, q, &have) : SQLITE_NOMEM;
+		ret = q ? dbfile_query_i64(db, q, &have) : SQLITE_NOMEM;
 		sqlite3_free(q);
 		if (ret)
 			goto out;
@@ -311,30 +290,45 @@ static int dbfile_check(sqlite3 *db, struct dbfile_config *cfg)
 	return 0;
 }
 
+static bool blocksize_sound(unsigned int bs)
+{
+	return bs >= MIN_BLOCKSIZE && bs <= MAX_BLOCKSIZE;
+}
+
 /*
- * What in the hashfile no oans wrote and this run could not work with, or NULL.
- * Each of these once ran on: a block size of 0 divides by zero, and a
- * generation past DEDUPE_SEQ_MAX is walked to window by window, wraps around,
- * or comes back negative, below every watermark and so never deduped. The
- * block size need not be one -b accepts today: older versions took any number
- * in the range.
+ * What in the hashfile no oans wrote and a scan could not work with, or NULL,
+ * into *damage. Each of these once ran on: a block size of 0 divides by zero,
+ * and a generation past what an int holds is walked to window by window, wraps
+ * around, or comes back negative, below every watermark and so never deduped.
+ * The block size need not be one -b accepts today: older versions took any
+ * number in the range. Returns an SQLite error when the file could not be
+ * asked, which is no answer.
  */
-static const char *hashfile_damage(sqlite3 *db, const struct dbfile_config *cfg)
+static int hashfile_damage(sqlite3 *db, const struct dbfile_config *cfg,
+			   const char **damage)
 {
 	char sql[160];
+	int64_t bad;
+	int ret;
 
-	if (cfg->blocksize < MIN_BLOCKSIZE || cfg->blocksize > MAX_BLOCKSIZE)
-		return "its block size is out of range";
-	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX)
-		return "its dedupe sequence is out of range";
+	*damage = NULL;
+	if (!blocksize_sound(cfg->blocksize)) {
+		*damage = "its block size is out of range";
+		return 0;
+	}
+	if (cfg->dedupe_seq > DEDUPE_SEQ_MAX) {
+		*damage = "its dedupe sequence is out of range";
+		return 0;
+	}
 
 	/* Two probes of idx_files_dedupeseq, not one scan. */
 	snprintf(sql, sizeof(sql), "select exists(select 1 from files where "
 		 "dedupe_seq > %d) or exists(select 1 from files where "
 		 "dedupe_seq < 0);", DEDUPE_SEQ_MAX);
-	if (dbfile_query_u64(db, sql))
-		return "a file's dedupe sequence is out of range";
-	return NULL;
+	ret = dbfile_query_i64(db, sql, &bad);
+	if (!ret && bad)
+		*damage = "a file's dedupe sequence is out of range";
+	return ret;
 }
 
 /*
@@ -532,7 +526,7 @@ static int is_stranded(sqlite3 *db, bool *stranded)
 	int ret;
 
 	*stranded = false;
-	ret = query_i64(db, "select count(*) from sqlite_master where "
+	ret = dbfile_query_i64(db, "select count(*) from sqlite_master where "
 			"type not in ('table', 'index') or (type = 'index' and "
 			"name not like 'sqlite_autoindex_%' and "
 			"name <> 'idx_files_dedupeseq');", &v);
@@ -564,7 +558,7 @@ static int is_stranded(sqlite3 *db, bool *stranded)
 		}
 		if (!ours)
 			return 0;
-		ret = query_i64(db, (const char *)sqlite3_column_text(stmt, 1),
+		ret = dbfile_query_i64(db, (const char *)sqlite3_column_text(stmt, 1),
 				&v);
 		if (ret || v)
 			return ret;
@@ -700,7 +694,7 @@ static int init_schema(sqlite3 *db, struct dbfile_config *cfg)
 	if (!ret)
 		ret = create_indexes(db);
 	if (!ret)
-		ret = query_i64(db, "PRAGMA application_id;", &app_id);
+		ret = dbfile_query_i64(db, "PRAGMA application_id;", &app_id);
 	if (ret)
 		return ret;
 
@@ -745,8 +739,96 @@ static int drop_schema(sqlite3 *db)
 	return ret ? ret : dbfile_exec(db, "PRAGMA application_id = 0;");
 }
 
+/* What an open may do to the file. */
+enum open_mode {
+	OPEN_REPORT,	/* read it, and write nothing */
+	OPEN_WRITE,	/* create or upgrade it */
+	OPEN_SCAN,	/* and start it over, if a scan cannot use what is in it */
+};
+
+struct open_spec {
+	enum open_mode	mode;
+	bool		blocksize_given;	/* -b: a rebuild takes it */
+	int		lookaside;	/* slots of LOOKASIDE_SLOT_SIZE bytes
+					 * for the connection's lookaside
+					 * allocator (dbfile_open_scan_writer());
+					 * 0 keeps SQLite's */
+};
+
+/* Whether an open can use a file of this kind; when not, says why. */
+static bool kind_usable(const char *filename, enum hashfile_kind kind,
+			int64_t app_id, enum open_mode mode)
+{
+	switch (kind) {
+	case HASHFILE_OURS:
+		return true;
+	case HASHFILE_NEW:
+		if (mode != OPEN_REPORT)
+			return true;
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Hashfile %s is empty\n", filename);
+		return false;
+	case HASHFILE_OLD:
+		if (mode == OPEN_SCAN)
+			return true;
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Hashfile %s was written by duperemove or an older "
+			"oans; a scan rebuilds it\n", filename);
+		return false;
+	case HASHFILE_FOREIGN:
+		break;
+	}
+	if (app_id)
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: %s belongs to another program (application_id "
+			"0x%08x); refusing to touch it. Check the --hashfile "
+			"path.\n", filename, (unsigned)app_id);
+	else
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: %s is not an oans hashfile; refusing to touch "
+			"it. Check the --hashfile path.\n", filename);
+	return false;
+}
+
+/*
+ * Start the hashfile over, keeping what a scheduled job replays: the scan
+ * configuration - one that cannot be read stops the rebuild - and the block
+ * size, unless this run was given one. In dbfile_prepare()'s transaction and
+ * with its return values.
+ */
+static int rebuild_schema(sqlite3 *db, const char *filename,
+			  const struct open_spec *spec, struct dbfile_config *cfg)
+{
+	struct dbfile_config old;
+	struct scan_config sc;
+	int have, ret;
+
+	eprintf("Recreating hashfile ..\n");
+	have = read_scan_config(db, &sc);
+	if (have < 0) {
+		/* escape-ok: oans's own --hashfile argument. */
+		eprintf("Error: hashfile %s must be rebuilt, but the scan "
+			"configuration stored in it cannot be read; leaving it "
+			"as it is. To start over, delete it and give the paths "
+			"and options again.\n", filename);
+		return -1;
+	}
+	ret = read_config(db, &old);
+	if (!ret)
+		ret = drop_schema(db);
+	if (!ret)
+		ret = init_schema(db, cfg);
+	if (!ret && have > 0)
+		ret = write_scan_config(db, &sc);
+	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
+		cfg->blocksize = old.blocksize;
+	scan_config_free(&sc);
+	return ret;
+}
+
 /* dbfile_prepare()'s work, in its transaction. */
-static int prepare_in_trans(sqlite3 *db, bool rebuild)
+static int prepare_in_trans(sqlite3 *db, const char *filename,
+			    const struct open_spec *spec, bool rebuild)
 {
 	struct dbfile_config cfg;
 	int ret;
@@ -758,8 +840,19 @@ static int prepare_in_trans(sqlite3 *db, bool rebuild)
 		if (ret)
 			return ret;
 		rebuild = dbfile_check(db, &cfg) != 0;
-		if (!rebuild)
-			damage = hashfile_damage(db, &cfg);
+		if (rebuild && spec->mode != OPEN_SCAN) {
+			/* escape-ok: oans's own --hashfile argument. */
+			eprintf("Error: hashfile %s is left as it is; a scan "
+				"rebuilds it\n", filename);
+			return -1;
+		}
+		/* Only the scan's first open asks: the others work on what it
+		 * let through, or, for -R, on rows that are sound. */
+		if (!rebuild && spec->mode == OPEN_SCAN) {
+			ret = hashfile_damage(db, &cfg, &damage);
+			if (ret)
+				return ret;
+		}
 		if (damage) {
 			eprintf("The hashfile is damaged: %s. Every file is "
 				"hashed again.\n", damage);
@@ -768,21 +861,7 @@ static int prepare_in_trans(sqlite3 *db, bool rebuild)
 	}
 
 	if (rebuild) {
-		struct scan_config sc;
-		int have;
-
-		eprintf("Recreating hashfile ..\n");
-		/*
-		 * A scheduled job replays this: it must outlive the rebuild,
-		 * and one that cannot be read stops it.
-		 */
-		have = read_scan_config(db, &sc);
-		ret = have < 0 ? SQLITE_ERROR : drop_schema(db);
-		if (!ret)
-			ret = init_schema(db, &cfg);
-		if (!ret && have > 0)
-			ret = write_scan_config(db, &sc);
-		scan_config_free(&sc);
+		ret = rebuild_schema(db, filename, spec, &cfg);
 		if (ret)
 			return ret;
 	}
@@ -801,16 +880,25 @@ static int prepare_in_trans(sqlite3 *db, bool rebuild)
 }
 
 /*
- * Bring the hashfile to the current format: create it, upgrade it, or, with
- * `rebuild` or when this binary cannot use what is in it, start it over.
+ * Bring the hashfile to the current format: create it, upgrade it, or, for a
+ * scan that cannot use what is in it, start it over.
  *
  * All in one transaction. A run that dies or fails to write anywhere in here
  * leaves the file as it was: still empty, still the old format, or still
  * holding every row and the stored scan config of a file to be rebuilt. The
  * rebuild drops the tables rather than the file for the same reason.
+ *
+ * What the file is, is asked in that transaction, whatever the caller found
+ * before it: another oans may have created or rebuilt it while this one waited
+ * for the lock, and rebuilding it again would drop that run's rows.
+ *
+ * Returns 0, an SQLite error, or -1 when it has said why.
  */
-static int dbfile_prepare(sqlite3 *db, bool readonly, bool rebuild)
+static int dbfile_prepare(sqlite3 *db, const char *filename,
+			  const struct open_spec *spec)
 {
+	enum hashfile_kind kind;
+	int64_t app_id;
 	int ret;
 
 	/*
@@ -820,12 +908,12 @@ static int dbfile_prepare(sqlite3 *db, bool readonly, bool rebuild)
 	 * commands safe to run while another oans is deduping: they never contend
 	 * for the WAL write lock (and never clobber a foreign file).
 	 */
-	if (readonly) {
+	if (spec->mode == OPEN_REPORT) {
 		struct dbfile_config cfg;
 
-		if (read_config(db, &cfg))
+		if (read_config(db, &cfg) || dbfile_check(db, &cfg))
 			return -1;
-		return dbfile_check(db, &cfg);
+		return 0;
 	}
 
 	/* The write lock at once: taken after a read, it could not be waited
@@ -833,7 +921,11 @@ static int dbfile_prepare(sqlite3 *db, bool readonly, bool rebuild)
 	ret = dbfile_exec(db, "begin immediate");
 	if (ret)
 		return ret;
-	ret = prepare_in_trans(db, rebuild);
+	ret = dbfile_identify(db, &app_id, &kind);
+	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
+		ret = -1;
+	if (!ret)
+		ret = prepare_in_trans(db, filename, spec, kind == HASHFILE_OLD);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 	/* SQLite may have rolled back by itself, on a full disk say. */
@@ -917,16 +1009,12 @@ void dbfile_sqlite_config(void)
 	sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL, STMTJRNL_SPILL_BYTES);
 }
 
-/*
- * @lookaside: slots of LOOKASIDE_SLOT_SIZE bytes for the connection's
- * lookaside allocator (see dbfile_open_scan_writer()); 0 keeps SQLite's.
- */
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
-				     bool readonly, int lookaside)
+				     const struct open_spec *spec)
 {
+	bool readonly = spec->mode == OPEN_REPORT;
 	int ret;
 	sqlite3 *db;
-	bool rebuild = false;
 
 	bool memdb = !filename;
 
@@ -947,7 +1035,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	if (ret == SQLITE_CANTOPEN && !force_create && !readonly) {
 		vprintf("Cannot open an existing hashfile, retrying in create mode\n");
 		sqlite3_close(db);
-		return __dbfile_open_handle(filename, true, false, lookaside);
+		return __dbfile_open_handle(filename, true, spec);
 	}
 
 	if (ret) {
@@ -957,9 +1045,9 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	}
 
 	/* Before anything takes lookaside memory, or SQLite refuses (busy). */
-	if (lookaside &&
+	if (spec->lookaside &&
 	    sqlite3_db_config(db, SQLITE_DBCONFIG_LOOKASIDE, NULL,
-			      LOOKASIDE_SLOT_SIZE, lookaside)) {
+			      LOOKASIDE_SLOT_SIZE, spec->lookaside)) {
 		eprintf("Error: cannot set up a hashfile connection's memory\n");
 		sqlite3_close(db);
 		return NULL;
@@ -985,55 +1073,22 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 			return NULL;
 		}
 
-		switch (kind) {
-		case HASHFILE_OURS:
-			if (readonly && shadow_run_history(db)) {
-				sqlite3_close(db);
-				return NULL;
-			}
-			break;
-		case HASHFILE_NEW:
-			if (!readonly) {
-				make_new_hashfile_private(db);
-				break;
-			}
-			/* escape-ok: oans's own --hashfile argument. */
-			eprintf("Hashfile %s is empty\n", filename);
-			sqlite3_close(db);
-			return NULL;
-		case HASHFILE_OLD:
-			if (readonly) {
-				/* escape-ok: oans's own --hashfile argument. */
-				eprintf("Hashfile %s was written by duperemove "
-					"or an older oans; a scan rebuilds it\n",
-					filename);
-				sqlite3_close(db);
-				return NULL;
-			}
-			make_new_hashfile_private(db);
-			rebuild = true;
-			break;
-		case HASHFILE_FOREIGN:
-			/* escape-ok: oans's own --hashfile argument. */
-			if (app_id)
-				eprintf("Error: %s belongs to another program "
-					"(application_id 0x%08x); refusing to "
-					"touch it. Check the --hashfile path.\n",
-					filename, (unsigned)app_id);
-			else	/* escape-ok: oans's own --hashfile argument. */
-				eprintf("Error: %s is not an oans hashfile; "
-					"refusing to touch it. Check the "
-					"--hashfile path.\n", filename);
+		/* Asked again under the write lock (dbfile_prepare()); here
+		 * because the journal mode below is a write already. */
+		if (!kind_usable(filename, kind, app_id, spec->mode) ||
+		    (readonly && shadow_run_history(db))) {
 			sqlite3_close(db);
 			return NULL;
 		}
+		if (kind == HASHFILE_NEW)
+			make_new_hashfile_private(db);
 	}
 
 	ret = dbfile_set_modes(db, readonly);
 	if (!ret)
-		ret = dbfile_prepare(db, readonly, rebuild);
+		ret = dbfile_prepare(db, filename, spec);
 	if (ret) {
-		if (!readonly)
+		if (!readonly && ret > 0)
 			/* escape-ok: oans's own --hashfile argument. */
 			eprintf("Error: cannot write hashfile %s: %s\n",
 				filename, sqlite3_errstr(ret));
@@ -1052,12 +1107,11 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	}											\
 } while (0)
 
-static struct dbhandle *open_handle(char *filename, bool readonly,
-				    int lookaside)
+static struct dbhandle *open_handle(char *filename, const struct open_spec *spec)
 {
 	struct dbhandle *result = calloc(1, sizeof(struct dbhandle));
 	result->inmem = !filename;
-	result->db = __dbfile_open_handle(filename, false, readonly, lookaside);
+	result->db = __dbfile_open_handle(filename, false, spec);
 
 	if (!result->db)
 		goto err;
@@ -1077,7 +1131,7 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 	 * older hashfile - which a read-only open does not run - so preparing
 	 * them failed every report on a hashfile no scan had upgraded yet (#275).
 	 */
-	if (readonly)
+	if (spec->mode == OPEN_REPORT)
 		return result;
 
 #define	INSERT_BLOCK							\
@@ -1439,12 +1493,30 @@ err:
 
 struct dbhandle *dbfile_open_handle(char *filename)
 {
-	return open_handle(filename, false, HANDLE_LOOKASIDE_SLOTS);
+	const struct open_spec spec = {
+		.mode = OPEN_WRITE, .lookaside = HANDLE_LOOKASIDE_SLOTS,
+	};
+
+	return open_handle(filename, &spec);
+}
+
+struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given)
+{
+	const struct open_spec spec = {
+		.mode = OPEN_SCAN, .blocksize_given = blocksize_given,
+		.lookaside = HANDLE_LOOKASIDE_SLOTS,
+	};
+
+	return open_handle(filename, &spec);
 }
 
 struct dbhandle *dbfile_open_scan_writer(char *filename)
 {
-	return open_handle(filename, false, SCAN_WRITER_LOOKASIDE_SLOTS);
+	const struct open_spec spec = {
+		.mode = OPEN_WRITE, .lookaside = SCAN_WRITER_LOOKASIDE_SLOTS,
+	};
+
+	return open_handle(filename, &spec);
 }
 
 /*
@@ -1455,7 +1527,9 @@ struct dbhandle *dbfile_open_scan_writer(char *filename)
  */
 struct dbhandle *dbfile_open_handle_ro(char *filename)
 {
-	return open_handle(filename, true, 0);
+	const struct open_spec spec = { .mode = OPEN_REPORT };
+
+	return open_handle(filename, &spec);
 }
 
 int dbfile_has_scan_config(char *filename)
