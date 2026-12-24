@@ -762,3 +762,75 @@ MU_TEST(test_a_file_that_cannot_be_mapped_is_named_and_counted) {
 	mu_assert_int_eq(0, skips[SCAN_SKIP_CHANGED]);
 	mu_check(hb_written(&fs, ids, 1) == 0);
 }
+
+static int hf_sql_work(struct dbhandle *wdb, void *arg)
+{
+	return sqlite3_exec(wdb->db, arg, NULL, NULL, NULL);
+}
+
+static int hf_count_work(struct dbhandle *wdb, void *arg)
+{
+	int64_t *id = arg;
+	char sql[160];
+
+	snprintf(sql, sizeof(sql), "select (select count(*) from extents where"
+		 " fileid = %" PRId64 ") * 100 + (select count(*) from blocks"
+		 " where fileid = %" PRId64 ")", *id, *id);
+	*id = dbfile_query_u64(wdb->db, sql);
+	return 0;
+}
+
+/*
+ * A checkpoint that cannot be written takes its rows back out of the hashfile,
+ * so they must still be staged for the next write. They were marked as stored
+ * within the failed unit, and the file was finished without them.
+ */
+MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
+	static const struct scanw_ops sql = { .work = hf_sql_work };
+	static const struct scanw_ops count = { .work = hf_count_work };
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct extent_csum extents[2] = { { .loff = 0, .poff = 1 << 20,
+					    .len = 4096 },
+					  { .loff = 4096, .poff = 2 << 20,
+					    .len = 4096 } };
+	struct block_csum blocks[3] = { { .loff = 0 }, { .loff = 4096 },
+					{ .loff = 8192 } };
+	struct hash_core hc = { .off = 12288, .filesize = 1 << 20,
+				.rows = { .extents = extents,
+					  .extents_count = 2,
+					  .extents_index = 2,
+					  .blocks = blocks,
+					  .blocks_count = 3,
+					  .blocks_index = 3 } };
+	int64_t ids[1], n[2];
+	int failed, stored;
+
+	hb_init(&fs, &wk, ids, 1, 931200, NULL);
+	hash_core_start(&hc);
+	/* On the writer's own connection, so it goes with it. */
+	if (scanw_unit(fs.writer, &sql, "create temp trigger fail_ck before "
+		       "insert on scan_checkpoints begin "
+		       "select raise(abort, 'test'); end"))
+		abort();
+	failed = write_checkpoint(fs.writer, &hc, ids[0], 7);
+	mu_assert_int_eq(2, hc.rows.extents_index);
+	mu_assert_int_eq(3, hc.rows.blocks_index);
+	mu_assert_int_eq(0, hc.rows.blocks_flushed);
+	n[0] = ids[0];
+	scanw_unit(fs.writer, &count, &n[0]);
+
+	if (scanw_unit(fs.writer, &sql, "drop trigger fail_ck"))
+		abort();
+	stored = write_checkpoint(fs.writer, &hc, ids[0], 7);
+	n[1] = ids[0];
+	scanw_unit(fs.writer, &count, &n[1]);
+
+	mu_check(failed != 0);
+	mu_assert_int_eq(0, n[0]);
+	mu_check(stored == 0);
+	mu_assert_int_eq(203, n[1]);
+	mu_assert_int_eq(0, hc.rows.extents_index);
+	mu_assert_int_eq(0, hc.rows.blocks_index);
+	mu_assert_int_eq(3, hc.rows.blocks_flushed);
+}

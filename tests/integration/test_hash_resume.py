@@ -348,6 +348,22 @@ class HashResumeTest(_Resume):
                                  "a straight-through scan")
                 self.assertIn("hashing from the start", self.out)
 
+    def test_a_checkpoint_that_fails_keeps_the_extents_before_it(self):
+        """The failed write takes the extent rows it carried back out; they
+        have to come with the next one, or the file is marked as hashed with
+        rows missing, for good."""
+        self.write("tree/tiny", os.urandom(4 * KiB))
+        tree = self.build_tree()
+        expected = self.scan_straight_through(tree)
+        self.drop_hashfile()
+        self.scan(self.path("tree/tiny"))
+        self.hf_exec("create trigger fail_ck before insert on scan_checkpoints "
+                     "begin select raise(abort, 'test'); end")
+        self.dm("-r", tree, env=CKPT)
+        self.assertEqual(0, self.rc, self.out)
+        self.assertIn("could not checkpoint", self.out)
+        self.assertEqual(expected, self.fingerprints())
+
     def test_without_a_hashfile_nothing_is_checkpointed(self):
         """There would be nowhere to resume from - the database dies with the
         process - so an in-memory run must not pay for checkpoints, and must

@@ -222,6 +222,22 @@
 		true;
 >>>
 
+# A failed checkpoint drops the rows it carried
+# They were marked as stored within the unit that is rolled back, and the file
+# was marked as hashed without them.
+# Caught by test_a_failed_checkpoint_keeps_its_rows_staged.
+<<<
+	if (ret)
+		return ret;
+	hc->rows.extents_index = 0;
+	hash_rows_blocks_stored(&hc->rows);
+	return 0;
+===
+	hc->rows.extents_index = 0;
+	hash_rows_blocks_stored(&hc->rows);
+	return ret;
+>>>
+
 # A file whose extents cannot be mapped is not counted
 # The run ends as a complete one. Caught by
 # test_a_file_that_cannot_be_mapped_is_named_and_counted.

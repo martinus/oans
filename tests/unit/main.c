@@ -164,6 +164,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_file_changed_while_hashed_is_no_donor);
 	MU_RUN(test_donor_watch_needs_a_settled_file);
 	MU_RUN(test_a_file_that_cannot_be_mapped_is_named_and_counted);
+	MU_RUN(test_a_failed_checkpoint_keeps_its_rows_staged);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);

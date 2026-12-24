@@ -459,40 +459,30 @@ err:
 	return 1;
 }
 
-/* The staged rows of one file, for a unit to store. */
+/*
+ * The staged rows of one file, for a unit to store. They stay staged: whether
+ * they are in the hashfile is known only once the unit is kept, and one that
+ * fails after this rolls them back (write_checkpoint()).
+ */
 static int store_block_batch(struct hash_rows *rows, int64_t fileid,
 			     struct dbhandle *db)
 {
-	int ret;
-
 	if (!rows->blocks_index)
 		return 0;
 
-	ret = dbfile_store_block_hashes(db, fileid, rows->blocks_index,
-					rows->blocks);
-	if (ret)
-		return ret;
-
-	hash_rows_blocks_stored(rows);
-	return 0;
+	return dbfile_store_block_hashes(db, fileid, rows->blocks_index,
+					 rows->blocks);
 }
 
 /* The same, for the extent digests staged so far. */
 static int store_extent_batch(struct hash_rows *rows, int64_t fileid,
 			      struct dbhandle *db)
 {
-	int ret;
-
 	if (!rows->extents_index)
 		return 0;
 
-	ret = dbfile_store_extent_hashes(db, fileid, rows->extents_index,
-					 rows->extents);
-	if (ret)
-		return ret;
-
-	rows->extents_index = 0;
-	return 0;
+	return dbfile_store_extent_hashes(db, fileid, rows->extents_index,
+					  rows->extents);
 }
 
 /*
@@ -594,7 +584,9 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
  * Everything the resume needs lands in one transaction: the hashes for the
  * region just covered, and the checkpoint that claims that region is done. That
  * is what makes a kill at any instant safe - the two can never be committed
- * apart, so a resumed scan can neither skip a region nor hash one twice.
+ * apart, so a resumed scan can neither skip a region nor hash one twice. If it
+ * fails, the hashes stay staged for the next write: the scan goes on, and rows
+ * dropped here would be missing from a file marked as hashed.
  *
  * Committed rather than left to the batched writer's ten-second cadence: a
  * checkpoint that is still in an open transaction protects nothing, and the
@@ -636,8 +628,13 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 	cp.ext_len = ext.len;
 	cp.has_ext_state = ext.saved;
 
-	return scanw_unit(w, &ops,
-			  &(struct checkpoint_unit){ &hc->rows, fileid, &cp });
+	ret = scanw_unit(w, &ops,
+			 &(struct checkpoint_unit){ &hc->rows, fileid, &cp });
+	if (ret)
+		return ret;
+	hc->rows.extents_index = 0;
+	hash_rows_blocks_stored(&hc->rows);
+	return 0;
 }
 
 /*
