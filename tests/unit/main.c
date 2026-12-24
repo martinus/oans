@@ -417,6 +417,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_skips_a_member_that_is_another_file);
 	MU_RUN(test_dedupe_io_dedupes_refused_members_among_themselves);
 	MU_RUN(test_dedupe_io_retries_whole_blocks_before_another_target);
+	MU_RUN(test_dedupe_io_leaves_a_target_that_cannot_dedupe);
 	MU_RUN(test_dedupe_io_counts_a_refused_member_left_alone_once);
 	MU_RUN(test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair);
 	MU_RUN(test_dedupe_io_batches_the_refused_members_too);

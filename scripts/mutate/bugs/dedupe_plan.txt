@@ -264,6 +264,15 @@
 	return !done && (status == -EINVAL ||
 >>>
 
+# a target on a filesystem that cannot dedupe takes its members with it
+# (the target on a tmpfs, EOPNOTSUPP for the call.) Caught by
+# test_dedupe_io_leaves_a_target_that_cannot_dedupe.
+<<<
+			 status == -EOPNOTSUPP);
+===
+			 false);
+>>>
+
 # every pair a filesystem refuses is asked
 # Without the bound a group of n costs n calls of n members, each run. Caught by
 # test_dedupe_io_gives_up_on_a_group_that_refuses_every_pair.

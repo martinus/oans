@@ -270,3 +270,15 @@
 	(void)fileids;
 	(void)n;
 >>>
+
+# the requeue begins its transaction inside the sink's
+# SQLite refuses the nested one, and the files are not tried again. Caught by
+# test_dedupe_driver_files_to_retry_move_above_the_watermark.
+<<<
+	int ret;
+
+	sink_flush(s);
+===
+	int ret;
+
+>>>

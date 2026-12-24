@@ -106,6 +106,10 @@ static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
 	return (unsigned int)dbfile_query_u64(db->db, sql);
 }
 
+static void dd_locked(void *ctx [[maybe_unused]])
+{
+}
+
 static int dd_count_commit(void *n)
 {
 	++*(int *)n;
@@ -116,8 +120,8 @@ static int dd_count_commit(void *n)
  * Files an error kept from being deduped get, at the phase's end, a generation
  * just above the final watermark, so the next run loads them as new. Until
  * then the watermark moves in memory only: stored past their generation, a run
- * killed in between would never try them again. The end writes both in one
- * transaction. A file already above the watermark (Ctrl+C left its window
+ * killed in between would never try them again. The end commits what the sink
+ * still holds, then writes both in one transaction. A file already above the watermark (Ctrl+C left its window
  * undone) keeps its generation, a pruned one is no error, and a phase with
  * nothing to try again stores the watermark as it moves.
  */
@@ -128,6 +132,7 @@ MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
 	struct options cfg = {0};
 	struct dedupe_sink_hashfile hs;
 	struct dedupe_sink_ops ops;
+	struct dedupe_sink_group group = { .locked = dd_locked };
 	int64_t failed, ok, above;
 	unsigned int stored[3], in_memory, seq[3];
 	bool none, some;
@@ -153,6 +158,8 @@ MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
 	in_memory = dd.config.dedupe_seq;
 	stored[1] = dd_stored_seq(db);
 
+	hs.max_age_ns = UINT64_MAX;	/* not the timer's to commit */
+	ops.commit_group(ops.arg, &group);
 	sqlite3_commit_hook(db->db, dd_count_commit, &commits);
 	ret = dedupe_sink_hashfile_requeue(&hs, &dd.config);
 	sqlite3_commit_hook(db->db, NULL, NULL);
@@ -171,7 +178,7 @@ MU_TEST(test_dedupe_driver_files_to_retry_move_above_the_watermark) {
 	mu_assert_int_eq(5, (int)in_memory);
 	mu_assert_int_eq(1, (int)stored[1]);
 	mu_assert_int_eq(0, ret);
-	mu_assert_int_eq(1, commits);
+	mu_assert_int_eq(1, commits);	/* the group's wrote nothing */
 	mu_assert_int_eq(5, (int)stored[2]);
 	mu_assert_int_eq(6, (int)seq[0]);
 	mu_assert_int_eq(2, (int)seq[1]);

@@ -1321,6 +1321,28 @@ MU_TEST(test_dedupe_io_retries_whole_blocks_before_another_target) {
 }
 
 /*
+ * A target on a filesystem that cannot dedupe at all fails the call as a whole
+ * (EOPNOTSUPP). The members may be on another one, so they are not given up.
+ */
+MU_TEST(test_dedupe_io_leaves_a_target_that_cannot_dedupe) {
+	const uint64_t len = 4 * FK_BS;
+	int idx[4];
+	struct dedupe_report r;
+
+	fk_copies(idx, 4, len);
+	fk.fail_call = 1;
+	fk.fail_errno = EOPNOTSUPP;
+	r = fk_dedupe_group(true, idx, 4, len);
+
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(1, idx[1], 0, len, idx + 2, 2));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_errors == 0);
+	mu_check(rs_retries_are(idx + 1, 3));
+	mu_check(fk_all_closed());
+}
+
+/*
  * A refused member nobody can take is a failure, counted once: left alone by
  * the refusal; tried as a target for others that turn it down too; or left
  * alone because the others cannot be opened any more.
