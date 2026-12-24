@@ -409,6 +409,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_round_next_splits_a_request_by_length);
 	MU_RUN(test_dedupe_round_next_asks_one_call_of_destinations);
 	MU_RUN(test_dedupe_round_next_retries_einval_in_whole_blocks);
+	MU_RUN(test_dedupe_round_next_continues_each_destination_where_it_stands);
+	MU_RUN(test_dedupe_round_next_ends_each_destination_on_its_own);
+	MU_RUN(test_dedupe_io_finishes_a_destination_shared_piecemeal);
 	MU_RUN(test_dedupe_io_culls_members_on_the_targets_extent_unopened);
 	MU_RUN(test_dedupe_io_does_not_prefetch_a_retry_again);
 	MU_RUN(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped);

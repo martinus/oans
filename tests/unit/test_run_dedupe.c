@@ -365,7 +365,8 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
  *     DIFFERS or SAME by comparing tokens, and SAME points the destination's
  *     blocks at the source's storage. Planted failures: one destination from
  *     the Nth call on, the whole call at the Nth, a NODATASUM mismatch
- *     (-EINVAL whatever is asked).
+ *     (-EINVAL whatever is asked), a destination that gets at most so many
+ *     bytes per call.
  *   - fstat (st_size), fstatfs (4 KiB), pread (a count, no bytes: only the
  *     prefetch reads, and it discards them; each file adds up the bytes it
  *     was asked for, so a test sees what was prefetched).
@@ -400,6 +401,7 @@ struct fk_file {
 	unsigned int	fail_call;	/* as a destination, from this call on */
 	int		fail_errno;
 	bool		nodatasum;	/* -EINVAL whatever is asked */
+	uint64_t	call_max;	/* a call shares at most this; 0 all */
 	bool		fiemap_fails;	/* FS_IOC_FIEMAP: EOPNOTSUPP */
 	uint64_t	read_bytes;	/* what pread() returned, summed */
 };
@@ -634,7 +636,7 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 			  struct file_dedupe_range_info *info)
 {
 	struct fk_file *d = fk_fd((int)info->dest_fd);
-	const uint64_t asked = len;
+	uint64_t asked = len;
 	uint64_t nb;
 
 	info->bytes_deduped = 0;
@@ -651,6 +653,8 @@ static void fk_dedupe_one(const struct fk_file *s, uint64_t soff, uint64_t len,
 		info->status = -EINVAL;
 		return;
 	}
+	if (d->call_max && len > d->call_max)
+		asked = len = d->call_max;
 	if (len % fk.bs && (soff + len != s->size ||
 			    info->dest_offset + len != d->size))
 		len -= len % fk.bs;
@@ -1918,6 +1922,142 @@ MU_TEST(test_dedupe_round_next_retries_einval_in_whole_blocks) {
 	mu_check(ri_result_is(ctxt, 0, 0, 0, d));
 	dedupe_ctxt_end(&ctxt);
 
+}
+
+/* Answer destination `i` of the call set up with `bytes` and no error. */
+static void ri_answer_one(struct dedupe_ctxt *ctxt, unsigned int i,
+			  uint64_t bytes)
+{
+	ctxt->same->info[i].bytes_deduped = bytes;
+	ctxt->same->info[i].status = 0;
+}
+
+/* The call set up asks `n` destinations, the first for `dest_off`, for `len`
+ * bytes at `off` of the source. */
+static bool ri_call_is(const struct dedupe_ctxt *ctxt, uint64_t off,
+		       uint64_t len, unsigned int n, uint64_t dest_off)
+{
+	return ctxt->same->src_offset == off && ctxt->same->src_length == len &&
+	       ctxt->same->dest_count == n &&
+	       ctxt->same->info[0].dest_offset == dest_off;
+}
+
+/*
+ * A call may share less for one destination than for another. Each goes on from
+ * where it stands itself: the ones furthest behind are asked first, up to the
+ * next one's offset, and from there on together. Three destinations at offsets
+ * 0, 8 and 16 blocks got 4, 2 and all 8 blocks.
+ */
+MU_TEST(test_dedupe_round_next_continues_each_destination_where_it_stands) {
+	const uint64_t len = 8 * FK_BS;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, 3 * len);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+
+	t->fd = 7;
+	d->fd = 8;
+	ctxt = ri_request(t, d, 4, 3, len);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 0, len, 3, 0));
+	ri_answer_one(ctxt, 0, 4 * FK_BS);
+	ri_answer_one(ctxt, 1, 2 * FK_BS);
+	ri_answer_one(ctxt, 2, len);
+	dedupe_round_done(ctxt);
+
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 2 * FK_BS, 2 * FK_BS, 1, len + 2 * FK_BS));
+	ri_answer_one(ctxt, 0, 2 * FK_BS);
+	dedupe_round_done(ctxt);
+
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, 4 * FK_BS, 4 * FK_BS, 2, 4 * FK_BS));
+	mu_check(ctxt->same->info[1].dest_offset == len + 4 * FK_BS);
+	ri_answer(ctxt, 4 * FK_BS, 0);
+	dedupe_round_done(ctxt);
+
+	mu_check(!dedupe_round_next(ctxt));
+	mu_check(ri_nticks == 3);
+	mu_check(ri_ticks[0] == 14 * FK_BS);
+	for (unsigned int i = 0; i < 3; i++)
+		mu_check(ri_result_is(ctxt, 0, len, len, d));
+}
+
+/*
+ * What ends a request ends it per destination too: one that got nothing, with
+ * no error, is not asked the same again while another goes on; and one with
+ * less than a block left of a request cut to whole blocks is done, however far
+ * the other one is.
+ */
+MU_TEST(test_dedupe_round_next_ends_each_destination_on_its_own) {
+	const uint64_t whole = 2 * FK_BS, len = whole + 1808;
+	_cleanup_(ri_file_end) struct filerec *t =
+		filerec_new("/ri/t", 92000, len);
+	_cleanup_(ri_file_end) struct filerec *d =
+		filerec_new("/ri/d", 92001, 8 * FK_BS);
+	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
+
+	t->fd = 7;
+	d->fd = 8;
+	ctxt = ri_request(t, d, 3, 2, whole);
+	mu_check(dedupe_round_next(ctxt));
+	ri_answer_one(ctxt, 0, 0);
+	ri_answer_one(ctxt, 1, FK_BS);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, FK_BS, FK_BS, 1, whole + FK_BS));
+	ri_answer(ctxt, FK_BS, 0);
+	dedupe_round_done(ctxt);
+	mu_check(!dedupe_round_next(ctxt));
+	mu_check(ri_result_is(ctxt, 0, 0, 0, d));
+	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
+	dedupe_ctxt_end(&ctxt);
+
+	/* Refused unaligned, so asked again in whole blocks. */
+	ctxt = ri_request(t, d, 3, 2, len);
+	mu_check(dedupe_round_next(ctxt));
+	ri_answer(ctxt, 0, -EINVAL);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ctxt->same->src_length == whole);
+	ri_answer_one(ctxt, 0, whole);
+	ri_answer_one(ctxt, 1, FK_BS);
+	dedupe_round_done(ctxt);
+	mu_check(dedupe_round_next(ctxt));
+	mu_check(ri_call_is(ctxt, FK_BS, FK_BS, 1, len + FK_BS));
+	ri_answer(ctxt, FK_BS, 0);
+	dedupe_round_done(ctxt);
+	mu_check(!dedupe_round_next(ctxt));
+	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
+	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
+}
+
+/*
+ * The same through the workers: a destination that gets 3 of its 8 blocks per
+ * call is shared whole, beside one that gets all at once. Moved on by the
+ * largest answer instead, it was compared with the wrong part of the source and
+ * left where it was.
+ */
+MU_TEST(test_dedupe_io_finishes_a_destination_shared_piecemeal) {
+	const uint64_t len = 8 * FK_BS;
+	int idx[3];
+	struct dedupe_report r;
+
+	fk_copies(idx, 3, len);
+	fk.files[idx[1]].call_max = 3 * FK_BS;
+	r = fk_dedupe_group(true, idx, 3, len);
+
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 2));
+	mu_check(fk_call_is(1, idx[0], 3 * FK_BS, 5 * FK_BS, idx + 1, 1));
+	mu_check(fk_call_is(2, idx[0], 6 * FK_BS, 2 * FK_BS, idx + 1, 1));
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(fk_same_storage(idx[2], idx[0], len));
+	mu_check(r.dest_deduped == 2);
+	mu_check(r.dest_differs == 0 && r.dest_errors == 0);
+	mu_check(r.reclaimed == 2 * len);
+	mu_check(fk_all_closed());
 }
 
 /*

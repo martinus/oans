@@ -84,6 +84,76 @@
 			return ret;
 >>>
 
+# ------------------------------------------------- short answers, per destination
+
+# every destination moves on in the source by the largest answer
+# The kernel may share less for one destination than for another. The source
+# offset went on by the most any of them got, so the one behind was compared
+# with the wrong part of the source, and reported as different content. Caught
+# by test_dedupe_io_finishes_a_destination_shared_piecemeal and
+# test_dedupe_round_next_continues_each_destination_where_it_stands.
+<<<
+		base = req->req_total < base ? req->req_total : base;
+	list_for_each_entry(req, &ctxt->queued, req_list)
+		if (req->req_total > base && req->req_total < ahead)
+			ahead = req->req_total;
+
+	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
+	ctxt->len = ahead - base;
+	set_aligned_same_length(ctxt, same);
+	same->src_offset = ctxt->ioctl_file_off;
+
+	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
+		if (req->req_total != base)
+			continue;
+===
+		base = base == UINT64_MAX || req->req_total > base ?
+		       req->req_total : base;
+
+	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
+	ctxt->len = ahead - base;
+	set_aligned_same_length(ctxt, same);
+	same->src_offset = ctxt->ioctl_file_off;
+
+	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
+>>>
+
+# the destinations furthest behind are asked past the next one's offset
+# (not shipped: a wrong turn of the fix above.) The next destination is then
+# not asked together with them from there on, so each costs calls of its own.
+# Caught by
+# test_dedupe_round_next_continues_each_destination_where_it_stands.
+<<<
+		if (req->req_total > base && req->req_total < ahead)
+			ahead = req->req_total;
+===
+		(void)req;
+>>>
+
+# a destination that got nothing is asked again while another one goes on
+# (not shipped in this form: upstream #396/#407 ended a request only when no
+# destination moved, which is now asked of each one.) The same call gets the
+# same answer, forever. Caught by
+# test_dedupe_round_next_ends_each_destination_on_its_own.
+<<<
+		done = info->status || !info->bytes_deduped ||
+===
+		done = info->status ||
+>>>
+
+# less than a block left of a whole-block request is asked for
+# (not shipped in this form: the check was made for the request, not for each
+# destination.) The kernel answers EINVAL, and the file that was shared counts
+# as failed. Caught by
+# test_dedupe_round_next_ends_each_destination_on_its_own.
+<<<
+		if (ctxt->aligned && ctxt->orig_len - req->req_total <
+		    cached_blocksize(ctxt->io, ctxt->ioctl_file->fd))
+			done = true;
+
+===
+>>>
+
 # ---------------------------------------------------------------- block size
 
 # the process-wide block-size cache answers for a fake filesystem too
