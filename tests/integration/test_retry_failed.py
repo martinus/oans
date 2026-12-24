@@ -151,8 +151,8 @@ class RetryFailedTest(RetryTest):
     def test_a_shared_extent_is_tried_again_too(self):
         """An extent group: three different heads before one common tail."""
         tail = os.urandom(MiB)
-        files = [self.make_sparse(f"tree/f{i}", os.urandom(256 * KiB),
-                                  256 * KiB, tail) for i in range(3)]
+        files = [self.head_and_tail(f"tree/f{i}", os.urandom(256 * KiB), tail)
+                 for i in range(3)]
         self.scan_tree()
         self.fail_on(files[2])
         self.assertEqual(self.watermark() + 1, self.seqs()[files[2]])
