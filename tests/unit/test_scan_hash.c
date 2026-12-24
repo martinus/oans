@@ -863,7 +863,8 @@ MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
 		row.id = ids[0];
 		row.flags = f.flags;
 		fs.params.hash = fs.hash.cfg.hash;
-		kept[i] = row_is_current(&fs, db, path, &row);
+		kept[i] = row_is_current(&fs, path, &row,
+					 row_kinds(db, &row));
 		f.clear = f.set = 0;
 		scanw_unit(fs.writer, &ops, &f);
 		rechecked[i] = f.flags;

@@ -25,7 +25,8 @@ import sqlite3
 import unittest
 
 import hashfile_fixtures as fx
-from harness import DuperemoveTest, FILE_FLAGS, OANS_APP_ID, REPO_DIR
+from harness import (DuperemoveTest, FILE_FLAGS, OANS_APP_ID, REPO_DIR,
+                     requires_reflink)
 
 
 GOLDEN = os.path.join(REPO_DIR, "tests", "unit", "golden", "hashfile-schema.txt")
@@ -259,12 +260,15 @@ class CompatChecks:
 
     def marked(self, fileid):
         """The bits a run adds to an older binary's row: what it checked, and
-        the hashes it found stored (every fixture's files have extents)."""
-        blocks = self.hf_scalar(
-            f"select exists (select 1 from blocks where fileid = {fileid})")
-        return (FILE_FLAGS["FILE_SCAN_CHECKED"] | FILE_FLAGS["FILE_HASH_KINDS_KNOWN"] |
-                FILE_FLAGS["FILE_EXTENT_HASHES"] |
-                (FILE_FLAGS["FILE_BLOCK_HASHES"] if blocks else 0))
+        the hashes it found stored. A pair its dedupe settled has none: that
+        deleted their extents, and the row has to say so (#469)."""
+        bits = FILE_FLAGS["FILE_SCAN_CHECKED"] | FILE_FLAGS["FILE_HASH_KINDS_KNOWN"]
+        for table, kind in (("extents", "FILE_EXTENT_HASHES"),
+                            ("blocks", "FILE_BLOCK_HASHES")):
+            if self.hf_scalar(f"select exists (select 1 from {table} "
+                              f"where fileid = {fileid})"):
+                bits |= FILE_FLAGS[kind]
+        return bits
 
     def check_second_run_is_a_no_op(self):
         first = (self.fingerprints(), self.rows("files"), self.rows("extents"),
@@ -312,6 +316,41 @@ class UpgradeChecks(CompatChecks):
         self.assertEqual(old, new, "an unchanged file's digest changed")
 
 
+class DedupedPairChecks(UpgradeChecks):
+    """The old binary deduped dup-a and dup-b, and deleted their extents."""
+
+    @requires_reflink
+    def test_a_file_whose_copy_went_is_deduped_by_its_extent(self):
+        """#469: nothing found out that dup-b lacks its extent hashes. The
+        first run still meets dup-a's row and then prunes it, the second hashes
+        dup-b."""
+        a, b = (os.path.join(self.root, n) for n in ("dup-a", "dup-b"))
+        self.assertEqual(0, self.hf_scalar(
+            "select count(*) from extents where fileid in (select id from "
+            "files where filename like '%/dup-_')"), "setup: not deduped")
+        ids = dict(self.hf_query("select filename, id from files"))
+        self.dm("-rd", self.root)
+        self.assertDmOk()
+        self.assertEqual(ids, dict(self.hf_query("select filename, id from files")),
+                         "an upgrade hashed a file that has its copy")
+
+        os.unlink(a)
+        c = self.head_and_tail(os.path.join(self.root, "c"), os.urandom(131072),
+                               fx.content(*fx.TREE["dup-b"]), hole=131072)
+        self.sync()
+        self.dm("-rd", self.root)
+        self.assertDmOk()
+        self.assertNotShared(b, c)
+        self.dm("-rd", self.root)
+        self.assertDmOk()
+        self.assertShared(b, c)
+        ids = dict(self.hf_query("select filename, id from files"))
+        self.dm("-rd", self.root)
+        self.assertReclaimedNothing()
+        self.assertEqual(ids, dict(self.hf_query("select filename, id from files")),
+                         "hashed on every run")
+
+
 class Duperemove015Test(CompatChecks, DuperemoveTest):
     """Upstream duperemove's 4.1 format, unbranded: rebuilt, never read."""
     fixture = "duperemove-0.15"
@@ -336,17 +375,17 @@ class Oans110Test(UpgradeChecks, DuperemoveTest):
         self.assertNoNewSharing()
 
 
-class Oans160Test(UpgradeChecks, DuperemoveTest):
+class Oans160Test(DedupedPairChecks, DuperemoveTest):
     """run_history without the five skip/readonly columns of v1.7.0."""
     fixture = "oans-1.6.0"
 
 
-class Oans190Test(UpgradeChecks, DuperemoveTest):
+class Oans190Test(DedupedPairChecks, DuperemoveTest):
     """No scan_checkpoints, no files.nr_extents."""
     fixture = "oans-1.9.0"
 
 
-class Oans1100Test(UpgradeChecks, DuperemoveTest):
+class Oans1100Test(DedupedPairChecks, DuperemoveTest):
     """scan_checkpoints, but no files.nr_extents."""
     fixture = "oans-1.10.0"
 

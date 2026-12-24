@@ -274,6 +274,25 @@
 	for (unsigned int i = 0; i < fm->fm_mapped_extents; i++) {
 >>>
 
+# a preallocated record is part of the layout the stored rows are compared with
+# None has a row, so the rows of such a file never match, and are deleted. Not
+# shipped. Caught by test_fiemap_layout_digest_is_of_the_stored_records.
+<<<
+		if (e->fe_flags & FIEMAP_SKIP_FLAGS)
+			continue;
+		any = true;
+===
+		any = true;
+>>>
+
+# an extent of another length is not noticed
+# Not shipped. Caught by the same test.
+<<<
+	uint64_t rec[2] = { loff, len };
+===
+	uint64_t rec[2] = { loff, len ? 0 : 1 };
+>>>
+
 # ---------------------------------------------------------------- inline data (not shipped)
 
 # inline data that ends inside a block leaves the rest of the block

@@ -445,6 +445,8 @@ int dbfile_update_scanned_file(struct dbhandle *db, int64_t fileid,
 int dbfile_group_begin(struct dbhandle *db);
 int dbfile_group_commit(struct dbhandle *db);
 bool dbfile_group_open(struct dbhandle *db);
+/* Undo it, unless SQLite did. */
+void dbfile_group_rollback(struct dbhandle *db);
 /*
  * One read snapshot across many lookups, instead of one implicit transaction
  * (and its file locking) each. A long one pins the WAL (#261).
@@ -467,7 +469,22 @@ int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 typedef void (*iter_files_func)(char *filename, char *ino, char *subvol);
 int dbfile_iter_files(struct dbhandle *db, iter_files_func func);
 
+/* Delete a file's extent rows, and FILE_EXTENT_HASHES and FILE_EXTENTS_KEPT with
+ * them: the row says what it has. Two statements, in the caller's transaction. */
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid);
+/*
+ * The other choice for a member of a deduped whole-file group: its extent rows
+ * stay (FILE_EXTENTS_KEPT), if they are the extents the file had during the
+ * dedupe (fiemap_layout_digest()). 1 when they are, 0 when they are not or there
+ * are none, negative on an error.
+ */
+int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
+			     const unsigned char *layout);
+int dbfile_keep_extent_hashes(struct dbhandle *db, int64_t fileid);
+/* Whether a copy of the file other than `target` kept its extent rows: 1 or 0,
+ * negative on an error. */
+int dbfile_copy_keeps_extents(struct dbhandle *db, int64_t fileid,
+			      int64_t target);
 int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
@@ -553,6 +570,15 @@ struct dbfile_requeue {
 int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 			 unsigned int n, unsigned int per_generation,
 			 struct dbfile_config *cfg);
+/* A file whose dedupe gave it a hole, or took its holes. */
+struct dbfile_has_hole {
+	int64_t		fileid;
+	bool		has_hole;
+};
+/* At the end of a dedupe phase: set or clear each file's FILE_HAS_HOLE, in the
+ * order given. One transaction, as dbfile_requeue_files()'s. */
+int dbfile_set_has_hole(struct dbhandle *db, const struct dbfile_has_hole *files,
+			unsigned int n);
 /* Set or clear FILE_* bits on a row, leaving the others as they are. */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
@@ -563,16 +589,30 @@ int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
 /*
  * The kinds of hashes a file has, as FILE_EXTENT_HASHES and FILE_BLOCK_HASHES,
  * read from its rows: for a row without FILE_HASH_KINDS_KNOWN. An inlined file
- * has both, as no run stores rows for it. So does a member of a whole-file
- * group have its extent hashes: the dedupe phase deleted the rows. 0 on error,
- * which costs hashing the file again.
+ * has both, as no run stores rows for it. A member of a whole-file group that the
+ * dedupe moved has no extent hashes: that phase deleted them, and the scan looks
+ * whether it still has a copy before it hashes it again (rehash_lone_files()). 0
+ * on error, which costs hashing the file again.
  */
 unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
+
+/*
+ * Whether another row holds a whole-file copy of the file (FILEDUP_MEMBER), or
+ * may turn out to: one of its size without a digest, which this scan is about to
+ * hash. No for a file without a digest, while the search indexes do not exist,
+ * which would make it read every row, and on an error: that costs hashing the
+ * file again.
+ */
+bool dbfile_may_have_copy(struct dbhandle *db, int64_t fileid);
 
 int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
 			    unsigned int flags);
 
-unsigned int get_max_dedupe_seq(struct dbhandle *db);
+/*
+ * The highest generation of any file into *max, 0 when there is no file. An
+ * SQLite error (printed) is no answer: 0 would read as "nothing to dedupe".
+ */
+int dbfile_max_dedupe_seq(struct dbhandle *db, unsigned int *max);
 
 /*
  * The lowest generation above `seq` that has a file, into *next, 0 when none
@@ -591,7 +631,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  * *bytes is exact and matches what the loaders (GET_DUPLICATE_FILES /
  * GET_DUPLICATE_EXTENTS) will hand the workers: de_len * (de_num_dupes - 1)
  * summed over every group, with the extent part excluding extents owned by
- * whole-file dup-group members (the whole-file pass deletes those rows first).
+ * whole-file dup-group members (the whole-file pass sees to those files).
  */
 void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 			    bool whole_file_only, uint64_t *groups,

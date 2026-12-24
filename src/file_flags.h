@@ -75,8 +75,25 @@
  * (FILES_TARGET_ORDER, dbfile_int.h): deduped the other way round, the holes
  * would be filled with references to zeroes on disk. Stored for the same
  * reason as FILE_RO_SUBVOL. No recheck bit: FILE_ZERO_RUN_CHECKED came with it.
+ *
+ * A dedupe changes it without the file being scanned again: at the end of the
+ * phase a file deduped whole says what its target has (set_has_hole(),
+ * dedupe_sink.h).
  */
 #define FILE_HAS_HOLE		0x0400
+
+/*
+ * A member of a deduped whole-file group whose extent hashes stayed, because the
+ * dedupe did not move it: the group's target, and one member that was on its
+ * storage already. Set with FILE_EXTENT_HASHES. No extent pass looks at a file
+ * with this bit (EXTENTS_LEFT_OUT). Once its copies are gone the scan puts it in
+ * a new generation, forgets the rows' addresses, which nothing vouches for, and
+ * clears this: the next pass matches its extents without the file being read
+ * (rehash_lone_files()). What deletes the rows clears it; a scan of
+ * the file rewrites all flags. An older oans deletes the rows and leaves the bit:
+ * the file is then hashed again.
+ */
+#define FILE_EXTENTS_KEPT	0x0800
 
 /* Every recheck bit: a row with all of them needs no fiemap. */
 #define FILE_SCAN_CHECKED	(FILE_UNWRITTEN_CHECKED | FILE_EOF_EXTENT_CHECKED | \
@@ -87,7 +104,9 @@
  * earlier one did not compute (another --dedupe-options, or
  * --prune-block-hashes since) hashes the file again, once. A flag, because the
  * rows alone cannot tell: a file of zeroes under --skip-zeroes has no block
- * rows, and whole-file dedupe deletes its members' extent rows. On a row with a
+ * rows, one of preallocated extents no extent rows. What deletes a file's rows
+ * of a kind clears its bit: whole-file dedupe does so with the extent hashes of
+ * the members it moved, which need them again only once their copies are gone. On a row with a
  * checkpoint and no digest they say what the interrupted run computed.
  */
 #define FILE_EXTENT_HASHES	0x0040
@@ -96,7 +115,8 @@
 /*
  * The two bits above are set or cleared on purpose. Without it a binary that
  * did not know them wrote the row, and the stored rows are asked once
- * (dbfile_stored_hash_kinds()).
+ * (dbfile_stored_hash_kinds()): a member it deduped has no extent hashes, as if
+ * this one had.
  */
 #define FILE_HASH_KINDS_KNOWN	0x0100
 

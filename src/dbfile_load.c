@@ -217,18 +217,18 @@ int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
 	return 0;
 }
 
-unsigned int get_max_dedupe_seq(struct dbhandle *db)
+int dbfile_max_dedupe_seq(struct dbhandle *db, unsigned int *max)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_max_dedupe_seq;
-
 	int ret = sqlite3_step(stmt);
-	if (ret != SQLITE_ROW) {
-		eprintf("error %d, get max dedupe seq: %s\n",
-			ret, sqlite3_errstr(ret));
-		return 0;
-	}
 
-	return sqlite3_column_int64(stmt, 0);
+	*max = 0;
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "looking up the highest dedupe generation");
+		return ret;
+	}
+	*max = sqlite3_column_int64(stmt, 0);
+	return 0;
 }
 
 int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
@@ -326,7 +326,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "  select case when " OLD " then e.len * count(*) "			\
 "              when count(*) > 1 then e.len * (count(*) - 1) end as w "	\
 "  from files f cross join extents e on e.fileid = f.id "		\
-"  where not " FILEDUP_MEMBER("f") WINDOW				\
+"  where not " EXTENTS_LEFT_OUT("f") WINDOW				\
 "  group by e.digest, e.len)"
 
 #define COUNT_FILES_WORK_SINCE						\
@@ -393,12 +393,10 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 
 	/*
 	 * Extent work, excluding extents whose file is a whole-file dup-group
-	 * member: the whole-file pass deletes those extent rows
-	 * (dbfile_remove_extent_hashes) before the extent loader runs in the
-	 * same pass, so counting them would double-count. GET_DUPLICATE_EXTENTS
-	 * excludes them statically too, so the group count gets the exclusion
-	 * for free by sharing this query - it used to over-count them (400k vs
-	 * 200k groups on a 2M-extent hashfile).
+	 * member: GET_DUPLICATE_EXTENTS excludes them, since the whole-file pass
+	 * sees to such a file, so counting them would double-count. The group
+	 * count gets the exclusion for free by sharing this query - it used to
+	 * over-count them (400k vs 200k groups on a 2M-extent hashfile).
 	 */
 	if (!whole_file_only)
 		dbfile_query_2u64_arg(db->db, seq_lo ?

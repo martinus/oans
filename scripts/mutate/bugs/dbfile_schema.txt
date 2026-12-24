@@ -112,9 +112,9 @@
 # the column and every started-but-unhashed file reads as up to date: it is
 # never hashed again, and it silently never takes part in dedupe.
 <<<
-"select mtime, size, filename, id, digest is not null, flags from files " \
+"select mtime, size, filename, id, digest, flags from files "		\
 ===
-"select mtime, size, filename, id, 1, flags from files "		\
+"select mtime, size, filename, id, ifnull(digest, zeroblob(16)), flags from files " \
 >>>
 
 # ---------------------------------------------------------------- loaders
@@ -303,7 +303,7 @@
 # fresh run in ten never searched it.
 <<<
 "where e.digest = extents.digest and e.rowid <> extents.rowid "	\
-"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
+"and not " EXTENTS_LEFT_OUT("ef") ") order by extents.loff;"
 ===
 "where e.digest = extents.digest and e.rowid <> extents.rowid) order by extents.loff;"
 >>>
@@ -312,7 +312,7 @@
 # Same race from the other side: a member whose extent no one else has is
 # searched only if its whole-file dedupe has not committed yet.
 <<<
-"and not " FILEDUP_MEMBER("files")					\
+"and not " EXTENTS_LEFT_OUT("files")					\
 "and not exists "							\
 ===
 "and not exists "							\
@@ -697,14 +697,44 @@ name = 'config') or "
 
 # ------------------------------------------------- an older row's hashes
 
-# a whole-file member of an older hashfile counts as lacking its extent hashes
-# Not a shipped bug: whole-file dedupe deleted those rows, so the first run after
-# an upgrade hashes every duplicate again. Caught by
+# a whole-file member of an older hashfile counts as having extent hashes
+# Not shipped: the first version of FILE_HASH_KINDS_KNOWN did it, so that an
+# upgrade does not hash every duplicate again. But the answer is stored, and a
+# file whose copies go later never got its extent hashes back (#469). Caught by
 # test_dbfile_stored_hash_kinds_go_by_the_rows.
 <<<
-"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+"or exists (select 1 from extents where fileid = f.id), "		\
 ===
-"	then 0 else 0 end, "						\
+"or exists (select 1 from extents where fileid = f.id) or " FILEDUP_MEMBER("f") ", " \
+>>>
+
+# the search for a copy reads the whole table without the index
+# Not a shipped bug: after an only_whole_files scan without -d, which builds no
+# index, the next ordinary run read every row once per file. Caught by
+# test_dbfile_may_have_copy_asks_for_a_copy.
+<<<
+"		where name = 'idx_files_digest_size') "			\
+===
+"		where 1) "						\
+>>>
+
+# a copy that waits to be hashed is none
+# Not shipped. It was replaced through rename() and its new row has no digest
+# yet: the other file of the pair was hashed again by every run that found it
+# replaced. Caught by test_a_file_whose_copy_waits_to_be_hashed_is_left_alone.
+<<<
+"		where u.digest is null and u.size = f.size) else 0 end "	\
+===
+"		where 0) else 0 end "					\
+>>>
+
+# any file that waits to be hashed is a possible copy
+# A tree with one new file per run never has a file left alone hashed. Caught by
+# test_dbfile_may_have_copy_asks_for_a_copy.
+<<<
+"		where u.digest is null and u.size = f.size) else 0 end "	\
+===
+"		where u.digest is null) else 0 end "			\
 >>>
 
 # an inlined file counts as lacking the block hashes no run stores
@@ -732,9 +762,9 @@ name = 'config') or "
 # the next run reads all of it before it is refused again. Caught by
 # test_an_older_row_is_asked_for_its_hashes_once.
 <<<
-#define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
+"update files set flags = flags | ?2 where id = ?1 and flags & ?2 <> ?2;"
 ===
-#define ADD_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
+"update files set flags = ?2 where id = ?1 and flags & ?2 <> ?2;"
 >>>
 
 # ---------------------------------------------------------------- a part of an extent
@@ -758,4 +788,57 @@ name = 'config') or "
 "where fileid = ?1 and loff <= ?2), 0);"
 ===
 "and loff >= ?2;"
+>>>
+
+# the target counts as the member that keeps its rows
+# So no other one ever does, and the live file beside its snapshots loses them.
+# Not shipped. Caught by
+# test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group.
+<<<
+"	where f.id = ?1 and c.id not in (?1, ?2) "			\
+===
+"	where f.id = ?1 and c.id <> ?1 and ?2 "				\
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them. The first four are caught
+# by test_a_file_with_kept_extents_is_in_no_extent_group.
+
+# a window's groups are found by the rows of a file that kept them
+<<<
+"	and not " EXTENTS_LEFT_OUT("wf")					\
+===
+"	and not " FILEDUP_MEMBER("wf")					\
+>>>
+
+# such a file joins a group of its window
+<<<
+"	and not " EXTENTS_LEFT_OUT("f")					\
+===
+"	and not " FILEDUP_MEMBER("f")					\
+>>>
+
+# its extents are a start of the block search
+<<<
+"and not " EXTENTS_LEFT_OUT("files")					\
+===
+"and not " FILEDUP_MEMBER("files")					\
+>>>
+
+# its extent counts as a copy, and nobody searches for the other one's
+<<<
+"and not " EXTENTS_LEFT_OUT("ef") ") order by extents.loff;"
+===
+"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
+>>>
+
+# a file whose rows an older binary deleted counts as a set of rows
+# No other member then keeps its rows. Caught by
+# test_dedupe_sink_hashfile_counts_no_set_without_rows.
+<<<
+"	and c.flags & 2048 and not (c.flags & 1) "			\
+"	and exists (select 1 from extents where fileid = c.id));"
+===
+"	and c.flags & 2048 and not (c.flags & 1));"
 >>>

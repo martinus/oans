@@ -31,6 +31,10 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 		return ENOMEM;
 	(*file)->ino = row->ino;
 	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
+	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
+	(*file)->may_keep = !(row->flags & FILE_RO_SUBVOL) &&
+			    (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
+			     row->flags & FILE_EXTENT_HASHES);
 	return 0;
 }
 
@@ -247,11 +251,165 @@ static gpointer sink_timer(gpointer arg)
 	return NULL;
 }
 
+/* One of a whole-file group's members, waiting for sink_flush(). */
+struct sink_member {
+	int64_t			fileid;
+	int64_t			target;	/* the group's */
+	enum dedupe_sink_hashes	hashes;
+	bool			accepted;
+	unsigned char		layout[DIGEST_LEN];
+};
+
+/*
+ * By file, but each group's one of SINK_HASHES_KEEP_ONE after everything else:
+ * whether another member has kept its rows is only known once those that lose
+ * them have. A file two windows report is dropped if one of them says so, in
+ * either order: rows that are gone match no layout.
+ */
+static int cmp_sink_member(const void *a, const void *b)
+{
+	const struct sink_member *x = a, *y = b;
+	bool x_one = x->hashes == SINK_HASHES_KEEP_ONE;
+	bool y_one = y->hashes == SINK_HASHES_KEEP_ONE;
+
+	if (x_one != y_one)
+		return x_one - y_one;
+	return (x->fileid > y->fileid) - (x->fileid < y->fileid);
+}
+
+/* Keep a whole-file group's members for sink_flush(). */
+static void sink_collect_members(struct dedupe_sink_hashfile *s,
+				 const struct dedupe_sink_group *g)
+{
+	g_mutex_lock(&s->mu);
+	g->locked(g->ctx);
+	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+		struct sink_member m = {
+			.fileid = r->fileid,
+			.target = g->rows[0].fileid,
+			.hashes = r->hashes,
+			.accepted = r->accepted,
+		};
+
+		memcpy(m.layout, r->layout, sizeof(m.layout));
+		g_array_append_val(s->members, m);
+	}
+	g_mutex_unlock(&s->mu);
+	atomic_fetch_add(&s->groups, 1);
+}
+
+/*
+ * Whether a member's extent rows stay: 1, 0, or negative on an error. They were
+ * written by its scan. Since then a killed run's dedupe or another program can
+ * have given it other extents, which shows in the layout the dedupe just found:
+ * rows of extents it does not have would match no other file's.
+ */
+static int sink_member_keeps(struct dbhandle *db, const struct sink_member *m)
+{
+	int ret;
+
+	if (m->hashes == SINK_HASHES_DROP)
+		return 0;
+	if (m->hashes == SINK_HASHES_KEEP_ONE) {
+		ret = dbfile_copy_keeps_extents(db, m->fileid, m->target);
+		if (ret)
+			return ret < 0 ? ret : 0;
+	}
+	return dbfile_rows_match_layout(db, m->fileid, m->layout);
+}
+
+static int sink_settle_member(struct dbhandle *db, const struct sink_member *m)
+{
+	int ret = sink_member_keeps(db, m);
+
+	if (ret < 0)
+		return ret;
+	ret = ret ? dbfile_keep_extent_hashes(db, m->fileid) :
+		    dbfile_remove_extent_hashes(db, m->fileid);
+	if (!ret && m->accepted)
+		ret = dbfile_clear_file_flags(db, m->fileid,
+					      FILE_DEDUPE_REFUSED);
+	return ret;
+}
+
+/*
+ * One transaction of members, under one hold of the write lock: the first of
+ * `*n`, up to max_age_ns, since a member can have any number of rows. `*n` is
+ * then how many it took. False when it failed: nothing of it is written then,
+ * and `failed` has the next run load the groups again. (A transaction still open
+ * here is one whose COMMIT failed.)
+ */
+static bool sink_commit_members(struct dedupe_sink_hashfile *s,
+				const struct sink_member *m, unsigned int *n)
+{
+	struct dbhandle *db = s->db;
+	uint64_t begun, t0;
+	unsigned int i = 0;
+	int ret;
+
+	dbfile_lock();
+	if (dbfile_group_open(db))
+		sink_commit_locked(s);
+	ret = dbfile_group_begin(db);
+	if (!ret) {
+		begun = mono_ns();
+		while (!ret && i < *n) {
+			ret = sink_settle_member(db, &m[i++]);
+			if (mono_ns() - begun >= s->max_age_ns)
+				break;
+		}
+		*n = i;
+		t0 = mono_ns();
+		if (!ret)
+			ret = dbfile_group_commit(db);
+		s->commit_ns += mono_ns() - t0;
+		s->commits++;
+		if (ret)
+			dbfile_group_rollback(db);
+	}
+	if (ret)
+		s->failed = true;
+	dbfile_unlock();
+	return !ret;
+}
+
+/*
+ * Write what sink_collect_members() kept, in the order of the files table: the
+ * members of a group are far apart in it, and in the table and the indexes of
+ * their extent rows, so written group by group every one dirtied pages of its
+ * own.
+ */
+static void sink_write_members(struct dedupe_sink_hashfile *s)
+{
+	GArray *members;
+	const struct sink_member *m;
+	unsigned int n;
+
+	g_mutex_lock(&s->mu);
+	members = s->members;
+	s->members = g_array_new(FALSE, FALSE, sizeof(struct sink_member));
+	g_mutex_unlock(&s->mu);
+
+	g_array_sort(members, cmp_sink_member);
+	m = (const struct sink_member *)(const void *)members->data;
+	for (unsigned int i = 0; i < members->len; i += n) {
+		n = MIN(members->len - i, s->max_files);
+		if (!sink_commit_members(s, &m[i], &n))
+			break;
+	}
+	g_array_free(members, TRUE);
+}
+
 static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 {
 	struct dedupe_sink_hashfile *s = arg;
 	struct dbhandle *db = s->db;
 
+	if (g->whole_file) {
+		sink_collect_members(s, g);
+		return;
+	}
 	dbfile_lock();
 	g->locked(g->ctx);
 	/*
@@ -272,20 +430,16 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 	}
 	for (unsigned int i = 0; i < g->n; i++) {
 		const struct dedupe_sink_row *r = &g->rows[i];
-		int ret;
+		int ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
+						    g->len, r->poff);
 
-		if (g->whole_file)
-			ret = dbfile_remove_extent_hashes(db, r->fileid);
-		else
-			ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
-							g->len, r->poff);
 		if (r->accepted && !ret)
 			ret = dbfile_clear_file_flags(db, r->fileid,
 						      FILE_DEDUPE_REFUSED);
 		if (ret)
 			s->failed = true;
 	}
-	s->groups++;
+	atomic_fetch_add(&s->groups, 1);
 	if (++s->pending >= s->max_groups)
 		sink_commit_locked(s);
 	dbfile_unlock();
@@ -299,6 +453,7 @@ static void sink_flush(void *arg)
 	if (dbfile_group_open(s->db))
 		sink_commit_locked(s);
 	dbfile_unlock();
+	sink_write_members(s);
 }
 
 static void sink_retry_files(void *arg, const unsigned char *digest,
@@ -317,6 +472,29 @@ static void sink_retry_files(void *arg, const unsigned char *digest,
 		g_array_append_val(s->retry, r);
 	}
 	g_mutex_unlock(&s->mu);
+}
+
+static void sink_set_has_hole(void *arg, int64_t fileid, bool has_hole)
+{
+	struct dedupe_sink_hashfile *s = arg;
+	struct dbfile_has_hole h = { .fileid = fileid, .has_hole = has_hole };
+
+	g_mutex_lock(&s->mu);
+	g_array_append_val(s->holes, h);
+	g_mutex_unlock(&s->mu);
+}
+
+/* Write what sink_set_has_hole() collected, once no window is left to load. */
+static void sink_write_holes(struct dedupe_sink_hashfile *s)
+{
+	if (!s->holes->len)
+		return;
+	dbfile_lock();
+	if (dbfile_set_has_hole(s->db, (const struct dbfile_has_hole *)
+				       (const void *)s->holes->data,
+				s->holes->len))
+		s->holes_failed = true;
+	dbfile_unlock();
 }
 
 bool dedupe_sink_hashfile_retries(struct dedupe_sink_hashfile *s)
@@ -351,8 +529,13 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.db		= db,
 		.max_groups	= DEDUPE_COMMIT_GROUPS,
 		.max_age_ns	= DEDUPE_COMMIT_AGE_NS,
+		.max_files	= DEDUPE_COMMIT_FILES,
 		.retry		= g_array_new(FALSE, FALSE,
 					      sizeof(struct dbfile_requeue)),
+		.holes		= g_array_new(FALSE, FALSE,
+					      sizeof(struct dbfile_has_hole)),
+		.members	= g_array_new(FALSE, FALSE,
+					      sizeof(struct sink_member)),
 	};
 	g_mutex_init(&s->mu);
 	g_cond_init(&s->cond);
@@ -360,6 +543,7 @@ struct dedupe_sink_ops dedupe_sink_hashfile(struct dedupe_sink_hashfile *s,
 		.remove_file	= sink_remove_file,
 		.commit_group	= sink_commit_group,
 		.retry_files	= sink_retry_files,
+		.set_has_hole	= sink_set_has_hole,
 		.flush		= sink_flush,
 		.arg		= s,
 	};
@@ -376,8 +560,13 @@ void dedupe_sink_hashfile_end(struct dedupe_sink_hashfile *s)
 		g_thread_join(s->timer);
 		s->timer = NULL;
 	}
+	sink_write_holes(s);
 	g_array_free(s->retry, TRUE);
 	s->retry = NULL;
+	g_array_free(s->holes, TRUE);
+	s->holes = NULL;
+	g_array_free(s->members, TRUE);
+	s->members = NULL;
 	g_cond_clear(&s->cond);
 	g_mutex_clear(&s->mu);
 }

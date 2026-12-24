@@ -17,12 +17,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "csum.h"
+
 /*
  * What a worker reports to the hashfile, as rows: the workers make no SQL call
  * and take no hashfile lock themselves. The phase takes the table in
  * dedupe_phase_begin(), like the dedupe_io_ops; oans passes
  * dedupe_sink_hashfile (dedupe_load.h), the unit suite a recorder.
  */
+
+/* What becomes of the extent hashes of a whole-file group's member. */
+enum dedupe_sink_hashes {
+	/* They go: the kernel may have moved the file. */
+	SINK_HASHES_DROP,
+	/* The group's target, which is never moved: they stay. */
+	SINK_HASHES_KEEP,
+	/* A member that was on the target's storage already, and was not
+	 * touched: they stay unless another member but the target kept its. */
+	SINK_HASHES_KEEP_ONE,
+};
 
 /* One member of a deduped group. */
 struct dedupe_sink_row {
@@ -33,6 +46,10 @@ struct dedupe_sink_row {
 	/* The kernel took the file (struct filerec's `refused`), which it
 	 * refused in an earlier run. */
 	bool		accepted;
+	/* Whole-file groups. To stay, the hashes have to be those of the layout
+	 * the dedupe found (fiemap_layout_digest()); else they go too. */
+	enum dedupe_sink_hashes	hashes;
+	unsigned char	layout[DIGEST_LEN];
 };
 
 /* A file for the next run to try again. */
@@ -44,8 +61,8 @@ struct dedupe_sink_retry {
 /* A deduped group's update, members in the group's order. */
 struct dedupe_sink_group {
 	/*
-	 * Whole-file: drop every row's extent hashes (no offset is read): the
-	 * kernel may have remapped them. Extent: `len` bytes from each row's
+	 * Whole-file: each row's `hashes` (no offset is read); the first is the
+	 * group's target. Extent: `len` bytes from each row's
 	 * loff are at its poff now. For a group of the block search that is
 	 * only part of the extent the hashfile has.
 	 */
@@ -54,7 +71,7 @@ struct dedupe_sink_group {
 	unsigned int			n;
 	const struct dedupe_sink_row	*rows;
 	/*
-	 * Called once the sink holds its write lock, before it writes: the
+	 * Called once the sink holds its lock, before it takes the rows: the
 	 * worker's progress line turns from "wait lock" to "commit" there.
 	 */
 	void				(*locked)(void *ctx);
@@ -68,11 +85,12 @@ struct dedupe_sink_ops {
 	bool	(*remove_file)(void *arg, const char *filename);
 	/*
 	 * One group, after its dedupe: called with the group's rows, every one
-	 * of them, even none. Takes the write lock, calls g->locked, applies
-	 * the rows, unlocks. The rows may wait in a transaction shared with
-	 * later groups until flush() (the hashfile sink commits every
-	 * DEDUPE_COMMIT_GROUPS groups, and its timer thread one that is
-	 * DEDUPE_COMMIT_AGE_NS old).
+	 * of them, even none. Takes its lock, calls g->locked, applies the
+	 * rows or keeps them, unlocks. They may wait until flush(): the
+	 * hashfile sink keeps the members of whole-file groups in memory, and
+	 * writes an extent group's rows in a transaction shared with later
+	 * groups (committed every DEDUPE_COMMIT_GROUPS groups, and by its timer
+	 * thread when it is DEDUPE_COMMIT_AGE_NS old).
 	 */
 	void	(*commit_group)(void *arg, const struct dedupe_sink_group *g);
 	/*
@@ -85,6 +103,13 @@ struct dedupe_sink_ops {
 	void	(*retry_files)(void *arg, const unsigned char *digest,
 			       const struct dedupe_sink_retry *files,
 			       unsigned int n);
+	/*
+	 * A file deduped whole took over its target's layout, and with it a
+	 * hole it did not have, or lost its holes to a target without: its row
+	 * says the opposite. Called only for such a file. The hashfile sink
+	 * keeps it until the phase is over.
+	 */
+	void	(*set_has_hole)(void *arg, int64_t fileid, bool has_hole);
 	/*
 	 * Commit whatever commit_group() and remove_file() left waiting. The
 	 * phase calls it as it reaps each batch, before the batch's generations

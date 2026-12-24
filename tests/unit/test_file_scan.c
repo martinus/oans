@@ -781,9 +781,254 @@ MU_TEST(test_a_row_lacking_a_needed_kind_is_not_up_to_date) {
 			fs.params.hash.block_hashes = has[j] & blk;
 			mu_assert_int_eq(0, __scan_file(&fs, row.filename, db,
 							&st));
+			/* Without only the extent hashes it may be a deduped
+			 * file with copies: settled once the walk is over. */
+			mu_assert_int_eq((has[j] & ~has[i] & blk) != 0,
+					 fs.rows.n);
+			rehash_lone_files(&fs, db);
 			mu_assert_int_eq((has[j] & ~has[i]) != 0, fs.rows.n);
 		}
 	}
+}
+
+/*
+ * Files whose extent rows the dedupe deleted (#469). One with a copy stands,
+ * whether the walk came across it or only the hashfile knows it; also when the
+ * copy is hashed again in this run and has no row to be found by, as it may
+ * turn out the same. One left alone is hashed again, in a generation of this
+ * run, unless it cannot be opened. `known` is what the rows say of their kinds.
+ */
+static void deduped_files_left_alone(unsigned int known)
+{
+	enum { PAIR1, PAIR2, SEEN, UNSEEN, CHANGED, ITS_COPY, ALONE, GONE, N };
+	static const unsigned char group[N] = { 1, 1, 2, 2, 3, 3, 4, 5 };
+	const uint64_t ino = 910970;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	g_autofree char *out = NULL, *err = NULL;
+	g_autofree char *gone = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	struct walk_stat st[N];
+	struct file row[N] = {0};
+	struct capture cap;
+	int before;
+
+	scratch_make(dir, "lone");
+	rb_init(&fs);
+	fs.params.hash.extent_hashes = true;
+	fs.watermark = 7;
+	mu_check(!dbfile_create_search_indexes(db));
+	/* All rows first: an older binary's gets its bits written during the
+	 * scan, and the open batch would lock this handle out. */
+	for (int i = 0; i < N; i++) {
+		unsigned char digest[DIGEST_LEN];
+
+		st[i] = kinds_row(db, dir, ino + i, 0, &row[i]);
+		digest_of(digest, 200 + group[i]);
+		if (dbfile_update_scanned_file(db, row[i].id, digest,
+					       FILE_SCAN_CHECKED | known, 1))
+			abort();
+	}
+	st[CHANGED].mtime++;
+	unlink(row[GONE].filename);
+	gone = g_strdup(row[GONE].filename);
+	capture_start(&cap);
+	for (int i = 0; i < N; i++) {
+		if (i != UNSEEN)
+			__scan_file(&fs, row[i].filename, db, &st[i]);
+		if (i == ALONE)		/* below two roots */
+			__scan_file(&fs, row[i].filename, db, &st[i]);
+		file_cleanup(&row[i]);
+	}
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(NULL);
+	before = (int)fs.rows.n;
+	exec(db, "delete from files where ino = 910974");	/* CHANGED */
+	rehash_lone_files(&fs, db);
+	capture_stop(&cap, &out, &err);
+
+	mu_assert_int_eq(1, before);
+	mu_check(fs.rows.rows[0].f.ino == ino + CHANGED);
+	mu_assert_int_eq(2, (int)fs.rows.n);
+	mu_check(fs.rows.rows[1].f.ino == ino + ALONE);
+	mu_check(fs.rows.rows[1].f.dedupe_seq == 8);
+	mu_check(fs.rows.rows[1].f.mtime == st[ALONE].mtime);
+	/* GONE keeps what it has, without a word on every run. */
+	mu_assert_string_eq("", err);
+	for (int i = 0; i < SCAN_SKIP__COUNT; i++)
+		mu_check(!fs.stats.skips[i]);
+	mu_check(fs.seen.nlone == 0);
+}
+
+MU_TEST(test_a_deduped_file_left_alone_is_hashed_again) {
+	deduped_files_left_alone(FILE_HASH_KINDS_KNOWN);
+}
+
+/* 1.16.1 and older deleted the extent rows as well, and said nothing. */
+MU_TEST(test_an_older_binarys_deduped_file_is_treated_as_this_ones) {
+	deduped_files_left_alone(0);
+}
+
+/*
+ * A file that kept its extent rows needs no hashing once it is alone: a new
+ * generation has the next dedupe look at them, without their addresses, which
+ * may be out of date. With a copy it stays as it is,
+ * and one whose rows an older binary deleted is hashed again.
+ */
+MU_TEST(test_a_lone_file_that_kept_its_extents_is_not_hashed) {
+	enum { KEPT, NO_ROWS, PAIR1, PAIR2, N };
+	static const unsigned char group[N] = { 1, 2, 3, 3 };
+	const unsigned int bits = FILE_EXTENT_HASHES | FILE_EXTENTS_KEPT;
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	g_autofree char *path = NULL;
+	struct extent_csum ext = { .poff = 40960, .len = 4096 };
+	struct walk_stat st[N];
+	struct file row[N] = {0};
+	const uint64_t ino = 911010;
+	const char *kept, *pair;
+	int walked, hashed;
+
+	scratch_make(dir, "kept");
+	path = g_strdup_printf("%s/hashfile", dir);
+	db = dbfile_open_handle(path);
+	if (!db || dbfile_create_search_indexes(db))
+		abort();
+	for (int i = 0; i < N; i++) {
+		unsigned char digest[DIGEST_LEN];
+
+		st[i] = kinds_row(db, dir, ino + i, 0, &row[i]);
+		digest_of(digest, 220 + group[i]);
+		if (dbfile_update_scanned_file(db, row[i].id, digest,
+				FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN |
+				(i == PAIR2 ? 0 : bits), 1) ||
+		    (i != NO_ROWS &&
+		     dbfile_store_extent_hashes(db, row[i].id, 1, &ext)))
+			abort();
+	}
+	rb_init(&fs);
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(path);
+	fs.params.hash.extent_hashes = true;
+	fs.watermark = 7;
+	for (int i = 0; i < N; i++) {
+		__scan_file(&fs, row[i].filename, db, &st[i]);
+		file_cleanup(&row[i]);
+	}
+	walked = (int)fs.rows.n;
+	rehash_lone_files(&fs, db);
+	hashed = (int)fs.rows.n;
+	mu_assert_int_eq(0, walked);
+	mu_assert_int_eq(1, hashed);
+	mu_check(fs.rows.rows[0].f.ino == ino + NO_ROWS);
+	scan_read_flush(&fs);
+	kept = "select dedupe_seq = 8 and flags & (64 | 2048) = 64 "
+	       "from files where ino = 911010 and not exists (select 1 from "
+	       "extents where fileid = files.id and poff <> 0)";
+	pair = "select dedupe_seq < 8 and flags & (64 | 2048) = (64 | 2048) "
+	       "from files where ino = 911012 and exists (select 1 from "
+	       "extents where fileid = files.id and poff <> 0)";
+	mu_check(dbfile_query_u64(db->db, kept) == 1);
+	mu_check(dbfile_query_u64(db->db, pair) == 1);
+}
+
+/*
+ * ... and is hashed again by the run that finds it alone, on disk too, where
+ * the listing's snapshot does not show what the writer noted of its hashes.
+ */
+MU_TEST(test_an_older_row_is_looked_at_in_the_run_that_marks_it) {
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(file_cleanup) struct file row = {0};
+	_cleanup_(rb_free) struct filescan fs;
+	g_autofree char *path = NULL;
+	struct walk_stat st;
+
+	scratch_make(dir, "older");
+	path = g_strdup_printf("%s/hashfile", dir);
+	db = dbfile_open_handle(path);
+	if (!db)
+		abort();
+	st = kinds_row(db, dir, 910990, FILE_SCAN_CHECKED, &row);
+	rb_init(&fs);
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(path);
+	fs.params.hash.extent_hashes = true;
+	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
+	mu_assert_int_eq(0, fs.rows.n);
+	mu_check(!(kinds_stored(db, 910990) & FILE_HASH_KINDS_KNOWN));
+	rehash_lone_files(&fs, db);
+	mu_assert_int_eq(1, fs.rows.n);
+	scan_read_flush(&fs);
+}
+
+/*
+ * Of a deduped pair one file was replaced by the same content (rename()): a new
+ * inode. The refresh of the listing's snapshot shows its new row, which has no
+ * digest yet. Taken for "no copy left", the other one was hashed again, in every
+ * run that found its copy replaced.
+ */
+MU_TEST(test_a_file_whose_copy_waits_to_be_hashed_is_left_alone) {
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(rb_free) struct filescan fs;
+	g_autofree char *path = NULL;
+	unsigned char digest[DIGEST_LEN];
+	struct walk_stat st[2];
+	struct file row[2] = {0};
+	int waiting, hashed;
+
+	scratch_make(dir, "waits");
+	path = g_strdup_printf("%s/hashfile", dir);
+	db = dbfile_open_handle(path);
+	if (!db || dbfile_create_search_indexes(db))
+		abort();
+	digest_of(digest, 210);
+	for (int i = 0; i < 2; i++) {
+		st[i] = kinds_row(db, dir, 910995 + i, 0, &row[i]);
+		if (dbfile_update_scanned_file(db, row[i].id, digest,
+					       FILE_SCAN_CHECKED |
+					       FILE_HASH_KINDS_KNOWN, 1))
+			abort();
+	}
+	rb_init(&fs);
+	scanw_close(fs.writer);
+	fs.writer = scanw_open(path);
+	fs.params.hash.extent_hashes = true;
+	st[1].ino = 910999;
+	for (int i = 0; i < 2; i++) {
+		__scan_file(&fs, row[i].filename, db, &st[i]);
+		file_cleanup(&row[i]);
+	}
+	waiting = (int)fs.rows.n;
+	row_batch_flush(&fs);
+	scan_read_flush(&fs);
+	rehash_lone_files(&fs, db);
+	hashed = (int)fs.rows.n;
+	scan_read_flush(&fs);
+	mu_assert_int_eq(1, waiting);
+	mu_assert_int_eq(0, hashed);
+	mu_check(!dbfile_query_u64(db->db, "select count(*) from files "
+				   "where ino = 910996"));
+}
+
+/* An only_whole_files run has no use for extent hashes, and looks for no copy. */
+MU_TEST(test_an_only_whole_files_run_leaves_a_deduped_file_alone) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(scratch_cleanup) char dir[PATH_MAX];
+	_cleanup_(file_cleanup) struct file row = {0};
+	_cleanup_(rb_free) struct filescan fs;
+	struct walk_stat st;
+
+	scratch_make(dir, "whole");
+	rb_init(&fs);
+	st = kinds_row(db, dir, 910980,
+		       FILE_SCAN_CHECKED | FILE_HASH_KINDS_KNOWN, &row);
+	__scan_file(&fs, row.filename, db, &st);
+	mu_check(fs.seen.nlone == 0);
+	rehash_lone_files(&fs, db);
+	mu_assert_int_eq(0, (int)fs.rows.n);
 }
 
 /*
@@ -818,8 +1063,8 @@ MU_TEST(test_a_file_that_cannot_be_opened_keeps_its_hashes) {
 /*
  * A row from a binary that did not say which hashes it computed: the stored
  * ones tell, once. What they tell is written down, whichever kind this run
- * needs, so a later run that finds the rows deleted by the dedupe phase still
- * knows. What the row said before stays: the kernel refused this file.
+ * needs, and a later run goes by that. What the row said before stays: the
+ * kernel refused this file.
  */
 MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
@@ -851,6 +1096,10 @@ MU_TEST(test_an_older_row_is_asked_for_its_hashes_once) {
 	fs.params.hash.extent_hashes = true;
 	mu_assert_int_eq(0, __scan_file(&fs, row.filename, db, &st));
 	mu_assert_int_eq(0, fs.rows.n);
+	/* Without either kind, as a deduped file: settled after the walk. */
 	mu_assert_int_eq(0, __scan_file(&fs, bare.filename, db, &none));
+	mu_assert_int_eq(0, fs.rows.n);
+	rehash_lone_files(&fs, db);
 	mu_assert_int_eq(1, fs.rows.n);
+	mu_check(fs.rows.rows[0].f.ino == 910952);
 }

@@ -453,7 +453,7 @@
 <<<
 	plan->tgt_mapped = false;
 ===
-	plan->tgt_mapped = plan->only != NULL;
+	plan->tgt_mapped = plan->refused != NULL;
 >>>
 
 # a result names its member by file alone
@@ -697,6 +697,102 @@
 <<<
 	bytes = MIN(bytes, gp->work - gp->ticked);
 ===
+>>>
+
+# ---------------------------------------------------------------- #475
+
+# a file made sparse by its dedupe is not reported
+# Shipped with FILE_HAS_HOLE: its row said dense, so once the sparse original was
+# gone a tidier dense copy became the target and filled it with its zeroes.
+# Caught by test_dedupe_io_reports_the_hole_a_target_gives.
+<<<
+	if (has_hole != file->has_hole)
+===
+	if (!has_hole && file->has_hole)
+>>>
+
+# a file whose holes were filled by its dedupe is not reported
+# Not shipped, as are the rest: written with the fix. Such a file is preferred to
+# one that still has its holes. Caught by
+# test_dedupe_io_reports_the_holes_a_target_fills.
+<<<
+	if (has_hole != file->has_hole)
+===
+	if (has_hole && !file->has_hole)
+>>>
+
+# a dedupe of a part of a file says what the file has
+# Caught by test_dedupe_io_reports_no_hole_it_does_not_know_of.
+<<<
+	    plan->len != file->size)
+		return;
+	has_hole
+===
+	    plan->len > file->size)
+		return;
+	has_hole
+>>>
+
+# a target that cannot be mapped is asked for its holes
+# Caught by the same test, as a crash.
+<<<
+	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
+===
+	if (plan->target->e_loff || member->e_loff ||
+>>>
+
+# a file on the middle of its target has a hole before it
+# The target's map starts where the range does. Caught by the same test.
+<<<
+	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
+===
+	if (!plan->tgt_map || member->e_loff ||
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# a member on a stand-in target's storage keeps its rows
+# The next run elects the group's own target and moves it. Caught by
+# test_dedupe_sink_keeps_no_hashes_of_a_stand_in_target.
+<<<
+		if (plan->keep && file->may_keep && target_is_elected(plan))
+===
+		if (plan->keep && file->may_keep)
+>>>
+
+# ... and so does the stand-in
+# Caught by the same test.
+<<<
+	if (plan->keep && plan->target && target_is_elected(plan))
+===
+	if (plan->keep && plan->target)
+>>>
+
+# the target of the first round is judged by the second one's members
+# It was never moved, but its rows go. Caught by the same test.
+<<<
+	/* First: it asks what the target was elected from. */
+	group_plan_drop_target(plan);
+	g_clear_pointer(&plan->only, g_hash_table_unref);
+	plan->only = plan->refused;
+	plan->refused = NULL;
+	plan->took = false;
+===
+	g_clear_pointer(&plan->only, g_hash_table_unref);
+	plan->only = plan->refused;
+	plan->refused = NULL;
+	plan->took = false;
+	group_plan_drop_target(plan);
+>>>
+
+# any member on the target's storage will do
+# A snapshot's, say. Caught by test_dedupe_sink_is_told_whose_hashes_may_stay.
+<<<
+		if (plan->keep && file->may_keep && target_is_elected(plan))
+===
+		if (plan->keep && target_is_elected(plan))
 >>>
 
 # ---------------------------------------------------------------- #477

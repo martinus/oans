@@ -68,6 +68,7 @@
 static int __scan_file(struct filescan *fs, const char *path,
 		       struct dbhandle *db, const struct walk_stat *st);
 static void row_batch_flush(struct filescan *fs);
+static void rehash_lone_files(struct filescan *fs, struct dbhandle *db);
 static bool fs_dedupe_probe_settled(struct fs_lock *lock,
 				    struct scan_walk *walk, const char *path,
 				    const struct walk_stat *st);
@@ -306,6 +307,8 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 			interrupt_report();
 		}
 	}
+	if (!ret)
+		rehash_lone_files(fs, db);
 	/*
 	 * The walk can end without an empty pop: the last rows go now. So do
 	 * the rows of an interrupted, refused or lost scan, which only drains
@@ -698,21 +701,37 @@ static unsigned int row_kinds(struct dbhandle *db, const struct file *row)
 }
 
 /*
+ * Whether the row, which has the kinds `has` (row_kinds()), is of a hashed file
+ * as the dedupe leaves the members of a whole-file group: without extent hashes
+ * (dbfile_remove_extent_hashes()), or with those it kept, which no extent pass
+ * looks at. An only_whole_files run stores none either.
+ */
+static bool row_was_deduped(const struct file *row, unsigned int has)
+{
+	return row->digest_valid && !(has & FILE_INLINED) &&
+	       (!(has & FILE_EXTENT_HASHES) || has & FILE_EXTENTS_KEPT);
+}
+
+/*
  * Whether the row of an unchanged file, hashed to its end, can stand. It needs
- * every kind of hash this run computes: the file is not hashed again, so a run
- * with other --dedupe-options than the one that hashed it would find nothing in
- * it. A file that cannot be opened keeps the hashes it has, as in
- * scan_row_ok(): hashing would only lose them.
+ * every kind of hash this run computes (`has` is its row_kinds()): the file is
+ * not hashed again, so a run with other --dedupe-options than the one that
+ * hashed it would find nothing in it. A file that cannot be opened keeps the
+ * hashes it has, as in scan_row_ok(): hashing would only lose them.
+ *
+ * One that lacks only the extent hashes stands for now: rehash_lone_files()
+ * decides, once the walk has seen its copies.
  *
  * What an older binary's row turned out to have is written down, so it is asked
  * once.
  */
-static bool row_is_current(struct filescan *fs, struct dbhandle *db,
-			   const char *path, const struct file *row)
+static bool row_is_current(struct filescan *fs, const char *path,
+			   const struct file *row, unsigned int has)
 {
-	unsigned int has = row_kinds(db, row), mark = has & ~row->flags;
+	unsigned int mark = has & ~row->flags;
+	unsigned int lacks = hash_core_kinds(&fs->params.hash) & ~has;
 
-	if (hash_core_kinds(&fs->params.hash) & ~has) {
+	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
 		_cleanup_(closefd) int fd = open_or_skip(fs, path);
 
 		return fd == -1;
@@ -743,6 +762,23 @@ static const struct scanw_ops seq_ops = { .work = seq_work,
 					  .name = "resume-seq" };
 
 /*
+ * Have the next dedupe look at a file's extent hashes (rehash_lone_files()).
+ * Their addresses are of the last dedupe of its copies, and nothing vouches for
+ * them: a file moved since by another program would be culled as shared with
+ * whatever is there now.
+ */
+static int unkeep_work(struct dbhandle *wdb, void *arg)
+{
+	struct seq_unit *u = arg;
+
+	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq) ||
+	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0) ||
+	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
+}
+static const struct scanw_ops unkeep_ops = { .work = unkeep_work,
+					     .name = "unkeep" };
+
+/*
  * Returns nonzero on fatal errors only
  * This function queues the file for a csum worker (scan_hash_queue())
  * The roots' filter must have taken path first (scan_roots_add() for a root,
@@ -753,7 +789,8 @@ static int __scan_file(struct filescan *fs, const char *path,
 {
 	int ret;
 	_cleanup_(file_cleanup) struct file dbfile = {0,};
-	bool file_renamed, unchanged, resumed = false;
+	bool file_renamed, unchanged, current, resumed = false;
+	unsigned int has;
 	struct scan_resume resume = {0,};
 	struct dbfile_lock_stats lock0;
 	uint64_t t0;
@@ -841,9 +878,15 @@ static int __scan_file(struct filescan *fs, const char *path,
 	unchanged = dbfile.mtime == st->mtime
 		    && dbfile.size == st->size;
 
+	has = dbfile.digest_valid ? row_kinds(db, &dbfile) : 0;
+	current = unchanged && dbfile.digest_valid && !file_renamed &&
+		  row_is_current(fs, path, &dbfile, has);
+	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
+		scan_seen_deduped(&fs->seen, (unsigned char *)dbfile.digest,
+				  st->ino, dbfile.subvol, current);
+
 	/* Database is up-to-date, nothing more to do */
-	if (unchanged && dbfile.digest_valid && !file_renamed &&
-	    row_is_current(fs, db, path, &dbfile)) {
+	if (current) {
 		/* still on disk: prune can skip it */
 		scan_seen_mark_file(&fs->seen, dbfile.id);
 		return 0;
@@ -920,6 +963,71 @@ static int __scan_file(struct filescan *fs, const char *path,
 			&resume);
 	fs->consumer.handoff_ns += consumer_now(fs) - t0;
 	return 0;
+}
+
+/*
+ * No extent pass looks at a file with whole-file copies, and the dedupe deleted
+ * the extent hashes of those it moved. Once a file's copies are gone it needs
+ * that pass, or what its extents share with other files is never found (#469).
+ * So after the walk, take each file it saw no copy of (scan_seen_deduped()) and
+ * the hashfile knows none of. One that kept its hashes (FILE_EXTENTS_KEPT) goes
+ * into this run's generation as it is. Any other is hashed again; its new row has
+ * the extent hashes' bit, also when there was no extent to store (preallocated
+ * ones only). Either way this happens once.
+ *
+ * A copy deleted or rewritten since the last run still has its old row here, or
+ * was just seen with it: the rows are settled only after the scan, by the prune
+ * and the csum workers. So the next run finds the file left alone, not this one.
+ *
+ * A copy that was replaced (rename() over it: rsync, a package manager) is a new
+ * inode, which the walk finds no row of. Once a refresh of the listing's snapshot
+ * shows its new row it has no digest until a worker is done with it. Hashing the
+ * file then would repeat on every run that finds the copy replaced, as the next
+ * dedupe drops the extent hashes again; so a row of the same size without a
+ * digest counts as a copy (dbfile_may_have_copy()), and the next run decides.
+ */
+static void rehash_lone_files(struct filescan *fs, struct dbhandle *db)
+{
+	uint64_t ino, subvol;
+	size_t pos = 0;
+
+	if (test_hook(HOOK_LISTING_REFRESH)) {
+		/* As a refresh that comes due between the walk and here. */
+		row_batch_flush(fs);
+		scan_read_flush(fs);
+	}
+	while (!interrupted() && !filescan_batch_lost(fs) &&
+	       scan_seen_next_lone(&fs->seen, &pos, &ino, &subvol)) {
+		_cleanup_(file_cleanup) struct file row = {0,};
+		_cleanup_(closefd) int fd = -1;
+		bool not_regular;
+
+		scan_read_tick(fs, db);
+		/* The row may have gone to a file renamed to its name. An older
+		 * binary's is asked again: its new bits may still be in the
+		 * writer's batch. */
+		if (dbfile_describe_file(db, ino, subvol, &row) || !row.id ||
+		    !row_was_deduped(&row, row_kinds(db, &row)) ||
+		    dbfile_may_have_copy(db, row.id))
+			continue;
+		/* An older binary deletes the rows and leaves the bit. */
+		if (row.flags & FILE_EXTENTS_KEPT &&
+		    dbfile_stored_hash_kinds(db, row.id) & FILE_EXTENT_HASHES) {
+			scanw_unit(fs->writer, &unkeep_ops, &(struct seq_unit){
+					row.id, scan_next_seq(fs) });
+			continue;
+		}
+		/* Keeps what it has when it cannot be read. That is no skip,
+		 * and not worth a line on every run: its row is up to date. */
+		fd = open_listed_file(row.filename, &not_regular);
+		if (fd == -1)
+			continue;
+		row.ino = ino;
+		row.subvol = subvol;
+		row.dedupe_seq = scan_next_seq(fs);
+		row_batch_add(fs, &row);
+	}
+	scan_seen_free_copies(&fs->seen);
 }
 
 /* Under --skip-readonly-subvols the walk lets no such file in (scan_roots.c). */

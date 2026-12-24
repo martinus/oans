@@ -25,6 +25,7 @@
 #include "debug.h"
 #include "dedupe_io.h"
 #include "fiemap.h"
+#include "file_flags.h"
 #include "test_hooks.h"
 #include "util.h"
 
@@ -604,6 +605,31 @@ bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 	 * XXH3 state to hash the 48 bytes a one-extent file has. */
 	checksum_block((char *)rec, (int)bytes, key);
 	return true;
+}
+
+void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len)
+{
+	uint64_t rec[2] = { loff, len };
+
+	add_to_running_checksum(c, (unsigned char *)rec, sizeof(rec));
+}
+
+bool fiemap_layout_digest(const struct fiemap *fm, unsigned char *digest)
+{
+	struct running_checksum c;
+	bool any = false;
+
+	running_checksum_init(&c);
+	for (unsigned int i = 0; fm && i < fm->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fm->fm_extents[i];
+
+		if (e->fe_flags & FIEMAP_SKIP_FLAGS)
+			continue;
+		any = true;
+		layout_digest_add(&c, e->fe_logical, e->fe_length);
+	}
+	running_checksum_digest(&c, digest);
+	return any;
 }
 
 bool fiemap_has_hole(const struct fiemap *fm, uint64_t size)

@@ -41,11 +41,9 @@
 # rescanned poff. Caught by
 # test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush.
 <<<
-		if (g->whole_file)
-			ret = dbfile_remove_extent_hashes(db, r->fileid);
+	if (g->whole_file) {
 ===
-		if (g->whole_file || r->poff)
-			ret = dbfile_remove_extent_hashes(db, r->fileid);
+	if (g->whole_file || g->n) {
 >>>
 
 # a gone member's files row stays
@@ -81,8 +79,122 @@
 # test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush.
 <<<
 	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+		int ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
 ===
 	for (unsigned int i = 0; i <= g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+		int ret = dbfile_update_extent_poff(db, r->fileid, r->loff,
+>>>
+
+# ... and so does a whole-file group's
+<<<
+	for (unsigned int i = 0; i < g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+		struct sink_member m = {
+===
+	for (unsigned int i = 0; i <= g->n; i++) {
+		const struct dedupe_sink_row *r = &g->rows[i];
+		struct sink_member m = {
+>>>
+
+# ---------------------------------------------------------------- members of whole-file groups
+#
+# Written with the collecting sink; none shipped.
+
+# the flush leaves the members waiting
+# The watermark then names groups whose rows were never written. Caught by
+# test_dedupe_sink_hashfile_writes_the_rows_and_commits_them_at_flush.
+<<<
+	dbfile_unlock();
+	sink_write_members(s);
+}
+===
+	dbfile_unlock();
+}
+>>>
+
+# they are written in the order the groups ended
+# Every group then dirties pages of its own, several times over: 200k members in
+# groups of 4 took 5.0 s instead of 3.5 s. Caught by
+# test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts.
+<<<
+	g_array_sort(members, cmp_sink_member);
+===
+>>>
+
+# all of them go into one transaction
+# It holds the hashfile's write lock against every other process, for seconds in
+# a large window. Caught by the same test.
+<<<
+		n = MIN(members->len - i, s->max_files);
+===
+		n = members->len - i;
+>>>
+
+# a part goes on however long it takes
+# Not shipped. 960 files of 1,500 extents each are one part, and held the write
+# lock for 1.6 s. Caught by test_dedupe_sink_hashfile_ends_a_part_by_its_age.
+<<<
+			if (mono_ns() - begun >= s->max_age_ns)
+				break;
+===
+>>>
+
+# the members behind the end of a part are left out
+# Not shipped. Their rows and flags stay as they were, for good: the watermark
+# goes on. Caught by the same test.
+<<<
+		*n = i;
+===
+>>>
+
+# a part begins inside the extent groups' transaction
+# SQLite refuses the nested BEGIN. (Another worker can open one between two
+# parts.) Caught by
+# test_dedupe_sink_hashfile_writes_the_members_sorted_and_in_parts.
+<<<
+	if (dbfile_group_open(db))
+		sink_commit_locked(s);
+	ret = dbfile_group_begin(db);
+===
+	ret = dbfile_group_begin(db);
+>>>
+
+# a part that fails is forgotten
+# The watermark passes groups whose rows are not written. Caught by
+# test_dedupe_sink_hashfile_undoes_a_part_that_fails and
+# test_dedupe_sink_hashfile_records_every_failed_write.
+<<<
+	if (ret)
+		s->failed = true;
+	dbfile_unlock();
+	return !ret;
+===
+	dbfile_unlock();
+	return !ret;
+>>>
+
+# a part that fails is committed as far as it got
+# A file is left without extent rows and with the bit that says it has them, for
+# good (#469). Caught by test_dedupe_sink_hashfile_undoes_a_part_that_fails.
+<<<
+		if (!ret)
+			ret = dbfile_group_commit(db);
+===
+		dbfile_group_commit(db);
+>>>
+
+# the parts after one that failed are tried
+# On a full disk each fails again, with a line each. Caught by the same test.
+<<<
+			break;
+	}
+	g_array_free(members, TRUE);
+===
+			continue;
+	}
+	g_array_free(members, TRUE);
 >>>
 
 # ---------------------------------------------------------------- commit batching (not shipped)
@@ -359,10 +471,137 @@
 		if (0)
 >>>
 
+# ... in a whole-file group
+<<<
+	if (!ret && m->accepted)
+===
+	if (0)
+>>>
+
+# ... every member of a whole-file group is forgiven
+<<<
+	if (!ret && m->accepted)
+===
+	if (!ret)
+>>>
+
 # every member of a group is forgiven
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
 		if (r->accepted && !ret)
 ===
 		if (!ret)
+>>>
+
+# ---------------------------------------------------------------- #475
+#
+# Not shipped: written with the fix.
+
+# the holes files got are written at every flush
+# A flush is each batch's reap, so the next window elects another target than the
+# last one did (#197). Caught by
+# test_dedupe_sink_hashfile_writes_the_holes_at_the_end.
+<<<
+static void sink_flush(void *arg)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	dbfile_lock();
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+	dbfile_unlock();
+	sink_write_members(s);
+}
+===
+static void sink_write_holes(struct dedupe_sink_hashfile *s);
+
+static void sink_flush(void *arg)
+{
+	struct dedupe_sink_hashfile *s = arg;
+
+	dbfile_lock();
+	if (dbfile_group_open(s->db))
+		sink_commit_locked(s);
+	dbfile_unlock();
+	sink_write_members(s);
+	sink_write_holes(s);
+}
+>>>
+
+# the holes files got are not written
+# Caught by the same test.
+<<<
+	sink_write_holes(s);
+	g_array_free(s->retry, TRUE);
+===
+	g_array_free(s->retry, TRUE);
+>>>
+
+# a failure to write them is no failure of the run
+# Caught by test_dedupe_sink_hashfile_records_holes_it_could_not_write.
+<<<
+				s->holes->len))
+		s->holes_failed = true;
+===
+				s->holes->len))
+		s->holes_failed |= false;
+>>>
+
+# a failure to write them counts as one of the groups'
+# The run then said that the next one checks these files again, but their
+# generations are done. Caught by the same test.
+<<<
+		s->holes_failed = true;
+===
+		s->failed = true;
+>>>
+
+# a loaded file never has a hole
+# Then every copy with one is reported, and one that lost it is not. Caught by
+# test_whole_file_dupes_load_at_poff_zero.
+<<<
+	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
+===
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# a member keeps its rows although another one has
+# A snapshot a day, and each day's live copies add a set. Caught by
+# test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group.
+<<<
+	if (m->hashes == SINK_HASHES_KEEP_ONE) {
+===
+	if (false) {
+>>>
+
+# rows are kept that name another place
+# An extent pass culls by the address: what is on no shared storage is taken for
+# shared, for good. Caught by test_dedupe_sink_hashfile_keeps_no_stale_rows.
+<<<
+	return dbfile_rows_match_layout(db, m->fileid, m->layout);
+===
+	return 1;
+>>>
+
+# whether a member may keep its rows is asked before others lost theirs
+# Then none has any. Caught by
+# test_dedupe_sink_hashfile_drops_before_it_keeps_one.
+<<<
+	if (x_one != y_one)
+		return x_one - y_one;
+===
+	(void)x_one, (void)y_one;
+>>>
+
+# a snapshot's copy is taken for the member worth keeping
+# It goes before the live file does, whose rows are then deleted. Caught by
+# test_a_loaded_file_says_whether_its_hashes_are_worth_keeping.
+<<<
+	(*file)->may_keep = !(row->flags & FILE_RO_SUBVOL) &&
+			    (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
+===
+	(*file)->may_keep = (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
 >>>

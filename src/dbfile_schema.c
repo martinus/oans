@@ -1173,13 +1173,11 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * first window that has the group, and in every later window it is an older
  * copy; a copy that arrives later, in this run or the next, never outranks it.
  *
- * Extents whose file is a whole-file dup-group member (FILEDUP_MEMBER) are
+ * Extents whose file is a whole-file dup-group member (EXTENTS_LEFT_OUT) are
  * excluded *statically*, everywhere `extents` is read. The whole-file pass
- * deletes exactly those rows (dbfile_remove_extent_hashes) for every member it
- * processes, so the end state is identical to relying on that deletion having
- * happened first - but the static exclusion means the extent load no longer
- * depends on the whole-file pass finishing, which is what lets the two passes
- * pipeline.
+ * deletes the rows of the members it moved, but some keep theirs for good
+ * (FILE_EXTENTS_KEPT), and the extent load must not depend on that pass having
+ * finished: that is what lets the two passes pipeline.
  */
 #define GET_DUPLICATE_EXTENTS						\
 "with g0(digest, len, cnt, anchor) as ( "				\
@@ -1188,7 +1186,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "		order by wo.dedupe_seq, wo.id, o.rowid limit 1) end "	\
 "	from extents w join files wf on w.fileid = wf.id "		\
 "	where wf.dedupe_seq > ?1 and wf.dedupe_seq <= ?2 "		\
-"	and not " FILEDUP_MEMBER("wf")					\
+"	and not " EXTENTS_LEFT_OUT("wf")					\
 "	group by w.digest, w.len), "					\
 "grp as ( "							\
 "	select digest, len, anchor from g0 "				\
@@ -1198,7 +1196,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "	       1 as n, f.dedupe_seq as s, e.rowid as r "		\
 "	from files f cross join extents e on e.fileid = f.id "		\
 "	where f.dedupe_seq > ?1 and f.dedupe_seq <= ?2 "		\
-"	and not " FILEDUP_MEMBER("f")					\
+"	and not " EXTENTS_LEFT_OUT("f")					\
 "	and (e.digest, e.len) in (select digest, len from grp) "	\
 "	union all "							\
 "	select e.digest, e.fileid, e.loff, e.len, e.poff, 0, 0, e.rowid " \
@@ -1297,21 +1295,20 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * The extents of file ?1, if it is newer than generation ?2, in no extent
  * group: what the partial-mode block search may move (find_dupes.c), in the
  * order of their offsets. Whole-file group members are left out on both
- * sides, as GET_DUPLICATE_EXTENTS leaves them out: the whole-file dedupe drops
- * their extent rows when it commits. The answer must not depend on whether it
- * has (#357): with -d it is done when the window is searched, but a group that
- * failed keeps its rows, and without -d all are there. A member itself has no
- * rows once committed, so it never moves.
+ * sides, as GET_DUPLICATE_EXTENTS leaves them out: the whole-file dedupe sees to
+ * them, and drops the extent rows of those it moved when it commits. The answer
+ * must not depend on whether it has (#357), nor on which members keep theirs
+ * (FILE_EXTENTS_KEPT). So a member itself never moves.
  */
 #define GET_NONDUPE_EXTENTS						\
 "select extents.loff, len, poff "					\
 "FROM extents join files on files.id = extents.fileid "			\
 "where files.id = ?1 and files.dedupe_seq > ?2 "			\
-"and not " FILEDUP_MEMBER("files")					\
+"and not " EXTENTS_LEFT_OUT("files")					\
 "and not exists "							\
 "(SELECT 1 FROM extents as e join files as ef on ef.id = e.fileid "	\
 "where e.digest = extents.digest and e.rowid <> extents.rowid "	\
-"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
+"and not " EXTENTS_LEFT_OUT("ef") ") order by extents.loff;"
 	dbfile_prepare_stmt(get_nondupe_extents, GET_NONDUPE_EXTENTS);
 
 #define DELETE_FILE \
@@ -1323,13 +1320,13 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(delete_file_by_id, DELETE_FILE_BY_ID);
 
 	/*
-	 * `digest is not null` distinguishes a fully hashed file from one left
+	 * Whether `digest` is null distinguishes a fully hashed file from one left
 	 * partway through by an interrupted run (#159). Without it, matching
 	 * mtime and size would read as "up to date" for a file that has no
 	 * digest at all - the row is written before hashing starts, not after.
 	 */
 #define SELECT_FILE_CHANGES						\
-"select mtime, size, filename, id, digest is not null, flags from files " \
+"select mtime, size, filename, id, digest, flags from files "		\
 "where ino = ?1 and subvol = ?2;"
 	dbfile_prepare_stmt(select_file_changes, SELECT_FILE_CHANGES);
 
@@ -1379,23 +1376,39 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
 
 	/* Mark an up-to-date row as rechecked (#273). */
-#define ADD_FILE_FLAGS "update files set flags = flags | ?2 where id = ?1;"
+#define ADD_FILE_FLAGS							\
+"update files set flags = flags | ?2 where id = ?1 and flags & ?2 <> ?2;"
 	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
 
 #define SET_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
 	dbfile_prepare_stmt(set_file_flags, SET_FILE_FLAGS);
 
 	/*
-	 * (extents, blocks) for dbfile_stored_hash_kinds(). Without the index
-	 * no dedupe phase ran, so none deleted extent rows, and the probe for
-	 * another member would read the whole table.
+	 * FILEDUP_MEMBER for one row at a time, or a row of the same size that
+	 * waits to be hashed. Without the index no dedupe phase ran, and the
+	 * probes would read the whole table.
 	 */
+#define MAY_HAVE_COPY						\
+"select case when exists (select 1 from sqlite_master "			\
+"		where name = 'idx_files_digest_size') "			\
+"	then " FILEDUP_MEMBER("f") "or exists (select 1 from files u "	\
+"		where u.digest is null and u.size = f.size) else 0 end "	\
+"from files f where f.id = ?1 and f.digest is not null;"
+	dbfile_prepare_stmt(may_have_copy, MAY_HAVE_COPY);
+
+	/* An older binary deletes the rows and leaves the bit. */
+#define COPY_KEEPS_EXTENTS						\
+"select exists (select 1 from files f join files c "			\
+"	on c.digest = f.digest and c.size = f.size "			\
+"	where f.id = ?1 and c.id not in (?1, ?2) "			\
+"	and c.flags & 2048 and not (c.flags & 1) "			\
+"	and exists (select 1 from extents where fileid = c.id));"
+	dbfile_prepare_stmt(copy_keeps_extents, COPY_KEEPS_EXTENTS);
+
+	/* (extents, blocks) for dbfile_stored_hash_kinds(). */
 #define STORED_HASH_KINDS						\
 "select f.flags & 1 "							\
-"or exists (select 1 from extents where fileid = f.id) "		\
-"or case when exists (select 1 from sqlite_master "			\
-"		where name = 'idx_files_digest_size') "			\
-"	then " FILEDUP_MEMBER("f") " else 0 end, "			\
+"or exists (select 1 from extents where fileid = f.id), "		\
 "f.flags & 1 or exists (select 1 from blocks where fileid = f.id) "	\
 "from files f where f.id = ?1;"
 	dbfile_prepare_stmt(stored_hash_kinds, STORED_HASH_KINDS);

@@ -287,6 +287,9 @@ struct group_plan {
 	 */
 	GArray				*retry;
 	bool				retry_all;
+
+	/* Whose extent hashes may stay; NULL for an extent group. */
+	struct dedupe_keep		*keep;
 };
 
 /*
@@ -305,9 +308,31 @@ struct group_plan {
 #define	BATCH_MAX_PIECES	(1U << 20)
 #endif
 
+/*
+ * Whether the target is the one every window elects for the group. Another one
+ * (that one failed, or was refused for some members) is on trial for this run
+ * only: the next target moves it.
+ */
+static bool target_is_elected(const struct group_plan *plan)
+{
+	return !plan->only &&
+	       plan->target == list_first_entry(&plan->target->e_parent->de_extents,
+						struct extent, e_list);
+}
+
+/* `member` of a whole-file group stays where `map` says. */
+static void keep_member(struct dedupe_kept *kept, const struct extent *member,
+			const struct fiemap *map)
+{
+	if (!kept->member && fiemap_layout_digest(map, kept->layout))
+		kept->member = member;
+}
+
 /* Forget the target and its map. */
 static void group_plan_drop_target(struct group_plan *plan)
 {
+	if (plan->keep && plan->target && target_is_elected(plan))
+		keep_member(&plan->keep->target, plan->target, plan->tgt_map);
 	free(plan->tgt_map);
 	plan->tgt_map = NULL;
 	plan->tgt_mapped = false;
@@ -457,6 +482,8 @@ static struct member_plan plan_member(struct group_plan *plan,
 				plan->len);
 	if (shares_storage(plan, member, p.map)) {
 		p.fate = MEMBER_SHARED;
+		if (plan->keep && file->may_keep && target_is_elected(plan))
+			keep_member(&plan->keep->second, member, p.map);
 		free(p.map);
 		p.map = NULL;
 	}
@@ -486,6 +513,28 @@ static void plan_retry(struct group_plan *plan, const struct filerec *file,
 }
 
 /*
+ * A member that is on the target's storage from end to end has a hole exactly
+ * if the target has one, whatever the scan found: the kernel gives back written
+ * zeroes for a hole, and fills a hole with references to written ones. Say so
+ * if its row does not, or the next election of a target goes by the layout it
+ * no longer has (#475).
+ */
+static void report_holes(const struct group_plan *plan,
+			 const struct extent *member)
+{
+	const struct dedupe_sink_ops *sink = plan->env->sink;
+	const struct filerec *file = member->e_file;
+	bool has_hole;
+
+	if (!plan->tgt_map || plan->target->e_loff || member->e_loff ||
+	    plan->len != file->size)
+		return;
+	has_hole = fiemap_has_hole(plan->tgt_map, plan->len);
+	if (has_hole != file->has_hole)
+		sink->set_has_hole(sink->arg, file->fileid, has_hole);
+}
+
+/*
  * `member` is on the current target's storage. One the kernel refused in an
  * earlier run is forgiven, unless an earlier target of this group was refused
  * for it just now.
@@ -496,6 +545,7 @@ static void plan_took(struct group_plan *plan, struct extent *member)
 	plan->copy = member;
 	if (member->e_file->refused && !plan->only)
 		member->e_accepted = true;
+	report_holes(plan, member);
 }
 
 /*
@@ -1107,11 +1157,12 @@ static bool next_round(struct group_plan *plan)
 		return false;
 	}
 
+	/* First: it asks what the target was elected from. */
+	group_plan_drop_target(plan);
 	g_clear_pointer(&plan->only, g_hash_table_unref);
 	plan->only = plan->refused;
 	plan->refused = NULL;
 	plan->took = false;
-	group_plan_drop_target(plan);
 	return true;
 }
 
@@ -1144,7 +1195,8 @@ static void report_retries(struct group_plan *plan, struct dupe_extents *dext)
 int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
 		       struct group_progress *gp,
 		       struct results_tree *res,
-		       uint64_t *fiemap_bytes, unsigned long long passno)
+		       uint64_t *fiemap_bytes, unsigned long long passno,
+		       struct dedupe_keep *keep)
 {
 	int ret = 0;
 	uint64_t shared_prev = 0, shared_post = 0;
@@ -1158,6 +1210,7 @@ int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
 		.len		= dext->de_len,
 		.storage	= g_array_new(FALSE, FALSE,
 					      sizeof(struct storage_piece)),
+		.keep		= keep,
 	};
 
 	abort_on(dext->de_num_dupes < 2);

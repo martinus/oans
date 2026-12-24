@@ -106,7 +106,7 @@
 # group is counted twice.
 <<<
 "  from files f cross join extents e on e.fileid = f.id "		\
-"  where not " FILEDUP_MEMBER("f") WINDOW				\
+"  where not " EXTENTS_LEFT_OUT("f") WINDOW				\
 ===
 "  from files f cross join extents e on e.fileid = f.id "		\
 "  where 1 " WINDOW							\
@@ -120,6 +120,18 @@
 "cast(total(min(w, " G_STRINGIFY(PDEDUPE_GROUP_WORK_MAX) ")) as integer)"
 ===
 "coalesce(sum(w), 0)"
+>>>
+
+# a failed look for the highest generation finds no file at all
+# Shipped up to 1.16.1 (#470): the dedupe phase had nothing to do and the run
+# exited 0. Caught by test_dbfile_max_dedupe_seq_tells_an_error_from_no_file and
+# test_dedupe_driver_an_unknown_highest_generation_fails_the_run.
+<<<
+		perror_sqlite(ret, "looking up the highest dedupe generation");
+		return ret;
+===
+		perror_sqlite(ret, "looking up the highest dedupe generation");
+		return 0;
 >>>
 
 # the next generation is the one asked about
@@ -142,4 +154,13 @@
 		perror_sqlite(ret, "looking up the next dedupe generation");
 	*next = v;
 	return 0;
+>>>
+
+# the estimate counts the extents of a file with kept rows
+# Not shipped. The loader leaves them out, so the bar would wait for work nobody
+# does. Caught by test_a_file_with_kept_extents_is_in_no_extent_group.
+<<<
+"  where not " EXTENTS_LEFT_OUT("f") WINDOW				\
+===
+"  where not " FILEDUP_MEMBER("f") WINDOW				\
 >>>

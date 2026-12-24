@@ -291,6 +291,17 @@
 	*hi = *lo + stride;
 >>>
 
+# an unknown highest generation reads as "nothing new"
+# Shipped up to 1.16.1 (#470). Caught by
+# test_dedupe_driver_an_unknown_highest_generation_fails_the_run.
+<<<
+			"dedupe; the next run looks for their duplicates\n");
+		return -1;
+===
+			"dedupe; the next run looks for their duplicates\n");
+		return 0;
+>>>
+
 # a window that cannot be looked up reads as "no more files"
 # Never shipped, as are the next two: the phase ended early and the run exited
 # 0. Caught by test_dedupe_driver_a_lost_window_fails_the_run.

@@ -61,6 +61,7 @@ A rule file loads by itself when you read or edit a path in its `paths:` list. O
 | refactor changes no output (59 CLI cases vs a base, about 30 s) | `scripts/ab-compare.py` or `gates.sh --ab` |
 | performance A/B against a git ref; its scan-stats counters, any tree, a saved hashfile's rerun, the NAS | `scripts/bench.py --bin base=build:origin/main --bin new=./oans`, or `gates.sh --perf`; `--stats`, `--tree`, `--hashfile`, `--host` (`performance.md`) |
 | oans vs upstream duperemove (a release tag) on a real tree, cold: first run, re-run, dedupe of a copy; time, RSS, disk I/O, report, errors | `scripts/bench-upstream.py --tree DIR` or `--dedupe SRC` (`performance.md`) |
+| what many runs over a changing tree lose against one with a fresh hashfile (200 random trees, 10 s; `--partial`, `--base BIN`) | `scripts/fresh-sweep.py` (`hashfile-schema.md`) |
 | the live progress block as frames on a pty (HTML for the user to approve, text to read), at 120x50 and 80x24 | `scripts/live-block-capture.py --html out.html --text -- -dr <tree under ~/.itest-scratch>` (`live-block.md`) |
 | what no test noticed in the code a branch changed (all its `src/*.c`, one file after the other, stops before the Bash limit) | `scripts/mutate/sweep.py` (`mutation-testing.md`) |
 | the binary of a git ref, to compare behaviour with | `scripts/bench.py --print-build origin/main` prints its path (cached per commit) |

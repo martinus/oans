@@ -82,10 +82,11 @@
 
 # a requeue that fails halfway keeps the transaction open
 # Every later write joins it, and other processes wait for the hashfile. Caught
-# by test_dedupe_driver_a_failed_requeue_moves_nothing.
+# by test_dedupe_driver_a_failed_requeue_moves_nothing, and for the holes files
+# got by test_dedupe_sink_hashfile_records_holes_it_could_not_write.
 <<<
-	if (ret && dbfile_group_open(db))
-		dbfile_abort_trans(db->db);
+	if (ret)
+		dbfile_group_rollback(db);
 ===
 >>>
 
@@ -172,6 +173,54 @@
 	return x->fileid == y->fileid ? cmp_u64(&y->group, &x->group) :
 >>>
 
+# ---------------------------------------------------------------- #469
+
+# a row whose extent hashes were deleted still claims them
+# Shipped up to 1.16.1: a file whose whole-file copies went was current for ever,
+# without a row for the extent pass to find it by. Caught by
+# test_dbfile_removing_extent_hashes_clears_their_flag.
+<<<
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
+						   FILE_EXTENTS_KEPT);
+===
+	return 0;
+>>>
+
+# the digest of a described file stays zero
+# Every deduped file is then a copy of every other, so none is ever found alone.
+# Caught by the round trip of a file's row in test_dbfile.c.
+<<<
+	if (dbfile->digest_valid)
+		memcpy(dbfile->digest, sqlite3_column_blob(stmt, 4), DIGEST_LEN);
+===
+>>>
+
+# a file with copies counts as left alone, and one left alone as having them
+# Caught by test_dbfile_may_have_copy_asks_for_a_copy.
+<<<
+	return sqlite3_column_int(stmt, 0);
+}
+
+int dbfile_clear_file_flags(
+===
+	return !sqlite3_column_int(stmt, 0);
+}
+
+int dbfile_clear_file_flags(
+>>>
+
+# ---------------------------------------------------------------- #475
+#
+# Not shipped: written with the fix.
+
+# a file that lost its holes gets the flag as well
+# Caught by test_dedupe_sink_hashfile_writes_the_holes_at_the_end.
+<<<
+		ret = files[i].has_hole ?
+===
+		ret = files[i].has_hole || files[i].fileid ?
+>>>
+
 # a row the range covers in part keeps its address
 # The rest of the extent is not where the row says, or it is, but not all of
 # it. Caught by test_dbfile_update_extent_poff_is_for_the_whole_row.
@@ -179,4 +228,17 @@
 	return run_with_numbers(forget, (uint64_t[]){ fileid, loff, len }, 3);
 ===
 	return 0;
+>>>
+
+# ------------------------------------------------- extent rows that stay
+#
+# Not shipped: written with the change that keeps them.
+
+# rows that were deleted are said to be kept
+# Caught by test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group.
+<<<
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
+						   FILE_EXTENTS_KEPT);
+===
+	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
 >>>

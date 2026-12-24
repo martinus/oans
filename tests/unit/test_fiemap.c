@@ -197,6 +197,47 @@ MU_TEST(test_fiemap_layout_key) {
 	free(empty);
 }
 
+/*
+ * The digest a file's stored extent rows are compared with covers the records
+ * the scan stores a row for, all of each, and no other.
+ */
+MU_TEST(test_fiemap_layout_digest_is_of_the_stored_records) {
+	struct fm_rec r[] = {{0, 4096, 8192, FIEMAP_EXTENT_SHARED},
+			     {8192, 0, 4096, FIEMAP_EXTENT_UNWRITTEN},
+			     {12288, 65536, 4096, FIEMAP_EXTENT_ENCODED}};
+	unsigned char want[DIGEST_LEN], got[DIGEST_LEN];
+	struct running_checksum c;
+	struct fiemap *fm = mkmap(r, 3);
+
+	running_checksum_init(&c);
+	layout_digest_add(&c, 0, 8192);
+	layout_digest_add(&c, 12288, 4096);
+	running_checksum_digest(&c, want);
+	mu_check(fiemap_layout_digest(fm, got));
+	mu_check(!memcmp(want, got, DIGEST_LEN));
+	/* The same extents elsewhere are the same rows. */
+	fm->fm_extents[2].fe_physical += 4096;
+	mu_check(fiemap_layout_digest(fm, got));
+	mu_check(!memcmp(want, got, DIGEST_LEN));
+	for (int i = 0; i < 2; i++) {
+		struct fiemap_extent *e = &fm->fm_extents[2];
+		struct fiemap_extent was = *e;
+
+		if (i == 0)
+			e->fe_logical += 4096;
+		else
+			e->fe_length += 4096;
+		mu_check(fiemap_layout_digest(fm, got));
+		mu_check(memcmp(want, got, DIGEST_LEN));
+		*e = was;
+	}
+	free(fm);
+	fm = mkmap(&r[1], 1);
+	mu_check(!fiemap_layout_digest(fm, got));
+	mu_check(!fiemap_layout_digest(NULL, got));
+	free(fm);
+}
+
 MU_TEST(test_fiemap_maps_share) {
 	const uint32_t SH = FIEMAP_EXTENT_SHARED;
 	const uint32_t ENC = FIEMAP_EXTENT_ENCODED;

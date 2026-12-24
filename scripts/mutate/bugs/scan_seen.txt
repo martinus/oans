@@ -71,3 +71,31 @@
 		return false;
 ===
 >>>
+
+# ------------------------------------------ deduped files without a copy
+#
+# None shipped: written with the search for them (#469). All caught by
+# test_seen_deduped_files_without_a_copy.
+
+# a second copy does not take the first off the list
+# Every deduped file is then looked up in the hashfile after the walk, which
+# doubled a rerun's time.
+<<<
+			first->lo = 0;
+===
+			first->hi = subvol;
+>>>
+
+# a file visited twice is its own copy
+# Under two overlapping roots no file left alone was ever hashed again.
+<<<
+		if (first->lo != ino || first->hi != subvol)
+===
+>>>
+
+# a file that is hashed again anyway counts as one left alone
+<<<
+	s->lone[s->nlone++] = (struct u128){ .lo = stands ? ino : 0,
+===
+	s->lone[s->nlone++] = (struct u128){ .lo = ino,
+>>>

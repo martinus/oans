@@ -336,6 +336,23 @@ class DedupeWriteFailureTest(DuperemoveTest):
         os.chmod(self.path("tree/b"), 0o644)
         self.check_next_run(before)
 
+    def test_the_files_with_holes(self):
+        """Written after the last window: the groups are done, and the message
+        does not promise that a run looks at them again."""
+        data = os.urandom(131072)
+        self.write("tree/dense", data + bytes(1 << 20) + data)
+        self.head_and_tail("tree/sparse", data, data, hole=1 << 20)
+        self.sync()
+        self.hf_exec("create trigger full before update of flags on files "
+                     "when new.flags & 1024 and not old.flags & 1024 begin "
+                     "select raise(abort, 'disk full'); end")
+        self.dedupe(self.path("tree"))
+        self.assertEqual(1, self.rc, self.out)
+        self.assertIn("which files have holes now", self.out)
+        self.assertNotIn("the next run checks these files again", self.out)
+        self.assertGreater(self.watermark(), 0)
+        self.assertShared(self.path("tree/dense"), self.path("tree/sparse"))
+
     def test_the_run_history(self):
         """Not the dedupe phase's, but a failed write all the same."""
         self.hf_exec("create trigger full before insert on run_history begin "

@@ -72,6 +72,8 @@ static struct {
 	unsigned int	retry_calls, retry_entries, retry_groups;
 	unsigned char	retry_digest;		/* its first byte */
 	bool		accepted[RS_MAX_FILES];	/* rows with `accepted` */
+	/* set_has_hole() calls per file: with true, and with false. */
+	unsigned int	hole[RS_MAX_FILES], no_hole[RS_MAX_FILES];
 	/* The seq_hi of the batch the fake's file i is loaded into, set by
 	 * the test (rs_set_seq()); 0 counts the group under every watermark. */
 	unsigned int	seq_of[RS_MAX_FILES];
@@ -109,6 +111,8 @@ static void rs_reset(void)
 	memset(rs.retry, 0, sizeof(rs.retry));
 	memset(rs.refused, 0, sizeof(rs.refused));
 	memset(rs.accepted, 0, sizeof(rs.accepted));
+	memset(rs.hole, 0, sizeof(rs.hole));
+	memset(rs.no_hole, 0, sizeof(rs.no_hole));
 	rs.retry_digest = 0;
 	rs.retry_calls = rs.retry_entries = rs.retry_groups = 0;
 	g_mutex_unlock(&rs.lock);
@@ -199,6 +203,18 @@ static bool rs_refused_are(const int *idx, unsigned int n)
 	return rs_set_is(rs.refused, idx, n);
 }
 
+static void rs_set_has_hole(void *arg [[maybe_unused]], int64_t fileid,
+			    bool has_hole)
+{
+	int f = fk_index(fileid);
+
+	if (f < 0)
+		abort();
+	g_mutex_lock(&rs.lock);
+	(has_hole ? rs.hole : rs.no_hole)[f]++;
+	g_mutex_unlock(&rs.lock);
+}
+
 static void rs_flush(void *arg [[maybe_unused]])
 {
 	g_mutex_lock(&rs.lock);
@@ -238,6 +254,7 @@ static const struct dedupe_sink_ops rs_sink = {
 	.remove_file	= rs_remove_file,
 	.commit_group	= rs_commit_group,
 	.retry_files	= rs_retry_files,
+	.set_has_hole	= rs_set_has_hole,
 	.flush		= rs_flush,
 };
 
@@ -482,6 +499,8 @@ struct fk_file {
 	uint64_t	ino;		/* what fstat() answers */
 	bool		gone;		/* open() answers ENOENT */
 	bool		refused;	/* loaded as refused in an earlier run */
+	bool		has_hole;	/* loaded as a file with a hole */
+	bool		may_keep;	/* loaded as worth keeping hashes of */
 	bool		open;
 	unsigned int	attempts;	/* open() calls, failed ones included */
 	unsigned int	opened;
@@ -1012,6 +1031,8 @@ static struct filerec *fk_rec(int i)
 		abort();
 	rec->ino = fk_scanned_ino(i);
 	rec->refused = f->refused;
+	rec->has_hole = f->has_hole;
+	rec->may_keep = f->may_keep;
 	return rec;
 }
 
@@ -1975,6 +1996,110 @@ MU_TEST(test_dedupe_io_does_not_forgive_a_member_another_target_took) {
 	mu_check(rs_refused_are(idx + 1, 3));
 	mu_check(rs_set_is(rs.accepted, NULL, 0));
 	mu_check(fk_all_closed());
+}
+
+/* Exactly the fake's files idx[0..n) got `calls` (rs.hole, rs.no_hole), one
+ * each. */
+static bool rs_once_each(const unsigned int *calls, const int *idx,
+			 unsigned int n)
+{
+	unsigned int all = 0;
+
+	for (unsigned int i = 0; i < RS_MAX_FILES; i++)
+		all += calls[i];
+	for (unsigned int i = 0; i < n; i++)
+		if (calls[idx[i]] != 1)
+			return false;
+	return all == n;
+}
+
+/*
+ * #475: a copy with its zeroes written out has a hole once it is deduped
+ * against a target with one, or was found on its storage, and its row has to
+ * say so. A row that does already, and a copy that is not on the target to its
+ * end, are left alone.
+ */
+MU_TEST(test_dedupe_io_reports_the_hole_a_target_gives) {
+	const uint64_t len = 8 * FK_BS;
+	int idx[5];
+	struct dedupe_report r;
+
+	fk_copies(idx, 5, len);
+	for (int i = 0; i < 5; i++)
+		fk_zero(idx[i], 2, 4);
+	fk_punch(idx[0], 2, 4);
+	fk_reflink(idx[2], idx[0]);
+	fk.files[idx[0]].has_hole = fk.files[idx[3]].has_hole = true;
+	fk.files[idx[4]].tok[7]++;
+	r = fk_dedupe_group(true, idx, 5, len);
+	mu_check(r.dest_deduped == 2 && r.dest_already_shared == 1);
+	mu_check(r.dest_differs == 1);
+	mu_check(fk.files[idx[1]].phys[2] == 0);
+	mu_check(rs_once_each(rs.hole, idx + 1, 2));
+	mu_check(rs_once_each(rs.no_hole, NULL, 0));
+}
+
+/* The reverse: a dense target (one the kernel cannot write to) fills the holes
+ * of its copies. */
+MU_TEST(test_dedupe_io_reports_the_holes_a_target_fills) {
+	const uint64_t len = 8 * FK_BS;
+	int idx[3];
+
+	fk_copies(idx, 3, len);
+	for (int i = 0; i < 3; i++)
+		fk_zero(idx[i], 2, 4);
+	fk_punch(idx[1], 2, 4);
+	fk.files[idx[1]].has_hole = true;
+	fk_dedupe_group(true, idx, 3, len);
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(rs_once_each(rs.no_hole, idx + 1, 1));
+	mu_check(rs_once_each(rs.hole, NULL, 0));
+}
+
+/*
+ * What a dedupe says nothing about: a part of a file, wherever it lies in
+ * either, and a target whose map is not known.
+ */
+MU_TEST(test_dedupe_io_reports_no_hole_it_does_not_know_of) {
+	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
+	const uint64_t len = 8 * FK_BS;
+	struct dedupe_report r;
+	struct dedupe_batch *b;
+	int idx[2];
+
+	fk_copies(idx, 2, len);
+	fk_zero(idx[0], 2, 1);
+	fk_zero(idx[1], 2, 1);
+	fk_punch(idx[0], 2, 1);
+	fk_dedupe_group(false, idx, 2, 4 * FK_BS);
+	mu_check(fk_same_storage(idx[1], idx[0], 4 * FK_BS));
+	mu_check(rs_once_each(rs.hole, NULL, 0));
+
+	/* A whole file deduped against the middle of another, behind a hole. */
+	fk_reset();
+	idx[0] = fk_add(2 * len, 1);
+	idx[1] = fk_add(len, 1);
+	fk_punch(idx[0], 0, 4);
+	memcpy(fk.files[idx[1]].tok, fk.files[idx[0]].tok + 4,
+	       8 * sizeof(uint64_t));
+	fk_begin(&run);
+	b = dedupe_begin_batch(&rd_phase, 1);
+	fk_pair_at(b, idx, (uint64_t[]){ 4, 0 }, len);
+	fk_push_seal(b);
+	r = fk_end(&run);
+	mu_check(r.dest_deduped == 1);
+	mu_check(rs_once_each(rs.hole, NULL, 0));
+
+	fk_copies(idx, 2, len);
+	fk_zero(idx[0], 2, 1);
+	fk_zero(idx[1], 2, 1);
+	fk_punch(idx[0], 2, 1);
+	fk.files[idx[0]].fiemap_fails = true;
+	fk.files[idx[1]].has_hole = true;
+	fk_dedupe_group(true, idx, 2, len);
+	mu_check(fk_same_storage(idx[1], idx[0], len));
+	mu_check(rs_once_each(rs.hole, NULL, 0));
+	mu_check(rs_once_each(rs.no_hole, NULL, 0));
 }
 
 /*
@@ -4027,6 +4152,88 @@ MU_TEST(test_dedupe_sink_drops_every_whole_file_members_hashes) {
 	mu_check(rs.groups[0].before == thread_waiting_lock);
 	mu_check(rs.groups[0].after == thread_committing);
 	mu_check(fk_all_closed());
+}
+
+/* Row `i` of the group reported is to be dropped, kept, ... */
+static bool rs_hashes_are(unsigned int i, enum dedupe_sink_hashes hashes)
+{
+	return i < rs.groups[0].n && rs.groups[0].rows[i].hashes == hashes;
+}
+
+/* It comes with the layout of a file with one extent of `len`. */
+static bool rs_layout_is(unsigned int i, uint64_t len)
+{
+	unsigned char digest[DIGEST_LEN];
+	struct running_checksum c;
+
+	running_checksum_init(&c);
+	layout_digest_add(&c, 0, len);
+	running_checksum_digest(&c, digest);
+	return !memcmp(digest, rs.groups[0].rows[i].layout, DIGEST_LEN);
+}
+
+/*
+ * The extent hashes of a whole-file group's target may stay, and those of the
+ * first member found on its storage that is worth it: nothing moved either. A
+ * member that was moved or that failed says nothing of the sort, and an extent
+ * group's rows are updated, not kept.
+ */
+MU_TEST(test_dedupe_sink_is_told_whose_hashes_may_stay) {
+	const uint64_t len = 2 * FK_BS;
+	int idx[6];
+
+	fk_copies(idx, 6, len);
+	for (int i = 2; i < 5; i++)
+		fk_reflink(idx[i], idx[0]);
+	for (int i = 0; i < 6; i++)
+		fk.files[idx[i]].may_keep = i != 2;
+	fk.files[idx[5]].fail_call = 1;
+	fk.files[idx[5]].fail_errno = EIO;
+	fk_dedupe_group(true, idx, 6, len);
+	mu_assert_int_eq(1, rs.ngroups);
+	mu_check(rs_hashes_are(0, SINK_HASHES_KEEP));
+	mu_check(rs_layout_is(0, len));
+	mu_check(rs_hashes_are(1, SINK_HASHES_DROP));		/* moved */
+	mu_check(rs_hashes_are(2, SINK_HASHES_DROP));		/* a snapshot */
+	mu_check(rs_hashes_are(3, SINK_HASHES_KEEP_ONE));
+	mu_check(rs_layout_is(3, len));
+	mu_check(rs_hashes_are(4, SINK_HASHES_DROP));		/* one is enough */
+	mu_check(rs_hashes_are(5, SINK_HASHES_DROP));		/* failed */
+
+	fk_copies(idx, 3, len);
+	fk_reflink(idx[2], idx[0]);
+	fk.files[idx[2]].may_keep = true;
+	fk_dedupe_group(false, idx, 3, len);
+	for (unsigned int i = 0; i < rs.groups[0].n; i++)
+		mu_check(rs_hashes_are(i, SINK_HASHES_DROP));
+}
+
+/*
+ * A target that is not the group's first member is one for this run only: the
+ * next run's moves it. So neither its hashes stay nor those of a member on its
+ * storage. The first one's do, if it was looked at before it took nobody.
+ */
+MU_TEST(test_dedupe_sink_keeps_no_hashes_of_a_stand_in_target) {
+	const uint64_t len = 2 * FK_BS;
+	int idx[4];
+
+	fk_two_classes(idx, len);
+	for (int i = 0; i < 3; i++)
+		fk.files[idx[i]].may_keep = true;
+	fk.files[idx[1]].nocow = fk.files[idx[2]].nocow = true;
+	fk_dedupe_group(true, idx, 3, len);
+	mu_check(rs_hashes_are(0, SINK_HASHES_KEEP));
+	mu_check(rs_hashes_are(1, SINK_HASHES_DROP));
+	mu_check(rs_hashes_are(2, SINK_HASHES_DROP));
+
+	fk_two_classes(idx, len);
+	for (int i = 0; i < 3; i++)
+		fk.files[idx[i]].may_keep = true;
+	fk.files[idx[0]].open_fail_from = 1;
+	fk.files[idx[0]].open_errno = EACCES;
+	fk_dedupe_group(true, idx, 3, len);
+	for (unsigned int i = 0; i < 3; i++)
+		mu_check(rs_hashes_are(i, SINK_HASHES_DROP));
 }
 
 /*

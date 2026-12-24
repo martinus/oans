@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 #include <stdatomic.h>
 
 #include <glib.h>
@@ -61,12 +62,20 @@ static void fiemap_scan_extent(const struct dedupe_io_ops *io,
 	filerec_close(extent->e_file, io);
 }
 
-/* The sink holds its write lock: the progress line says "commit" from here. */
+/* The sink holds its lock: the progress line says "commit" from here. */
 static void slot_committing(void *ctx)
 {
 	struct pscan_thread *slot = ctx;
 
 	slot->status = thread_committing;
+}
+
+static void keep_hashes(struct dedupe_sink_row *row,
+			enum dedupe_sink_hashes hashes,
+			const unsigned char *layout)
+{
+	row->hashes = hashes;
+	memcpy(row->layout, layout, sizeof(row->layout));
 }
 
 static int extent_dedupe_worker(struct dedupe_env *env,
@@ -81,9 +90,11 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	struct extent *extent;
 	struct pscan_thread *slot = gp->slot;
 	struct dedupe_sink_row *rows;
+	struct dedupe_keep keep = {0};
 	unsigned int members = 0, n = 0;
 
-	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno,
+				 whole_file_dedup ? &keep : NULL);
 	if (ret) {
 		if (ret == DEDUPE_EXTENTS_CLEANED)
 			return 0;
@@ -93,11 +104,11 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 
 	/*
 	 * The group's rows for the hashfile, in member order. Whole-file: every
-	 * member, whose extent hashes the sink drops - the kernel may have
-	 * remapped them, and even if some other file shares one of those
-	 * extents, keeping the whole file deduplicated is the better move.
-	 * TODO: do not delete the extents but rescan every file to fetch the
-	 * new extent mapping as well as the new hashes.
+	 * member, whose extent hashes the sink drops, as the kernel may have
+	 * moved it and no extent pass looks at a member anyway. They stay for
+	 * the target and one member that was on its storage already: whichever
+	 * copies go later (a snapshot, or the live file), the one left is
+	 * likely one of these and need not be read again.
 	 *
 	 * Extent: every member, with its rescanned physical offset.
 	 * The rescan happens here, before the sink takes the write lock (#325):
@@ -117,13 +128,18 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 			.poff	= extent->e_poff,
 			.accepted = extent->e_accepted,
 		};
+		if (extent == keep.target.member)
+			keep_hashes(&rows[n - 1], SINK_HASHES_KEEP,
+				    keep.target.layout);
+		else if (extent == keep.second.member)
+			keep_hashes(&rows[n - 1], SINK_HASHES_KEEP_ONE,
+				    keep.second.layout);
 	}
 
 	/* "wait lock" until the sink holds it (slot_committing()). The sink
-	 * writes the group in a transaction shared with the groups around it:
-	 * otherwise every row is its own implicit one, a WAL commit per
-	 * extent, and even one commit per group was most of the phase's time
-	 * under the write lock (DEDUPE_COMMIT_GROUPS, dedupe_load.h). */
+	 * writes the rows together with other groups', or at the batch's reap:
+	 * even one commit per group was most of the phase's time under the
+	 * write lock (dedupe_load.h). */
 	slot->status = thread_waiting_lock;
 	env->sink->commit_group(env->sink->arg, &(struct dedupe_sink_group){
 		.whole_file	= whole_file_dedup,

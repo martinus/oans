@@ -297,6 +297,12 @@ bool dbfile_group_open(struct dbhandle *db)
 	return !sqlite3_get_autocommit(db->db);
 }
 
+void dbfile_group_rollback(struct dbhandle *db)
+{
+	if (dbfile_group_open(db))
+		dbfile_abort_trans(db->db);
+}
+
 int dbfile_snapshot_begin(struct dbhandle *db)
 {
 	return dbfile_begin_trans(db->db);

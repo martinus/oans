@@ -706,8 +706,13 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		eprintf("Error: a write to the hashfile failed while "
 			"deduplicating. What was deduplicated stays so; the "
 			"next run checks these files again.\n");
+	/* Written after the last window: the next run does not come by again. */
+	else if (hs.holes_failed)
+		eprintf("Error: could not write to the hashfile which files "
+			"have holes now. What was deduplicated stays so, but a "
+			"later run may choose a less compact copy to keep.\n");
 	/* A database error is a failed run (#288). */
-	return dd->load_failed_any || hs.failed ? -1 : 0;
+	return dd->load_failed_any || hs.failed || hs.holes_failed ? -1 : 0;
 }
 
 /*
@@ -781,7 +786,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		       const struct options *cfg, struct dbhandle *db,
 		       struct dedupe_report *report)
 {
-	unsigned int max = get_max_dedupe_seq(db);
+	unsigned int max;
 	/* dd->config.dedupe_seq is bumped inside the loop */
 	unsigned int first_seq = dd->config.dedupe_seq;
 	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
@@ -797,7 +802,6 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 
 	if (stride < 1)
 		stride = 1;
-	passes = max > first_seq ? (max - first_seq + stride - 1) / stride : 0;
 
 	/*
 	 * Start the live dedupe block first, then do the deferred post-scan prep
@@ -828,6 +832,17 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 	 */
 	if (interrupted())
 		return 0;
+
+	/*
+	 * Before the progress block begins, so there is none to end, and before
+	 * anything moves the watermark: the next run does all of it.
+	 */
+	if (dbfile_max_dedupe_seq(db, &max)) {
+		eprintf("Error: cannot tell which files are new since the last "
+			"dedupe; the next run looks for their duplicates\n");
+		return -1;
+	}
+	passes = max > first_seq ? (max - first_seq + stride - 1) / stride : 0;
 
 	if (cfg->run_dedupe)
 		pdedupe_begin(passes, cfg->dedupe_threads);
