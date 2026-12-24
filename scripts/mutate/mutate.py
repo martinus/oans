@@ -73,6 +73,35 @@ def bug_file_target(path):
     return m.group(1) if m else None
 
 
+#: `# compiler-only: why`, among the comments above a block's fence.
+COMPILER_ONLY = re.compile(r"^#\s*compiler-only:\s*\S")
+
+
+def compiler_only_blocks(path):
+    """The names of the blocks that say only the compiler is to refuse them.
+
+    A block the compiler refuses never reached the suite, so it proves nothing
+    about the tests. The core counts it as caught; `unmeant_compiler` does not,
+    unless the block says so. Names as parse_bug_file reads them: the first
+    line of the comment run above the fence."""
+    names, name, meant, fenced = set(), None, False, False
+    with open(path, encoding="utf-8") as f:
+        for line in map(str.strip, f):
+            if fenced:
+                if line == ">>>":
+                    name, meant, fenced = None, False, False
+            elif line.split()[:1] == ["<<<"]:
+                fenced = True
+                if meant:
+                    names.add(name)
+            elif not line:
+                name, meant = None, False
+            elif line.startswith("#"):
+                name = name or line.lstrip("#").strip()
+                meant = meant or bool(COMPILER_ONLY.match(line))
+    return names
+
+
 #: What a lane compiles with, unless the caller says otherwise.
 #:
 #: A mutant is one compile of `tests/unit/main.c`, which `#include`s 23 sources
@@ -164,6 +193,31 @@ class OansHarness(mutate_core.MinunitHarness):
 
 _core_baseline = mutate_core.baseline
 _core_evaluate = mutate_core.evaluate
+_core_syntax_command = mutate_core.Lane._syntax_command
+
+
+def syntax_command(lane):
+    """mutate_core's pre-filter command, without the makefile's -MP.
+
+    The core drops -MD and -MMD and keeps -MP, which gcc 16 refuses alone
+    ("you must specify either '-M' or '-MM'"): the filter failed for every
+    mutant, and every bug block scored `compiler` while the run passed."""
+    cmd = _core_syntax_command(lane)
+    if cmd:
+        cmd["argv"] = [a for a in cmd["argv"] if a != "-MP"]
+    return cmd
+
+
+def check_syntax_filter(lane, args):
+    """Refuse a pre-filter that rejects the unmutated source: it would reject
+    every mutant too, each a `compiler` nothing had tested."""
+    if not (getattr(args, "quick_reject", False) and lane.syntax_cmd):
+        return
+    proc = lane.run_syntax_check(args.build_timeout)
+    if proc is None or proc.returncode != 0:
+        why = "it timed out" if proc is None else proc.stderr.strip()[-500:]
+        raise RuntimeError("the -fsyntax-only pre-filter refuses the unmutated "
+                           "%s: %s" % (lane.target, why))
 
 #: Green runs a skip must repeat in to count as the environment's.
 BASELINE_SKIP_RUNS = 3
@@ -183,6 +237,7 @@ def baseline(lane, args, log):
     harness.expected, harness.baseline_runs = {}, []
     try:
         slowest = _core_baseline(lane, args, log)
+        check_syntax_filter(lane, args)
         runs = harness.baseline_runs
         timeout = args.test_timeout or max(20, int(6 * slowest))
         while runs and runs[-1] and len(runs) < BASELINE_SKIP_RUNS:
@@ -211,6 +266,27 @@ def baseline(lane, args, log):
 #: `error`, so `exit_status` fails the run for these itself.
 skipped_survivors = []
 
+#: Bug blocks only the compiler refused and that do not say it is meant.
+#: `exit_status` fails the run for these too.
+unmeant_compiler = []
+
+
+def note_compiler(name, verdict, meant):
+    """Record a bug block that never reached the suite; True if it did not."""
+    unmeant = verdict == "compiler" and name not in meant
+    if unmeant:
+        unmeant_compiler.append(name)
+    return unmeant
+
+
+def report_compiler():
+    """Say which blocks only the compiler refused."""
+    if unmeant_compiler:
+        n = len(unmeant_compiler)
+        print("\nmutate: only the compiler refused %d block%s, so no test was "
+              "asked:\n  %s\nMake each one compile, or give it a "
+              "`# compiler-only: why` line."
+              % (n, "" if n == 1 else "s", "\n  ".join(unmeant_compiler)))
 
 def evaluate(lane, mutant, args, original):
     """mutate_core.evaluate, telling a skip by chance from one the mutant causes.
@@ -222,6 +298,9 @@ def evaluate(lane, mutant, args, original):
     are `error`: whatever skipped might have caught it."""
     harness = lane.project.harness
     verdict, caught_by = _core_evaluate(lane, mutant, args, original)
+    if getattr(args, "bugs", None):     # a sweep's invalid mutants are expected
+        note_compiler(mutant.get("name"), verdict,
+                      compiler_only_blocks(args.bugs))
     skips = harness.unexpected_skips() if verdict == "survived" else {}
     if not skips:
         return verdict, caught_by
@@ -243,7 +322,11 @@ def evaluate(lane, mutant, args, original):
     return "error", ["survived while a test skipped: %s" % "; ".join(lines)]
 
 
-def install_skip_check():
+#: Here and not in install_checks(): replay.py makes lanes without calling it.
+mutate_core.Lane._syntax_command = syntax_command
+
+
+def install_checks():
     """Make the core run `baseline` and `evaluate` above. Its run() calls them
     by their module names and offers no hook; replay.py calls them directly."""
     mutate_core.baseline = baseline
@@ -251,7 +334,11 @@ def install_skip_check():
 
 
 def exit_status(code):
-    """The core's exit status, failing a run it passed with skip errors."""
+    """The core's exit status, failing a run it passed with skip errors or with
+    blocks only the compiler refused."""
+    report_compiler()
+    if code in (0, None) and unmeant_compiler:
+        code = 1
     if code in (0, None) and skipped_survivors:
         n = len(skipped_survivors)
         print("\nmutate: %d mutant%s survived while a test skipped; failing "
@@ -500,7 +587,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if os.environ.get(SEED_ENV):
         use_seed(os.path.abspath(os.environ[SEED_ENV]), sys.argv[1:])
-    install_skip_check()
+    install_checks()
     try:
         mutate_core.run(Oans(), __doc__)
     except SystemExit as e:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Hermetic tests for mutate.py's skip check and lane make arguments. No
+"""Hermetic tests for mutate.py's skip check, lane make arguments and
+pre-filter, and for what a bug block only the compiler refused does to a run. No
 compiler, no build, no run.
 
     python3 scripts/mutate/test_mutate.py
@@ -16,8 +17,10 @@ environment's (no FIEMAP on tmpfs) and excuses nothing.
 import contextlib
 import inspect
 import io
+import json
 import os
 import sys
+import tempfile
 import types
 import unittest
 
@@ -76,14 +79,16 @@ class Patched(unittest.TestCase):
     def setUp(self):
         saved = (mutate._core_baseline, mutate._core_evaluate,
                  mutate_core.baseline, mutate_core.evaluate,
-                 list(mutate.skipped_survivors))
+                 list(mutate.skipped_survivors), list(mutate.unmeant_compiler))
 
         def restore():
             (mutate._core_baseline, mutate._core_evaluate,
              mutate_core.baseline, mutate_core.evaluate) = saved[:4]
             mutate.skipped_survivors[:] = saved[4]
+            mutate.unmeant_compiler[:] = saved[5]
         self.addCleanup(restore)
         mutate.skipped_survivors.clear()
+        mutate.unmeant_compiler.clear()
         self.args = types.SimpleNamespace(test_timeout=20)
         # The notes the wrappers print would read as real ones in make lint.
         quiet = contextlib.redirect_stdout(io.StringIO())
@@ -170,7 +175,7 @@ class Baseline(Patched):
 
 class Wiring(Patched):
     def test_the_core_dispatches_to_the_wrappers(self):
-        mutate.install_skip_check()
+        mutate.install_checks()
         self.assertIs(mutate_core.baseline, mutate.baseline)
         self.assertIs(mutate_core.evaluate, mutate.evaluate)
         # run_mutants looks `evaluate` up when it calls it: a chance skip that
@@ -192,6 +197,95 @@ class Wiring(Patched):
         self.assertEqual(mutate.exit_status(0), 1)
         self.assertEqual(mutate.exit_status(None), 1)
         self.assertEqual(mutate.exit_status(2), 2)
+
+
+BUG_FILE = """# file: src/x.c
+
+# caught by a test
+<<<
+a
+===
+b
+>>>
+
+# refused on purpose
+# compiler-only: the prototype is the guard
+<<<
+# compiler-only: quoted code is no comment
+===
+d
+>>>
+
+# after it
+<<<
+# compiler-only: neither is this
+===
+f
+>>>
+"""
+
+
+class CompilerOnly(Patched):
+    """Every bug block once scored `compiler` (gcc 16 refused the pre-filter's
+    -MP) and the replay passed without having run a test."""
+
+    def setUp(self):
+        super().setUp()
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt")
+        self.addCleanup(f.close)
+        f.write(BUG_FILE)
+        f.flush()
+        self.path = f.name
+
+    def evaluate(self, name, bugs):
+        mutate._core_evaluate = lambda *a: ("compiler", [])
+        self.args.bugs = bugs
+        return mutate.evaluate(Lane(), {"name": name}, self.args, "")[0]
+
+    def test_a_block_says_it_is_meant_in_its_comment(self):
+        self.assertEqual(mutate.compiler_only_blocks(self.path),
+                         {"refused on purpose"})
+        self.assertEqual([b["name"] for b in mutate_core.parse_bug_file(self.path)],
+                         ["caught by a test", "refused on purpose", "after it"])
+
+    def test_a_block_only_the_compiler_refused_fails_the_run(self):
+        self.assertEqual(self.evaluate("caught by a test", self.path), "compiler")
+        self.assertEqual(mutate.unmeant_compiler, ["caught by a test"])
+        self.assertEqual(mutate.exit_status(0), 1)
+        self.assertEqual(mutate.exit_status(2), 2)
+
+    def test_a_block_that_says_so_does_not(self):
+        self.evaluate("refused on purpose", self.path)
+        self.assertEqual(mutate.exit_status(0), 0)
+
+    def test_a_sweep_expects_invalid_mutants(self):
+        self.evaluate("x.c:1: delete", None)
+        self.assertEqual(mutate.exit_status(0), 0)
+
+
+class SyntaxFilter(unittest.TestCase):
+    def test_no_dependency_flag_is_left_without_mmd(self):
+        with tempfile.TemporaryDirectory() as d:
+            entry = {"directory": d, "file": "x.c",
+                     "command": "cc -Isrc -MMD -MP -MF x.d -c x.c -o x.o"}
+            with open(os.path.join(d, "compile_commands.json"), "w") as f:
+                json.dump([entry], f)
+            lane = mutate_core.Lane.__new__(mutate_core.Lane)
+            lane.syntax_file, lane.build, lane.dir = "x.c", d, d
+            self.assertEqual(lane._syntax_command()["argv"],
+                             ["cc", "-fsyntax-only", "-Isrc", "x.c"])
+
+    def test_a_filter_that_refuses_the_unmutated_source_is_an_error(self):
+        lane = types.SimpleNamespace(
+            syntax_cmd={}, target="x.c", run_syntax_check=lambda t:
+            types.SimpleNamespace(returncode=1, stderr="cc1: error: -MP\n"))
+        args = types.SimpleNamespace(quick_reject=True, build_timeout=1)
+        mutate.check_syntax_filter(lane, args)      # no filter, nothing to ask
+        lane.syntax_cmd = {"argv": []}
+        with self.assertRaisesRegex(RuntimeError, "cc1: error: -MP"):
+            mutate.check_syntax_filter(lane, args)
+        args.quick_reject = False
+        mutate.check_syntax_filter(lane, args)
 
 
 class LaneMakeArgs(unittest.TestCase):
