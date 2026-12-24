@@ -189,6 +189,9 @@ static void hf_touch(enum hf_when now)
 	    futimens(fd, (struct timespec[]){ st.st_atim, st.st_mtim }) ||
 	    close(fd))
 		abort();
+	/* Past the tick of the write, or a watch that starts too late refuses
+	 * the file for that alone. */
+	g_usleep(20000);
 }
 
 struct fiemap *scan_hash_test_fiemap(int fd)
