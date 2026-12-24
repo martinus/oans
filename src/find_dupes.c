@@ -125,183 +125,186 @@ static void record_match(struct results_tree *res, unsigned char *digest,
 }
 
 
-static inline struct file_block *get_next_block(struct file_block *b)
+/* The block after @b in its file, or NULL. */
+static inline struct file_block *next_block(struct file_block *b)
 {
-	struct rb_node *node;
+	struct rb_node *node = rb_next(&b->b_file_next);
 
-	node = rb_next(&b->b_file_next);
-
-	abort_on(!node);
-
-	return rb_entry(node, struct file_block, b_file_next);
-}
-
-static inline int end_of_block_list(struct file_block *b)
-{
-	return !rb_next(&b->b_file_next);
+	return node ? rb_entry(node, struct file_block, b_file_next) : NULL;
 }
 
 /*
- * We search search_len bytes. If search_len == UINT64_MAX
- * then we'll search until end of file.
+ * How much block-by-block work one extent's search may do past the first gap
+ * of each pair, in walks over the extent's length.
+ *
+ * Going on after a gap walks the extent once per copy of its first block, and
+ * on repetitive data (zeroes, padding) there are as many copies as blocks:
+ * without a limit that is quadratic in them. With it, the work is linear in
+ * the data searched. The copies past the limit are still compared up to the
+ * first gap.
  */
-static int compare_extents(struct filerec *orig_file,
-			   struct file_block *orig_file_block,
-			   struct filerec *walk_file,
-			   struct file_block *walk_file_block,
-			   uint64_t search_len,
-			   struct results_tree *res)
+#define SEARCH_MAX_WALKS	64
+
+/* The search of one extent against all the copies of its first block. */
+struct extent_search {
+	struct filerec		*file;
+	struct file_block	*first;	/* the first one with a duplicate */
+	uint64_t		end;	/* of the extent, exclusive */
+	/*
+	 * The extent starts with @first: a pair's steps up to its first gap
+	 * are free. Otherwise every step is paid from the budget.
+	 */
+	bool			free_start;
+	uint64_t		budget;	/* steps left, SEARCH_MAX_WALKS */
+	struct file_block	*todo;	/* no unmatched block before it */
+	struct results_tree	*res;
+};
+
+/* Whether a step past the first gap may be taken and can still find anything. */
+static bool search_may_go_on(struct extent_search *s)
 {
-	struct file_block *orig = orig_file_block;
-	struct file_block *block = walk_file_block;
-	struct file_block *start[2];
-	struct file_block *end[2] = { NULL, NULL };
-	uint64_t extent_end;
-	struct running_checksum csum;
-	unsigned char match_id[DIGEST_LEN] = {0, };
-	uint64_t orig_blkno, walk_blkno, match_end;
-	bool matchmore = true;
+	while (s->todo && s->todo->b_matched)
+		s->todo = next_block(s->todo);
 
-	extent_end = block->b_loff + search_len - 1;
-
-next_match:
-	/*
-	 * Fast-forward to a match, if we can find one. This doesn't
-	 * run on the first match as callers start the search on
-	 * identical blocks. We might also exit without finding any
-	 * match start.
-	 */
-	while (block->b_parent != orig->b_parent && block->b_loff < extent_end) {
-		/*
-		 * Check that we don't walk off either tree
-		 */
-		if (end_of_block_list(orig) || end_of_block_list(block))
-			return 0;
-
-		orig = get_next_block(orig);
-		block = get_next_block(block);
-	}
-	/*
-	 * *After* the fast-forward, not before: the match starts where the
-	 * digests start agreeing. Recording the pre-skip position instead
-	 * hands the kernel a range whose bytes differ, which it byte-verifies
-	 * and refuses whole - taking the genuinely matching tail down with it.
-	 */
-	start[0] = orig;
-	start[1] = block;
-	/*
-	 * XXX: There's no need for this, we ought to just generate a
-	 * unique identifier for our tree.
-	 */
-	running_checksum_init(&csum);
-
-	while (block->b_parent == orig->b_parent && block->b_loff < extent_end) {
-		end[0] = orig;
-		end[1] = block;
-
-		add_to_running_checksum(&csum, block->b_parent->dl_hash,
-					DIGEST_LEN);
-
-		if (end_of_block_list(orig) || end_of_block_list(block)) {
-			matchmore = false;
-			break;
-		}
-
-		orig_blkno = orig->b_loff;
-		walk_blkno = block->b_loff;
-
-		orig = get_next_block(orig);
-		block = get_next_block(block);
-
-		/*
-		 * Check that our next blocks are contiguous wrt the
-		 * old ones. If they aren't, then this has to be the
-		 * end of our extent.
-		 */
-		if (orig->b_loff != (orig_blkno + blocksize) ||
-		    block->b_loff != (walk_blkno + blocksize)) {
-			matchmore = false;
-			break;
-		}
-	}
-
-	running_checksum_digest(&csum, match_id);
-
-	/*
-	 * No matches - we never even entered the search loop. This
-	 * would happen if we were called on two start blocks that do
-	 * not have a match.
-	 */
-	if (!end[0])
-		return 0;
-
-	/*
-	 * Our options:
-	 *
-	 * - limit searches and matches to length of original
-	 *   extent (what we do now)
-	 *
-	 * - don't limit search or matches at all (what we have in
-         *   walk_dupe_block())
-	 */
-	match_end = block_len(end[1]) + end[1]->b_loff - 1;
-	if (match_end <= extent_end)
-		record_match(res, match_id, orig_file, walk_file, start, end);
-	else
-		return 0;
-
-	if (matchmore) {
-		if (end_of_block_list(end[0]) || end_of_block_list(end[1]))
-			return 0;
-
-		if (block->b_loff > extent_end)
-			return 0;
-
-		orig = get_next_block(end[0]);
-		block = get_next_block(end[1]);
-
-		end[0] = end[1] = NULL;
-
-		goto next_match;
-	}
-	return 0;
+	return s->budget > 0 && s->todo && s->todo->b_loff < s->end;
 }
 
-static int search_extent(struct filerec *file, struct file_extent *extent,
-			 struct results_tree *dupe_extents)
+/*
+ * Record the runs of equal blocks between the extent, from its first duplicate
+ * block, and what follows @copy, another block with the same digest.
+ *
+ * Only blocks with a duplicate are in the trees, so the two are walked by
+ * offset, not node by node: a block the other side has none for at the same
+ * distance from the start is a difference, as is one with another digest. The
+ * search goes on after a difference, in a new run. A recorded range must hold
+ * nothing but compared blocks: the kernel byte-verifies a request and refuses
+ * it whole.
+ *
+ * Up to the first gap every run is recorded. Past it a run takes only blocks
+ * of the extent no earlier copy matched: each pair of a file's many versions
+ * differs in other places, and all their overlapping runs would have the
+ * dedupe phase share the same bytes again and again.
+ *
+ * A block that ends past the extent is not looked at, so a run going on into
+ * the next extent is recorded up to the last block that fits.
+ */
+static void compare_extents(struct extent_search *s, struct file_block *copy)
 {
-	int ret = 0;
-	struct file_block *block, *found_block;
-	struct filerec *found_file;
-	struct dupe_blocks_list *blocklist;
+	const uint64_t orig_base = s->first->b_loff;
+	const uint64_t walk_base = copy->b_loff;
+	struct file_block *orig = s->first, *walk = copy;
+	struct file_block *start[2] = { NULL, NULL };	/* the open run's */
+	struct file_block *end[2] = { NULL, NULL };
+	unsigned char match_id[DIGEST_LEN];
+	struct running_checksum csum;
+	bool paying = !s->free_start;
+	uint64_t next_off = 0;		/* where a step without a gap leads */
 
-	block = find_filerec_block(file, extent->loff);
-	/* No dupe block so no possible dupe. */
-	if (!block)
-		return 0;
+	while (orig && walk) {
+		uint64_t orig_off = orig->b_loff - orig_base;
+		uint64_t walk_off = walk->b_loff - walk_base;
 
-	blocklist = block->b_parent;
-
-	list_for_each_entry(found_block, &blocklist->dl_list, b_list) {
-		if (found_block == block)
-			continue;
-
-		found_file = found_block->b_file;
-		if (!search.params.same_file && file == found_file)
-			continue;
-
-		/*
-		 * TODO: Allow us to solve for a dupe that straddles
-		 * two extents.
-		 */
-		ret = compare_extents(file, block, found_file,
-				      found_block, extent->len,
-				      dupe_extents);
-		if (ret)
+		if (orig->b_loff + block_len(orig) > s->end)
 			break;
-		ret = 0;
+
+		if (orig_off != next_off || walk_off != next_off)
+			paying = true;
+		next_off = orig_off + blocksize;
+		if (paying) {
+			if (!search_may_go_on(s))
+				break;
+			s->budget--;
+		}
+
+		if (orig_off == walk_off && orig->b_parent == walk->b_parent &&
+		    !(paying && orig->b_matched)) {
+			if (start[0] &&
+			    orig->b_loff != end[0]->b_loff + blocksize) {
+				running_checksum_digest(&csum, match_id);
+				record_match(s->res, match_id, s->file,
+					     copy->b_file, start, end);
+				start[0] = NULL;
+			}
+			if (!start[0]) {
+				start[0] = orig;
+				start[1] = walk;
+				running_checksum_init(&csum);
+			}
+			end[0] = orig;
+			end[1] = walk;
+			orig->b_matched = true;
+			add_to_running_checksum(&csum, orig->b_parent->dl_hash,
+						DIGEST_LEN);
+		}
+
+		if (orig_off <= walk_off)
+			orig = next_block(orig);
+		if (walk_off <= orig_off)
+			walk = next_block(walk);
 	}
-	return ret;
+
+	if (start[0]) {
+		running_checksum_digest(&csum, match_id);
+		record_match(s->res, match_id, s->file, copy->b_file, start,
+			     end);
+	}
+}
+
+/*
+ * Compare an extent with what follows each copy of its first block that has
+ * any. The blocks before that one have no duplicate, so nothing is missed
+ * there.
+ *
+ * Copies of the later blocks are not looked up: a file that shares a run with
+ * this extent but differs at its first duplicate block is not compared.
+ */
+static void search_extent(struct filerec *file, struct file_extent *extent,
+			  struct results_tree *dupe_extents)
+{
+	struct file_block *block = first_filerec_block_from(file, extent->loff);
+	struct extent_search s = {
+		.file = file,
+		.first = block,
+		.end = extent->loff + extent->len,
+		.budget = SEARCH_MAX_WALKS *
+			  ((extent->len + blocksize - 1) / blocksize),
+		.todo = block,
+		.res = dupe_extents,
+	};
+	struct file_block *copy;
+
+	/* No dupe block so no possible dupe. */
+	if (!block || block->b_loff >= s.end)
+		return;
+
+	s.free_start = block->b_loff == extent->loff;
+
+	/*
+	 * The other files' copies at the same offset first: a changed copy of
+	 * this file is there, and must not find the budget spent on the
+	 * copies of a padding block.
+	 */
+	for (int same_off = 1; same_off >= 0; same_off--) {
+		list_for_each_entry(copy, &block->b_parent->dl_list, b_list) {
+			if (copy == block)
+				continue;
+
+			if (!search.params.same_file && file == copy->b_file)
+				continue;
+
+			if ((copy->b_loff == block->b_loff) != same_off)
+				continue;
+
+			if (!s.free_start && !search_may_go_on(&s))
+				return;
+
+			/*
+			 * TODO: Allow us to solve for a dupe that straddles
+			 * two extents.
+			 */
+			compare_extents(&s, copy);
+		}
+	}
 }
 
 /*
@@ -364,9 +367,7 @@ static void search_file_extents(struct filerec *file, struct results_tree *dupe_
 	for(i = 0; i < num_extents; i++) {
 		extent = &extents[i];
 
-		ret = search_extent(file, extent, dupe_extents);
-		if (ret)
-			return;
+		search_extent(file, extent, dupe_extents);
 	}
 }
 

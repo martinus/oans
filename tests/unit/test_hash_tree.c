@@ -5,6 +5,15 @@
  * into are #included.
  */
 #define PROP_DIGESTS	5
+
+/* The block at exactly @loff, or NULL. */
+static struct file_block *block_at(struct filerec *file, uint64_t loff)
+{
+	struct file_block *b = first_filerec_block_from(file, loff);
+
+	return b && b->b_loff == loff ? b : NULL;
+}
+
 MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
 	FILERECS_FREED_ON_RETURN;
 	declare_prop(p, 120);
@@ -65,13 +74,13 @@ MU_TEST(test_prop_the_hash_tree_counts_what_it_holds) {
 		for (unsigned int f = 0; f < PROP_FILES; f++) {
 			for (uint64_t off = 0; off < next_loff[f]; off += PROP_LEN) {
 				struct file_block *b =
-					find_filerec_block(files[f], off);
+					block_at(files[f], off);
 
 				prop_check(&p, b != NULL);
 				prop_check(&p, b->b_loff == off);
 				prop_check(&p, b->b_file == files[f]);
 			}
-			prop_check(&p, find_filerec_block(files[f],
+			prop_check(&p, block_at(files[f],
 							  next_loff[f]) == NULL);
 		}
 
@@ -144,7 +153,7 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 			struct dupe_blocks_list *dl =
 				find_block_list(&tree, digests[d]);
 			struct file_block *b =
-				find_filerec_block(files[f], loffs[i]);
+				block_at(files[f], loffs[i]);
 			bool last_of_digest = per_digest[d] == 1;
 			bool last_of_pair = per_pair[d][f] == 1;
 			int ret;
@@ -174,7 +183,7 @@ MU_TEST(test_prop_removing_every_block_empties_the_hash_tree) {
 				distinct--;
 			prop_check(&p, tree.num_hashes == distinct);
 			prop_check(&p, tree.num_blocks == nb - k - 1);
-			prop_check(&p, find_filerec_block(files[f],
+			prop_check(&p, block_at(files[f],
 							  loffs[i]) == NULL);
 		}
 
@@ -248,6 +257,25 @@ MU_TEST(test_prop_a_files_blocks_walk_in_offset_order) {
 				seen++;
 			}
 			prop_check(&p, seen == per_file[f]);
+
+			/* From any offset, on a block or between two, the
+			 * first one there; NULL past the last. */
+			for (uint64_t off = 0; off <= PROP_LEN * nb;
+			     off += PROP_LEN / 2) {
+				struct file_block *want = NULL;
+
+				for (n = rb_last(&files[f]->block_tree); n;
+				     n = rb_prev(n)) {
+					struct file_block *b = rb_entry(n,
+						struct file_block, b_file_next);
+
+					if (b->b_loff < off)
+						break;
+					want = b;
+				}
+				prop_check(&p, first_filerec_block_from(
+						files[f], off) == want);
+			}
 		}
 
 	}

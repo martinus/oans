@@ -15,6 +15,8 @@
 
 #ifndef __HASH_TREE__
 #define __HASH_TREE__
+#include <stdbool.h>
+
 #include "csum.h"
 #include "debug.h"
 #include "list.h"
@@ -43,6 +45,12 @@ struct file_block {
 	struct filerec	*b_file;
 	uint64_t	b_loff;
 
+	/*
+	 * In a run the partial search recorded for the extent holding it. Only
+	 * the worker searching b_file reads or writes it.
+	 */
+	bool		b_matched;
+
 	/* All blocks with this hash: on dupe_blocks_list->dl_list. */
 	struct list_head	b_list;
 
@@ -55,8 +63,9 @@ struct dupe_blocks_list *find_block_list(struct hash_tree *tree,
 int insert_hashed_block(struct hash_tree *tree, unsigned char *digest,
 			struct filerec *file, uint64_t loff);
 int remove_hashed_block(struct hash_tree *tree, struct file_block *block);
-struct file_block *find_filerec_block(struct filerec *file,
-				      uint64_t loff);
+/* The file's first block at or after @loff, or NULL. */
+struct file_block *first_filerec_block_from(struct filerec *file,
+					    uint64_t loff);
 
 void init_hash_tree(struct hash_tree *tree);
 void free_hash_tree(struct hash_tree *tree);

@@ -39,6 +39,26 @@
 			p = &(*p)->rb_right;
 >>>
 
+# the block at an offset between two is the one before it
+# Not shipped: the partial search starts at an extent's first block with a
+# duplicate, and one before the extent is another extent's. Caught by
+# test_prop_a_files_blocks_walk_in_offset_order.
+<<<
+		if (block->b_loff >= loff) {
+			found = block;
+			n = n->rb_left;
+		} else {
+			n = n->rb_right;
+		}
+===
+		if (block->b_loff <= loff) {
+			found = block;
+			n = n->rb_right;
+		} else {
+			n = n->rb_left;
+		}
+>>>
+
 # ---------------------------------------------------------------- filerecs
 
 # ---------------------------------------------------------------- L4

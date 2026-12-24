@@ -125,11 +125,30 @@ static struct filerec *fd_file(struct fd_fixture *f, int64_t id,
  * fixture is broken rather than the code under test. */
 static struct file_block *fd_block(struct filerec *file, uint64_t loff)
 {
-	struct file_block *b = find_filerec_block(file, loff);
+	struct file_block *b = first_filerec_block_from(file, loff);
 
-	if (!b)
+	if (!b || b->b_loff != loff)
 		abort();
 	return b;
+}
+
+/* The search of the `len` bytes of `a` from `a_loff`, with work to spare. */
+static struct extent_search fd_search(struct fd_fixture *f, struct filerec *a,
+				      uint64_t a_loff, uint64_t len)
+{
+	struct file_block *first = fd_block(a, a_loff);
+
+	return (struct extent_search){
+		.file = a, .first = first, .todo = first, .end = a_loff + len,
+		.free_start = true, .budget = UINT64_MAX, .res = &f->res };
+}
+
+static void fd_compare(struct fd_fixture *f, struct filerec *a, uint64_t a_loff,
+		       struct filerec *b, uint64_t b_loff, uint64_t len)
+{
+	struct extent_search s = fd_search(f, a, a_loff, len);
+
+	compare_extents(&s, fd_block(b, b_loff));
 }
 
 /*
@@ -150,8 +169,7 @@ MU_TEST(test_a_mismatch_splits_the_run_rather_than_ending_the_search) {
 	a = fd_file(&f, 1, left, ARRAY_SIZE(left), 0);
 	b = fd_file(&f, 2, right, ARRAY_SIZE(right), 0);
 
-	mu_check(compare_extents(a, fd_block(a, 0), b, fd_block(b, 0),
-				 FD_BLOCK * ARRAY_SIZE(left), &f.res) == 0);
+	fd_compare(&f, a, 0, b, 0, FD_BLOCK * ARRAY_SIZE(left));
 
 	/*
 	 * Each matching block is its own group of exactly one block, and
@@ -210,8 +228,7 @@ MU_TEST(test_each_side_of_a_match_records_its_own_offsets) {
 	a = fd_file_at(&f, 1, dg, early, ARRAY_SIZE(dg), 0);
 	b = fd_file_at(&f, 2, dg, late, ARRAY_SIZE(dg), 0);
 
-	mu_check(compare_extents(a, fd_block(a, 0), b, fd_block(b, FD_BLOCK * 2),
-				 FD_BLOCK * 8, &f.res) == 0);
+	fd_compare(&f, a, 0, b, FD_BLOCK * 2, FD_BLOCK * 8);
 
 	mu_check(f.res.num_dupes == 1);
 	d = only_group(&f.res);
@@ -259,8 +276,7 @@ MU_TEST(test_a_run_stops_where_the_blocks_stop_being_contiguous) {
 	a = fd_file_at(&f, 1, dg, gapless, ARRAY_SIZE(dg), 0);
 	b = fd_file_at(&f, 2, dg, holed, ARRAY_SIZE(dg), 0);
 
-	mu_check(compare_extents(a, fd_block(a, 0), b, fd_block(b, 0),
-				 FD_BLOCK * 4, &f.res) == 0);
+	fd_compare(&f, a, 0, b, 0, FD_BLOCK * 4);
 
 	/*
 	 * Exactly one group of exactly two blocks, starting at zero. The third
@@ -276,6 +292,341 @@ MU_TEST(test_a_run_stops_where_the_blocks_stop_being_contiguous) {
 	mu_check(f.res.num_extents == 2);
 	list_for_each_entry(e, &d->de_extents, e_list)
 		mu_check(e->e_loff == 0);
+}
+
+/*
+ * Every run of equal blocks of the two ranges is recorded, and nothing else,
+ * against a model that compares slot by slot.
+ *
+ * A slot is a block of a random digest or none at all: only blocks with a
+ * duplicate are in the trees, so a differing block is usually a gap there, and
+ * the search used to end at the first one. The two files start at different
+ * offsets, so a side mix-up shows, and their gaps differ, so either side is
+ * the one behind. The range compared ends anywhere, also inside a block: that
+ * block is no part of any run.
+ */
+#define FD_SLOTS	10
+MU_TEST(test_prop_the_search_finds_every_run_of_equal_blocks) {
+	declare_prop(p, 400);
+
+	while (prop_next(&p)) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		unsigned int dg[2][FD_SLOTS], packed[2][FD_SLOTS];
+		uint64_t offs[2][FD_SLOTS], base[2];
+		struct filerec *file[2];
+		uint64_t len = prop_range(&p, 1, FD_SLOTS * FD_BLOCK);
+		unsigned int runs = 0, recorded = 0;
+		struct rb_node *n;
+
+		fd_begin(&f);
+		for (unsigned int s = 0; s < 2; s++) {
+			unsigned int k = 0;
+
+			base[s] = (s * 20 + prop_below(&p, 5)) * FD_BLOCK;
+			for (unsigned int i = 0; i < FD_SLOTS; i++) {
+				/* 0: no block. The first pair matches, as the
+				 * caller's always does. */
+				dg[s][i] = i ? prop_below(&p, 3) : 1;
+				if (!dg[s][i])
+					continue;
+				packed[s][k] = dg[s][i];
+				offs[s][k++] = base[s] + i * FD_BLOCK;
+			}
+			file[s] = fd_file_at(&f, s + 1, packed[s], offs[s], k, 0);
+		}
+		fd_compare(&f, file[0], base[0], file[1], base[1], len);
+
+		for (unsigned int i = 0; i < FD_SLOTS; ) {
+			unsigned int e = i;
+			bool found = false;
+
+			while (e < FD_SLOTS && (e + 1) * FD_BLOCK <= len &&
+			       dg[0][e] && dg[0][e] == dg[1][e])
+				e++;
+			if (e == i) {
+				i++;
+				continue;
+			}
+			for (n = rb_first(&f.res.root); n; n = rb_next(n)) {
+				struct dupe_extents *d = rb_entry(n,
+					struct dupe_extents, de_node);
+				struct extent *x;
+				unsigned int sides = 0;
+
+				if (d->de_len != (e - i) * FD_BLOCK)
+					continue;
+				list_for_each_entry(x, &d->de_extents, e_list)
+					for (unsigned int s = 0; s < 2; s++)
+						if (x->e_file == file[s] &&
+						    x->e_loff == base[s] +
+								i * FD_BLOCK)
+							sides |= 1u << s;
+				found |= sides == 3;
+			}
+			prop_check(&p, found);
+			runs++;
+			i = e;
+		}
+		for (n = rb_first(&f.res.root); n; n = rb_next(n))
+			recorded += rb_entry(n, struct dupe_extents,
+					     de_node)->de_num_dupes;
+		prop_check(&p, recorded == 2 * runs);
+		prop_check(&p, f.res.num_extents == 2 * runs);
+	}
+}
+
+/* The files of `res` that hold a member at `loff`. */
+static unsigned int fd_members_at(struct results_tree *res, uint64_t loff)
+{
+	unsigned int n = 0;
+
+	for (struct rb_node *r = rb_first(&res->root); r; r = rb_next(r)) {
+		struct extent *e;
+
+		list_for_each_entry(e, &rb_entry(r, struct dupe_extents,
+						 de_node)->de_extents, e_list)
+			n += e->e_loff == loff;
+	}
+	return n;
+}
+
+/*
+ * The work past each pair's first gap has a limit per extent, or a block with
+ * many copies (zeroes) would cost a walk over the extent for each. Up to the
+ * gap it is free: every copy of the extent's first block is recorded.
+ *
+ * Block 1 has no copy, so going on costs one step per file, for block 2, and
+ * only the last file has that one equal: at the limit it is still found.
+ */
+MU_TEST(test_going_on_after_a_gap_is_limited_per_extent) {
+	static const unsigned int dg[] = { 1, 3 }, other[] = { 1, 9 };
+	static const uint64_t offs[] = { 0, FD_BLOCK * 2 };
+	const unsigned int limit = SEARCH_MAX_WALKS * 3;
+
+	for (unsigned int over = 0; over < 2; over++) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		struct file_extent ext = { .loff = 0, .len = FD_BLOCK * 3 };
+		const unsigned int others = limit - 1 + over;
+		struct filerec *a;
+
+		fd_begin(&f);
+		a = fd_file_at(&f, 1, dg, offs, 2, 0);
+		for (unsigned int i = 0; i < others; i++)
+			fd_file_at(&f, i + 2, other, offs, 2, 0);
+		fd_file_at(&f, others + 2, dg, offs, 2, 0);
+
+		search_extent(a, &ext, &f.res);
+		mu_check(fd_members_at(&f.res, 0) == others + 2);
+		mu_check(fd_members_at(&f.res, FD_BLOCK * 2) == (over ? 0 : 2));
+	}
+}
+
+/*
+ * The same limit for a search that starts past the extent's first block, where
+ * every step is paid: two per file here. The extent ends inside a block, and
+ * the limit rounds that one up.
+ */
+MU_TEST(test_a_search_from_a_later_block_is_limited_per_extent) {
+	static const unsigned int dg[] = { 1, 3 }, other[] = { 1, 9 };
+	static const uint64_t offs[] = { FD_BLOCK, FD_BLOCK * 2 };
+	const unsigned int limit = SEARCH_MAX_WALKS * 3;
+
+	for (unsigned int over = 0; over < 2; over++) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		struct file_extent ext = { .loff = 0, .len = FD_BLOCK * 2 + 100 };
+		const unsigned int others = limit / 2 - 1 + over;
+		struct filerec *a;
+
+		fd_begin(&f);
+		a = fd_file_at(&f, 1, dg, offs, 2, 100);
+		for (unsigned int i = 0; i < others; i++)
+			fd_file_at(&f, i + 2, other, offs, 2, 100);
+		fd_file_at(&f, others + 2, dg, offs, 2, 100);
+
+		search_extent(a, &ext, &f.res);
+		/* The first copy matched block 1; none is recorded again. */
+		mu_check(fd_members_at(&f.res, FD_BLOCK) == 2);
+		mu_check(fd_members_at(&f.res, FD_BLOCK * 2) == (over ? 0 : 2));
+	}
+}
+
+/*
+ * A budget that runs out inside a run records the part compared so far, and
+ * the steps are counted down exactly.
+ */
+MU_TEST(test_a_spent_budget_ends_the_run_where_it_stands) {
+	static const unsigned int dg[] = { 1, 2, 3, 4 };
+
+	/* Without a gap the whole run is free, if the caller says so. */
+	for (unsigned int free_start = 0; free_start < 2; free_start++) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		struct extent_search s;
+		struct filerec *a, *b;
+
+		fd_begin(&f);
+		a = fd_file(&f, 1, dg, ARRAY_SIZE(dg), 0);
+		b = fd_file(&f, 2, dg, ARRAY_SIZE(dg), 0);
+		s = fd_search(&f, a, 0, FD_BLOCK * ARRAY_SIZE(dg));
+		s.free_start = free_start;
+		s.budget = 3;
+
+		compare_extents(&s, fd_block(b, 0));
+		mu_check(s.budget == (free_start ? 3 : 0));
+		mu_check(only_group(&f.res)->de_len ==
+			 FD_BLOCK * (free_start ? 4 : 3));
+	}
+}
+
+/*
+ * Past the first gap, a run takes only blocks no earlier copy matched. Two
+ * files' versions differ in different places, so the overlapping runs of every
+ * pair grew with the square of the versions, each shared by the dedupe phase
+ * again. Up to the first gap all are recorded. Once every block is matched
+ * nothing more is walked.
+ *
+ *   slot  0 1 2 3 4
+ *   a     1 - 3 4 5
+ *   b     1 - 3 9 5
+ *   c     1 - 3 4 5
+ */
+MU_TEST(test_a_later_copy_adds_only_the_blocks_not_matched_yet) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	static const unsigned int same[] = { 1, 3, 4, 5 };
+	static const unsigned int differs[] = { 1, 3, 9, 5 };
+	static const uint64_t offs[] = { 0, FD_BLOCK * 2, FD_BLOCK * 3,
+					 FD_BLOCK * 4 };
+	struct filerec *a, *b, *c;
+	struct extent_search s;
+
+	fd_begin(&f);
+	a = fd_file_at(&f, 1, same, offs, 4, 0);
+	b = fd_file_at(&f, 2, differs, offs, 4, 0);
+	c = fd_file_at(&f, 3, same, offs, 4, 0);
+	s = fd_search(&f, a, 0, FD_BLOCK * 5);
+	s.budget = 100;
+
+	compare_extents(&s, fd_block(b, 0));
+	mu_check(s.budget == 97);
+	mu_check(f.res.num_dupes == 3 && f.res.num_extents == 6);
+
+	compare_extents(&s, fd_block(c, 0));
+	mu_check(fd_members_at(&f.res, 0) == 3);
+	mu_check(fd_members_at(&f.res, FD_BLOCK * 2) == 2);
+	mu_check(fd_members_at(&f.res, FD_BLOCK * 3) == 2);
+	mu_check(fd_members_at(&f.res, FD_BLOCK * 4) == 2);
+	mu_check(f.res.num_dupes == 4);
+	/* Slots 2 and 3; after that nothing is left to match. */
+	mu_check(s.budget == 95);
+
+	compare_extents(&s, fd_block(c, 0));
+	mu_check(s.budget == 95);
+}
+
+/*
+ * The search starts at the extent's first block that has a copy, not only at
+ * its first block, and stays inside the extent on both ends.
+ *
+ *   extent of a: [-, 2, 3, 4]  with a duplicate block before and after it
+ */
+MU_TEST(test_the_search_starts_at_the_extents_first_duplicate_block) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	static const unsigned int dg[] = { 1, 2, 3, 4, 5 };
+	static const uint64_t in_a[] = { 0, FD_BLOCK * 2, FD_BLOCK * 3,
+					 FD_BLOCK * 4, FD_BLOCK * 5 };
+	struct file_extent ext = { .loff = FD_BLOCK, .len = FD_BLOCK * 4 };
+	struct filerec *a, *b;
+	struct dupe_extents *d;
+	struct extent *e;
+
+	fd_begin(&f);
+	a = fd_file_at(&f, 1, dg, in_a, ARRAY_SIZE(dg), 0);
+	b = fd_file(&f, 2, dg, ARRAY_SIZE(dg), 0);
+
+	search_extent(a, &ext, &f.res);
+	d = only_group(&f.res);
+	mu_check(d->de_num_dupes == 2);
+	mu_check(d->de_len == FD_BLOCK * 3);
+	list_for_each_entry(e, &d->de_extents, e_list)
+		mu_check(e->e_loff == (e->e_file == b ? FD_BLOCK : FD_BLOCK * 2));
+
+	/* Nothing in the extent has a copy: the block after it is not its. */
+	free_results_tree(&f.res);
+	init_results_tree(&f.res);
+	ext.len = FD_BLOCK;
+	search_extent(a, &ext, &f.res);
+	mu_check(f.res.num_dupes == 0);
+}
+
+/*
+ * A difference is free too as long as neither side has a gap: two duplicate
+ * blocks that are not each other's. With the budget spent, the runs around it
+ * are found, and the one behind the gap in either file is not.
+ */
+MU_TEST(test_the_walk_is_free_up_to_the_first_gap) {
+	/* Slot 1 differs, slot 3 is missing in one of the files. */
+	static const unsigned int whole[] = { 1, 2, 3, 7, 4 };
+	static const unsigned int gappy[] = { 1, 9, 3, 4 };
+	static const uint64_t gap_at[] = { 0, FD_BLOCK, FD_BLOCK * 2,
+					   FD_BLOCK * 4 };
+
+	for (unsigned int side = 0; side < 2; side++) {
+		_cleanup_(fd_end) struct fd_fixture f;
+		struct extent_search s;
+		struct filerec *a, *b;
+
+		fd_begin(&f);
+		a = fd_file(&f, 1, whole, ARRAY_SIZE(whole), 0);
+		b = fd_file_at(&f, 2, gappy, gap_at, ARRAY_SIZE(gappy), 0);
+		if (side) {
+			struct filerec *t = a;
+
+			a = b;
+			b = t;
+		}
+		s = fd_search(&f, a, 0, FD_BLOCK * 5);
+		s.budget = 0;
+		compare_extents(&s, fd_block(b, 0));
+		mu_check(fd_members_at(&f.res, 0) == 2);
+		mu_check(fd_members_at(&f.res, FD_BLOCK * 2) == 2);
+		mu_check(f.res.num_extents == 4);
+	}
+}
+
+/*
+ * The budget goes to the copies at the extent's own offset first: those of a
+ * changed copy of the file. Here a padding file listed before it has more
+ * copies of the first block than the budget allows walks, each reaching a
+ * gap, and the changed copy's run after its gap is still found.
+ */
+MU_TEST(test_a_copy_at_the_same_offset_is_searched_first) {
+	_cleanup_(fd_end) struct fd_fixture f;
+	static const unsigned int dg[] = { 1, 3 };
+	static const uint64_t offs[] = { 0, FD_BLOCK * 2 };
+	enum { COPIES = SEARCH_MAX_WALKS * 3 + 10 };
+	static unsigned int pad[COPIES];
+	static uint64_t pad_at[COPIES];
+	struct file_extent ext = { .loff = 0, .len = FD_BLOCK * 3 };
+	struct filerec *a, *b;
+	unsigned int found = 0;
+
+	for (unsigned int i = 0; i < COPIES; i++) {
+		pad[i] = 1;
+		pad_at[i] = FD_BLOCK * 2 * (i + 1);
+	}
+	fd_begin(&f);
+	fd_file_at(&f, 1, pad, pad_at, COPIES, 0);
+	a = fd_file_at(&f, 2, dg, offs, 2, 0);
+	b = fd_file_at(&f, 3, dg, offs, 2, 0);
+
+	search_extent(a, &ext, &f.res);
+	for (struct rb_node *n = rb_first(&f.res.root); n; n = rb_next(n)) {
+		struct extent *e;
+
+		list_for_each_entry(e, &rb_entry(n, struct dupe_extents,
+						 de_node)->de_extents, e_list)
+			found += e->e_file == b && e->e_loff == FD_BLOCK * 2;
+	}
+	mu_check(found == 1);
 }
 
 /*
@@ -297,8 +648,7 @@ MU_TEST(test_a_short_final_block_shortens_the_recorded_run) {
 	b = fd_file(&f, 2, dg, ARRAY_SIZE(dg), 1000);
 	mu_check(a->size == FD_BLOCK + 1000);
 
-	mu_check(compare_extents(a, fd_block(a, 0), b, fd_block(b, 0),
-				 FD_BLOCK * 2, &f.res) == 0);
+	fd_compare(&f, a, 0, b, 0, FD_BLOCK * 2);
 
 	mu_check(f.res.num_dupes == 1);
 	d = only_group(&f.res);

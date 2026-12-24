@@ -15,47 +15,45 @@
 # tests.c #includes, so they are called directly rather than through the thread
 # pool and the database that drive them in production.
 
-# ---------------------------------------------------------------- the fix
+# ---------------------------------------------------------------- the walk
 
-# the match starts before the fast-forward instead of after it
-# This is the bug these tests found. The loop's whole job is to skip blocks
-# whose digests disagree; recording the position from *before* it makes the
-# match begin inside that gap. The range then covers bytes that differ, so
-# FIDEDUPERANGE refuses the whole request - and the genuinely matching tail it
-# was folded into is never deduplicated on its own. Partial mode quietly finds
-# less than it should, and nothing anywhere says so.
+# a later run starts where the one before it did
+# These tests' first find, as this code would spell it: a run's start was kept
+# from before the blocks that differ. The range then covers bytes that differ,
+# so FIDEDUPERANGE refuses the whole request - and the genuinely matching tail
+# it was folded into is never deduplicated on its own. Partial mode quietly
+# finds less than it should, and nothing anywhere says so.
 <<<
-	while (block->b_parent != orig->b_parent && block->b_loff < extent_end) {
-		/*
-		 * Check that we don't walk off either tree
-		 */
-		if (end_of_block_list(orig) || end_of_block_list(block))
-			return 0;
-
-		orig = get_next_block(orig);
-		block = get_next_block(block);
-	}
-	/*
-	 * *After* the fast-forward, not before: the match starts where the
-	 * digests start agreeing. Recording the pre-skip position instead
-	 * hands the kernel a range whose bytes differ, which it byte-verifies
-	 * and refuses whole - taking the genuinely matching tail down with it.
-	 */
-	start[0] = orig;
-	start[1] = block;
+				record_match(s->res, match_id, s->file,
+					     copy->b_file, start, end);
+				start[0] = NULL;
 ===
-	start[0] = orig;
-	start[1] = block;
-	while (block->b_parent != orig->b_parent && block->b_loff < extent_end) {
-		/*
-		 * Check that we don't walk off either tree
-		 */
-		if (end_of_block_list(orig) || end_of_block_list(block))
-			return 0;
+				record_match(s->res, match_id, s->file,
+					     copy->b_file, start, end);
+>>>
 
-		orig = get_next_block(orig);
-		block = get_next_block(block);
-	}
+# the search of a pair ends at the first gap
+# Only blocks with a duplicate are in the trees, so a changed block is a gap
+# there. With one changed block near its start, a 32 MiB pair shared 1 of its
+# 8192 blocks, in every run. Caught by
+# test_prop_the_search_finds_every_run_of_equal_blocks.
+<<<
+		if (orig_off != next_off || walk_off != next_off)
+			paying = true;
+===
+		if (orig_off != next_off || walk_off != next_off)
+			break;
+>>>
+
+# an extent whose first block has no copy is not searched
+# The changed block at the very start: nothing of the extent was found.
+# Caught by test_the_search_starts_at_the_extents_first_duplicate_block.
+<<<
+	if (!block || block->b_loff >= s.end)
+		return;
+===
+	if (!block || block->b_loff != extent->loff)
+		return;
 >>>
 
 # ---------------------------------------------------------------- ranges
@@ -89,16 +87,79 @@
 	return blocksize;
 >>>
 
-# a run is allowed to continue over a gap in either file
-# The two files' blocks have to stay contiguous as well as matching: a run that
-# jumps a hole describes a range containing bytes that were never compared.
+# a run is allowed to continue over a gap
+# A run that jumps a hole or a changed block describes a range containing bytes
+# that were never compared.
 <<<
-		if (orig->b_loff != (orig_blkno + blocksize) ||
-		    block->b_loff != (walk_blkno + blocksize)) {
-			matchmore = false;
-			break;
-		}
+			if (start[0] &&
+			    orig->b_loff != end[0]->b_loff + blocksize) {
 ===
+			if (0) {
+>>>
+
+# Not shipped, each written for the walk over gaps:
+
+# blocks at different distances from the start are taken for a pair
+# With a gap in one file only, the two sides of a run drift apart: the recorded
+# ranges have different lengths, and one of them covers a hole. Caught by
+# test_prop_the_search_finds_every_run_of_equal_blocks.
+<<<
+		if (orig_off == walk_off && orig->b_parent == walk->b_parent &&
+===
+		if (orig->b_parent == walk->b_parent &&
+>>>
+
+# the block the extent ends in belongs to the run
+# Its tail is another extent's, or past the end of the file. Caught by
+# test_prop_the_search_finds_every_run_of_equal_blocks.
+<<<
+		if (orig->b_loff + block_len(orig) > s->end)
+===
+		if (orig->b_loff >= s->end)
+>>>
+
+# ---------------------------------------------------------------- the limits
+#
+# Not shipped: what going on after a gap could cost.
+
+# going on after a gap costs nothing
+# One walk over the extent per copy of a padding block, of which there may be
+# as many as blocks. Caught by test_going_on_after_a_gap_is_limited_per_extent.
+<<<
+			s->budget--;
+===
+>>>
+
+# the walk up to the first gap is paid too
+# Copies past the limit are then not compared at all, and the search finds
+# less than it did when it ended at the gap. Caught by
+# test_the_walk_is_free_up_to_the_first_gap.
+<<<
+	bool paying = !s->free_start;
+===
+	bool paying = true;
+>>>
+
+# a run past the gap takes blocks matched before
+# Of 300 versions of one file each pair differs in other places, and the
+# dedupe phase got every overlapping run of every pair. Caught by
+# test_a_later_copy_adds_only_the_blocks_not_matched_yet.
+<<<
+		    !(paying && orig->b_matched)) {
+===
+		    true) {
+>>>
+
+# the copies are searched in list order
+# The copies of a padding block in another file spend the budget before the
+# changed copy of this one is reached. Caught by
+# test_a_copy_at_the_same_offset_is_searched_first.
+<<<
+			if ((copy->b_loff == block->b_loff) != same_off)
+				continue;
+===
+			if (!same_off)
+				continue;
 >>>
 
 # ---------------------------------------------------------------- the pool

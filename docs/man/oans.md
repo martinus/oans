@@ -238,7 +238,10 @@ file is recorded once.
 
     **[no]partial**
       ~ Also compare *portions* of extents (block-level matching), finding
-        dedupe that pure extent matching misses. Powerful but CPU-intensive and
+        dedupe that pure extent matching misses. Two extents that differ in a
+        few blocks share all the runs of equal blocks between them. For a
+        block with very many copies, such as one of zeroes, not every copy is
+        compared to its end. Powerful but CPU-intensive and
         larger on disk. Default
         **off**. (This path is under active development and its semantics may
         change.)
