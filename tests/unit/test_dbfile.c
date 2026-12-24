@@ -855,6 +855,30 @@ MU_TEST(test_dbfile_has_scan_config_asks_without_writing) {
 	}
 }
 
+/* An SQLite as those build it, whatever this one's default. */
+static int connect_secure_delete(sqlite3 *db, char **err, const void *api)
+{
+	(void)err, (void)api;
+	return sqlite3_exec(db, "PRAGMA secure_delete = ON", NULL, NULL, NULL);
+}
+
+/*
+ * Distributions build SQLite with secure_delete on, which writes every page a
+ * delete frees once more, as zeros: a rebuild wrote the whole old file.
+ */
+MU_TEST(test_dbfile_freed_pages_are_not_overwritten) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+
+	of_begin(&f);
+	sqlite3_auto_extension((void (*)(void))connect_secure_delete);
+	db = of_open(&f, OPEN_SCAN, false);
+	sqlite3_cancel_auto_extension((void (*)(void))connect_secure_delete);
+	mu_check(db != NULL);
+	mu_assert_int_eq(0, (int)dbfile_query_u64(db->db,
+						  "PRAGMA secure_delete"));
+}
+
 /* A number past what the key's type holds is not read as its low 32 bits. */
 MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
 	_cleanup_(of_end) struct open_fixture f;

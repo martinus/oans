@@ -544,6 +544,17 @@ static int dbfile_set_modes(sqlite3 *db, bool readonly)
 		return ret;
 	}
 
+	/*
+	 * Distributions build SQLite with secure_delete on: every page a DELETE
+	 * or DROP frees is then overwritten with zeros, through the WAL. A
+	 * rebuild wrote the whole old file that way before its first new row.
+	 */
+	ret = sqlite3_exec(db, "PRAGMA secure_delete = OFF", NULL, NULL, NULL);
+	if (ret) {
+		perror_sqlite(ret, "configuring database (secure delete)");
+		return ret;
+	}
+
 	char cache_pragma[48];
 	snprintf(cache_pragma, sizeof(cache_pragma),
 		 "PRAGMA cache_size = -%d", DB_CACHE_KB_DEFAULT);

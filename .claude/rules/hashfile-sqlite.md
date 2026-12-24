@@ -32,6 +32,7 @@ paths:
 
 - `cache_size = -65536` (64 MB, `DB_CACHE_KB_DEFAULT`) on every connection (listing, writer, dedupe loader; the search pool gets `DB_CACHE_KB_SEARCH`; walkers open none) dominates peak RSS. 256 -> 64 MB was perf-neutral, 16 MB ~3% slower: 64 MB is the floor; do not raise it without a measurement. At the first run's heap peak on 5.4M files SQLite held 73 MB; the walker queue, not the caches, sets the peak (`performance.md`, "Memory").
 - One batched read transaction, refreshed ~10 s, not one per file (`F_SETLK` ~2/file -> ~800 total, ~24% faster); the writer uses the same cadence. Reader and writer are separate connections (`db` vs `wdb`/`scan_writer`).
+- `PRAGMA secure_delete = OFF` on every connection (`dbfile_set_modes()`): Fedora's SQLite has it on, so each page a delete, a prune or a `drop table` frees is written once more as zeros, through the WAL. Rebuilding a 108 MB hashfile (`drop_schema()`, 330k files): peak WAL 108 -> 0.2 MB, written 300-375 -> 3.4 MB, sys 0.90 -> 0.16 s. Pinned by `test_dbfile_freed_pages_are_not_overwritten`, which turns it on first, since other builds default to off.
 
 # Scan writer units (#274)
 

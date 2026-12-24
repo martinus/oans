@@ -587,6 +587,16 @@ name = 'config') or "
 ===
 >>>
 
+# a rebuild writes the whole old file through the WAL as zeros
+# Shipped up to 1.16.1 on an SQLite built with secure_delete on, for every page
+# a prune or a vacuum freed. Caught by
+# test_dbfile_freed_pages_are_not_overwritten.
+<<<
+	ret = sqlite3_exec(db, "PRAGMA secure_delete = OFF", NULL, NULL, NULL);
+===
+	ret = 0;
+>>>
+
 # a failed ALTER always means the column is there
 # Shipped up to 1.16.1, which ignored its result: on a full disk the hashfile
 # had the brand and not the column. Caught by
