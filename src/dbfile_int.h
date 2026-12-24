@@ -39,7 +39,6 @@ struct stmts {
 	sqlite3_stmt *count_files;
 	sqlite3_stmt *get_max_dedupe_seq;
 	sqlite3_stmt *delete_unscanned_files;
-	sqlite3_stmt *rename_file;
 	sqlite3_stmt *write_checkpoint;
 	sqlite3_stmt *select_checkpoint;
 	sqlite3_stmt *delete_checkpoint;

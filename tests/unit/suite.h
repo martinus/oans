@@ -97,7 +97,7 @@
  */
 #define MU_RUN(test) do { void test(void); MU_RUN_TEST(test); } while (0)
 
-/* Set by main() from argv[0]; one test hands it to is_file_renamed(). */
+/* Set by main() from argv[0]; test_dbfile.c looks for its fixtures there. */
 extern char *exec_path;
 
 #include "fixtures.h"

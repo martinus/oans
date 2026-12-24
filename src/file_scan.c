@@ -324,19 +324,26 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	return ret;
 }
 
-static inline bool is_file_renamed(const char *path_in_db, const char *path)
+/*
+ * Whether the inode visited as `path` (st) is gone from the path its row names.
+ *
+ * Another link still at the stored path means a hard link, and the row stands.
+ * Any other inode there does not: the file was renamed and its old name taken
+ * (two files swapped, a log rotated). A row kept under that name would send the
+ * dedupe phase to the wrong file, and be deleted once the name's new owner is
+ * stored. The device tells btrfs subvolumes apart, whose inode numbers repeat.
+ */
+static bool is_file_renamed(const char *path_in_db, const char *path,
+			    const struct walk_stat *st)
 {
-	struct stat st;
+	struct stat old;
 
 	if (!path_in_db || path_in_db[0] == '\0' || strcmp(path_in_db, path) == 0)
 		return false;
 
-	/*
-	 * Old path and new paths differs. Could be hardlink,
-	 * so we check if the old still exists (tolerating a >PATH_MAX
-	 * stored path, which the scan can now record - #117).
-	 */
-	return longpath_lstat(path_in_db, &st);
+	/* longpath: the scan records paths over PATH_MAX (#117). */
+	return longpath_lstat(path_in_db, &old) != 0 ||
+	       old.st_ino != st->ino || old.st_dev != st->dev;
 }
 
 /* Write one batched file row (struct scan_row). */
@@ -344,11 +351,6 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
 {
 	struct scan_row *r = arg;
 	struct file *dbfile = &r->f;
-
-	if (r->renamed && dbfile_rename_file(wdb, dbfile->id, dbfile->filename)) {
-		vprintf("dbfile_rename_file failed\n");
-		return -1;
-	}
 
 	/*
 	 * The file has a row from a previous run, which we rescan: drop its old
@@ -359,7 +361,13 @@ static int file_row_work(struct dbhandle *wdb, void *arg)
 	if (dbfile->id)
 		dbfile_remove_hashes(wdb, dbfile->id);
 
-	/* Upsert the file record */
+	/*
+	 * Replaces the row of this inode and the row holding this path, which
+	 * after a rename are two. Only ever delete a row by inserting its
+	 * replacement: SQLite takes the next id above every existing one, so
+	 * ids then only grow, and an id another file of this scan read or was
+	 * given never comes to name a different file.
+	 */
 	r->fileid = dbfile_store_file_info(wdb, dbfile);
 	return r->fileid ? 0 : -1;
 }
@@ -424,12 +432,11 @@ static void row_batch_flush(struct filescan *fs)
  * the hashing will fill in. Takes over dbfile->filename. Writes the batch once
  * it is full, or holds ROW_BATCH_BYTES of files.
  */
-static void row_batch_add(struct filescan *fs, struct file *dbfile,
-			  bool renamed)
+static void row_batch_add(struct filescan *fs, struct file *dbfile)
 {
 	struct scan_row_batch *b = &fs->rows;
 
-	b->rows[b->n++] = (struct scan_row){ .f = *dbfile, .renamed = renamed };
+	b->rows[b->n++] = (struct scan_row){ .f = *dbfile };
 	dbfile->filename = NULL;
 	b->bytes += dbfile->size;
 	if (b->n == ROW_BATCH_MAX || b->bytes >= ROW_BATCH_BYTES)
@@ -747,7 +754,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 		return 0;
 	}
 
-	file_renamed = is_file_renamed(dbfile.filename, path);
+	file_renamed = is_file_renamed(dbfile.filename, path, st);
 	unchanged = dbfile.mtime == st->mtime
 		    && dbfile.size == st->size;
 
@@ -788,7 +795,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 					   dbfile.filename, &resume);
 
 	if (!resumed) {
-		row_batch_add(fs, &dbfile, file_renamed);
+		row_batch_add(fs, &dbfile);
 		return 0;
 	}
 

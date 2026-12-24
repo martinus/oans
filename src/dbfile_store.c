@@ -557,34 +557,3 @@ out:
 	return ret;
 }
 
-int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path)
-{
-	int ret;
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.rename_file;
-
-	ret = sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
-	if (ret) {
-		perror_sqlite(ret, "binding values");
-		return ret;
-	}
-
-	ret = sqlite3_bind_int64(stmt, 2, csum_path(path));
-	if (ret) {
-		perror_sqlite(ret, "binding values");
-		return ret;
-	}
-
-	ret = sqlite3_bind_int64(stmt, 3, fileid);
-	if (ret) {
-		perror_sqlite(ret, "binding values");
-		return ret;
-	}
-
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "renaming a file");
-		return ret;
-	}
-
-	return 0;
-}

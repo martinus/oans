@@ -1266,10 +1266,6 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 "nr_extents = (select nr_extents from files where id = ?2), "		\
 "flags = ?3 where id = ?1;"
 	dbfile_prepare_stmt(copy_scanned_file, COPY_SCANNED_FILE);
-
-#define RENAME_FILE							\
-"update or replace files set filename = ?1, path_hash = ?2 where id = ?3;"
-	dbfile_prepare_stmt(rename_file, RENAME_FILE);
 	return result;
 
 err:

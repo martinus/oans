@@ -26,7 +26,7 @@ import collections
 import subprocess
 import sys
 
-OPS = ['dbfile_store_file_info', 'dbfile_remove_hashes', 'dbfile_rename_file',
+OPS = ['dbfile_store_file_info', 'dbfile_remove_hashes',
        'dbfile_store_extent_hashes', 'dbfile_store_block_hashes',
        'dbfile_update_scanned_file', 'dbfile_remove_checkpoint',
        'batch_commit', 'unit_begin', 'unit_end', 'unit_abort', 'sp_exec',

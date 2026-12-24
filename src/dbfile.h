@@ -433,7 +433,6 @@ int dbfile_remove_file(struct dbhandle *db, const char *filename);
 
 int dbfile_describe_file(struct dbhandle *db, uint64_t ino, uint64_t subvol,
 				struct file *dbfile);
-int dbfile_rename_file(struct dbhandle *db, int64_t fileid, char *path);
 
 /* A _cleanup_ handler for a `struct dbhandle *` that may be NULL. */
 static inline void dbfile_close_cleanup(struct dbhandle **db)

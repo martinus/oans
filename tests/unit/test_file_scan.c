@@ -68,20 +68,63 @@ MU_TEST(test_the_probe_skips_a_fifo_without_blocking) {
 	fs_lock_free(&lock);
 }
 
+/* Create `path` in the scratch directory, or hard-link it to `of`. */
+static void rn_make(char *path, size_t len, const char *name, const char *of)
+{
+	int fd;
+
+	if ((size_t)snprintf(path, len, "%s/oans-rn-%d-%s", test_scratch_dir(),
+			     (int)getpid(), name) >= len)
+		abort();
+	unlink(path);
+	if (of) {
+		if (link(of, path))
+			abort();
+		return;
+	}
+	fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+	if (fd == -1)
+		abort();
+	close(fd);
+}
+
+/*
+ * A file visited under another name than its row's is a hard link only while
+ * the old name still is that inode, on that device: the name may be gone, or
+ * be another file's by now (two files swapped, a log rotated).
+ */
 MU_TEST(test_is_file_renamed) {
-	char *new_path = "/tmp/somefile";
-	char *path_in_db = "/tmp/somefile";
+	char a[PATH_MAX], a_link[PATH_MAX], b[PATH_MAX], gone[PATH_MAX + 8];
+	struct walk_stat ws;
+	struct stat st;
+	bool same, none, link, other, elsewhere, missing;
 
-	mu_check(is_file_renamed(path_in_db, new_path) == false);
+	rn_make(a, sizeof(a), "a", NULL);
+	rn_make(a_link, sizeof(a_link), "a_link", a);
+	rn_make(b, sizeof(b), "b", NULL);
+	snprintf(gone, sizeof(gone), "%s.gone", a);
+	if (stat(a, &st))
+		abort();
+	ws = (struct walk_stat){ .ino = st.st_ino, .dev = st.st_dev };
 
-	path_in_db = "/tmp/anotherfile";
-	mu_check(is_file_renamed(path_in_db, new_path) == true);
+	same = is_file_renamed(a, a, &ws);
+	none = is_file_renamed(NULL, a, &ws);
+	link = is_file_renamed(a_link, a, &ws);
+	other = is_file_renamed(b, a, &ws);
+	missing = is_file_renamed(gone, a, &ws);
+	/* Another subvolume's inode of the same number. */
+	ws.dev++;
+	elsewhere = is_file_renamed(a_link, a, &ws);
+	unlink(a);
+	unlink(a_link);
+	unlink(b);
 
-	/*
-	 * Diffents path but the old one still exists.
-	 * We use our own file to simulate a hard link
-	 */
-	mu_check(is_file_renamed(exec_path, new_path) == false);
+	mu_check(!same);
+	mu_check(!none);
+	mu_check(!link);
+	mu_check(other);
+	mu_check(missing);
+	mu_check(elsewhere);
 }
 
 /*
@@ -169,7 +212,7 @@ static void rb_add_sized(struct filescan *fs, const char *name, uint64_t ino,
 
 	if (file_set_filename(&f, name))
 		abort();
-	row_batch_add(fs, &f, false);
+	row_batch_add(fs, &f);
 	mu_check(f.filename == NULL);	/* the batch owns it */
 }
 
@@ -345,6 +388,49 @@ MU_TEST(test_a_hardlink_to_a_waiting_row_is_skipped) {
 	mu_assert_int_eq(0, __scan_file(&fs, "/rb/link2", db, &st));
 	mu_assert_int_eq(0, fs.rows.n);
 	mu_assert_int_eq(1, rb_queued(&fs, ids, 2));
+}
+
+/*
+ * Two files swapped: each one's row holds the other's path by now. Storing the
+ * first replaces both old rows, and the second comes with an id read before
+ * that. It must get a row of its own, and leave the first one's alone: a
+ * worker is about to write the first file's hashes under the id it was given.
+ */
+MU_TEST(test_two_swapped_files_each_get_a_row_of_their_own) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	_cleanup_(rb_free) struct filescan fs;
+	int64_t ids[3] = {0}, was_a, was_b;
+	struct file a = {0}, b = {0}, got = {0};
+
+	was_a = put_file(db, "/rb/sw_a", 910461, 0);
+	was_b = put_file(db, "/rb/sw_b", 910462, 0);
+	mu_check(was_b > was_a);
+	rb_init(&fs);
+	/* First the one taking the path of the highest id: reuse shows there. */
+	a = (struct file){ .id = was_a, .ino = 910461, .size = 4096,
+			   .mtime = 1, .dedupe_seq = 1 };
+	b = (struct file){ .id = was_b, .ino = 910462, .size = 4096,
+			   .mtime = 1, .dedupe_seq = 1 };
+	if (file_set_filename(&a, "/rb/sw_b") ||
+	    file_set_filename(&b, "/rb/sw_a"))
+		abort();
+	row_batch_add(&fs, &a);
+	row_batch_add(&fs, &b);
+	row_batch_flush(&fs);
+
+	mu_assert_int_eq(2, rb_queued(&fs, ids, 3));
+	/* New ids, never one a file of this scan already had. */
+	mu_check(ids[0] > was_b);
+	mu_check(ids[1] > ids[0]);
+
+	mu_assert_int_eq(0, dbfile_describe_file(db, 910461, 0, &got));
+	mu_check(got.id == ids[0]);
+	mu_assert_string_eq("/rb/sw_b", got.filename);
+	file_cleanup(&got);
+	mu_assert_int_eq(0, dbfile_describe_file(db, 910462, 0, &got));
+	mu_check(got.id == ids[1]);
+	mu_assert_string_eq("/rb/sw_a", got.filename);
+	file_cleanup(&got);
 }
 
 /*

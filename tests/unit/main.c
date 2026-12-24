@@ -94,6 +94,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_saves_no_extent_state_between_extents);
 	MU_RUN(test_block_len);
 	MU_RUN(test_is_file_renamed);
+	MU_RUN(test_two_swapped_files_each_get_a_row_of_their_own);
 	MU_RUN(test_seen_inode);
 	MU_RUN(test_seen_files);
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);

@@ -22,6 +22,41 @@
 	abort_on(!S_ISREG(st->mode));
 >>>
 
+# ---------------------------------------------------------------- renames
+
+# a renamed file whose old name another file has reads as a hard link
+# Two files swapped, a rotated log: the row keeps the old name, which is another
+# file's, and one of the two ends without a row or with the other's digest.
+# Caught by test_is_file_renamed.
+<<<
+	return longpath_lstat(path_in_db, &old) != 0 ||
+	       old.st_ino != st->ino || old.st_dev != st->dev;
+===
+	return longpath_lstat(path_in_db, &old) != 0;
+>>>
+
+# the old name is compared by inode number only (not shipped)
+# btrfs repeats inode numbers in every snapshot. Caught by test_is_file_renamed.
+<<<
+	       old.st_ino != st->ino || old.st_dev != st->dev;
+===
+	       old.st_ino != st->ino;
+>>>
+
+# a rename deletes the row holding its new path before it stores its own
+# As `update or replace` did. With the highest id gone, SQLite hands it out
+# again, and the id another file read before that names this one. Caught by
+# test_two_swapped_files_each_get_a_row_of_their_own.
+<<< additive
+	if (dbfile->id)
+		dbfile_remove_hashes(wdb, dbfile->id);
+===
+	if (dbfile->id)
+		dbfile_remove_hashes(wdb, dbfile->id);
+	if (dbfile->id)
+		dbfile_remove_file(wdb, dbfile->filename);
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # The blocks below were written with the consumer's row batch (file rows

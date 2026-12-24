@@ -100,7 +100,6 @@ struct scan_consumer_stats {
 
 struct scan_row {
 	struct file	f;		/* the row; f.filename is the path, owned */
-	bool		renamed;	/* the stored row has another path */
 	int64_t		fileid;		/* out: 0 when it was not written */
 };
 
