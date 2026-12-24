@@ -34,9 +34,8 @@ struct dbfile_config;
 
 /*
  * SQLite application_id stamped into every oans hashfile ("oans" in ASCII).
- * oans requires this brand: dbfile_check() refuses any hashfile that does not
- * carry it (a foreign file, or a pre-brand/duperemove one). A brand-new empty
- * hashfile is stamped before the check; existing files must already carry it.
+ * oans works only on a file that carries it: dbfile_identify() sorts out what
+ * else a file can be, and only an empty one or one a scan rebuilds gets it.
  */
 #define OANS_APP_ID	0x6f616e73
 

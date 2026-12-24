@@ -362,49 +362,44 @@
 # Shipped up to 1.16.1, which made such files and refused them ever after.
 # Caught by test_dbfile_identify_knows_what_a_killed_first_run_left.
 <<<
-	if (!ret && stranded)
-		*kind = HASHFILE_OLD;
+	if (!ret && !v)
+		ret = is_stranded(db, &v);
 ===
-	(void)stranded;
 >>>
 
 # a half-made hashfile is known by its table names alone
-# Not shipped, as are the next two: a rebuild drops every table, so what it
+# Not shipped, as are the next three: a rebuild drops every table, so what it
 # takes for oans's leftovers must be nobody else's data. Caught by the same test.
 <<<
-		if (!ours)
-			return 0;
+name = 'config' and sql = "
+		"'CREATE TABLE config(keyname TEXT PRIMARY KEY NOT NULL, "
+		"keyval BLOB, UNIQUE(keyname))') or "
 ===
+name = 'config') or "
 >>>
 
 # a half-made hashfile may have rows
 <<<
-		if (ret || v)
-			return ret;
-	}
-	if (ret != SQLITE_DONE)
+	*stranded = !ret && !v;
 ===
-		if (ret)
-			return ret;
-	}
-	if (ret != SQLITE_DONE)
+	*stranded = !ret;
+>>>
+
+# a half-made hashfile may have tables of somebody's
+<<<
+		"(type = 'table' and name in ('files', 'extents', 'blocks', "
+		"'scan_roots', 'scan_excludes', 'scan_checkpoints', "
+		"'run_history')) or "
+===
+		"type = 'table' or "
 >>>
 
 # a half-made hashfile may have views and triggers of somebody's
-<<<
-			"type not in ('table', 'index') or (type = 'index' and "
+<<< additive
+		"not ((type = 'table' and name = 'config' and sql = "
 ===
-			"(type = 'index' and "
->>>
-
-# the files table with its added column is not oans's
-# Never shipped: ALTER puts a new column before the constraints, so comparing
-# the whole statement refuses a run killed after the upgrade. Caught by
-# test_dbfile_identify_knows_what_a_killed_first_run_left.
-<<<
-		CREATE_TABLE_CONFIG, CREATE_FILES_HEAD, CREATE_TABLE_EXTENTS,
-===
-		CREATE_TABLE_CONFIG, CREATE_TABLE_FILES, CREATE_TABLE_EXTENTS,
+		"type in ('table', 'index') and "
+		"not ((type = 'table' and name = 'config' and sql = "
 >>>
 
 # the hashfile is created statement by statement
@@ -419,7 +414,7 @@
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind == HASHFILE_OLD);
+		ret = prepare_in_trans(db, filename, spec, kind);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 ===
@@ -427,7 +422,7 @@
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind == HASHFILE_OLD);
+		ret = prepare_in_trans(db, filename, spec, kind);
 >>>
 
 # what the file is, is asked before the write lock only
@@ -459,9 +454,9 @@
 # Shipped up to 1.16.1: every row went, not the one path. Caught by
 # test_dbfile_only_a_scans_open_rebuilds, as are the next three.
 <<<
-		if (rebuild && spec->mode != OPEN_SCAN) {
+	if (*rebuild && mode != OPEN_SCAN) {
 ===
-		if (0) {
+	if (0) {
 >>>
 
 # -R takes duperemove's file for one to start over
@@ -477,9 +472,9 @@
 # Never shipped. The dedupe phase's second handle did too, and emptied the file
 # in the middle of the run.
 <<<
-		if (!rebuild && spec->mode == OPEN_SCAN) {
+	if (*rebuild || mode != OPEN_SCAN)
 ===
-		if (!rebuild) {
+	if (*rebuild)
 >>>
 
 # a handle opened for writing is a scan's
@@ -494,24 +489,24 @@
 # on. Caught by test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode, as are
 # the next three.
 <<<
-	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
-		cfg->blocksize = old.blocksize;
+		if (!spec->blocksize_given && blocksize_sound(old_bs))
+			cfg.blocksize = old_bs;
 ===
-	(void)old;
+		(void)old_bs;
 >>>
 
 # a rebuild ignores -b
 <<<
-	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
+		if (!spec->blocksize_given && blocksize_sound(old_bs))
 ===
-	if (blocksize_sound(old.blocksize))
+		if (blocksize_sound(old_bs))
 >>>
 
 # a rebuild keeps a damaged block size
 <<<
-	if (!spec->blocksize_given && blocksize_sound(old.blocksize))
+		if (!spec->blocksize_given && blocksize_sound(old_bs))
 ===
-	if (!spec->blocksize_given)
+		if (!spec->blocksize_given)
 >>>
 
 # an old file's mode changes before its rebuild does
@@ -528,13 +523,13 @@
 # Never shipped: it read "unknown error". Caught by
 # test_dbfile_a_rebuild_names_an_unreadable_scan_config.
 <<<
-	if (have < 0) {
-		/* escape-ok: oans's own --hashfile argument. */
+		if (have < 0) {
+			/* escape-ok: oans's own --hashfile argument. */
 ===
-	if (have < 0)
-		return SQLITE_ERROR;
-	if (0) {
-		/* escape-ok: oans's own --hashfile argument. */
+		if (have < 0)
+			return SQLITE_ERROR;
+		if (0) {
+			/* escape-ok: oans's own --hashfile argument. */
 >>>
 
 # an open that said why it failed adds that it cannot write
@@ -558,15 +553,11 @@
 # disk then left neither. Caught by
 # test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file.
 <<< additive
-	if (!ret)
-		ret = init_schema(db, cfg);
-	if (!ret && have > 0)
+	ret = rebuild ? drop_schema(db) : 0;
 ===
+	ret = rebuild ? drop_schema(db) : 0;
 	if (!ret)
 		ret = dbfile_exec(db, "commit; begin immediate");
-	if (!ret)
-		ret = init_schema(db, cfg);
-	if (!ret && have > 0)
 >>>
 
 # the rebuild loses the scan configuration
@@ -583,9 +574,17 @@
 # Never shipped: the rebuild went on without it. Caught by the same test, which
 # compares every success with an undisturbed one.
 <<<
-	if (have < 0) {
+		if (have < 0) {
 ===
-	if (0) {
+		if (0) {
+>>>
+
+# a rebuilt file keeps no brand
+# Not shipped: a duperemove file is rebuilt as unbranded as it was, and the next
+# run rebuilds it again. Caught by the same test.
+<<<
+		fresh = true;
+===
 >>>
 
 # a failed ALTER always means the column is there

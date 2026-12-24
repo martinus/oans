@@ -60,6 +60,19 @@ static struct scan_checkpoint mkcheckpoint(void *file_state, void *ext_state,
  */
 /* A digest that differs in every byte for each n, so a comparator reading the
  * wrong end of it still sees a difference. */
+/* An SQLite database that no oans opened, after `sql`. */
+static sqlite3 *raw_db(const char *path, const char *sql)
+{
+	sqlite3 *db = NULL;
+
+	/* No fsync: on a busy disk one takes a second. */
+	if (sqlite3_open(path, &db) ||
+	    sqlite3_exec(db, "PRAGMA synchronous = OFF", NULL, NULL, NULL) ||
+	    sqlite3_exec(db, sql, NULL, NULL, NULL))
+		abort();		/* the fixture is broken, not the code */
+	return db;
+}
+
 /*
  * What a --hashfile is, decided before anything writes to it (#275). A private
  * :memory: database per case, not memdb(): identification is about one file,
@@ -67,12 +80,9 @@ static struct scan_checkpoint mkcheckpoint(void *file_state, void *ext_state,
  */
 static enum hashfile_kind identify(const char *sql, int64_t *app_id)
 {
-	sqlite3 *db = NULL;
+	sqlite3 *db = raw_db(":memory:", sql);
 	enum hashfile_kind kind;
 
-	if (sqlite3_open(":memory:", &db) ||
-	    sqlite3_exec(db, sql, NULL, NULL, NULL))
-		abort();		/* the fixture is broken, not the code */
 	if (dbfile_identify(db, app_id, &kind))
 		abort();
 	sqlite3_close(db);
@@ -133,8 +143,8 @@ MU_TEST(test_dbfile_identify_touches_only_what_is_ours) {
 /*
  * What a first run that died left behind, up to 1.16.1: oans's tables, some or
  * all, no brand and no row. It is a hashfile to rebuild, whichever version
- * created it. One row, one object that is not oans's, or a table of the same
- * name made otherwise, and it may be somebody's data.
+ * created it. One row, one object of a name oans never used, or a `config` made
+ * otherwise, and it may be somebody's data.
  */
 MU_TEST(test_dbfile_identify_knows_what_a_killed_first_run_left) {
 #define STRANDED_ALL							\
@@ -150,10 +160,8 @@ MU_TEST(test_dbfile_identify_knows_what_a_killed_first_run_left) {
 	mu_check(identify(STRANDED_ALL "alter table files add column "
 			  "nr_extents integer not null default 0;"
 			  CREATE_FILES_DEDUPESEQ_INDEX, &id) == HASHFILE_OLD);
-	/* v1.2 to v1.6: five columns short, then added. */
-	mu_check(identify(CREATE_TABLE_CONFIG CREATE_RUN_HISTORY_V12 ");"
-			  "alter table run_history add column "
-			  "skip_permission integer not null default 0;", &id) ==
+	/* The other tables go by name: each version made them differently. */
+	mu_check(identify(CREATE_TABLE_CONFIG "create table files(a);", &id) ==
 		 HASHFILE_OLD);
 
 	mu_check(identify(STRANDED_ALL "insert into scan_roots values('/a');",
@@ -168,11 +176,37 @@ MU_TEST(test_dbfile_identify_knows_what_a_killed_first_run_left) {
 			  "begin select 1; end;", &id) == HASHFILE_FOREIGN);
 	mu_check(identify(STRANDED_ALL "create index i on files(size);", &id) ==
 		 HASHFILE_FOREIGN);
-	mu_check(identify(CREATE_TABLE_CONFIG "create table files(a);", &id) ==
-		 HASHFILE_FOREIGN);
 	mu_check(identify("create table config(keyname text, keyval);"
 			  CREATE_TABLE_FILES, &id) == HASHFILE_FOREIGN);
 #undef STRANDED_ALL
+}
+
+/*
+ * Every row of `sql`, tab-separated, one line each. False, with the reason in
+ * *err, when SQLite refuses the statement.
+ */
+static bool golden_rows(sqlite3 *db, GString *out, const char *sql, char **err)
+{
+	sqlite3_stmt *stmt = NULL;
+	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+
+	if (ret == SQLITE_OK) {
+		while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
+			for (int i = 0; i < sqlite3_column_count(stmt); i++) {
+				const unsigned char *v = sqlite3_column_text(stmt, i);
+
+				g_string_append_printf(out, "%s%s", i ? "\t" : "",
+						       v ? (const char *)v : "NULL");
+			}
+			g_string_append_c(out, '\n');
+		}
+		if (ret == SQLITE_DONE)
+			ret = SQLITE_OK;
+	}
+	if (ret != SQLITE_OK)
+		*err = g_strdup_printf("%s: %s", sql, sqlite3_errmsg(db));
+	sqlite3_finalize(stmt);
+	return ret == SQLITE_OK;
 }
 
 /* Everything in `db` a rebuild or a creation touches, as text. */
@@ -189,22 +223,11 @@ static char *db_text(sqlite3 *db)
 	GString *s = g_string_new(NULL);
 
 	for (size_t i = 0; i < ARRAY_SIZE(queries); i++) {
-		sqlite3_stmt *stmt = NULL;
+		char *err = NULL;
 
-		if (sqlite3_prepare_v2(db, queries[i], -1, &stmt, NULL)) {
-			g_string_append_printf(s, "[%zu: none]\n", i);
-			continue;
-		}
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			for (int c = 0; c < sqlite3_column_count(stmt); c++) {
-				const char *v = (const char *)
-					sqlite3_column_text(stmt, c);
-
-				g_string_append_printf(s, "%s|", v ? v : "-");
-			}
-			g_string_append_c(s, '\n');
-		}
-		sqlite3_finalize(stmt);
+		if (!golden_rows(db, s, queries[i], &err))
+			g_string_append_printf(s, "[%s]\n", err);
+		g_free(err);
 	}
 	return g_string_free(s, FALSE);
 }
@@ -230,17 +253,6 @@ static int deny_nth(void *arg, int action, const char *a, const char *b,
 	return ++n->seen == n->at ? SQLITE_DENY : SQLITE_OK;
 }
 
-/* A private in-memory database holding what `sql` makes. */
-static sqlite3 *private_db(const char *sql)
-{
-	sqlite3 *db = NULL;
-
-	if (sqlite3_open(":memory:", &db) ||
-	    sqlite3_exec(db, sql, NULL, NULL, NULL))
-		abort();
-	return db;
-}
-
 static int prepare_for_a_scan(sqlite3 *db)
 {
 	const struct open_spec spec = { .mode = OPEN_SCAN };
@@ -263,7 +275,7 @@ struct deny_result {
 static struct deny_result deny_each_step(const char *sql)
 {
 	struct deny_result r = {0};
-	sqlite3 *db = private_db(sql);
+	sqlite3 *db = raw_db(":memory:", sql);
 	bool saved_rebuilt = hashfile_rebuilt;
 	unsigned int saved_bs = blocksize;
 	struct capture c;
@@ -281,7 +293,7 @@ static struct deny_result deny_each_step(const char *sql)
 		int ret;
 
 		blocksize = saved_bs;
-		db = private_db(sql);
+		db = raw_db(":memory:", sql);
 		before = db_text(db);
 		sqlite3_set_authorizer(db, deny_nth, &n);
 		ret = prepare_for_a_scan(db);
@@ -309,6 +321,17 @@ static struct deny_result deny_each_step(const char *sql)
 	return r;
 }
 
+/* Every step was reached, more than `min_failed` of them fail the open, and
+ * none of those left a trace. */
+#define CHECK_DENY(r, min_failed) do {					\
+	mu_check((r).ended);						\
+	mu_check((r).failed > (min_failed));				\
+	mu_assert_int_eq(0, (int)(r).changed);				\
+	mu_assert_int_eq(0, (int)(r).open_trans);			\
+	mu_assert_int_eq(0, (int)(r).stuck);				\
+	mu_assert_int_eq(0, (int)(r).differs);				\
+} while (0)
+
 /*
  * A run that dies or fails to write while it creates its hashfile leaves an
  * empty one, which the next run creates again. Each table, the brand and the
@@ -317,16 +340,11 @@ static struct deny_result deny_each_step(const char *sql)
  */
 MU_TEST(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file) {
 	struct deny_result r = deny_each_step("select 1");
-	bool branded = g_str_has_prefix(r.done, "1868656243|\n");
+	bool branded = g_str_has_prefix(r.done, "1868656243\n");
 
 	g_free(r.done);
 	mu_check(branded);
-	mu_check(r.ended);
-	mu_check(r.failed > 30);	/* tables, brand and rows, each */
-	mu_assert_int_eq(0, (int)r.changed);
-	mu_assert_int_eq(0, (int)r.open_trans);
-	mu_assert_int_eq(0, (int)r.stuck);
-	mu_assert_int_eq(0, (int)r.differs);
+	CHECK_DENY(r, 30);	/* tables, brand and rows, each */
 }
 
 /* An unbranded hashfile with a file in it and a stored scan configuration. */
@@ -334,8 +352,9 @@ MU_TEST(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file) {
 	CREATE_TABLE_CONFIG CREATE_TABLE_FILES				\
 	CREATE_TABLE_SCAN_ROOTS CREATE_TABLE_SCAN_EXCLUDES		\
 	"insert into config values('version_major', 4), "		\
-	"('block_size', 8192), ('scan_config', 1), ('opt_run_dedupe', 1), "			\
-	"('opt_recurse', 1), ('opt_min_filesize', 4242);"		\
+	"('block_size', 8192), ('scan_config', 1), "			\
+	"('opt_run_dedupe', 1), ('opt_recurse', 1), "			\
+	"('opt_min_filesize', 4242);"					\
 	"insert into files(filename, path_hash, dedupe_seq) "		\
 	"values('/tree/a', 1, 1);"					\
 	"insert into scan_roots values('/tree');"			\
@@ -350,24 +369,19 @@ MU_TEST(test_dbfile_a_creation_that_fails_anywhere_leaves_an_empty_file) {
  */
 MU_TEST(test_dbfile_a_rebuild_that_fails_anywhere_leaves_the_old_file) {
 	struct deny_result r = deny_each_step(REBUILD_FIXTURE);
-	bool branded = g_str_has_prefix(r.done, "1868656243|\n");
-	bool view = strstr(r.done, "view|") != NULL;
+	bool branded = g_str_has_prefix(r.done, "1868656243\n");
+	bool view = strstr(r.done, "view\t") != NULL;
 	bool file = strstr(r.done, "/tree/a") != NULL;
-	bool root = strstr(r.done, "/tree|\n") != NULL;
-	bool exclude = strstr(r.done, "*.o|\n") != NULL;
-	bool option = strstr(r.done, "opt_min_filesize|4242|\n") != NULL;
-	bool bs = strstr(r.done, "block_size|8192|\n") != NULL;
+	bool root = strstr(r.done, "\n/tree\n") != NULL;
+	bool exclude = strstr(r.done, "\n*.o\n") != NULL;
+	bool option = strstr(r.done, "opt_min_filesize\t4242\n") != NULL;
+	bool bs = strstr(r.done, "block_size\t8192\n") != NULL;
 
 	g_free(r.done);
 	mu_check(branded);
 	mu_check(!view && !file);
 	mu_check(root && exclude && option && bs);
-	mu_check(r.ended);
-	mu_check(r.failed > 60);
-	mu_assert_int_eq(0, (int)r.changed);
-	mu_assert_int_eq(0, (int)r.open_trans);
-	mu_assert_int_eq(0, (int)r.stuck);
-	mu_assert_int_eq(0, (int)r.differs);
+	CHECK_DENY(r, 60);
 }
 
 /*
@@ -387,42 +401,92 @@ MU_TEST(test_dbfile_a_damage_check_that_fails_fails_the_open) {
 
 	g_free(r.done);
 	mu_check(!file);		/* damaged, so rebuilt */
-	mu_check(r.ended);
-	mu_check(r.failed > 60);
-	mu_assert_int_eq(0, (int)r.changed);
-	mu_assert_int_eq(0, (int)r.open_trans);
-	mu_assert_int_eq(0, (int)r.stuck);
-	mu_assert_int_eq(0, (int)r.differs);
+	CHECK_DENY(r, 60);
+}
+
+/*
+ * A hashfile path in a directory of its own, and what the last open of it
+ * printed. of_end() puts back the globals an open changes. Declare a handle
+ * after the fixture, so that it is closed first.
+ */
+struct open_fixture {
+	char		dir[PATH_MAX];
+	char		*path, *out, *err;
+	bool		saved_rebuilt;
+	unsigned int	saved_blocksize;
+};
+
+static void of_begin(struct open_fixture *f)
+{
+	scratch_make(f->dir, "open");
+	f->path = g_strdup_printf("%s/h.db", f->dir);
+	f->out = f->err = NULL;
+	f->saved_rebuilt = hashfile_rebuilt;
+	f->saved_blocksize = blocksize;
+	hashfile_rebuilt = false;
+}
+
+static void of_end(struct open_fixture *f)
+{
+	hashfile_rebuilt = f->saved_rebuilt;
+	blocksize = f->saved_blocksize;
+	scratch_remove(f->dir);
+	g_free(f->path);
+	g_free(f->out);
+	g_free(f->err);
+}
+
+static struct dbhandle *of_open(struct open_fixture *f, enum open_mode mode,
+				bool blocksize_given)
+{
+	struct dbhandle *db;
+	struct capture c;
+
+	g_free(f->out);
+	g_free(f->err);
+	capture_start(&c);
+	db = mode == OPEN_REPORT ? dbfile_open_handle_ro(f->path) :
+	     mode == OPEN_WRITE ? dbfile_open_handle(f->path) :
+	     dbfile_open_scan_handle(f->path, blocksize_given);
+	capture_stop(&c, &f->out, &f->err);
+	return db;
+}
+
+/* db_text() of the file, opened without oans. */
+static char *of_text(struct open_fixture *f)
+{
+	sqlite3 *db = raw_db(f->path, "");
+	char *text = db_text(db);
+
+	sqlite3_close(db);
+	return text;
 }
 
 /* duperemove stored no scan configuration: there is none to keep, and none
  * appears. */
 MU_TEST(test_dbfile_a_rebuild_without_a_scan_config_stores_none) {
-	sqlite3 *db = private_db(CREATE_TABLE_CONFIG "insert into config "
-				 "values('version_major', 4);");
-	bool saved_rebuilt = hashfile_rebuilt;
-	unsigned int saved_bs = blocksize;
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 	struct scan_config sc;
-	struct capture c;
-	char *out, *err;
-	int ret, have;
+	int have;
 
-	capture_start(&c);
-	ret = prepare_for_a_scan(db);
-	have = read_scan_config(db, &sc);
-	capture_stop(&c, &out, &err);
+	of_begin(&f);
+	sqlite3_close(raw_db(f.path, CREATE_TABLE_CONFIG "insert into config "
+				     "values('version_major', 4);"));
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	have = read_scan_config(db->db, &sc);
 	scan_config_free(&sc);
-	sqlite3_close(db);
-	hashfile_rebuilt = saved_rebuilt;
-	blocksize = saved_bs;
-
-	bool said = strstr(err, "Recreating hashfile ..\n") != NULL;
-
-	g_free(out);
-	g_free(err);
-	mu_assert_int_eq(0, ret);
 	mu_assert_int_eq(0, have);
-	mu_check(said);
+	mu_check(strstr(f.err, "Recreating hashfile ..\n") != NULL);
+}
+
+static uint64_t config_u64(struct dbhandle *db, const char *key)
+{
+	_cleanup_(freep) char *sql = g_strdup_printf(
+		"select keyval from config where keyname = '%s'", key);
+
+	return dbfile_query_u64(db->db, sql);
 }
 
 /* A hashfile on disk with one file, generation 3, and a scan configuration. */
@@ -476,70 +540,25 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 		{ "update files set dedupe_seq = 1073741823", NULL },
 		{ "update files set dedupe_seq = 0", NULL },
 	};
-	struct { uint64_t files, min_size, roots, bs; bool rebuilt, said; }
-		got[ARRAY_SIZE(cases)];
-	bool saved_rebuilt = hashfile_rebuilt;
-	unsigned int saved_bs = blocksize;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		char dir[PATH_MAX], *path, *out, *err;
-		struct dbhandle *db;
-		struct capture c;
+		const char *sql = cases[i].sql, *why = cases[i].why;
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
-		scratch_make(dir, "damage");
-		path = g_strdup_printf("%s/h.db", dir);
-		blocksize = saved_bs;
-		damage_make(path, cases[i].sql);
+		of_begin(&f);
+		damage_make(f.path, sql);
 		hashfile_rebuilt = false;
-		capture_start(&c);
-		db = dbfile_open_scan_handle(path, false);
-		capture_stop(&c, &out, &err);
-		if (!db)
-			abort();
-		got[i].files = dbfile_query_u64(db->db,
-						"select count(*) from files");
-		got[i].min_size = dbfile_query_u64(db->db, "select keyval from "
-			"config where keyname = 'opt_min_filesize'");
-		got[i].roots = dbfile_query_u64(db->db, "select count(*) from "
-			"scan_roots where path = '/tree'");
+		db = of_open(&f, OPEN_SCAN, false);
+		mu_assert(db != NULL, sql);
+		mu_assert(rows(db, "files") == !why, sql);
+		mu_assert(hashfile_rebuilt == (why != NULL), sql);
+		mu_assert(why ? strstr(f.err, why) != NULL : !*f.err, sql);
+		mu_assert(config_u64(db, "opt_min_filesize") == 777, sql);
+		mu_assert(rows(db, "scan_roots where path = '/tree'") == 1, sql);
 		/* What the run hashes with is the hashfile's. */
-		got[i].bs = blocksize == dbfile_query_u64(db->db, "select "
-			"keyval from config where keyname = 'block_size'");
-		got[i].rebuilt = hashfile_rebuilt;
-		got[i].said = cases[i].why ? strstr(err, cases[i].why) != NULL
-					   : !*err;
-		dbfile_close_handle(db);
-		scratch_remove(dir);
-		g_free(path);
-		g_free(out);
-		g_free(err);
+		mu_assert(config_u64(db, "block_size") == blocksize, sql);
 	}
-	hashfile_rebuilt = saved_rebuilt;
-	blocksize = saved_bs;
-
-	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		bool damaged = cases[i].why;
-
-		mu_assert(got[i].files == !damaged, cases[i].sql);
-		mu_assert(got[i].rebuilt == damaged, cases[i].sql);
-		mu_assert(got[i].said, cases[i].sql);
-		mu_assert(got[i].min_size == 777, cases[i].sql);
-		mu_assert(got[i].roots == 1, cases[i].sql);
-		mu_assert(got[i].bs, cases[i].sql);
-	}
-}
-
-/* What db_text() says of the hashfile at `path`, opened without oans. */
-static char *file_text(const char *path)
-{
-	sqlite3 *raw;
-	char *text;
-
-	if (sqlite3_open(path, &raw))
-		abort();
-	text = db_text(raw);
-	sqlite3_close(raw);
-	return text;
 }
 
 /*
@@ -560,56 +579,29 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		  "was written by duperemove or an older oans; a scan "
 		  "rebuilds it\n" },
 	};
-	bool opened[ARRAY_SIZE(cases)], same[ARRAY_SIZE(cases)];
-	bool said[ARRAY_SIZE(cases)], reported[ARRAY_SIZE(cases)];
-	bool saved_rebuilt = hashfile_rebuilt;
-	unsigned int saved_bs = blocksize;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		char dir[PATH_MAX], *path, *out, *err, *before, *after;
-		char *ro_out, *ro_err;
+		const char *sql = cases[i].sql, *why = cases[i].why;
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(freep) char *before = NULL, *after = NULL;
 		struct dbhandle *db;
-		struct capture c;
+		bool opened, reported;
 
-		scratch_make(dir, "admin");
-		path = g_strdup_printf("%s/h.db", dir);
-		blocksize = saved_bs;
-		damage_make(path, cases[i].sql);
-		before = file_text(path);
-		capture_start(&c);
-		db = dbfile_open_handle(path);
-		capture_stop(&c, &out, &err);
-		opened[i] = db != NULL;
-		if (db)
-			dbfile_close_handle(db);
-		capture_start(&c);
-		db = dbfile_open_handle_ro(path);
-		capture_stop(&c, &ro_out, &ro_err);
-		reported[i] = db != NULL;
-		if (db)
-			dbfile_close_handle(db);
-		after = file_text(path);
-		same[i] = !strcmp(before, after);
-		said[i] = cases[i].why ? g_str_has_suffix(err, cases[i].why) &&
-					 strstr(err, path)
-				       : !*err;
-		scratch_remove(dir);
-		g_free(before);
-		g_free(after);
-		g_free(path);
-		g_free(ro_out);
-		g_free(ro_err);
-		g_free(out);
-		g_free(err);
-	}
-	hashfile_rebuilt = saved_rebuilt;
-	blocksize = saved_bs;
-
-	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		mu_assert(opened[i] == !cases[i].why, cases[i].sql);
-		mu_assert(reported[i] == !cases[i].why, cases[i].sql);
-		mu_assert(same[i], cases[i].sql);
-		mu_assert(said[i], cases[i].sql);
+		of_begin(&f);
+		damage_make(f.path, sql);
+		before = of_text(&f);
+		db = of_open(&f, OPEN_WRITE, false);
+		opened = db != NULL;
+		dbfile_close_handle(db);
+		mu_assert(why ? g_str_has_suffix(f.err, why) &&
+				strstr(f.err, f.path) : !*f.err, sql);
+		db = of_open(&f, OPEN_REPORT, false);
+		reported = db != NULL;
+		dbfile_close_handle(db);
+		after = of_text(&f);
+		mu_assert(opened == !why, sql);
+		mu_assert(reported == !why, sql);
+		mu_assert(!strcmp(before, after), sql);
 	}
 }
 
@@ -632,49 +624,26 @@ MU_TEST(test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode) {
 		{ SET_CONFIG("block_size", "0"), false, 65536 },
 		{ SET_CONFIG("block_size", "1048577"), false, 65536 },
 	};
-	unsigned int used[ARRAY_SIZE(cases)], stored[ARRAY_SIZE(cases)];
-	mode_t mode[ARRAY_SIZE(cases)];
-	uint64_t files[ARRAY_SIZE(cases)];
-	bool saved_rebuilt = hashfile_rebuilt;
-	unsigned int saved_bs = blocksize;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		char dir[PATH_MAX], *path, *out, *err;
-		struct dbhandle *db;
-		struct capture c;
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 		struct stat st;
 
-		scratch_make(dir, "keep");
-		path = g_strdup_printf("%s/h.db", dir);
+		of_begin(&f);
 		blocksize = 8192;
-		damage_make(path, cases[i].sql);
-		if (chmod(path, 0640))
+		damage_make(f.path, cases[i].sql);
+		if (chmod(f.path, 0640))
 			abort();
 		blocksize = 65536;	/* the default, or what -b said */
-		capture_start(&c);
-		db = dbfile_open_scan_handle(path, cases[i].given);
-		capture_stop(&c, &out, &err);
-		if (!db || stat(path, &st))
-			abort();
-		mode[i] = st.st_mode & 0777;
-		used[i] = blocksize;
-		stored[i] = dbfile_query_u64(db->db, "select keyval from "
-			"config where keyname = 'block_size'");
-		files[i] = stats_of(db).num_files;
-		dbfile_close_handle(db);
-		scratch_remove(dir);
-		g_free(path);
-		g_free(out);
-		g_free(err);
-	}
-	hashfile_rebuilt = saved_rebuilt;
-	blocksize = saved_bs;
-
-	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		mu_check(files[i] == 0);	/* rebuilt */
-		mu_assert_int_eq((int)cases[i].want, (int)used[i]);
-		mu_assert_int_eq((int)cases[i].want, (int)stored[i]);
-		mu_assert_int_eq(0640, (int)mode[i]);
+		db = of_open(&f, OPEN_SCAN, cases[i].given);
+		mu_check(db != NULL);
+		mu_check(rows(db, "files") == 0);	/* rebuilt */
+		mu_assert_int_eq((int)cases[i].want, (int)blocksize);
+		mu_assert_int_eq((int)cases[i].want,
+				 (int)config_u64(db, "block_size"));
+		mu_assert_int_eq(0, stat(f.path, &st));
+		mu_assert_int_eq(0640, (int)(st.st_mode & 0777));
 	}
 }
 
@@ -691,17 +660,13 @@ static int meanwhile_authorizer(void *arg, int action, const char *a,
 				const char *b, const char *c, const char *d)
 {
 	const char *path = meanwhile.path;
-	sqlite3 *raw;
 
 	(void)arg, (void)b, (void)c, (void)d;
 	if (!path || action != SQLITE_TRANSACTION || strcmp(a, "BEGIN"))
 		return SQLITE_OK;
 	meanwhile.path = NULL;
 	if (meanwhile.sql) {
-		if (sqlite3_open(path, &raw) ||
-		    sqlite3_exec(raw, meanwhile.sql, NULL, NULL, NULL))
-			abort();
-		sqlite3_close(raw);
+		sqlite3_close(raw_db(path, meanwhile.sql));
 	} else {
 		struct dbhandle *other = dbfile_open_scan_handle((char *)path,
 								 false);
@@ -736,50 +701,28 @@ MU_TEST(test_dbfile_a_file_another_run_rebuilt_meanwhile_stays) {
 		{ NULL, NULL, "" },
 		{ NULL, "create table notes(x)", "Check the --hashfile path.\n" },
 	};
-	struct { bool opened, said; uint64_t rows; } got[ARRAY_SIZE(cases)];
-	bool saved_rebuilt = hashfile_rebuilt;
-	unsigned int saved_bs = blocksize;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		char dir[PATH_MAX], *path, *out, *err;
-		struct dbhandle *db;
-		struct capture c;
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 
-		scratch_make(dir, "race");
-		path = g_strdup_printf("%s/h.db", dir);
+		of_begin(&f);
 		if (cases[i].before)
-			damage_make(path, cases[i].before);
-		meanwhile.path = path;
+			damage_make(f.path, cases[i].before);
+		meanwhile.path = f.path;
 		meanwhile.sql = cases[i].meanwhile;
-		capture_start(&c);
 		sqlite3_auto_extension((void (*)(void))meanwhile_connect);
-		db = dbfile_open_scan_handle(path, false);
+		db = of_open(&f, OPEN_SCAN, false);
 		sqlite3_cancel_auto_extension(
 			(void (*)(void))meanwhile_connect);
-		capture_stop(&c, &out, &err);
 		if (meanwhile.path)
 			abort();	/* the other one never came */
-		got[i].opened = db != NULL;
-		got[i].rows = db ? stats_of(db).num_files : 0;
+		mu_check((db != NULL) == !cases[i].meanwhile);
+		mu_check(!db || rows(db, "files") == 1);
 		/* The other one rebuilt it, and nobody after it. */
-		got[i].said = g_str_has_suffix(err, cases[i].err) &&
-			      (!cases[i].before ||
-			       !strcmp(err, cases[i].err)) &&
-			      !strstr(err, "cannot write");
-		if (db)
-			dbfile_close_handle(db);
-		scratch_remove(dir);
-		g_free(path);
-		g_free(out);
-		g_free(err);
-	}
-	hashfile_rebuilt = saved_rebuilt;
-	blocksize = saved_bs;
-
-	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		mu_check(got[i].opened == !cases[i].meanwhile);
-		mu_check(got[i].rows == !cases[i].meanwhile);
-		mu_check(got[i].said);
+		mu_check(cases[i].before ? !strcmp(f.err, cases[i].err)
+					 : g_str_has_suffix(f.err, cases[i].err));
+		mu_check(!strstr(f.err, "cannot write"));
 	}
 #undef SET_CONFIG
 }
@@ -789,41 +732,23 @@ MU_TEST(test_dbfile_a_file_another_run_rebuilt_meanwhile_stays) {
  * instead of "unknown error", and leaves the file.
  */
 MU_TEST(test_dbfile_a_rebuild_names_an_unreadable_scan_config) {
-	char dir[PATH_MAX], *path, *want, *out, *err, *before, *after;
-	bool saved_rebuilt = hashfile_rebuilt;
-	struct dbhandle *db;
-	struct capture c;
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(freep) char *before = NULL, *after = NULL, *want = NULL;
 
-	scratch_make(dir, "noconfig");
-	path = g_strdup_printf("%s/h.db", dir);
-	damage_make(path, "drop table scan_roots; PRAGMA application_id = 0");
-	before = file_text(path);
-	capture_start(&c);
-	db = dbfile_open_scan_handle(path, false);
-	capture_stop(&c, &out, &err);
-	after = file_text(path);
-	if (db)
-		dbfile_close_handle(db);
-	hashfile_rebuilt = saved_rebuilt;
-	scratch_remove(dir);
+	of_begin(&f);
+	damage_make(f.path, "drop table scan_roots; PRAGMA application_id = 0");
+	before = of_text(&f);
+	db = of_open(&f, OPEN_SCAN, false);
+	after = of_text(&f);
 	want = g_strdup_printf("Error: hashfile %s must be rebuilt, but the "
 			       "scan configuration stored in it cannot be read; "
-			       "leaving it as it is.", path);
-
-	bool said = strstr(err, want) != NULL;
-	bool wrong = strstr(err, "unknown error") || strstr(err, "cannot write");
-	bool same = !strcmp(before, after);
-
-	g_free(want);
-	g_free(path);
-	g_free(out);
-	g_free(err);
-	g_free(before);
-	g_free(after);
+			       "leaving it as it is.", f.path);
 	mu_check(!db);
-	mu_check(said);
-	mu_check(!wrong);
-	mu_check(same);
+	mu_check(strstr(f.err, want) != NULL);
+	mu_check(!strstr(f.err, "unknown error"));
+	mu_check(!strstr(f.err, "cannot write"));
+	mu_check(!strcmp(before, after));
 }
 
 /* A row that is not written answers with SQLite's reason: -1 was printed as
@@ -868,44 +793,22 @@ MU_TEST(test_dbfile_a_failed_row_says_why) {
  * recreate: it unlinked it and called itself, until the stack ran out.
  */
 MU_TEST(test_dbfile_an_open_that_cannot_write_says_so_once) {
-	char dir[PATH_MAX], *path, *want, *out, *err;
-	bool saved_rebuilt = hashfile_rebuilt;
-	unsigned int saved_bs = blocksize;
-	struct dbhandle *db;
-	struct capture c;
-	uint64_t files;
-	sqlite3 *raw;
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(freep) char *before = NULL, *after = NULL, *want = NULL;
 
-	scratch_make(dir, "nowrite");
-	path = g_strdup_printf("%s/h.db", dir);
-	damage_make(path, "create trigger full before insert on config begin "
-			  "select raise(abort, 'disk full'); end");
-	capture_start(&c);
-	db = dbfile_open_scan_handle(path, false);
-	capture_stop(&c, &out, &err);
-	if (sqlite3_open(path, &raw))
-		abort();
-	files = dbfile_query_u64(raw, "select count(*) from files");
-	sqlite3_close(raw);
-	if (db)
-		dbfile_close_handle(db);
-	hashfile_rebuilt = saved_rebuilt;
-	blocksize = saved_bs;
+	of_begin(&f);
+	damage_make(f.path, "create trigger full before insert on config begin "
+			    "select raise(abort, 'disk full'); end");
+	before = of_text(&f);
+	db = of_open(&f, OPEN_SCAN, false);
+	after = of_text(&f);
 	want = g_strdup_printf("Error: cannot write hashfile %s: "
-			       "constraint failed\n", path);
-	scratch_remove(dir);
-
-	bool said = g_str_has_suffix(err, want);
-	bool recreated = strstr(err, "Recreating") != NULL;
-
-	g_free(want);
-	g_free(path);
-	g_free(out);
-	g_free(err);
+			       "constraint failed\n", f.path);
 	mu_check(!db);
-	mu_check(said);
-	mu_check(!recreated);
-	mu_check(files == 1);
+	mu_check(g_str_has_suffix(f.err, want));
+	mu_check(!strstr(f.err, "Recreating"));
+	mu_check(!strcmp(before, after));
 }
 
 /*
@@ -930,44 +833,40 @@ MU_TEST(test_dbfile_has_scan_config_asks_without_writing) {
 		{ "", "create table notes(x);", "", 1 },	/* foreign */
 		{ ours, CREATE_TABLE_CONFIG, stored, -1 },	/* no roots */
 	};
-	int got[ARRAY_SIZE(cases)];
-	bool same[ARRAY_SIZE(cases)];
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		char dir[PATH_MAX], *path, *sql, *out, *err;
-		char *before = NULL, *after = NULL;
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(freep) char *before = NULL, *after = NULL, *sql = NULL;
 		size_t len0 = 0, len1 = 0;
 		struct capture c;
-		sqlite3 *db;
+		int got;
 
-		scratch_make(dir, "probe");
-		path = g_strdup_printf("%s/h.db", dir);
-		/* No fsync: on a busy disk one takes a second. */
-		sql = g_strconcat("PRAGMA synchronous = OFF;", cases[i].a,
-				  cases[i].b, cases[i].c, NULL);
-		if (sqlite3_open(path, &db) ||
-		    sqlite3_exec(db, sql, NULL, NULL, NULL))
-			abort();
-		sqlite3_close(db);
-		g_file_get_contents(path, &before, &len0, NULL);
+		of_begin(&f);
+		sql = g_strconcat(cases[i].a, cases[i].b, cases[i].c, NULL);
+		sqlite3_close(raw_db(f.path, sql));
+		g_file_get_contents(f.path, &before, &len0, NULL);
 		capture_start(&c);
-		got[i] = dbfile_has_scan_config(path);
-		capture_stop(&c, &out, &err);
-		g_file_get_contents(path, &after, &len1, NULL);
-		same[i] = before && after && len0 == len1 &&
-			  !memcmp(before, after, len0);
-		scratch_remove(dir);
-		g_free(before);
-		g_free(after);
-		g_free(sql);
-		g_free(path);
-		g_free(out);
-		g_free(err);
+		got = dbfile_has_scan_config(f.path);
+		capture_stop(&c, &f.out, &f.err);
+		g_file_get_contents(f.path, &after, &len1, NULL);
+		mu_assert_int_eq(cases[i].want, got);
+		mu_check(before && after && len0 == len1 &&
+			 !memcmp(before, after, len0));
 	}
-	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		mu_assert_int_eq(cases[i].want, got[i]);
-		mu_check(same[i]);
-	}
+}
+
+/* A number past what the key's type holds is not read as its low 32 bits. */
+MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+
+	of_begin(&f);
+	damage_make(f.path, "update config set keyval = 4294967301 where "
+			    "keyname = 'version_major'");
+	db = of_open(&f, OPEN_REPORT, false);
+	mu_check(!db);
+	mu_check(strstr(f.err, "Hash db version mismatch (mine: 5.0, file: "
+			       "2147483647.0)\n") != NULL);
 }
 
 /* The next generation with a file in it, strictly above the one asked for. A
@@ -2743,34 +2642,6 @@ static char *golden_path(void)
 				"hashfile-schema.txt", NULL);
 	g_free(base);
 	return path;
-}
-
-/*
- * Every row of `sql`, tab-separated, one line each. False, with the reason in
- * *err, when SQLite refuses the statement.
- */
-static bool golden_rows(sqlite3 *db, GString *out, const char *sql, char **err)
-{
-	sqlite3_stmt *stmt = NULL;
-	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-
-	if (ret == SQLITE_OK) {
-		while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-			for (int i = 0; i < sqlite3_column_count(stmt); i++) {
-				const unsigned char *v = sqlite3_column_text(stmt, i);
-
-				g_string_append_printf(out, "%s%s", i ? "\t" : "",
-						       v ? (const char *)v : "NULL");
-			}
-			g_string_append_c(out, '\n');
-		}
-		if (ret == SQLITE_DONE)
-			ret = SQLITE_OK;
-	}
-	if (ret != SQLITE_OK)
-		*err = g_strdup_printf("%s: %s", sql, sqlite3_errmsg(db));
-	sqlite3_finalize(stmt);
-	return ret == SQLITE_OK;
 }
 
 static bool golden_exec(sqlite3 *db, const char *sql, char **err)

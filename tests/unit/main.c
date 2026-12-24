@@ -268,6 +268,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_a_rebuild_names_an_unreadable_scan_config);
 	MU_RUN(test_dbfile_an_open_that_cannot_write_says_so_once);
 	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
+	MU_RUN(test_dbfile_a_version_past_32_bits_is_another_version);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);
 	MU_RUN(test_dbfile_next_dedupe_seq_skips_empty_generations);

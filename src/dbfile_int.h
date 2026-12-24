@@ -113,6 +113,7 @@ struct dbhandle {
 
 /* Shared between the src/dbfile_*.c, so not static; nothing else calls them. */
 int read_config(sqlite3 *db, struct dbfile_config *cfg);	/* dbfile_history.c */
+void dbfile_config_defaults(struct dbfile_config *cfg);		/* likewise */
 int load_string_rows(sqlite3 *db, const char *sql,
 		     char ***out, int *nout);			/* dbfile_history.c */
 /* dbfile_load_scan_config() and dbfile_store_scan_config() on a raw handle, the

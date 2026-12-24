@@ -15,7 +15,7 @@
 #include "dbfile.h"
 #include "dbfile_int.h"
 
-static void dbfile_config_defaults(struct dbfile_config *cfg)
+void dbfile_config_defaults(struct dbfile_config *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->blocksize = blocksize;
@@ -445,22 +445,9 @@ int dbfile_get_run_summary(struct dbhandle *dbh, struct run_summary *s)
 	return 0;
 }
 
-static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val)
-{
-	int64_t v = val ? *val : 0;	/* preserve caller's default if no row */
-	int ret = get_config_int64(stmt, name, val ? &v : NULL);
-
-	if (val)
-		*val = (int)v;
-	return ret;
-}
-
 static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
 {
 	int ret;
-
-	if (!val)
-		return 0;
 
 	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
 	if (ret) {
@@ -481,17 +468,37 @@ static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
 }
 
 /*
- * A value that must fit an unsigned int. One that does not - a damaged
- * hashfile - reads as UINT_MAX, which no such key may hold, instead of as
- * whatever its low 32 bits say.
+ * A value from min to max. One outside - a damaged hashfile - reads as max,
+ * which none of the numbers read this way may be, instead of as whatever its
+ * low 32 bits say.
  */
+static int get_config_ranged(sqlite3_stmt *stmt, const char *name,
+			     int64_t min, int64_t max, int64_t *val)
+{
+	int ret = get_config_int64(stmt, name, val);
+
+	if (*val < min || *val > max)
+		*val = max;
+	return ret;
+}
+
+/* Both keep the caller's value when there is no row. */
+static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val)
+{
+	int64_t v = *val;
+	int ret = get_config_ranged(stmt, name, INT_MIN, INT_MAX, &v);
+
+	*val = v;
+	return ret;
+}
+
 static int get_config_uint(sqlite3_stmt *stmt, const char *name,
 			   unsigned int *val)
 {
-	int64_t v = *val;		/* the caller's default, if no row */
-	int ret = get_config_int64(stmt, name, &v);
+	int64_t v = *val;
+	int ret = get_config_ranged(stmt, name, 0, UINT_MAX, &v);
 
-	*val = v < 0 || v > UINT_MAX ? UINT_MAX : (unsigned int)v;
+	*val = v;
 	return ret;
 }
 
