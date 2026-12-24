@@ -163,6 +163,7 @@ static void hb_queue(struct filescan *fs, const char *path, uint64_t size)
  */
 static struct csum_worker *hb_watched;
 static bool hb_stop;
+static bool hb_open_stops;	/* open the file, and stop from then on */
 static unsigned int hb_calls, hb_held[4];
 
 static void hb_record(void)
@@ -186,6 +187,10 @@ int scan_hash_test_open(const char *path, bool *not_regular)
 	if (!hb_watched)
 		return open_listed_file(path, not_regular);
 	hb_record();
+	if (hb_open_stops) {
+		hb_stop = true;
+		return open_listed_file(path, not_regular);
+	}
 	*not_regular = true;
 	errno = EINVAL;
 	return -1;
@@ -207,7 +212,7 @@ static void hb_unwatch(struct csum_worker **wk)
 	free((*wk)->buffer.buf);
 	(*wk)->buffer.buf = NULL;
 	hb_watched = NULL;
-	hb_stop = false;
+	hb_stop = hb_open_stops = false;
 }
 
 /*
@@ -504,6 +509,104 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_check(hb_written(&fs, ids, 3) == 5);	/* the first and the third */
 	mu_assert_int_eq(2, after[2] - before[2]);	/* files hashed */
 	mu_assert_int_eq(3, wk.batches.files);
+}
+
+static bool lc_not_readonly(const void *ctx [[maybe_unused]],
+			    int fd [[maybe_unused]])
+{
+	return false;
+}
+
+/*
+ * A file whose hashes are copied from a donor (#206) was counted in the run's
+ * total bytes by the listing like any other, so its bytes are credited too
+ * when it is finished: a tree of snapshots ended its scan far below 100%.
+ */
+MU_TEST(test_a_copied_layout_credits_the_files_bytes) {
+	const uint64_t size = 4 * 1024 * 1024;
+	struct fm_rec rec[] = { { 0, 1 << 20, size, 0 } };
+	struct extent_csum stored = { .loff = 0, .poff = 1 << 20, .len = size };
+	unsigned char key[DIGEST_LEN];
+	struct dbhandle *db = memdb();
+	struct scan_writer *w = scanw_open(NULL);
+	struct pscan_thread *slot = g_new0(struct pscan_thread, 1);
+	struct pscan_thread *fin = slot;
+	struct fiemap *fm = mkmap(rec, 1);
+	struct layout_copy lc = {0};
+	struct layout_copy_file f = {
+		.writer = w, .fiemap = fm, .filesize = size, .fd = -1,
+		.readonly_subvol = lc_not_readonly, .tprogress = slot,
+	};
+	int64_t donor = put_file(db, "/lc/donor", 940000, 1);
+	bool copied;
+
+	f.fileid = put_file(db, "/lc/twin", 940001, 1);
+	if (!w || dbfile_store_extent_hashes(db, donor, 1, &stored))
+		abort();
+	digest_of(key, 77);
+	layout_copy_init(&lc, true);
+	layout_copy_add(&lc, key, donor);
+	slot->file_total_bytes = size;
+
+	copied = layout_copy_try(&lc, &f, key);
+	pscan_finish_file(&fin);	/* as csum_whole_file()'s cleanup does */
+
+	scanw_close(w);
+	layout_copy_free(&lc);
+	free(fm);
+	dbfile_close_handle(db);
+	mu_check(copied);
+	mu_check(slot->total_scanned_bytes == size);
+	mu_check(slot->total_scanned_files == 1);
+	g_free(slot);
+}
+
+/*
+ * A file the run gives up on mid-way counts for what was read of it, one
+ * buffer here, and not as a file: credited like a finished one, an interrupted
+ * scan's last hashing record read 100%.
+ */
+MU_TEST(test_a_file_stopped_midway_credits_only_what_was_read) {
+	const size_t size = 3 * READ_BUF_LEN;
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread *slot = g_new0(struct pscan_thread, 1);
+	struct csum_worker wk;
+	char dir[PATH_MAX], path[PATH_MAX];
+	uint64_t bytes, files;
+	struct fiemap *fm;
+	int64_t ids[1];
+	int fd;
+
+	scratch_make(dir, "stopped");
+	scratch_file(dir, "big", size, 'x', path);
+	fd = open(path, O_RDONLY);
+	fsync(fd);
+	fm = do_fiemap(fd);
+	close(fd);
+	hb_init(&fs, &wk, ids, 1, 930900, slot);
+	if (fm) {
+		_cleanup_(hb_unwatch) struct csum_worker *watched [[maybe_unused]] =
+			hb_watch(&wk, false);
+
+		fs.hash.cfg.layout = &fs.layout;	/* off */
+		hb_open_stops = true;
+		hb_queue(&fs, path, size);
+		hb_drain(&fs);
+		worker_run(&wk);
+	}
+	bytes = slot->total_scanned_bytes;
+	files = slot->total_scanned_files;
+	g_free(slot);
+	scratch_remove(dir);
+	if (!fm) {
+		printf("\n[scan] skipping %s: no FIEMAP on %s\n", __func__,
+		       test_scratch_dir());
+		return;
+	}
+	free(fm);
+
+	mu_check(bytes == READ_BUF_LEN);
+	mu_check(files == 0);
 }
 
 /* The hashes a run computes, as the flags its rows carry. */

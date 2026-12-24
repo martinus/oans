@@ -227,20 +227,16 @@ def physical_footprint(directory):
 
 def reflink_supported(directory=TEST_ROOT):
     os.makedirs(directory, exist_ok=True)
-    a = os.path.join(directory, ".reflink_probe_a")
-    b = os.path.join(directory, ".reflink_probe_b")
-    try:
+    # In a directory of its own: with fixed names, two suites sharing
+    # `directory` deleted each other's probe and skipped the dedupe tests.
+    with tempfile.TemporaryDirectory(prefix=".reflink_probe_",
+                                     dir=directory) as d:
+        a, b = os.path.join(d, "a"), os.path.join(d, "b")
         with open(a, "wb") as f:
             f.write(b"probe")
         rc = subprocess.run(["cp", "--reflink=always", a, b],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         return rc == 0
-    finally:
-        for p in (a, b):
-            try:
-                os.unlink(p)
-            except FileNotFoundError:
-                pass
 
 
 # Evaluated once; dedupe tests are decorated with @requires_reflink.

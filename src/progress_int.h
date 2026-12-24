@@ -255,6 +255,6 @@ enum jphase progress_json_phase(const struct progress_state *ps);
 void progress_json_emit(const struct progress_state *ps, enum jphase phase);
 void progress_json_done(const struct progress_state *ps,
 			uint64_t files_scanned, uint64_t groups,
-			uint64_t reclaimed);
+			uint64_t reclaimed, int exit_status);
 
 #endif	/* __PROGRESS_INT_H__ */

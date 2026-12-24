@@ -149,6 +149,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_summary_apportion_by_largest_remainder);
 	MU_RUN(test_progress_json_scanning_record_from_a_fixed_state);
 	MU_RUN(test_progress_json_hash_record_before_the_first_byte);
+	MU_RUN(test_progress_json_scan_ends_with_its_settled_totals);
+	MU_RUN(test_progress_json_done_record_carries_the_exit_status);
 	MU_RUN(test_progress_path_two_stage_render);
 	MU_RUN(test_storage_recommend_io_threads);
 	MU_RUN(test_storage_recommend_hash_and_walk_threads_on_an_ssd);
@@ -169,6 +171,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_hash_kinds_follow_the_parameters);
 	MU_RUN(test_a_checkpoint_says_which_hashes_its_run_computed);
 	MU_RUN(test_a_resume_needs_the_extents_before_it);
+	MU_RUN(test_a_copied_layout_credits_the_files_bytes);
+	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);
@@ -308,7 +312,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_report_size_summary_reads_every_size);
 	MU_RUN(test_dbfile_report_size_summary_reads_no_more_than_it_counted);
 	MU_RUN(test_dbfile_report_identity_reads_the_header);
-	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_twenty_newest_first);
+	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_ones_newest_first);
 	MU_RUN(test_dbfile_report_remove_file_checked_tells_none_from_one);
 	/* The scan writer (dbfile_scan.c). Each holds a reader open across its
 	 * writer and closes both, so it leaves the file empty too. */
@@ -498,11 +502,16 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_report_a_history_row_shows_a_degraded_run);
 	MU_RUN(test_report_json_metrics_of_a_hashfile);
 	MU_RUN(test_report_history_of_a_hashfile);
+	MU_RUN(test_report_figures_are_one_snapshot_while_a_scan_commits);
+	MU_RUN(test_report_the_hashfile_is_closed_before_the_first_line);
+	MU_RUN(test_report_a_query_that_fails_is_an_error_and_not_a_zero);
 	MU_RUN(test_report_list_escapes_the_names);
 	MU_RUN(test_report_stats_show_the_stored_scan_and_unused_block_hashes);
 	MU_RUN(test_report_a_missing_hashfile_is_not_created);
 	MU_RUN(test_report_prune_block_hashes_measures_after_closing);
 	MU_RUN(test_report_scan_skips_error_buckets_always_the_rest_with_v);
+	MU_RUN(test_report_lost_output_is_noticed_but_not_a_gone_reader);
+	MU_RUN(test_report_a_closed_standard_fd_is_not_the_next_file_opened);
 	MU_RUN(test_hashfile_admin_exists_names_what_is_missing);
 	MU_RUN(test_hashfile_admin_rm_resolves_relative_names_and_reports_misses);
 	MU_RUN(test_hashfile_admin_rm_reads_names_from_stdin);
@@ -519,6 +528,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_quiet_verbose_report_mode_still_loads);
 	MU_RUN(test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes);
 	MU_RUN(test_dedupe_driver_partial_mode_commits_each_group);
+	MU_RUN(test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed);
 	MU_RUN(test_scan_config_a_replay_stops_on_what_it_cannot_apply);
 }
 

@@ -1,0 +1,51 @@
+# file: src/dbfile_report.c
+#
+# The report modes' queries. An SQLite error read as a 0 reached --json and
+# --stats as "nothing tracked", with exit 0: a dashboard's alarm on it never
+# fired. All are caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_report.txt
+
+# a figure that could not be read is a 0
+<<<
+	if (ret)
+		perror_sqlite(ret, sql);
+	return ret;
+===
+	return 0;
+>>>
+
+# the sizes read until an error pass for all of them
+<<<
+	if (ret == SQLITE_ROW || ret == SQLITE_DONE)
+		ret = 0;
+===
+	ret = 0;
+>>>
+
+# the duplicates read until an error pass for all of them
+<<<
+			(*ntop)++;
+		}
+	}
+	if (ret == SQLITE_DONE)
+		return 0;
+===
+			(*ntop)++;
+		}
+	}
+	return 0;
+>>>
+
+# a list of runs cut short by an error passes for all of it
+<<<
+			.skipped = sqlite3_column_int64(stmt, 5),
+		};
+	if (ret == SQLITE_DONE)
+		return 0;
+===
+			.skipped = sqlite3_column_int64(stmt, 5),
+		};
+	return 0;
+>>>
