@@ -555,6 +555,11 @@ MU_TEST(test_the_search_starts_at_the_extents_first_duplicate_block) {
 	ext.len = FD_BLOCK;
 	search_extent(a, &ext, &f.res);
 	mu_check(f.res.num_dupes == 0);
+
+	/* Nor does the file have one from here on. */
+	ext.loff = FD_BLOCK * 6;
+	search_extent(a, &ext, &f.res);
+	mu_check(f.res.num_dupes == 0);
 }
 
 /*

@@ -15,5 +15,5 @@ paths:
 - `b_matched` needs no lock: only the worker searching the file touches it, on its own blocks. Keep it a separate member, never a bit beside something others write.
 - Not found, on purpose: copies of the extent's later blocks are not looked up, so a file differing at the extent's first duplicate block is never compared; a run into the next extent is cut at the last whole block.
 - Fixtures must be asymmetric: `record_match()` fills `recs[]`, `soff[]`, `eoff[]` per file, so identical layouts hide side mix-ups (47/72 mutants survived). Same trap as the #197 election fixture.
-- `compare_extents()`, `search_extent()` and `record_match()` are unit-reachable because the manifest `#include`s the file (`tu_scan.c`); `find_additional_dedupe`, `search_file_extents` and the pool helpers need pool, progress and hashfile (untested residue).
+- `compare_extents()`, `search_extent()` and `record_match()` are unit-reachable because the manifest `#include`s the file (`tu_scan.c`); `find_additional_dedupe`, `search_file_extents` and the pool helpers need pool, progress and hashfile, which `test_the_extent_search_driven_by_its_pool` sets up.
 - `test_block_len` covers `block_len()` fully; do not add another.

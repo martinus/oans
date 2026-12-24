@@ -206,3 +206,12 @@
 		if (RB_EMPTY_ROOT(&file->block_tree)) {
 			continue;
 >>>
+
+# an extent behind the file's last duplicate block is searched from no block
+<<<
+	if (!block || block->b_loff >= s.end)
+		return;
+===
+	if (block->b_loff >= s.end)
+		return;
+>>>
