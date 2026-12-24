@@ -124,8 +124,9 @@ unsigned int results_tree_remove_extent(struct results_tree *res,
 >>>
 
 # an insert counts its extent outside the lock
-# The partial-mode search inserts from several threads at once; an unlocked
-# increment loses counts to a concurrent one.
+# A worker removing from the same tree changes the count under the lock; an
+# unlocked increment beside it loses one of the two. No path inserts beside a
+# worker today.
 <<<
 	g_mutex_lock(&res->tree_mutex);
 	res->num_extents++;

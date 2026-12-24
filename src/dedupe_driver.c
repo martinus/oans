@@ -418,6 +418,20 @@ static void stream_load_batch(struct dedupe_driver *dd,
 }
 
 /*
+ * Whether the sink's transaction is still open: after a drain only if its
+ * COMMIT failed and SQLite kept it (SQLITE_BUSY).
+ */
+static bool rows_uncommitted(struct dedupe_driver *dd)
+{
+	bool open;
+
+	dbfile_lock();
+	open = dbfile_group_open(dd->write_db);
+	dbfile_unlock();
+	return open;
+}
+
+/*
  * Load one generation window's duplicate blocks, search them
  * (--dedupe-options=partial) and submit what is found, as the window's second
  * batch. False if the run was interrupted before that batch began.
@@ -425,6 +439,15 @@ static void stream_load_batch(struct dedupe_driver *dd,
  * A block onto which the search moves others must stay where it is, and one in
  * a member of a whole-file or extent group does so only once that group is
  * deduped. Hence the drain.
+ *
+ * It also leaves no transaction open: its last reap comes after every group
+ * and commits their rows (free_batch()), and no worker has a group until this
+ * batch is pushed. The search threads need that. Each opens its own handle,
+ * which writes the config table (dbfile_prepare()): behind an open transaction
+ * that fails at once in memory (SQLITE_LOCKED), and with a hashfile it waits
+ * out the busy timeout holding dbfile_lock(), which the sink's timer needs to
+ * commit. So a window whose rows could not be committed is not searched; that
+ * run has failed already, and the next one does the window again.
  */
 static bool stream_search_blocks(struct dedupe_driver *dd,
 				 struct dbhandle *pdb, bool inmem,
@@ -439,6 +462,13 @@ static bool stream_search_blocks(struct dedupe_driver *dd,
 	if (interrupted()) {
 		interrupt_report();
 		return false;
+	}
+	if (rows_uncommitted(dd)) {
+		eprintf("Error: the hashfile did not take the rows of the groups "
+			"before; not searching the blocks of generations "
+			"(%u, %u]\n", seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
+		return true;
 	}
 	batch = dedupe_begin_batch(ph, seq_hi);
 
@@ -532,27 +562,6 @@ static void dedupe_stats_print(const struct dedupe_stats *st)
 }
 
 /*
- * The run's hashfile sink, `s`, writing to `db`; end it with
- * dedupe_sink_hashfile_end(). Partial mode commits each group: its search
- * threads open their own handles during the phase, and opening one writes the
- * config table (dbfile_prepare()). Behind a transaction the sink keeps open
- * across groups that write failed (SQLITE_BUSY with a hashfile, SQLITE_LOCKED
- * in memory), the thread searched nothing, and the run waited out the busy
- * timeout. One group per commit leaves the database to them between groups,
- * as before batching.
- */
-static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s,
-						  struct dbhandle *db,
-						  const struct options *cfg)
-{
-	struct dedupe_sink_ops ops = dedupe_sink_hashfile(s, db);
-
-	if (cfg->do_block_hash)
-		s->max_groups = 1;
-	return ops;
-}
-
-/*
  * The next window (*lo, *hi] of generations that has a file, from where the
  * last one ended (*hi; the caller starts it at the first generation) up to
  * `max`. Returns 1, 0 when no file is left, or -1 when the hashfile could not
@@ -614,7 +623,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	dd->write_db = db;
 	/* The workers' writes go to the run's handle; the phase reads it. */
-	sink = dedupe_sink_for_run(&hs, db, cfg);
+	sink = dedupe_sink_hashfile(&hs, db);
 	hs.keep = &dd->away;
 	dd->sink = &hs;
 	dedupe_stats_begin(&stats, cfg->scan_stats);

@@ -202,7 +202,6 @@ static struct dupe_extents *dupe_extents_new(unsigned char *digest,
 	INIT_LIST_HEAD(&dext->de_extents);
 	dext->de_extents_root = RB_ROOT;
 	rb_init_node(&dext->de_node);
-	g_mutex_init(&dext->de_mutex);
 
 	return dext;
 }
@@ -211,27 +210,16 @@ static struct dupe_extents *find_alloc_dext(struct results_tree *res,
 					    unsigned char *digest,
 					    uint64_t len)
 {
-	struct dupe_extents *dext, *new;
+	struct dupe_extents *dext;
 
 	g_mutex_lock(&res->tree_mutex);
 	dext = find_dupe_extents(res, digest, len);
-	g_mutex_unlock(&res->tree_mutex);
 	if (!dext) {
-		new = dupe_extents_new(digest, len);
-		if (!new)
-			return NULL;	/* #288: this was dereferenced */
-
-		g_mutex_lock(&res->tree_mutex);
-		dext = find_dupe_extents(res, digest, len);
-		if (dext) {
-			g_mutex_unlock(&res->tree_mutex);
-			free_dupe_extents(new);
-			return dext;
-		}
-		insert_dupe_extents(res, new);
-		g_mutex_unlock(&res->tree_mutex);
-		return new;
+		dext = dupe_extents_new(digest, len);
+		if (dext)	/* #288: this was dereferenced */
+			insert_dupe_extents(res, dext);
 	}
+	g_mutex_unlock(&res->tree_mutex);
 	return dext;
 }
 
@@ -259,9 +247,7 @@ int insert_one_result(struct results_tree *res, unsigned char *digest,
 
 	abort_on(dext->de_len != len);
 
-	g_mutex_lock(&dext->de_mutex);
 	insert_extent_list_free(dext, &extent);
-	g_mutex_unlock(&dext->de_mutex);
 
 	if (!extent)
 		return 0;
@@ -293,10 +279,8 @@ int insert_result(struct results_tree *res, unsigned char *digest,
 
 	abort_on(dext->de_len != len);
 
-	g_mutex_lock(&dext->de_mutex);
 	insert_extent_list_free(dext, &e0);
 	insert_extent_list_free(dext, &e1);
-	g_mutex_unlock(&dext->de_mutex);
 
 	g_mutex_lock(&res->tree_mutex);
 	if (e0)
