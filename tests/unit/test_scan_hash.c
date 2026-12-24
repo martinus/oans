@@ -505,3 +505,74 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_assert_int_eq(2, after[2] - before[2]);	/* files hashed */
 	mu_assert_int_eq(3, wk.batches.files);
 }
+
+/*
+ * An interrupted file's row and checkpoint, for the two tests below. The state
+ * buffers are running_checksum_state_size() bytes, freed by the caller.
+ */
+static int64_t cp_file(struct filescan *fs, struct csum_worker *wk,
+		       uint64_t ino, struct hash_core *hc,
+		       struct hash_buffer *buffer, bool block_hashes)
+{
+	int64_t id;
+
+	hb_init(fs, wk, &id, 1, ino, NULL);
+	fs->hash.cfg.hash.block_hashes = block_hashes;
+	hash_core_init(hc, &fs->hash.cfg.hash, 4096 * 100, buffer,
+		       &(struct hash_source){0}, &(struct hash_sink){0});
+	hash_core_start(hc);
+	hc->off = 4096;
+	if (write_checkpoint(fs->writer, hc, id, 777))
+		abort();
+	return id;
+}
+
+/* What a checkpoint says about block hashes is what its run stored. */
+MU_TEST(test_a_checkpoint_says_whether_its_run_stored_block_hashes) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+
+	for (unsigned int blocks = 0; blocks < 2; blocks++) {
+		_cleanup_(rb_free) struct filescan fs;
+		struct csum_worker wk;
+		struct hash_buffer buffer = {0};
+		struct hash_core hc;
+		size_t len = running_checksum_state_size();
+		_cleanup_(freep) void *file_state = malloc(len);
+		_cleanup_(freep) void *ext_state = malloc(len);
+		struct scan_checkpoint cp = { .file_state = file_state,
+					      .ext_state = ext_state };
+		int64_t id = cp_file(&fs, &wk, 930800 + blocks, &hc, &buffer,
+				     blocks);
+
+		mu_check(dbfile_load_checkpoint(db, id, &cp));
+		mu_check(cp.loff == 4096 && cp.has_blocks == (blocks == 1));
+	}
+}
+
+/*
+ * A run that stores block hashes takes up a checkpoint only from one that did
+ * too. A plain run left no rows for the blocks before it, and with a block
+ * size that does not divide the read buffer an offset off the block grid. A
+ * plain run takes up either. A refused checkpoint is gone.
+ */
+MU_TEST(test_a_partial_run_resumes_only_a_checkpoint_with_block_hashes) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+
+	for (unsigned int c = 0; c < 4; c++) {
+		_cleanup_(rb_free) struct filescan fs;
+		const bool had = c & 1, wants = c & 2;
+		struct csum_worker wk;
+		struct hash_buffer buffer = {0};
+		struct hash_core hc;
+		struct scan_resume resume = {0};
+		int64_t id = cp_file(&fs, &wk, 930810 + c, &hc, &buffer, had);
+		bool resumed;
+
+		fs.hash.cfg.hash.block_hashes = wants;
+		resumed = scan_hash_resume(&fs.hash, db, id, 4096 * 100, 777,
+					   "/hb/x", &resume);
+		scan_resume_drop(&resume);
+		mu_check(resumed == (had || !wants));
+		mu_check(!resumed || resume.off == 4096);
+	}
+}

@@ -6,7 +6,7 @@
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_hash.txt
 #
-# No block is a shipped bug: the first two were written for #373, to show the
+# One block is a shipped bug and says so. Of the others, the first two were written for #373, to show the
 # queue's tests can fail, the rest with the batch; each says so. The tests are
 # in tests/unit/test_scan_hash.c.
 
@@ -164,5 +164,25 @@
 # test_the_batch_is_written_before_a_file_that_goes_alone.
 <<<
 	pscan_files_done(wk->slot, b->n);
+===
+>>>
+
+# A partial run resumes a checkpoint without block hashes
+# Shipped: the file ended up without block rows up to the checkpoint and, with
+# a block size that does not divide the read buffer, with rows off the block
+# grid after it. Caught by
+# test_a_partial_run_resumes_only_a_checkpoint_with_block_hashes.
+<<<
+	    (cp.has_blocks || !sh->cfg.hash.block_hashes)) {
+===
+	    true) {
+>>>
+
+# A checkpoint does not say it has the block hashes
+# Not a shipped bug: every partial run then hashes an interrupted file from the
+# start. Caught by
+# test_a_checkpoint_says_whether_its_run_stored_block_hashes.
+<<<
+		.has_blocks	= hc->p.block_hashes,
 ===
 >>>

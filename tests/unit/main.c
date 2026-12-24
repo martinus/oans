@@ -162,6 +162,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_its_batch_before_dropping_the_queue);
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
+	MU_RUN(test_a_checkpoint_says_whether_its_run_stored_block_hashes);
+	MU_RUN(test_a_partial_run_resumes_only_a_checkpoint_with_block_hashes);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);
@@ -268,6 +270,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_reads_still_answer_while_writes_are_refused);
 	MU_RUN(test_dbfile_hashes_round_trip_their_offsets);
 	MU_RUN(test_dbfile_load_checkpoint_declines_what_it_cannot_vouch_for);
+	MU_RUN(test_dbfile_dropped_block_hashes_leave_no_checkpoint_claiming_them);
 	MU_RUN(test_dbfile_each_file_path_hands_every_row_in_table_order);
 	MU_RUN(test_dbfile_removing_most_files_keeps_the_survivor_whole);
 	MU_RUN(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked);

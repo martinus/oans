@@ -266,6 +266,9 @@ int dbfile_store_checkpoint(struct dbhandle *db, int64_t fileid,
 		sqlite3_bind_null(stmt, 8);
 	if (ret)
 		goto bind_error;
+	ret = sqlite3_bind_int(stmt, 9, cp->has_blocks);
+	if (ret)
+		goto bind_error;
 
 	return step_done(stmt);
 
@@ -319,6 +322,7 @@ bool dbfile_load_checkpoint(struct dbhandle *db, int64_t fileid,
 	cp->has_ext_state = ext_len != 0;
 	if (cp->has_ext_state)
 		memcpy(cp->ext_state, sqlite3_column_blob(stmt, 6), len);
+	cp->has_blocks = sqlite3_column_int(stmt, 7) != 0;
 
 	return true;
 }

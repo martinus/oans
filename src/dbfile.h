@@ -467,6 +467,7 @@ struct scan_checkpoint {
 	void		*file_state;
 	void		*ext_state;
 	bool		has_ext_state;
+	bool		has_blocks;	/* the blocks before loff are hashed too */
 };
 
 int dbfile_store_checkpoint(struct dbhandle *db, int64_t fileid,

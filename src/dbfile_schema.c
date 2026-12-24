@@ -393,12 +393,16 @@ static int create_tables(sqlite3 *db)
 	 * resume that does not find it where it was left treats the whole
 	 * checkpoint as stale - which is also the one cheap check on the layout
 	 * having been rewritten underneath.
+	 *
+	 * has_blocks: every block before loff was hashed too, so a partial-mode
+	 * run may take over. 0 in a row written before the column existed.
 	 */
 #define CREATE_TABLE_SCAN_CHECKPOINTS					\
 "CREATE TABLE IF NOT EXISTS scan_checkpoints("				\
 "fileid INTEGER PRIMARY KEY NOT NULL, loff INTEGER NOT NULL, "		\
 "size INTEGER NOT NULL, mtime INTEGER NOT NULL, state BLOB NOT NULL, "	\
 "ext_loff INTEGER NOT NULL, ext_len INTEGER NOT NULL, ext_state BLOB, "	\
+"has_blocks INTEGER NOT NULL DEFAULT 0, "				\
 "FOREIGN KEY(fileid) REFERENCES files(id) ON DELETE CASCADE);"
 	ret = sqlite3_exec(db, CREATE_TABLE_SCAN_CHECKPOINTS, NULL, NULL, NULL);
 	if (ret)
@@ -445,6 +449,9 @@ static int create_tables(sqlite3 *db)
 	 * id, and an older binary never selects it.
 	 */
 	sqlite3_exec(db, "ALTER TABLE files ADD COLUMN nr_extents INTEGER NOT NULL DEFAULT 0",
+		     NULL, NULL, NULL);
+	/* An older checkpoint gets 0: a partial-mode run hashes its file anew. */
+	sqlite3_exec(db, "ALTER TABLE scan_checkpoints ADD COLUMN has_blocks INTEGER NOT NULL DEFAULT 0",
 		     NULL, NULL, NULL);
 
 	static const char * const run_history_adds[] = {
@@ -1216,12 +1223,13 @@ static struct dbhandle *open_handle(char *filename, bool readonly,
 
 #define WRITE_CHECKPOINT						\
 "INSERT OR REPLACE INTO scan_checkpoints "				\
-"(fileid, loff, size, mtime, state, ext_loff, ext_len, ext_state) "	\
-"VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);"
+"(fileid, loff, size, mtime, state, ext_loff, ext_len, ext_state, "	\
+"has_blocks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);"
 	dbfile_prepare_stmt(write_checkpoint, WRITE_CHECKPOINT);
 
 #define SELECT_CHECKPOINT						\
-"select loff, size, mtime, state, ext_loff, ext_len, ext_state "	\
+"select loff, size, mtime, state, ext_loff, ext_len, ext_state, "	\
+"has_blocks "								\
 "from scan_checkpoints where fileid = ?1;"
 	dbfile_prepare_stmt(select_checkpoint, SELECT_CHECKPOINT);
 

@@ -380,6 +380,7 @@ erDiagram
         INTEGER fileid PK
         INTEGER loff
         BLOB state
+        INTEGER has_blocks
     }
     config {
         TEXT keyname PK
@@ -406,7 +407,8 @@ erDiagram
 - **`blocks`**: one hash per block, only stored with
   `--dedupe-options=partial`.
 - **`scan_checkpoints`**: where hashing of a very large file stopped, so an
-  interrupted run resumes instead of starting over.
+  interrupted run resumes instead of starting over. `has_blocks` says whether
+  the run stored block hashes: a partial-mode run needs them to resume.
 - **`config`**: key/value settings: format version, block size, hash type,
   filesystem UUID, the dedupe watermark (`dedupe_sequence`), and the stored
   scan options. **`scan_roots`** and **`scan_excludes`** hold the rest of the
