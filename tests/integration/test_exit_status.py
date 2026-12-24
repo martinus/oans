@@ -24,7 +24,8 @@ import stat
 import subprocess
 import unittest
 
-from harness import DUPEREMOVE, REPO_DIR, DuperemoveTest, requires_reflink
+from harness import (DUPEREMOVE, REPO_DIR, DuperemoveTest,
+                     requires_real_binary, requires_reflink)
 
 EXIT_INCOMPLETE = 2
 
@@ -160,15 +161,22 @@ class ExitStatusTest(DuperemoveTest):
         finally:
             os.close(w)
 
-    def test_a_reader_that_went_away_is_no_error(self):
-        """`oans ... | head`: killed by SIGPIPE like any filter, and where the
-        signal is ignored (a systemd unit) the run ends as if it were read."""
+    def _every_printing_run(self):
         tree = self._tree()
         self.scan(tree)
         self.assertDmOk()
-        for args in (*self.PRINTING, ("-r", tree)):
+        return (*self.PRINTING, ("-r", tree))
+
+    @requires_real_binary   # killed with its handles open: valgrind sees leaks
+    def test_a_reader_that_went_away_ends_oans_like_any_filter(self):
+        """`oans ... | head`: killed by SIGPIPE, without a word."""
+        for args in self._every_printing_run():
             self.assertEqual((-signal.SIGPIPE, ""),
                              self._into_a_closed_pipe(*args), args)
+
+    def test_a_reader_that_went_away_is_no_error_where_sigpipe_is_ignored(self):
+        """In a systemd unit, say: the run ends as if it were read."""
+        for args in self._every_printing_run():
             # restore_signals puts back SIG_DFL, which Python itself ignores.
             self.assertEqual(
                 (0, ""),
