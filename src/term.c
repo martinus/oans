@@ -251,14 +251,15 @@ static bool shell_plain(const char *s)
 char *shell_quote(const char *s)
 {
 	const unsigned char *p = (const unsigned char *)s;
-	bool ansi = has_ctrl(s);
 	unsigned char cp;
 	GString *q;
 
 	if (shell_plain(s))
 		return strdup(s);
+	if (!has_ctrl(s))
+		return g_shell_quote(s);
 
-	q = g_string_new(ansi ? "$'" : "'");
+	q = g_string_new("$'");
 	while (*p) {
 		size_t ctrl = ctrl_seq_len(p, &cp);
 
@@ -267,13 +268,9 @@ char *shell_quote(const char *s)
 			g_string_append_printf(q, "\\%03o", *p++);
 		if (ctrl)
 			continue;
-		if (*p == '\'')
-			g_string_append(q, ansi ? "\\'" : "'\\''");
-		else if (*p == '\\' && ansi)
-			g_string_append(q, "\\\\");
-		else
-			g_string_append_c(q, (char)*p);
-		p++;
+		if (*p == '\'' || *p == '\\')
+			g_string_append_c(q, '\\');
+		g_string_append_c(q, (char)*p++);
 	}
 	g_string_append_c(q, '\'');
 	return g_string_free(q, FALSE);

@@ -94,7 +94,7 @@
 	if (shell_plain(s))
 		return strdup(s);
 ===
-	if (!strpbrk(s, " '\\") && !ansi)
+	if (!strpbrk(s, " '\\") && !has_ctrl(s))
 		return strdup(s);
 >>>
 
@@ -102,13 +102,11 @@
 # g_shell_quote() did that with a stored exclude, whose escape sequences then
 # reached the terminal. Caught by test_shell_quote.
 <<<
-		size_t ctrl = ctrl_seq_len(p, &cp);
-
-		/* Three
+	if (!has_ctrl(s))
+		return g_shell_quote(s);
 ===
-		size_t ctrl = 0; (void)cp;
-
-		/* Three
+	if (*s)
+		return g_shell_quote(s);
 >>>
 
 # a C1 control is spelled with one of its two bytes

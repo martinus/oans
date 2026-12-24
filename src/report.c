@@ -152,11 +152,11 @@ int print_hashfile_stats(char *filename)
 			return -1;
 		if (have > 0) {
 			char *opts = scan_config_options_str(&sc);
+			_cleanup_(freep) char *hf = shell_quote(filename);
 
-			/* escape-ok: the hashfile is oans's own --hashfile
-			 * argument, not a name found in a scanned tree. */
+			/* escape-ok: shell_quote() leaves no control byte. */
 			printf("\n%s%sstored scan%s   %s(replayed by: oans --hashfile=%s)%s\n",
-			       col_bold, col_blue, col_reset, col_dim, filename, col_reset);
+			       col_bold, col_blue, col_reset, col_dim, hf, col_reset);
 			printf("  %soptions%s         %s\n", col_dim, col_reset, opts);
 			free(opts);
 			for (i = 0; i < sc.nroots; i++) {

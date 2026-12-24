@@ -15,7 +15,7 @@ paths:
 - Escape at the print site, never the stored string: `declare_display_path(disp, p);` then print `disp` (a declaration macro like `declare_alloc_tracking()`). Not a statement expression: `({ ... })` frees the string before `printf`. Not a thread-local buffer like `pretty_size()`: paths exceed `PATH_MAX` (#117), and a truncated name names another file.
 - Hot path: escape inside the printing branch. `scan_filter()` and `is_excluded()` escape their `-v` messages inside `if (verbose)` (`vprintf`'s guard is too late); `probe_fs()` escapes once at the top.
 - `ctrl_seq_len()` alone defines dangerous bytes; `sanitize_ctrl()` renders `\xNN`, `print_json_str()` `\u00NN`. Add encodings (U+2028, C1) there only.
-- A command printed to be pasted (the replay hint) goes through `shell_quote()` instead: `path_for_display()` is for reading, and its `\xNN` names another file. It spells control bytes as octal in `$'...'`, both bytes of a C1. `g_shell_quote()` passes them raw to the terminal.
+- A command printed to be pasted (the replay hint, `--stats`' "replayed by") goes through `shell_quote()` instead: `path_for_display()` is for reading, and its `\xNN` names another file. It spells control bytes as octal in `$'...'`, both bytes of a C1. `g_shell_quote()` passes them raw to the terminal, so it only gets a word that has none.
 - Clean names take the `has_ctrl()` fast path (exact `strdup`); the progress row skips the copy. Worst case `SANITIZE_CTRL_MAX` (4) bytes per byte; `sanitize_ctrl()` truncates at the last complete escape.
 
 ## `make lint`: `scripts/lint-escape.py`

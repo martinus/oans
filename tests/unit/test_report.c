@@ -386,13 +386,14 @@ MU_TEST(test_report_list_escapes_the_names) {
 }
 
 /*
- * --stats: the stored scan with its roots escaped, the file counts, and the
+ * --stats: the stored scan with its roots escaped and the command that replays
+ * it, quoted for the shell it is pasted into, the file counts, and the
  * block-hash note (#160): block hashes the stored config no longer uses are
  * dead weight nothing reclaims, so --stats says so - and only then.
  */
 MU_TEST(test_report_stats_show_the_stored_scan_and_unused_block_hashes) {
 	char dir[PATH_MAX], *path, *head, *stored;
-	struct dbhandle *db = rp_hashfile(dir, "stats.db", &path);
+	struct dbhandle *db = rp_hashfile(dir, "st ats.db", &path);
 	char *out[2], *err[2];
 	struct capture c;
 	int ret[2];
@@ -416,7 +417,7 @@ MU_TEST(test_report_stats_show_the_stored_scan_and_unused_block_hashes) {
 	mu_assert_int_eq(0, ret[0]);
 	mu_check(!strncmp(out[0], head, strlen(head)));
 	stored = g_strdup_printf(
-		 "\nstored scan   (replayed by: oans --hashfile=%s)\n"
+		 "\nstored scan   (replayed by: oans --hashfile='%s')\n"
 		 "  options         -r -d\n"
 		 "  paths       /data/a\n"
 		 "              /data/e\\x1b[2Jvil\n"
