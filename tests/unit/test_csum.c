@@ -6,9 +6,9 @@
  */
 
 /*
- * A state saved by a binary whose extent digests took in the hole before their
- * extent still restores, and says so: the scan refuses such an extent state
- * only where a hole was read, so it has to be able to tell.
+ * A state saved by a binary that hashed holes another way still restores, and
+ * says which binary: the scan refuses it only where the file has such a hole
+ * before the checkpoint, so it has to be able to tell.
  */
 MU_TEST(test_running_checksum_state_version) {
 	size_t len = running_checksum_state_size();
@@ -23,21 +23,55 @@ MU_TEST(test_running_checksum_state_version) {
 	add_to_running_checksum(c, data, sizeof(data));
 	mu_check(running_checksum_save(c, blob, len) == 0);
 	finish_running_checksum(c, want);
-	mu_check(running_checksum_state_version(blob, len) == 2);
+	mu_check(running_checksum_state_version(blob, len) ==
+		 CSUM_STATE_VERSION);
 
-	/* "OANSCSM2" -> "OANSCSM1": the magic is the only difference. */
-	mu_check(*gen == '2');
-	*gen = '1';
-	mu_check(running_checksum_state_version(blob, len) == 1);
-	c = running_checksum_restore(blob, len);
-	mu_check(c != NULL);
-	finish_running_checksum(c, got);
-	mu_check(memcmp(want, got, DIGEST_LEN) == 0);
+	/* "OANSCSM4" is version 3; the older ones differ in the magic only. */
+	mu_check(*gen == '4');
+	for (unsigned int v = 1; v < CSUM_STATE_VERSION; v++) {
+		*gen = '0' + v;
+		mu_check(running_checksum_state_version(blob, len) == v);
+		c = running_checksum_restore(blob, len);
+		mu_check(c != NULL);
+		finish_running_checksum(c, got);
+		mu_check(memcmp(want, got, DIGEST_LEN) == 0);
+	}
 
 	mu_check(running_checksum_state_version(blob, len - 1) == 0);
 	*gen = '3';
 	mu_check(running_checksum_state_version(blob, len) == 0);
 	mu_check(running_checksum_restore(blob, len) == NULL);
+}
+
+/*
+ * DUPEREMOVE_OLD_HOLE_DIGESTS picks the version a state is saved as, and the
+ * hashing that goes with it (hash_params.old_digests).
+ */
+MU_TEST(test_running_checksum_saves_the_hooks_version) {
+	const char *vals[] = { "2", "1", NULL };
+	const unsigned int old[] = { 2, 1, 0 };
+	const unsigned int version[] = { 2, 1, CSUM_STATE_VERSION };
+	size_t len = running_checksum_state_size();
+	_cleanup_(freep) unsigned char *blob = malloc(len);
+	unsigned int got_old[3], got_version[3];
+	struct running_checksum c;
+
+	running_checksum_init(&c);
+	for (unsigned int i = 0; i < 3; i++) {
+		if (vals[i])
+			setenv("DUPEREMOVE_OLD_HOLE_DIGESTS", vals[i], 1);
+		else
+			unsetenv("DUPEREMOVE_OLD_HOLE_DIGESTS");
+		test_hooks_load();
+		got_old[i] = running_checksum_old_version();
+		if (running_checksum_save(&c, blob, len))
+			abort();
+		got_version[i] = running_checksum_state_version(blob, len);
+	}
+	for (unsigned int i = 0; i < 3; i++) {
+		mu_assert_int_eq(old[i], got_old[i]);
+		mu_assert_int_eq(version[i], got_version[i]);
+	}
 }
 
 /*

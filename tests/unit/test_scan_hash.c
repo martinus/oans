@@ -204,6 +204,7 @@ struct fiemap *scan_hash_test_fiemap(int fd)
 	errno = err;
 	return fm;
 }
+
 static void hb_record(void)
 {
 	if (hb_calls < G_N_ELEMENTS(hb_held))
@@ -582,6 +583,7 @@ static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
 	fs->hash.cfg.layout = &fs->layout;
 	fs->hash.cfg.readonly_subvol = hf_no_ro_subvol;
 	fs->hash.cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
+	fs->hash.cfg.hash.zero_run_max = HASH_ZERO_RUN_MAX;
 	fs->hash.cfg.hash.extent_hashes = true;
 }
 
@@ -833,4 +835,63 @@ MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
 	mu_assert_int_eq(0, hc.rows.extents_index);
 	mu_assert_int_eq(0, hc.rows.blocks_index);
 	mu_assert_int_eq(3, hc.rows.blocks_flushed);
+}
+
+/*
+ * An older binary's checkpoint is refused when the file has a whole block of
+ * hole before it, which that binary put into the file digest as an offset and a
+ * length; before the hole, and one of this binary's, it is taken over.
+ *
+ *   data [0, B) | hole [B, 2B) | data [2B, 4B)
+ */
+MU_TEST(test_an_older_checkpoint_past_a_hole_is_declined) {
+	const uint64_t B = 128 * 1024;
+	const struct fm_rec recs[] = {
+		{ 0, 1 << 20, B, 0 },
+		{ 2 * B, 4 << 20, 2 * B, FIEMAP_EXTENT_LAST } };
+	/* A hole within a block, read as zeroes: only version 1 got it wrong. */
+	const struct fm_rec read_hole[] = {
+		{ 0, 1 << 20, B / 2, 0 },
+		{ B / 4 * 3, 4 << 20, B / 4 * 13, FIEMAP_EXTENT_LAST } };
+	const struct {
+		const struct fm_rec *recs;
+		unsigned int version;
+		uint64_t off;
+		bool taken;
+	} cases[] = {
+		{ recs, CSUM_STATE_VERSION, 2 * B, true },
+		{ recs, 2, B, true },
+		{ recs, 2, 2 * B, false },
+		{ recs, 1, 2 * B, false },
+		{ read_hole, 2, 2 * B, true },
+		{ read_hole, 1, 2 * B, false },
+	};
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	int64_t ids[1];
+	bool taken[ARRAY_SIZE(cases)];
+	uint64_t off[ARRAY_SIZE(cases)];
+
+	hb_init(&fs, &wk, ids, 1, 931300, NULL);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct pscan_thread slot = {0};
+		char path[] = "/hb/931300";
+		struct scan_resume r = { .csum = start_running_checksum(),
+					 .version = cases[i].version,
+					 .off = cases[i].off };
+		struct file_to_scan f = { .path = path, .fileid = ids[0],
+					  .filesize = 4 * B, .resume = &r };
+		struct hash_core hc = { .filesize = 4 * B,
+					.p = { .blocksize = B,
+					       .zero_run_max = HASH_ZERO_RUN_MAX },
+					.fiemap = mkmap(cases[i].recs, 2) };
+
+		taken[i] = adopt_resume(fs.writer, &hc, &f, &slot);
+		off[i] = hc.off;
+		free(hc.fiemap);
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		mu_check(taken[i] == cases[i].taken);
+		mu_check(off[i] == (cases[i].taken ? cases[i].off : 0));
+	}
 }

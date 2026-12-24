@@ -68,6 +68,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_running_checksum_repoints_the_secret_on_restore);
 	MU_RUN(test_running_checksum_save_refuses_a_short_buffer);
 	MU_RUN(test_running_checksum_state_version);
+	MU_RUN(test_running_checksum_saves_the_hooks_version);
 	MU_RUN(test_a_reused_running_checksum_saves_what_a_fresh_one_does);
 	MU_RUN(test_digest_to_hex);
 	MU_RUN(test_is_block_zeroed);
@@ -77,7 +78,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_takes_the_eof_extent_past_the_size);
 	MU_RUN(test_hash_core_skips_whole_hole_blocks_and_reads_partial_ones);
 	MU_RUN(test_hash_core_old_hole_digests_hash_the_read_hole_into_the_extent);
-	MU_RUN(test_hash_core_keeps_a_96k_grid_across_a_faked_buffer);
+	MU_RUN(test_hash_core_keeps_a_96k_grid_across_a_preallocated_run);
 	MU_RUN(test_hash_core_hashes_data_next_to_a_preallocated_extent);
 	MU_RUN(test_hash_core_resumes_a_checkpoint_to_the_same_digests);
 	MU_RUN(test_hash_core_hashes_empty_tiny_and_all_hole_files);
@@ -86,9 +87,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_hash_core_reports_stops_errors_and_a_short_file);
 	MU_RUN(test_hash_core_inlined);
 	MU_RUN(test_hash_core_reads_a_short_trailing_hole_with_the_last_block);
-	MU_RUN(test_hash_core_reads_a_preallocated_tail_shorter_than_a_buffer);
+	MU_RUN(test_hash_core_ends_a_preallocated_tail_at_eof);
+	MU_RUN(test_hash_core_ends_a_trailing_hole_at_eof);
+	MU_RUN(test_hash_core_hashes_the_data_of_an_inline_extent);
 	MU_RUN(test_hash_core_empties_a_reused_row_for_a_preallocated_extent);
 	MU_RUN(test_hash_core_skips_a_hole_of_exactly_one_block);
+	MU_RUN(test_hash_core_digests_do_not_depend_on_the_layout);
+	MU_RUN(test_hash_core_zero_runs_changed);
 	MU_RUN(test_hash_core_carries_leftovers_into_the_next_read);
 	MU_RUN(test_hash_core_sizes_the_staging_rows_from_the_mapped_blocks);
 	MU_RUN(test_hash_core_saves_no_extent_state_between_extents);
@@ -110,6 +115,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
+	MU_RUN(test_a_row_hashed_with_a_hole_in_it_is_rehashed);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
@@ -165,6 +171,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_donor_watch_needs_a_settled_file);
 	MU_RUN(test_a_file_that_cannot_be_mapped_is_named_and_counted);
 	MU_RUN(test_a_failed_checkpoint_keeps_its_rows_staged);
+	MU_RUN(test_an_older_checkpoint_past_a_hole_is_declined);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);
 	MU_RUN(test_printer_stop_ends_the_pause);

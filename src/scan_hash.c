@@ -168,11 +168,10 @@ _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
  * since a printer that stopped waking it would otherwise pass in 10 s. The
  * worker reads it through test_hook() itself: main() set it before any thread.
  *
- * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
- * scan reads into the next extent's digest and saves version 1 checksum states
- * (running_checksum_save() reads it too): what binaries before
- * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the checkpoints such a
- * binary leaves and resume them with this one.
+ * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_digests) hashes holes as older
+ * binaries did and saves their checksum states: 1 for those before
+ * FILE_HOLE_EXTENT_CHECKED, 2 for those before FILE_ZERO_RUN_CHECKED. So a test
+ * can leave the checkpoints such a binary leaves and resume them with this one.
  */
 #define HASH_AWAIT_FRAME_MS	10000
 
@@ -267,8 +266,8 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 	    cp.loff > 0 && cp.loff < size) {
 		resume->csum = running_checksum_restore(cp.file_state, cap);
 		/* Every checkpoint has a file state, and one binary wrote both. */
-		resume->v1 = running_checksum_state_version(cp.file_state,
-							    cap) == 1;
+		resume->version = running_checksum_state_version(cp.file_state,
+								 cap);
 		if (cp.has_ext_state)
 			resume->ext_csum = running_checksum_restore(cp.ext_state,
 								    cap);
@@ -806,9 +805,9 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 	 * row this run finishes is marked as hashed by this binary, so a wrong
 	 * digest would stay for good. Refuse it if any data extent the old run
 	 * reached sits behind a hole it may have read. Only here: a checkpoint
-	 * saved again is version 2, and the evidence is gone.
+	 * saved again has this binary's version, and the evidence is gone.
 	 */
-	if (r->v1) {
+	if (r->version == 1) {
 		for (unsigned int i = 0; i < hc->fiemap->fm_mapped_extents; i++) {
 			const struct fiemap_extent *x =
 				&hc->fiemap->fm_extents[i];
@@ -822,6 +821,15 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 					"an older binary's checkpoint follows a hole it may have hashed");
 		}
 	}
+
+	/* The same for the file digest, up to version 2: a hole it passed is in
+	 * it as an offset and a length instead of the zeroes. */
+	if (r->version < CSUM_STATE_VERSION &&
+	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
+					hc->p.blocksize, hc->p.zero_run_max,
+					r->off))
+		return decline_resume(w, hc, file, tprogress,
+			"an older binary's checkpoint follows a hole it did not hash as zeroes");
 
 	if (r->ext_csum) {
 		if (!e || e->fe_logical != r->ext_loff ||
@@ -1598,7 +1606,8 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 	g_mutex_init(&sh->q.lock);
 	g_cond_init(&sh->q.cond);
 	sh->cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
-	sh->cfg.hash.old_hole_digests = test_hook(HOOK_OLD_HOLE_DIGESTS) != NULL;
+	sh->cfg.hash.zero_run_max = HASH_ZERO_RUN_MAX;
+	sh->cfg.hash.old_digests = running_checksum_old_version();
 
 	test_hook_uint(HOOK_BLOCK_BATCH, BLOCK_BATCH_MAX,
 		       &sh->cfg.hash.block_batch_max);

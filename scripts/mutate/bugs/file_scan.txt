@@ -220,3 +220,25 @@
 ===
 	fs->read_ticks = 0;
 >>>
+
+# ---------------------------------------------------------------- holes in digests
+
+# a row whose digest holds a hole's offset and length is kept
+# Not shipped: the older binaries' rows match no written-out copy of the file,
+# and an unchanged file is never hashed again. Caught by
+# test_a_row_hashed_with_a_hole_in_it_is_rehashed.
+<<<
+	if (!(flags & FILE_ZERO_RUN_CHECKED) &&
+===
+	if (0 &&
+>>>
+
+# a file that cannot be mapped keeps its row in silence
+# Caught by test_a_row_hashed_with_a_hole_in_it_is_rehashed.
+<<<
+		eprintf("Unable to map the extents of %s: %s. Keeping what an "
+			"earlier run stored for it.\n", disp, strerror(err));
+===
+		(void)disp;
+		(void)err;
+>>>

@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 
 #include "hash_core.h"
 #include "csum.h"
@@ -62,8 +63,8 @@ bool hash_core_alloc_rows(struct hash_core *hc)
 	 * Size the block array from the bytes that are actually mapped, not
 	 * from filesize: a large sparse file (e.g. `truncate -s 1T`) maps few
 	 * or no extents, so sizing by filesize would eagerly allocate hundreds
-	 * of MB of block records we will never fill. Holes are skipped in the
-	 * scan loop, so they contribute no block hashes. add_block_hash()
+	 * of MB of block records we will never fill. Holes are never read,
+	 * so they contribute no block hashes. add_block_hash()
 	 * grows the array if this estimate is ever short.
 	 *
 	 * Count the oans blocks each extent *touches*, not fe_length/blocksize:
@@ -241,16 +242,15 @@ static int add_block_hash(struct hash_core *hc,
 }
 
 /*
- * True if nothing in [start, start + len) is backed by data: every byte of it
- * lies in a hole or in an extent with FIEMAP_SKIP_FLAGS (preallocated or
- * inline), and at least one such extent overlaps it. That area reads back as
- * zeroes, so the caller may fake it instead of reading it.
+ * True if nothing in [start, start + len) is written data that lives in an
+ * extent of its own: every byte of it lies in a hole or in an extent with
+ * FIEMAP_SKIP_FLAGS (preallocated or inline), and at least one such extent
+ * overlaps it. Such a block gets no block digest: nothing can be deduped there.
+ * It says nothing about the bytes: an inline extent holds data.
  *
  * It must be the *whole* area (#273). This used to answer true as soon as any
  * extent it reached was preallocated, and on a hole it took the next extent
- * without checking that it starts inside the area at all - so a buffer of real
- * data followed by a preallocated tail was hashed as zeroes, and two different
- * files got one digest.
+ * without checking that it starts inside the area at all.
  *
  * `cursor` is the caller's get_extent() resume hint (see fiemap.c). The scan
  * queries strictly increasing offsets, so without a hint every call rescans the
@@ -289,80 +289,195 @@ static bool is_area_ignored(struct fiemap *fiemap, size_t start, size_t len,
 }
 
 /*
- * Holes (unmapped regions) are not reported by FIEMAP, so get_extent() returns
- * the next mapped extent for an offset inside a hole, or NULL past the last
- * extent (a trailing hole). Reading and hashing a large hole (e.g. the 1 TiB of
- * zeroes behind `truncate -s 1T`) is pure waste, so we skip whole blocks that
- * are entirely holes. We work in blocks, aligned to the file start, so block
- * boundaries - and therefore block hashes - stay identical to a plain read; a
- * block that only partially overlaps a hole is still read (its hole bytes come
- * back as zeroes) and hashed normally.
+ * Whole hash blocks that hold no data - holes, which FIEMAP does not report, and
+ * preallocated (UNWRITTEN) extents - read back as zeroes, so reading them is
+ * waste. We work in blocks, aligned to the file start, so block boundaries - and
+ * therefore block hashes - stay identical to a plain read; a block that holds
+ * any data is read whole, its holes included.
+ *
+ * An inline extent is data: it is never part of a run. One used to count as
+ * preallocated here, so a small file grown by truncate() was hashed as if its
+ * data were zeroes.
  */
+struct zero_run {
+	size_t	len;		/* whole blocks, or up to EOF; 0: not a run */
+	bool	hole;		/* some of it is a hole ... */
+	bool	prealloc;	/* ... or a preallocated extent */
+};
 
 /*
- * True if the block [off, off + bsize) maps no data: `e`, the result of
- * get_extent(fiemap, off, ...), is either NULL (off is past the last extent, a
- * trailing hole) or a mapped extent that starts beyond this block.
+ * The longest run of blocks without data that starts at `off`, a block
+ * boundary. It ends at the block holding the next byte of data, or at EOF,
+ * which need not be a block boundary: flooring there would leave the final
+ * partial block to a read that is capped at zero bytes, and the file would be
+ * skipped as "changed while hashing" on every run (#152).
  */
-static inline bool block_is_hole(const struct fiemap_extent *e, size_t off,
-				 unsigned int bsize)
+static struct zero_run zero_run_at(struct fiemap *fiemap, size_t filesize,
+				   unsigned int bsize, size_t off,
+				   unsigned int *cursor)
 {
-	return !e || e->fe_logical >= off + bsize;
+	/* Where in the run the first hole and the first preallocation start. */
+	size_t hole = SIZE_MAX, prealloc = SIZE_MAX;
+	size_t pos = off, end = filesize;
+	unsigned int cur = *cursor;
+	bool first = true;
+
+	while (pos < filesize) {
+		struct fiemap_extent *e = get_extent(fiemap, pos, &cur);
+
+		if (first)		/* a later one is stale for `off` */
+			*cursor = cur;
+		first = false;
+
+		if (hole == SIZE_MAX && (!e || e->fe_logical > pos))
+			hole = pos;
+		if (!e)
+			break;
+		if (!(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN)) {
+			/* The block of its first byte is read whole. */
+			if (e->fe_logical < filesize)
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
+			break;
+		}
+		if (prealloc == SIZE_MAX)
+			prealloc = MAX(pos, e->fe_logical);
+		pos = e->fe_logical + e->fe_length;
+	}
+
+	if (end <= off)
+		return (struct zero_run){0};
+	return (struct zero_run){ .len = end - off, .hole = hole < end,
+				  .prealloc = prealloc < end };
 }
 
 /*
- * If the block at hc->off is entirely a hole, return the length of the
- * block-aligned run of all-hole blocks starting there; otherwise 0.
+ * First block boundary at or after `from`, itself one, where a run of blocks
+ * without data starts, or `filesize`. fill_buffer() caps reads here so a buffer
+ * never pulls such a block in; a hole that ends within a block is still read
+ * (as zeroes) so blocks stay aligned to the file start.
  */
-static size_t hole_run_length(struct hash_core *hc)
+static size_t next_zero_run(struct fiemap *fiemap, size_t filesize,
+			    unsigned int bsize, size_t from,
+			    unsigned int cursor)
 {
-	unsigned int bsize = hc->p.blocksize;
-	struct fiemap_extent *e = get_extent(hc->fiemap, hc->off,
-					     &hc->extent_cursor);
+	size_t b = from;
 
-	if (!block_is_hole(e, hc->off, bsize))
-		return 0;			/* block holds some data */
+	while (b < filesize) {
+		struct fiemap_extent *e;
 
-	/*
-	 * A trailing hole (no extent follows) runs to EOF, which need not be
-	 * block-aligned. Flooring here would leave the final partial block
-	 * unconsumed: nothing can read it (it maps no data, so fill_buffer caps
-	 * the read at zero bytes), the loop would exit with off < filesize, and
-	 * the caller would report the file as "changed while hashing" and skip
-	 * it - permanently, on every run (#152). Only an *interior* hole floors,
-	 * so that the block holding the first data byte is read whole.
-	 */
-	if (!e)
-		return hc->filesize - hc->off;
+		if (zero_run_at(fiemap, filesize, bsize, b, &cursor).len)
+			return b;
 
-	/* Stop at the block that first contains data (floor to block size). */
-	return (e->fe_logical / bsize) * bsize - hc->off;
+		/* Past the extent at b, or a block that starts without data. */
+		e = get_extent(fiemap, b, &cursor);
+		if (e && !(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN) &&
+		    e->fe_logical + e->fe_length > b + bsize)
+			b = e->fe_logical + e->fe_length;
+		else
+			b += bsize;
+		b = (b + bsize - 1) / bsize * bsize;
+	}
+	return filesize;
 }
 
 /*
- * First block-aligned offset at or after `from` whose block is entirely a hole
- * (or filesize if none before EOF). fill_buffer() caps reads here so a buffer
- * never pulls in a full hole-block; sub-block hole tails before it are still
- * read (as zeroes) so blocks stay aligned to the file start.
+ * What changed with FILE_ZERO_RUN_CHECKED: a hole went into the digest as a
+ * descriptor whatever its length, and a preallocated extent as zeroes whatever
+ * its length. So a run hashed as zeroes now differs if it holds a hole, and one
+ * that is a descriptor now if it holds a preallocated extent. And an inline
+ * extent followed by a hole was hashed as zeroes, its data included.
  */
-static size_t next_hole_block(struct hash_core *hc, size_t from)
+bool hash_core_zero_runs_changed(struct fiemap *fiemap, size_t filesize,
+				 unsigned int bsize, uint64_t zero_run_max,
+				 uint64_t upto)
+{
+	unsigned int cursor = 0;
+	size_t off = 0;
+
+	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+
+		if (e->fe_flags & FIEMAP_EXTENT_DATA_INLINE &&
+		    e->fe_logical + e->fe_length < filesize)
+			return true;
+	}
+
+	while ((off = next_zero_run(fiemap, filesize, bsize, off, cursor)) <
+	       MIN(upto, filesize)) {
+		struct zero_run run = zero_run_at(fiemap, filesize, bsize, off,
+						  &cursor);
+
+		if (run.len > zero_run_max ? run.prealloc : run.hole)
+			return true;
+		off += run.len;
+	}
+	return false;
+}
+
+/*
+ * How much of `run`, which starts at hc->off, goes into the file digest at once
+ * and whether as a descriptor. All of it, except to imitate an older binary
+ * (hash_params.old_digests): that one took a descriptor per hole.
+ */
+static size_t zero_run_step(struct hash_core *hc, const struct zero_run *run,
+			    bool *desc)
 {
 	unsigned int bsize = hc->p.blocksize;
 	unsigned int cur = hc->extent_cursor;
-	size_t b = from;
+	struct fiemap_extent *e;
 
-	for (;;) {
-		struct fiemap_extent *e = get_extent(hc->fiemap, b, &cur);
+	*desc = run->len > hc->p.zero_run_max;
+	if (!hc->p.old_digests)
+		return run->len;
 
-		if (block_is_hole(e, b, bsize))
-			return b;		/* block [b, b+blocksize) is all hole */
+	e = get_extent(hc->fiemap, hc->off, &cur);
+	*desc = !e || e->fe_logical >= hc->off + bsize;
+	if (!*desc)
+		return MIN(run->len, bsize);
+	return e ? MIN(run->len, e->fe_logical / bsize * bsize - hc->off) :
+		   run->len;
+}
 
-		/* Skip past this extent's data, up to the next block boundary. */
-		b = e->fe_logical + e->fe_length;
-		b = ((b + bsize - 1) / bsize) * bsize;
-		if (b >= hc->filesize)
-			return hc->filesize;
+/* How much of the read buffer hash_zero_run() clears: enough to be fast. */
+#define ZERO_CHUNK	(64 * 1024)
+
+/*
+ * Put the run at hc->off, if one starts there, into the file digest and step
+ * over it. False if the block at hc->off holds data.
+ */
+static bool hash_zero_run(struct hash_core *hc)
+{
+	struct hash_buffer *buffer = hc->buffer;
+	struct zero_run run = zero_run_at(hc->fiemap, hc->filesize,
+					  hc->p.blocksize, hc->off,
+					  &hc->extent_cursor);
+	bool as_desc;
+	size_t len;
+
+	if (!run.len)
+		return false;
+
+	len = zero_run_step(hc, &run, &as_desc);
+	if (as_desc) {
+		uint64_t desc[2] = { hc->off, len };
+
+		add_to_running_checksum(&hc->file_csum, (unsigned char *)desc,
+					sizeof(desc));
+	} else {
+		size_t chunk = MIN(MIN(len, buffer->size), (size_t)ZERO_CHUNK);
+
+		/* Leftovers belong to the block at hc->off, which has none. */
+		assert(buffer->dl_len == 0);
+		memset(buffer->buf, 0, chunk);
+		for (size_t left = len; left; left -= MIN(left, chunk))
+			add_to_running_checksum(&hc->file_csum,
+						(unsigned char *)buffer->buf,
+						MIN(left, chunk));
 	}
+	hc->off += len;
+	if (hc->sink.progress)
+		hc->sink.progress(hc->sink.arg, len);
+	return true;
 }
 
 static int process_block(struct hash_core *hc, char *buf, unsigned int bsize,
@@ -387,7 +502,7 @@ static int process_blocks(struct hash_core *hc, size_t *done)
 	size_t curr_file_off = hc->off;
 
 	/* We do not actually need to process the blocks */
-	if (!hc->p.block_hashes || buffer->faked) {
+	if (!hc->p.block_hashes) {
 		*done = buffer->dl_len;
 		return 0;
 	}
@@ -464,13 +579,13 @@ static int process_extents(struct hash_core *hc, size_t bytes)
 		/*
 		 * file_off is in a hole and get_extent() handed back the next
 		 * extent. The buffer holds the hole as zeroes - a hole that does
-		 * not fill whole blocks is read, see hole_run_length() - and
+		 * not fill whole blocks is read, see zero_run_at() - and
 		 * those are no part of the extent: its row says it starts at
 		 * fe_logical and runs fe_length. Hashing them in gave the same
 		 * extent a different digest behind every hole size, and the
 		 * extent pass never matched it (#315). Step over the gap.
 		 */
-		if (file_off < extent->fe_logical && !hc->p.old_hole_digests) {
+		if (file_off < extent->fe_logical && hc->p.old_digests != 1) {
 			size_t gap = extent->fe_logical - file_off;
 
 			if (gap > bytes - buf_off)
@@ -539,55 +654,29 @@ static int fill_buffer(struct hash_core *hc)
 {
 	struct hash_buffer *buffer = hc->buffer;
 	ssize_t ret;
-	/*
-	 * A whole number of blocks, so the offset after a faked buffer stays
-	 * on the block grid: -b need not divide the 1 MiB buffer (96K does
-	 * not), and a block hashed at an offset a plain read would not use
-	 * matches no other file's.
-	 */
-	size_t fake = buffer->size - buffer->size % hc->p.blocksize;
-
-	/*
-	 * The entire buffer could be ignored. Let's fast forward
-	 * and mark the buffer as faked
-	 */
-	if (is_area_ignored(hc->fiemap, hc->off, fake,
-			    &hc->extent_cursor)
-			&& hc->off + fake <= hc->filesize) {
-		memset(buffer->buf, 0, fake);
-		buffer->dl_len = fake;
-		buffer->dl_offset = 0;
-		buffer->faked = true;
-
-		if (hc->filesize <= hc->off + fake)
-			return 0; /* Simulate EOF */
-		return 1;
-	}
-
 	/* Move leftovers back at the begining of the buffer */
 	if (buffer->dl_len != 0)
 		memmove(buffer->buf, buffer->buf + buffer->dl_offset, buffer->dl_len);
 	buffer->dl_offset = 0;
 
-	buffer->faked = false;
-
 	/*
-	 * The scan loop skips whole-hole blocks before calling us, so the block
-	 * at hc->off holds data. Cache the offset of the next all-hole block
-	 * and cap the read there, so the buffer never reads a full hole-block
-	 * (which would hash its zeroes and defeat the skip). read_cap is
-	 * recomputed once per run, when off catches up to the previous cap.
+	 * hash_zero_run() took the blocks without data before we are called, so
+	 * the block at hc->off holds some. Cache the offset of the next run and
+	 * cap the read there, so the buffer never reads a block of it (which
+	 * would hash its zeroes twice). read_cap is recomputed once per run,
+	 * when off catches up to the previous cap.
 	 */
 	if (hc->off >= hc->read_cap)
-		hc->read_cap = next_hole_block(hc, hc->off);
+		hc->read_cap = next_zero_run(hc->fiemap, hc->filesize,
+					     hc->p.blocksize, hc->off,
+					     hc->extent_cursor);
 
 	size_t pos = hc->off + buffer->dl_len;
 
 	/*
-	 * The scan loop skips all-hole blocks before calling us, so off's block
-	 * holds data and the cap sits past off and past anything we already
-	 * buffered. If that contract were ever broken the unsigned clamp below
-	 * would underflow and read across a hole, so pin it.
+	 * off's block holds data, so the cap sits past off and past anything we
+	 * already buffered. If that contract were ever broken the unsigned clamp
+	 * below would underflow and read across a run, so pin it.
 	 */
 	assert(pos <= hc->read_cap);
 
@@ -610,8 +699,8 @@ static int fill_buffer(struct hash_core *hc)
 	assert(buffer->dl_offset + buffer->dl_len <= buffer->size);
 
 	/*
-	 * Real EOF, or just the end of this mapped run: in the latter case a
-	 * hole follows and the scan loop will skip it, so hand back what we have
+	 * Real EOF, or just the end of this data: in the latter case blocks
+	 * without any follow and the main loop skips them, so hand back what we have
 	 * (dl_len > 0) rather than signalling EOF.
 	 */
 	if (pos >= hc->filesize)
@@ -641,26 +730,9 @@ enum hash_result hash_core_run(struct hash_core *hc)
 		 */
 		size_t bytes_processed = 0;
 
-		/*
-		 * Skip runs of all-hole blocks without reading or hashing them
-		 * (#87). Rather than fold the hole's zero bytes into the file
-		 * checksum (the whole point is not to touch them), fold a cheap
-		 * (offset, length) descriptor so two files with identical data
-		 * but different sparse layout still produce different digests.
-		 * (Preallocated UNWRITTEN/INLINE extents deliberately keep the
-		 * older faked-zeroes path in fill_buffer instead; unifying the
-		 * two would change preallocated files' digests for no gain here.)
-		 */
-		size_t hole_length = hole_run_length(hc);
-		if (hole_length) {
-			uint64_t desc[2] = { hc->off, hole_length };
-			add_to_running_checksum(&hc->file_csum,
-						(unsigned char *)desc, sizeof(desc));
-			hc->off += hole_length;
-			if (hc->sink.progress)
-				hc->sink.progress(hc->sink.arg, hole_length);
+		/* Runs of blocks without data are never read (#87). */
+		if (hash_zero_run(hc))
 			continue;
-		}
 
 		ret = fill_buffer(hc);
 		if (ret < 0) {

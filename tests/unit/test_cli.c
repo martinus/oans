@@ -797,7 +797,7 @@ MU_TEST(test_config_each_slice_comes_from_the_frozen_config) {
 	mu_check(sp.hash.skip_zeroes);
 	mu_check(sp.hash.extent_hashes);
 	mu_assert_int_eq(0, sp.hash.block_batch_max);	/* scan_hash_start()'s */
-	mu_check(!sp.hash.old_hole_digests);
+	mu_check(!sp.hash.old_digests);
 
 	mu_assert_int_eq(6, se.nthreads);
 	mu_check(!se.same_file);

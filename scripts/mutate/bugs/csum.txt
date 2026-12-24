@@ -79,19 +79,39 @@
 		return 1;
 ===
 	case CSUM_STATE_MAGIC_V1:
+		return 3;
+>>>
+
+# the same for version 2, whose file digest holds a hole's offset and length
+<<<
+	case CSUM_STATE_MAGIC_V2:
 		return 2;
+===
+	case CSUM_STATE_MAGIC_V2:
+		return 3;
 >>>
 
 # a state is saved with the older binaries' version
 # Every checkpoint this binary writes is then taken for one an older binary
 # wrote, and an interrupted extent behind a hole starts over on every run.
 <<<
-				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC,
+		.magic		= magic[running_checksum_old_version()],
 ===
-				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC_V1,
+		.magic		= magic[1],
 >>>
 
 # ---------------------------------------------------------------- not shipped
+
+# Not shipped: the first spelling of version 3.
+
+# two versions' magics are one flipped bit apart
+# "3" is one bit from "2": a damaged header reads as another version, whose
+# digests of holes the scan then trusts.
+<<<
+#define CSUM_STATE_MAGIC	0x4f414e5343534d34ULL	/* "OANSCSM4" */
+===
+#define CSUM_STATE_MAGIC	0x4f414e5343534d33ULL	/* "OANSCSM4" */
+>>>
 
 # Not shipped: written with the reused checksum states (#413), where one state
 # hashes extent after extent and file after file.

@@ -11,16 +11,50 @@
 
 # ---------------------------------------------------------------- #87
 
-# a skipped hole leaves no trace in the file digest
-# The descriptor is what keeps two files with the same data but different
-# sparse layouts apart, now that the hole's zeroes are never read.
+# a run past zero_run_max leaves no trace in the file digest
+# The descriptor is what tells two files with the same data around runs of
+# different places or lengths apart, now that the zeroes are not hashed.
 <<<
-			uint64_t desc[2] = { hc->off, hole_length };
-			add_to_running_checksum(&hc->file_csum,
-						(unsigned char *)desc, sizeof(desc));
+		add_to_running_checksum(&hc->file_csum, (unsigned char *)desc,
+					sizeof(desc));
 ===
-			uint64_t desc[2] = { hc->off, hole_length };
-			(void)desc;
+		(void)desc;
+>>>
+
+# a hole goes into the digest as its offset and length, whatever its length
+# What shipped with #87: a file with a hole and its copy with the zeroes
+# written out or preallocated had different digests, and never formed a group.
+<<<
+	*desc = run->len > hc->p.zero_run_max;
+===
+	*desc = run->hole;
+>>>
+
+# the recheck misses a hole next to a preallocated extent
+# A row whose digest holds a hole's offset is then kept for good.
+<<<
+		if (run.len > zero_run_max ? run.prealloc : run.hole)
+===
+		if (run.len <= zero_run_max && run.hole && !run.prealloc)
+>>>
+
+# the recheck passes over inline data before a hole
+# Such a file was hashed as zeroes from its first byte, so two with different
+# data have one digest until they are hashed again.
+<<<
+		if (e->fe_flags & FIEMAP_EXTENT_DATA_INLINE &&
+		    e->fe_logical + e->fe_length < filesize)
+			return true;
+===
+>>>
+
+# the recheck of a checkpoint looks at the whole file
+# Every checkpoint before a hole is then thrown away on an upgrade, though
+# nothing hashed so far differs.
+<<<
+	       MIN(upto, filesize)) {
+===
+	       filesize) {
 >>>
 
 # ---------------------------------------------------------------- #134
@@ -40,19 +74,47 @@
 # The final partial block maps no data, so nothing reads it: the file never
 # reaches its size and is reported as changed on every run.
 <<<
-	if (!e)
-		return hc->filesize - hc->off;
+	size_t pos = off, end = filesize;
 ===
-	if (!e)
-		return (hc->filesize - hc->off) / bsize * bsize;
+	size_t pos = off, end = filesize / bsize * bsize;
+>>>
+
+# a trailing hole runs on to an extent past EOF
+# After fallocate -n beyond the end, the scan stepped past the size and the
+# file was reported as changed on every run.
+<<<
+			if (e->fe_logical < filesize)
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
+===
+			end = MAX(pos, e->fe_logical) / bsize * bsize;
 >>>
 
 # ---------------------------------------------------------------- #273
 
-# a buffer that reaches a preallocated extent is faked whole, data and all
-# The upstream shape: data extents are walked past, and the first preallocated
-# one decides for the whole buffer. Two files with different data before the
-# same preallocated tail then get one digest.
+# a run without data goes on over the data after it
+# The upstream shape: a buffer that reached a preallocated extent was filled
+# with zeroes whole, data and all. Two files with different data beside the same
+# preallocated extent then get one digest.
+<<<
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
+===
+				end = MIN(filesize, e->fe_logical +
+						    e->fe_length) / bsize * bsize;
+>>>
+
+# an inline extent counts as one without data
+# A small file grown by truncate() then hashes as zeroes from its first byte.
+<<<
+		if (!(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN)) {
+			/* The block of its first byte is read whole. */
+===
+		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS)) {
+			/* The block of its first byte is read whole. */
+>>>
+
+# a block that reaches an inline extent gets no digest, data and all
+# The same walk over the extents, for the block digests: data extents are
+# passed over, and the first other one decides for the whole block.
 <<<
 		if (!(e->fe_flags & FIEMAP_SKIP_FLAGS))
 			return false;
@@ -65,7 +127,7 @@
 
 # on a hole, an extent past the end of the area decides for it
 # get_extent() answers the *next* extent for an offset in a hole, which can
-# start megabytes after the buffer ends.
+# start megabytes after the block ends.
 <<<
 		if (!e || e->fe_logical >= end)
 ===
@@ -112,21 +174,22 @@
 # buffer holds the hole as zeroes. Hashed in, one extent behind holes of
 # different sizes got a different digest each time.
 <<<
-		if (file_off < extent->fe_logical && !hc->p.old_hole_digests) {
+		if (file_off < extent->fe_logical && hc->p.old_digests != 1) {
 ===
 		if (0) {
 >>>
 
 # ---------------------------------------------------------------- #290, -b 96K
 
-# a faked buffer advances by the buffer size, not by whole blocks
-# -b need not divide the 1 MiB buffer. With 96K, every block after a faked
-# preallocated run is hashed at an offset off the grid a plain read uses, so
+# a preallocated run ends on the default block grid, not on the -b one
+# It once advanced by the 1 MiB buffer, which -b 96K does not divide. Every
+# block after the run is then hashed at an offset a plain read does not use, so
 # it matches no other file's blocks.
 <<<
-	size_t fake = buffer->size - buffer->size % hc->p.blocksize;
+				end = MAX(pos, e->fe_logical) / bsize * bsize;
 ===
-	size_t fake = buffer->size;
+				end = MAX(pos, e->fe_logical) /
+				      DEFAULT_BLOCKSIZE * DEFAULT_BLOCKSIZE;
 >>>
 
 # ---------------------------------------------------------------- #161
@@ -169,13 +232,23 @@
 		}
 >>>
 
-# a fake that runs past EOF is taken
-# A preallocated tail shorter than the buffer, ending at EOF: faked whole, the
-# scan ends beyond the size and the file is skipped as changed.
+# a preallocated tail is stepped over whole, past EOF
+# The scan ends beyond the size and the file is skipped as changed.
 <<<
-			&& hc->off + fake <= hc->filesize) {
+	if (end <= off)
+		return (struct zero_run){0};
 ===
-			&& hc->off - fake <= hc->filesize) {
+	if (MAX(end, pos) <= off)
+		return (struct zero_run){0};
+	end = MAX(end, pos);
+>>>
+
+# a read goes on into a run without data
+# Its zeroes are hashed with the data before it, and again as a run.
+<<<
+	if (want > hc->read_cap - pos)
+		want = hc->read_cap - pos;
+===
 >>>
 
 # a preallocated extent's row keeps what its slot held
@@ -191,12 +264,11 @@
 >>>
 
 # a hole of exactly one block is not a whole-block hole
-# The block ending where the next extent starts on the grid is read and hashed
-# as zeroes instead of skipped with a descriptor (#87).
+# The block ending where the next extent starts on the grid is read (#87).
 <<<
-	return !e || e->fe_logical >= off + bsize;
+	if (end <= off)
 ===
-	return !e || e->fe_logical > off + bsize;
+	if (end <= off + bsize)
 >>>
 
 # the read after leftovers asks for a whole buffer on top of them

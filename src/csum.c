@@ -137,16 +137,21 @@ void finish_running_checksum(struct running_checksum *c, unsigned char *digest)
  * being wrong is a rehash, never a wrong digest. oans links xxhash from the
  * system, so a distro upgrade genuinely can invalidate a saved state.
  */
-#define CSUM_STATE_MAGIC	0x4f414e5343534d32ULL	/* "OANSCSM2" */
+#define CSUM_STATE_MAGIC	0x4f414e5343534d34ULL	/* "OANSCSM4" */
 
 /*
  * The magic doubles as the writer's generation; the layout behind it is the
  * same. Version 1 is what binaries wrote before an extent digest left out the
  * hole in front of its extent, so an extent state of that version may hold the
  * hole's zeroes, and only the caller can tell from the layout whether it does.
- * Binaries that know only version 1 refuse version 2 and rehash, which is safe.
+ * Up to version 2, a file state holds the offset and length of each hole it
+ * passed where version 3 holds the hole's zeroes; again the layout tells.
+ * A binary refuses a version newer than its own and rehashes, which is safe.
+ * Version 3 is "4" in the magic: "3" is one flipped bit from "2" and from "1",
+ * and a damaged header must not read as another version.
  */
 #define CSUM_STATE_MAGIC_V1	0x4f414e5343534d31ULL	/* "OANSCSM1" */
+#define CSUM_STATE_MAGIC_V2	0x4f414e5343534d32ULL	/* "OANSCSM2" */
 
 struct csum_state_hdr {
 	uint64_t	magic;
@@ -159,10 +164,21 @@ static unsigned int state_version(uint64_t magic)
 	switch (magic) {
 	case CSUM_STATE_MAGIC_V1:
 		return 1;
-	case CSUM_STATE_MAGIC:
+	case CSUM_STATE_MAGIC_V2:
 		return 2;
+	case CSUM_STATE_MAGIC:
+		return 3;
 	}
 	return 0;
+}
+
+unsigned int running_checksum_old_version(void)
+{
+	const char *old = test_hook(HOOK_OLD_HOLE_DIGESTS);
+
+	if (!old)
+		return 0;
+	return strcmp(old, "2") == 0 ? 2 : 1;
 }
 
 unsigned int running_checksum_state_version(const void *buf, size_t len)
@@ -182,13 +198,10 @@ size_t running_checksum_state_size(void)
 
 int running_checksum_save(struct running_checksum *c, void *buf, size_t len)
 {
-	/*
-	 * The version an older binary wrote, for DUPEREMOVE_OLD_HOLE_DIGESTS.
-	 * Must agree with hash_params.old_hole_digests (scan_hash_start()).
-	 */
+	static const uint64_t magic[] = { CSUM_STATE_MAGIC, CSUM_STATE_MAGIC_V1,
+					  CSUM_STATE_MAGIC_V2 };
 	struct csum_state_hdr hdr = {
-		.magic		= test_hook(HOOK_OLD_HOLE_DIGESTS) ?
-				  CSUM_STATE_MAGIC_V1 : CSUM_STATE_MAGIC,
+		.magic		= magic[running_checksum_old_version()],
 		.xxh_version	= XXH_versionNumber(),
 		.state_size	= sizeof(XXH3_state_t),
 	};

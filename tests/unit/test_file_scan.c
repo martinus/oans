@@ -532,3 +532,52 @@ MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
 	mu_check(t.files == 1);
 	mu_check(t.bytes == 4096);
 }
+
+/*
+ * An up-to-date row is kept unless an older binary may have got it wrong. One
+ * without FILE_ZERO_RUN_CHECKED is hashed again if its file has a whole block
+ * of hole, and one whose file cannot be mapped is kept, but not in silence: the
+ * file is named (/proc has no FIEMAP).
+ */
+MU_TEST(test_a_row_hashed_with_a_hole_in_it_is_rehashed) {
+	const unsigned int old = FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED;
+	const size_t size = 2 * blocksize;
+	_cleanup_(rb_free) struct filescan fs;
+	struct fiemap *fm = NULL;
+	bool dense, sparse, marked, unmapped, named;
+	char dir[PATH_MAX], path[2][PATH_MAX];
+	struct capture c;
+	char *out, *err;
+	int fd;
+
+	rb_init(&fs);
+	scratch_make(dir, "recheck");
+	scratch_file(dir, "dense", size, 'x', path[0]);
+	scratch_file(dir, "sparse", size / 2, 'x', path[1]);
+	if (truncate(path[1], size))
+		abort();
+	fd = open(path[1], O_RDONLY);
+	if (fd >= 0) {
+		fm = do_fiemap(fd);
+		close(fd);
+	}
+	dense = scan_row_ok(&fs, path[0], 1, size, old);
+	sparse = scan_row_ok(&fs, path[1], 1, size, old);
+	marked = scan_row_ok(&fs, path[1], 1, size, FILE_SCAN_CHECKED);
+	capture_start(&c);
+	unmapped = scan_row_ok(&fs, "/proc/self/status", 1, size, old);
+	capture_stop(&c, &out, &err);
+	named = strstr(err, "/proc/self/status") != NULL;
+	g_free(out);
+	g_free(err);
+	scratch_remove(dir);
+
+	mu_check(unmapped && named);
+	mu_check(dense && marked);
+	if (!fm) {
+		printf("\n[file_scan] skipping %s: no FIEMAP here\n", __func__);
+		return;
+	}
+	free(fm);
+	mu_check(!sparse);
+}

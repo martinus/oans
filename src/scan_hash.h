@@ -47,7 +47,7 @@ struct scan_resume {
 	struct running_checksum *ext_csum;
 	uint64_t ext_loff;
 	uint64_t ext_len;
-	bool v1;		/* saved by a binary that hashed holes into extents */
+	unsigned int version;	/* running_checksum_state_version() */
 };
 
 /* Release checksums nothing has taken ownership of yet. */
@@ -91,7 +91,8 @@ struct scan_hash_cfg {
 	bool			time_phases;
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
-	 * hooks' block_batch_max and old_hole_digests are scan_hash_start()'s.
+	 * hooks' block_batch_max and old_digests, and zero_run_max, are
+	 * scan_hash_start()'s.
 	 */
 	struct hash_params	hash;
 	/* A hashfile outlives the run, so checkpoints are worth taking (#159). */

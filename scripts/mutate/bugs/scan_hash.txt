@@ -247,3 +247,16 @@
 ===
 				"Skipping.\n", disp, strerror(err));
 >>>
+
+# An older binary's checkpoint past a hole is resumed
+# Not shipped: the file digest then holds the hole's offset and length and
+# matches no other copy, and its row says it was checked. Caught by
+# test_an_older_checkpoint_past_a_hole_is_declined.
+<<<
+	if (r->version < CSUM_STATE_VERSION &&
+	    hash_core_zero_runs_changed(hc->fiemap, hc->filesize,
+					hc->p.blocksize, hc->p.zero_run_max,
+					r->off))
+===
+	if (0)
+>>>

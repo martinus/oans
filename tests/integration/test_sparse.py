@@ -93,7 +93,7 @@ class SparseTest(DuperemoveTest):
 
     def test_trailing_hole_to_unaligned_eof_scans(self):
         # Same as above but with an EOF that is NOT block-aligned, the shape of
-        # a real sparse torrent stub. hole_run_length() floored the hole run to
+        # a real sparse torrent stub. The scan floored the hole run to
         # a block, so the final partial block was never consumed and the file
         # was reported "changed while hashing" and skipped, forever.
         self.make_trailing_hole("tree/th", os.urandom(200000),
@@ -120,6 +120,23 @@ class SparseTest(DuperemoveTest):
             "hole-only file still digested")
 
     @requires_reflink
+    def test_a_sparse_file_dedupes_with_its_dense_copy(self):
+        """`cp --sparse=never`, a restore, an rsync without -S: the same bytes
+        with the zeroes written out. The hole was in the digest as a hole, so
+        the two never formed a group."""
+        head, tail = os.urandom(512 * 1024), os.urandom(512 * 1024)
+        a = self.make_sparse("tree/a", head, 1024 * 1024, tail)
+        b = self.write("tree/b", head + bytes(1024 * 1024) + tail)
+        self.sync()
+        before = self.tree_digest(self.path("tree"))
+        # Not the extent pass, which could match the heads by themselves.
+        self.dedupe(self.path("tree"), "--dedupe-options=only_whole_files")
+        self.assertDmOk()
+        self.sync()
+        self.assertShared(a, b, "a sparse file and its dense copy")
+        self.assertEqual(before, self.tree_digest(self.path("tree")))
+
+    @requires_reflink
     def test_trailing_hole_dedupes_and_preserves_data(self):
         data = os.urandom(240000)
         a = self.make_trailing_hole("tree/a", data, 8 * 1024 * 1024)
@@ -137,10 +154,12 @@ class SparseTest(DuperemoveTest):
     def test_large_hole_only_file(self):
         # A big fully-sparse file (issue #87: `truncate -s 1T`) maps no extents,
         # so it must record no extents and hash no blocks, yet still be digested.
-        # Before the hole-skip it read and hashed every zero byte (ETA minutes).
+        # Before the hole-skip it read and hashed every zero byte (ETA minutes);
+        # a hole this long is not even hashed as zeroes (HASH_ZERO_RUN_MAX),
+        # which would take most of a minute.
         p = self.write("tree/hole", b"")
-        os.truncate(p, 8 * 1024 * 1024 * 1024)  # 8 GiB, entirely a hole
-        self.scan(self.path("tree"))
+        os.truncate(p, 1 << 40)
+        self.dm("-r", self.path("tree"), timeout=20)
         self.assertDmOk()
         self.assertEqual(1, self.hf_count("files"), "hole-only file recorded")
         self.assertEqual(0, self.hf_count("extents"), "no extents stored for a hole")
@@ -149,9 +168,9 @@ class SparseTest(DuperemoveTest):
             "hole-only file still digested")
 
     def test_interior_hole_layout_distinct_digest(self):
-        # Same data blocks, same size, different hole placement. Skipping hole
-        # bytes must not collapse these to one digest: the file checksum folds
-        # each hole's (offset, length) so layout still matters (issue #87).
+        # Same data blocks, same size, different hole placement: different
+        # bytes. Skipping the holes must not collapse these to one digest
+        # (issue #87).
         block = 131072
         A, B = os.urandom(65536), os.urandom(65536)
 

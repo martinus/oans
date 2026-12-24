@@ -49,8 +49,18 @@
  */
 #define FILE_HOLE_EXTENT_CHECKED	0x0010
 
+/*
+ * The file digest was computed by a binary that hashes a run of blocks without
+ * data as the zeroes it reads back (HASH_ZERO_RUN_MAX, hash_core.h). Older ones
+ * put the offset and length of a hole into the digest instead, so equal files
+ * with a hole in one and written or preallocated zeroes in the other never
+ * formed a group. Rechecked once like FILE_UNWRITTEN_CHECKED
+ * (hash_core_zero_runs_changed()), and set together with it.
+ */
+#define FILE_ZERO_RUN_CHECKED	0x0020
+
 /* Every recheck bit: a row with all of them needs no fiemap. */
 #define FILE_SCAN_CHECKED	(FILE_UNWRITTEN_CHECKED | FILE_EOF_EXTENT_CHECKED | \
-				 FILE_HOLE_EXTENT_CHECKED)
+				 FILE_HOLE_EXTENT_CHECKED | FILE_ZERO_RUN_CHECKED)
 
 #endif

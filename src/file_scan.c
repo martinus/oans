@@ -570,7 +570,7 @@ static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
 /*
  * Whether an up-to-date row can stand, for a row an older binary hashed. An
  * unchanged file is never hashed again, so whatever such a binary got wrong
- * would stay for good. Three things, each only possible next to a
+ * would stay for good. Four things, each only possible next to a
  * preallocated extent or a hole:
  *
  * - #273: a whole read buffer was filled with zeroes whenever it touched an
@@ -579,7 +579,9 @@ static const struct scanw_ops mark_checked_ops = { .work = mark_checked_work,
  *   preallocated extent, got no row (FILE_EOF_EXTENT_CHECKED);
  * - a hole the scan read rather than skipped was hashed into the next data
  *   extent's digest (FILE_HOLE_EXTENT_CHECKED,
- *   hash_core_hole_read_before()).
+ *   hash_core_hole_read_before());
+ * - a hole went into the file digest as its offset and length
+ *   (FILE_ZERO_RUN_CHECKED, hash_core_zero_runs_changed()).
  *
  * One fiemap per such row, once: a file that has none gets the bits and is
  * not asked again, and one that has any is rehashed, which sets them too.
@@ -605,6 +607,11 @@ static bool scan_row_ok(struct filescan *fs, const char *path, int64_t fileid,
 			"earlier run stored for it.\n", disp, strerror(err));
 		return true;
 	}
+
+	if (!(flags & FILE_ZERO_RUN_CHECKED) &&
+	    hash_core_zero_runs_changed(fiemap, size, blocksize,
+					HASH_ZERO_RUN_MAX, UINT64_MAX))
+		return false;
 
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
 		struct fiemap_extent *e = &fiemap->fm_extents[i];
