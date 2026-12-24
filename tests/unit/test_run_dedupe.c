@@ -1697,8 +1697,8 @@ MU_TEST(test_dedupe_io_tries_no_other_target_after_a_partial_dedupe) {
 }
 
 /*
- * A member the kernel refused in an earlier run is asked for one block first,
- * by itself, and while it is refused again nothing of it is read: it used to
+ * A member the kernel refused in an earlier run is asked for one block before it
+ * is queued, and while it is refused again nothing of it is read: it used to
  * cost up to 32 MiB per run. The others go on as ever, their unaligned tail
  * included: an EINVAL to the probe is no reason to cut their length. With no
  * others, the target is not read either.
@@ -1715,9 +1715,10 @@ MU_TEST(test_dedupe_io_reads_nothing_of_a_member_refused_again) {
 	fk.files[idx[1]].refused = fk.files[idx[2]].refused = true;
 	r = fk_dedupe_group(true, idx, 4, len);
 
-	mu_assert_int_eq(2, fk.ncalls);
-	mu_check(fk_call_is(0, idx[0], 0, FK_BS, idx + 1, 2));
-	mu_check(fk_call_is(1, idx[0], 0, len, idx + 3, 1));
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS, idx + 1, 1));
+	mu_check(fk_call_is(1, idx[0], 0, FK_BS, idx + 2, 1));
+	mu_check(fk_call_is(2, idx[0], 0, len, idx + 3, 1));
 	mu_check(fk.files[idx[0]].read_bytes == len);
 	mu_check(fk.files[idx[1]].read_bytes == 0);
 	mu_check(fk.files[idx[2]].read_bytes == 0);
@@ -1730,7 +1731,7 @@ MU_TEST(test_dedupe_io_reads_nothing_of_a_member_refused_again) {
 	mu_check(fk_all_closed());
 
 	r = fk_dedupe_group(true, idx, 3, len);
-	mu_assert_int_eq(3, fk.ncalls);
+	mu_assert_int_eq(5, fk.ncalls);
 	mu_check(fk.files[idx[0]].read_bytes == len);	/* as before */
 	mu_check(fk_all_closed());
 }
@@ -1738,8 +1739,9 @@ MU_TEST(test_dedupe_io_reads_nothing_of_a_member_refused_again) {
 /*
  * One that is not refused any more is deduped whole in that run, its first
  * block with the rest, and is forgiven. One found on the target's storage is
- * too. A file of one block is done by the probe. A member the probe finds
- * different is no failure.
+ * too. A member the first block tells apart is no failure. The block is cut at
+ * the source's EOF, which an extent's length may pass: the kernel fails such a
+ * call, and the member looked refused for good.
  */
 MU_TEST(test_dedupe_io_forgives_a_member_the_kernel_takes_again) {
 	const uint64_t len = 4 * FK_BS;
@@ -1752,9 +1754,10 @@ MU_TEST(test_dedupe_io_forgives_a_member_the_kernel_takes_again) {
 	for (int i = 1; i < 4; i++)
 		fk.files[idx[i]].refused = true;
 	r = fk_dedupe_group(true, idx, 4, len);
-	mu_assert_int_eq(2, fk.ncalls);
-	mu_check(fk_call_is(0, idx[0], 0, FK_BS, (int[]){ idx[1], idx[3] }, 2));
-	mu_check(fk_call_is(1, idx[0], 0, len, idx + 1, 1));
+	mu_assert_int_eq(3, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS, idx + 1, 1));
+	mu_check(fk_call_is(1, idx[0], 0, FK_BS, idx + 3, 1));
+	mu_check(fk_call_is(2, idx[0], 0, len, idx + 1, 1));
 	mu_check(fk_same_storage(idx[1], idx[0], len));
 	mu_check(r.dest_deduped == 1);
 	mu_check(r.dest_already_shared == 1);
@@ -1765,13 +1768,14 @@ MU_TEST(test_dedupe_io_forgives_a_member_the_kernel_takes_again) {
 	mu_assert_int_eq(0, rs.retry_calls);
 	mu_check(fk_all_closed());
 
-	fk_copies(idx, 2, FK_BS);
+	fk_copies(idx, 2, FK_BS - 100);
 	fk.files[idx[1]].refused = true;
-	r = fk_dedupe_group(true, idx, 2, FK_BS);
-	mu_assert_int_eq(1, fk.ncalls);
+	r = fk_dedupe_group(false, idx, 2, FK_BS);
+	mu_assert_int_eq(2, fk.ncalls);
+	mu_check(fk_call_is(0, idx[0], 0, FK_BS - 100, idx + 1, 1));
 	mu_check(fk_same_storage(idx[1], idx[0], FK_BS));
 	mu_check(r.dest_deduped == 1);
-	mu_check(r.reclaimed == FK_BS);
+	mu_check(r.dest_errors == 0);
 	mu_check(rs_set_is(rs.accepted, idx + 1, 1));
 }
 
@@ -2382,7 +2386,7 @@ static struct dedupe_ctxt *ri_request(struct filerec *t, struct filerec *d,
 	ctxt->progress_fn = ri_tick;
 	ri_nticks = 0;
 	for (unsigned int k = 0; k < n; k++)
-		if (add_extent_to_dedupe(ctxt, k * len, d, len) < 0)
+		if (add_extent_to_dedupe(ctxt, k * len, d, len, d) < 0)
 			abort();
 	return ctxt;
 }
@@ -2404,14 +2408,14 @@ static void ri_file_end(struct filerec **f)
 
 /* Pop the next result and check it. */
 static bool ri_result_is(struct dedupe_ctxt *ctxt, int status, uint64_t freed,
-			 uint64_t done, struct filerec *file)
+			 uint64_t done, const void *tag)
 {
 	int st;
 	uint64_t fr, dn;
-	struct filerec *f;
+	void *t;
 
-	pop_one_dedupe_result(ctxt, &st, &fr, &dn, &f);
-	return st == status && fr == freed && dn == done && f == file;
+	pop_one_dedupe_result(ctxt, &st, &fr, &dn, &t);
+	return st == status && fr == freed && dn == done && t == tag;
 }
 
 /*
@@ -2473,7 +2477,7 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 	d->fd = 8;
 	mu_check(ctxt != NULL);
 	for (unsigned int k = 0; k < FK_PER_CALL; k++)
-		rc = add_extent_to_dedupe(ctxt, k * FK_BS, d, FK_BS);
+		rc = add_extent_to_dedupe(ctxt, k * FK_BS, d, FK_BS, d);
 	mu_assert_int_eq(0, rc);
 	mu_check(dedupe_round_next(ctxt));
 	mu_assert_int_eq(FK_PER_CALL, ctxt->same->dest_count);
@@ -2486,8 +2490,8 @@ MU_TEST(test_dedupe_round_next_asks_one_call_of_destinations) {
 
 	ctxt = new_dedupe_ctxt(3, 0, FK_BS, t, &ri_io);
 	mu_check(ctxt != NULL);
-	mu_assert_int_eq(1, add_extent_to_dedupe(ctxt, 0, d, FK_BS));
-	mu_assert_int_eq(0, add_extent_to_dedupe(ctxt, FK_BS, d, FK_BS));
+	mu_assert_int_eq(1, add_extent_to_dedupe(ctxt, 0, d, FK_BS, d));
+	mu_assert_int_eq(0, add_extent_to_dedupe(ctxt, FK_BS, d, FK_BS, d));
 }
 
 /*
@@ -2653,47 +2657,6 @@ MU_TEST(test_dedupe_round_next_ends_each_destination_on_its_own) {
 	mu_check(!dedupe_round_next(ctxt));
 	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
 	mu_check(ri_result_is(ctxt, 0, whole, whole, d));
-}
-
-/*
- * A destination refused in an earlier run is asked first, alone and for one
- * block. That is no progress; past it, it waits with the others and goes with
- * them from the start.
- */
-MU_TEST(test_dedupe_round_next_probes_a_destination_refused_before) {
-	const uint64_t len = 8 * FK_BS;
-	_cleanup_(ri_file_end) struct filerec *t =
-		filerec_new("/ri/t", 92000, len);
-	_cleanup_(ri_file_end) struct filerec *d =
-		filerec_new("/ri/d", 92001, 2 * len);
-	_cleanup_(ri_file_end) struct filerec *e =
-		filerec_new("/ri/e", 92002, len);
-	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
-
-	t->fd = 7;
-	d->fd = 8;
-	e->fd = 9;
-	e->refused = true;
-	ctxt = ri_request(t, d, 4, 2, len);
-	mu_check(add_extent_to_dedupe(ctxt, 0, e, len) == 0);
-
-	mu_check(dedupe_round_next(ctxt));
-	mu_check(ri_call_is(ctxt, 0, FK_BS, 1, 0));
-	mu_check(ctxt->same->info[0].dest_fd == e->fd);
-	mu_check(ctxt->probing);
-	mu_assert_int_eq(2, ctxt->num_queued);
-	ri_answer(ctxt, FK_BS, 0);
-	dedupe_round_done(ctxt);
-	mu_check(ri_nticks == 0);
-	mu_assert_int_eq(3, ctxt->num_queued);
-
-	mu_check(dedupe_round_next(ctxt));
-	mu_check(ri_call_is(ctxt, 0, len, 3, 0));
-	mu_check(!ctxt->probing);
-	ri_answer(ctxt, len, 0);
-	dedupe_round_done(ctxt);
-	mu_check(!dedupe_round_next(ctxt));
-	mu_check(ri_nticks == 1);
 }
 
 /*

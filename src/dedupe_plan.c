@@ -260,23 +260,19 @@ struct group_plan {
 	struct fiemap_phys_set		seen;
 	bool				seen_built;
 
-	/* The members queued in the current batch: what a result names. */
-	struct extent			*batch[MAX_DEDUPES_PER_IOCTL - 1];
-	unsigned int			nr_batch;
-
 	/*
 	 * A target the kernel shares with only some members (a NOCOW file and
 	 * its normal copies) leaves the rest to another target: `refused`
 	 * collects the members this target was refused for, `only` is the set
 	 * the current target was elected from (NULL: the whole group).
-	 * next_round() turns one into the other. `took` counts the members the
-	 * current target got, by a dedupe or because they shared it already,
-	 * and `copy` is the last of them; `fruitless` the targets in a row that
+	 * next_round() turns one into the other. `took` says that the current
+	 * target got a member, by a dedupe or because it shared it already, and
+	 * `copy` is the last one; `fruitless` counts the targets in a row that
 	 * got none.
 	 */
 	GHashTable			*refused;
 	GHashTable			*only;
-	unsigned int			took;
+	bool				took;
 	struct extent			*copy;
 	unsigned int			fruitless;
 
@@ -458,7 +454,7 @@ static void plan_took(struct group_plan *plan, struct extent *member)
 {
 	const struct dedupe_sink_ops *sink = plan->env->sink;
 
-	plan->took++;
+	plan->took = true;
 	plan->copy = member;
 	if (member->e_file->refused && !plan->only)
 		sink->accept_file(sink->arg, member->e_file->fileid);
@@ -480,63 +476,7 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 	struct dedupe_env *env = plan->env;
 	struct filerec *file = member->e_file;
 
-	/* The group's target, which every window elects. */
-	if (p->fate != MEMBER_READY && p->fate != MEMBER_SHARED &&
-	    member == list_first_entry(&member->e_parent->de_extents,
-				       struct extent, e_list))
-		plan->retry_all = true;
-
-	if (p->fate == MEMBER_GONE || p->fate == MEMBER_CHANGED ||
-	    p->fate == MEMBER_REPLACED)
-		env->sink->remove_file(env->sink->arg, file->filename);
-
-	switch (p->fate) {
-	case MEMBER_READY:
-		break;
-	case MEMBER_GONE:
-	case MEMBER_UNOPENABLE:
-		if (p->fate == MEMBER_UNOPENABLE) {
-			/* Still there, and not deduped: a failure the
-			 * summary has to name (EACCES, EIO, ...). */
-			atomic_fetch_add(&env->tally.dest_errors, 1);
-			plan_retry(plan, file, false);
-		}
-		/*
-		 * Verbose-only: worker threads run while the in-place
-		 * dedupe status bar is redrawing, and an eprintf here
-		 * lands in the middle of that line. This matches the
-		 * other per-file dedupe notices (vprintf), and the bar
-		 * is disabled under -v anyway, so it prints cleanly.
-		 */
-		if (verbose) {
-			declare_display_path(disp, file->filename);
-
-			vprintf("%s: Skipping dedupe.\n", disp);
-		}
-		break;
-	case MEMBER_CHANGED:
-		atomic_fetch_add(&env->tally.dest_changed, 1);
-		if (verbose) {
-			declare_display_path(disp, file->filename);
-
-			vprintf("%s: size changed since the scan (now %llu "
-				"bytes, needs at least %llu). Skipped - the "
-				"next scan will re-hash it.\n", disp,
-				(unsigned long long)p->size,
-				(unsigned long long)(member->e_loff + plan->len));
-		}
-		break;
-	case MEMBER_REPLACED:
-		atomic_fetch_add(&env->tally.dest_changed, 1);
-		if (verbose) {
-			declare_display_path(disp, file->filename);
-
-			vprintf("%s: no longer the file that was scanned. "
-				"Skipped - the next scan will look at it "
-				"again.\n", disp);
-		}
-		break;
-	case MEMBER_SHARED:
+	if (p->fate == MEMBER_SHARED) {
 		atomic_fetch_add(&env->tally.dest_already_shared, 1);
 		plan_took(plan, member);
 		group_tick(gp, plan->len); /* skipped, but credit its work */
@@ -546,7 +486,46 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 			vprintf("[%p] %s already shares the target's extents; "
 				"skipping.\n", g_thread_self(), disp);
 		}
-		break;
+		return;
+	}
+
+	/* The group's target, which every window elects. */
+	if (member == list_first_entry(&member->e_parent->de_extents,
+				       struct extent, e_list))
+		plan->retry_all = true;
+
+	if (p->fate == MEMBER_UNOPENABLE) {
+		/* Still there, and not deduped: a failure the summary has to
+		 * name (EACCES, EIO, ...). */
+		atomic_fetch_add(&env->tally.dest_errors, 1);
+		plan_retry(plan, file, false);
+	} else {
+		if (p->fate != MEMBER_GONE)
+			atomic_fetch_add(&env->tally.dest_changed, 1);
+		env->sink->remove_file(env->sink->arg, file->filename);
+	}
+
+	/*
+	 * Verbose-only: worker threads run while the in-place dedupe status bar
+	 * is redrawing, and an eprintf here lands in the middle of that line.
+	 * This matches the other per-file dedupe notices (vprintf), and the bar
+	 * is disabled under -v anyway, so it prints cleanly.
+	 */
+	if (verbose) {
+		declare_display_path(disp, file->filename);
+
+		if (p->fate == MEMBER_CHANGED)
+			vprintf("%s: size changed since the scan (now %llu "
+				"bytes, needs at least %llu). Skipped - the "
+				"next scan will re-hash it.\n", disp,
+				(unsigned long long)p->size,
+				(unsigned long long)(member->e_loff + plan->len));
+		else if (p->fate == MEMBER_REPLACED)
+			vprintf("%s: no longer the file that was scanned. "
+				"Skipped - the next scan will look at it "
+				"again.\n", disp);
+		else
+			vprintf("%s: Skipping dedupe.\n", disp);
 	}
 }
 
@@ -637,38 +616,6 @@ static struct dedupe_ctxt *new_batch(const struct group_plan *plan,
 }
 
 /*
- * Queue READY members from *next on until `ctxt` holds as many destinations as
- * one call takes (MAX_DEDUPES_PER_IOCTL - 1: add_extent_to_dedupe() says when)
- * or the group runs out; *next is then where the next batch starts, or NULL.
- * ENOMEM when a destination could not be queued.
- */
-static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
-		      struct dupe_extents *dext, struct extent **next,
-		      struct group_progress *gp)
-{
-	struct extent *member;
-	uint64_t unshared;
-
-	plan->nr_batch = 0;
-	while ((member = next_ready(plan, dext, next, gp, &unshared))) {
-		int rc = add_extent_to_dedupe(ctxt, member->e_loff,
-					      member->e_file, unshared);
-
-		if (rc < 0) {
-			/* This can only be ENOMEM. */
-			declare_display_path(disp, member->e_file->filename);
-
-			eprintf("%s: Request not queued.\n", disp);
-			return ENOMEM;
-		}
-		plan->batch[plan->nr_batch++] = member;
-		if (rc == 0)
-			break;	/* full */
-	}
-	return 0;
-}
-
-/*
  * Whether the kernel turned down the pair rather than the destination: it
  * never shares between a NOCOW (no checksums) and a normal file, nor across
  * filesystems. Such a member may still take another target.
@@ -679,16 +626,98 @@ static bool refused_by_target(int status, uint64_t done)
 			 status == -EOPNOTSUPP);
 }
 
-/* The member queued in this batch that the next result is about. */
-static struct extent *next_result_member(const struct group_plan *plan,
-					 const struct filerec *file,
-					 uint64_t loff)
+/* Count and report a member whose dedupe ended with `status`, after `done`
+ * bytes; status 0 is no failure. */
+static void account_failure(struct group_plan *plan, struct extent *member,
+			    int status, uint64_t done)
 {
-	for (unsigned int i = 0; i < plan->nr_batch; i++)
-		if (plan->batch[i]->e_file == file &&
-		    plan->batch[i]->e_loff == loff)
-			return plan->batch[i];
-	abort_lineno();		/* every result was queued by fill_batch() */
+	struct dedupe_tally *tally = &plan->env->tally;
+	const char *status_str = "[unknown status]";
+	struct filerec *file = member->e_file;
+
+	/*
+	 * Only report errors.
+	 *
+	 * Kernels older than 4.2 can't handle the target and
+	 * dedupe files being the same and -EINVAL in that
+	 * case. Don't bubble it up so as to avoid user
+	 * confusion.
+	 */
+	if (status == 0 ||
+	    (status == -EINVAL && file == plan->target->e_file))
+		return;
+
+	if (status == FILE_DEDUPE_RANGE_DIFFERS) {
+		status_str = done ?
+			"content stopped matching the target "
+			"(kernel byte-compare); deduplicated up to there" :
+			"content does not match the target "
+			"(kernel byte-compare); left untouched";
+		atomic_fetch_add(&tally->dest_differs, 1);
+	} else {
+		if (status < 0)
+			status_str = strerror(-status);
+		plan_retry(plan, file, !done);
+		/* Refused: counted once no target is left for it. */
+		if (refused_by_target(status, done)) {
+			if (!plan->refused)
+				plan->refused = g_hash_table_new(NULL, NULL);
+			g_hash_table_add(plan->refused, member);
+		} else {
+			atomic_fetch_add(&tally->dest_errors, 1);
+		}
+	}
+	if (verbose) {
+		declare_display_path(disp, file->filename);
+
+		vprintf("[%p] Dedupe for file \"%s\" had status (%d) "
+			"\"%s\".\n", g_thread_self(), disp,
+			status, status_str);
+	}
+}
+
+/*
+ * Queue READY members from *next on until `ctxt` holds as many destinations as
+ * one call takes (MAX_DEDUPES_PER_IOCTL - 1: add_extent_to_dedupe() says when)
+ * or the group runs out; *next is then where the next batch starts, or NULL.
+ * One the kernel refused in an earlier run is asked for a block first: refused
+ * again, it is not queued, and so not read (up to 32 MiB, on every run). ENOMEM
+ * when a destination could not be queued.
+ */
+static int fill_batch(struct group_plan *plan, struct dedupe_ctxt *ctxt,
+		      struct dupe_extents *dext, struct extent **next,
+		      struct group_progress *gp)
+{
+	struct extent *member;
+	uint64_t unshared;
+
+	while ((member = next_ready(plan, dext, next, gp, &unshared))) {
+		int rc = 0;
+
+		if (member->e_file->refused)
+			rc = dedupe_ask_block(plan->env->io,
+					      plan->target->e_file->fd,
+					      plan->target->e_loff, plan->len,
+					      member->e_file->fd,
+					      member->e_loff);
+		if (rc) {
+			account_failure(plan, member, rc, 0);
+			continue;
+		}
+
+		rc = add_extent_to_dedupe(ctxt, member->e_loff, member->e_file,
+					  unshared, member);
+		if (rc < 0) {
+			/* This can only be ENOMEM. */
+			declare_display_path(disp, member->e_file->filename);
+
+			eprintf("%s: Request not queued.\n", disp);
+			return ENOMEM;
+		}
+		if (rc == 0)
+			break;	/* full */
+	}
+	return 0;
 }
 
 static void process_dedupe_results(struct group_plan *plan,
@@ -698,15 +727,12 @@ static void process_dedupe_results(struct group_plan *plan,
 	int done = 0;
 	int target_status;
 	uint64_t target_freed, target_done;
-	struct dedupe_tally *tally = &plan->env->tally;
-	struct filerec *f;
+	void *member;
 
 	while (!done) {
-		const char *status_str = "[unknown status]";
-		uint64_t loff = dedupe_next_result_off(ctxt);
-
 		done = pop_one_dedupe_result(ctxt, &target_status,
-					     &target_freed, &target_done, &f);
+					     &target_freed, &target_done,
+					     &member);
 		/* Space freed, not length compared (#187). */
 		if (freed_bytes)
 			*freed_bytes += target_freed;
@@ -718,52 +744,10 @@ static void process_dedupe_results(struct group_plan *plan,
 		 * is a content mismatch, an error a failure.
 		 */
 		if (target_status == 0 && target_done) {
-			atomic_fetch_add(&tally->dest_deduped, 1);
-			plan_took(plan, next_result_member(plan, f, loff));
+			atomic_fetch_add(&plan->env->tally.dest_deduped, 1);
+			plan_took(plan, member);
 		}
-
-		/*
-		 * Only report errors.
-		 *
-		 * Kernels older than 4.2 can't handle the target and
-		 * dedupe files being the same and -EINVAL in that
-		 * case. Don't bubble it up so as to avoid user
-		 * confusion.
-		 */
-		if (target_status == 0 ||
-		    (target_status == -EINVAL && f == ctxt->ioctl_file))
-			continue;
-
-		if (target_status == FILE_DEDUPE_RANGE_DIFFERS) {
-			status_str = target_done ?
-				"content stopped matching the target "
-				"(kernel byte-compare); deduplicated up to there" :
-				"content does not match the target "
-				"(kernel byte-compare); left untouched";
-			atomic_fetch_add(&tally->dest_differs, 1);
-		} else {
-			if (target_status < 0)
-				status_str = strerror(-target_status);
-			plan_retry(plan, f, !target_done);
-			/* Refused: counted once no target is left for it. */
-			if (refused_by_target(target_status, target_done)) {
-				if (!plan->refused)
-					plan->refused = g_hash_table_new(NULL,
-									 NULL);
-				g_hash_table_add(plan->refused,
-						 next_result_member(plan, f,
-								    loff));
-			} else {
-				atomic_fetch_add(&tally->dest_errors, 1);
-			}
-		}
-		if (verbose) {
-			declare_display_path(disp, f->filename);
-
-			vprintf("[%p] Dedupe for file \"%s\" had status (%d) "
-				"\"%s\".\n", g_thread_self(), disp,
-				target_status, status_str);
-		}
+		account_failure(plan, member, target_status, target_done);
 	}
 }
 
@@ -831,14 +815,13 @@ static bool reopen_target(struct group_plan *plan, struct dupe_extents *dext,
 {
 	struct extent *rest;
 	uint64_t dropped = 0;
-	struct member_plan p;
 	int err = filerec_open_once(plan->target->e_file, plan->open_files);
+	struct member_plan p = { .fate = open_failed_fate(err) };
 
 	if (!err)
 		return true;
 
 	plan->retry_all = true;
-	p = (struct member_plan) { .fate = open_failed_fate(err) };
 	if (p.fate != MEMBER_UNOPENABLE) {
 		account_skip(plan, &p, plan->target, gp);
 		return replace_target(plan, dext, next, gp);
@@ -878,7 +861,7 @@ static bool next_round(struct group_plan *plan)
 	g_clear_pointer(&plan->only, g_hash_table_unref);
 	plan->only = plan->refused;
 	plan->refused = NULL;
-	plan->took = 0;
+	plan->took = false;
 	group_plan_drop_target(plan);
 	return true;
 }

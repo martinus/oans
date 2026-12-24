@@ -94,47 +94,27 @@
 # test_dedupe_round_next_continues_each_destination_where_it_stands.
 <<<
 		base = req->req_total < base ? req->req_total : base;
-		if (req->req_probe)
-			ctxt->probing = true;
-	}
 	list_for_each_entry(req, &ctxt->queued, req_list)
 		if (req->req_total > base && req->req_total < ahead)
 			ahead = req->req_total;
 
 	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
 	ctxt->len = ahead - base;
-	if (ctxt->probing) {
-		unsigned int bs = cached_blocksize(ctxt->io,
-						   ctxt->ioctl_file->fd);
-
-		if (ctxt->len > bs)
-			ctxt->len = bs;
-	}
 	set_aligned_same_length(ctxt, same);
 	same->src_offset = ctxt->ioctl_file_off;
 
 	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
-		if (req->req_total != base || req->req_probe != ctxt->probing)
+		if (req->req_total != base)
 			continue;
 ===
 		base = base == UINT64_MAX || req->req_total > base ?
 		       req->req_total : base;
-		if (req->req_probe)
-			ctxt->probing = true;
-	}
 	list_for_each_entry(req, &ctxt->queued, req_list)
 		if (req->req_total > base && req->req_total < ahead)
 			ahead = req->req_total;
 
 	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
 	ctxt->len = ahead - base;
-	if (ctxt->probing) {
-		unsigned int bs = cached_blocksize(ctxt->io,
-						   ctxt->ioctl_file->fd);
-
-		if (ctxt->len > bs)
-			ctxt->len = bs;
-	}
 	set_aligned_same_length(ctxt, same);
 	same->src_offset = ctxt->ioctl_file_off;
 
@@ -228,52 +208,25 @@
 			ctxt->ioctl_file->filename,
 >>>
 
-# ------------------------------------------------- the probe of a refused member (not shipped)
+# ------------------------------------------------- one block of a refused member (not shipped)
 
-# a member refused before is read in full first
-# Up to 32 MiB of it on every run, for a call the kernel turns down before it
-# reads anything. Caught by
-# test_dedupe_io_reads_nothing_of_a_member_refused_again.
-<<<
-		if (!ctxt->retry && !ctxt->probing)
-===
-		if (!ctxt->retry)
->>>
-
-# the probe asks for more than a block
+# it is asked for more than a block
 # Caught by test_dedupe_io_reads_nothing_of_a_member_refused_again.
 <<<
-			ctxt->len = bs;
+	if (len > bs)
+		len = bs;
 ===
-			ctxt->len = 2 * bs;
+	if (len > 2 * bs)
+		len = 2 * bs;
 >>>
 
-# the others are asked in the probe's call
-# Caught by test_dedupe_io_reads_nothing_of_a_member_refused_again.
+# it is asked for the whole block past the source's EOF
+# The kernel fails the call, which reads as another refusal. Caught by
+# test_dedupe_io_forgives_a_member_the_kernel_takes_again.
 <<<
-		if (req->req_total != base || req->req_probe != ctxt->probing)
+		if (len > (uint64_t)st.st_size - src_off)
+			len = (uint64_t)st.st_size - src_off;
 ===
-		if (req->req_total != base)
->>>
-
-# a refused probe cuts every length to whole blocks
-# #280 over again: the others' unaligned tails stay unshared. Caught by
-# test_dedupe_io_reads_nothing_of_a_member_refused_again.
-<<<
-	if (ctxt->probing && same->src_length < ctxt->orig_len) {
-===
-	if (ctxt->probing && same->src_length < ctxt->orig_len &&
-	    (same->info[0].status != -EINVAL || (ctxt->aligned = true))) {
->>>
-
-# a member that passed the probe is done with its first block
-# Caught by test_dedupe_io_forgives_a_member_the_kernel_takes_again.
-<<<
-		if (req->req_status) {
-			list_move_tail
-===
-		if (true) {
-			list_move_tail
 >>>
 
 # ------------------------------------------------- --debug

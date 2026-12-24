@@ -416,7 +416,6 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_round_next_retries_einval_in_whole_blocks);
 	MU_RUN(test_dedupe_round_next_continues_each_destination_where_it_stands);
 	MU_RUN(test_dedupe_round_next_ends_each_destination_on_its_own);
-	MU_RUN(test_dedupe_round_next_probes_a_destination_refused_before);
 	MU_RUN(test_dedupe_io_finishes_a_destination_shared_piecemeal);
 	MU_RUN(test_dedupe_io_skips_a_member_that_is_another_file);
 	MU_RUN(test_dedupe_io_dedupes_refused_members_among_themselves);
