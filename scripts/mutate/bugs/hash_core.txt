@@ -365,18 +365,6 @@
 	size_t want = buffer->size + buffer->dl_len;
 >>>
 
-# a preallocated final partial block gets a row
-# Every whole block that maps no data has none, so the short one at the end of
-# file matched the tails of other files, and the kernel was asked to share
-# storage that holds nothing. Caught by
-# test_hash_core_gives_a_preallocated_partial_block_no_row.
-<<<
-	if (is_area_ignored(hc->fiemap, file_off, bsize, cursor) ||
-===
-	if ((bsize == hc->p.blocksize &&
-	     is_area_ignored(hc->fiemap, file_off, bsize, cursor)) ||
->>>
-
 # --skip-zeroes keeps a final partial block of zeroes
 # Shipped: the check was only on whole blocks, so the zero tails of files were
 # still matched with each other. Caught by
