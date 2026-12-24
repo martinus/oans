@@ -165,13 +165,26 @@ void dbfile_unlock(void)
  */
 uint64_t dbfile_query_u64(sqlite3 *db, const char *sql)
 {
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-	uint64_t v = 0;
+	int64_t v;
 
-	if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK &&
-	    sqlite3_step(stmt) == SQLITE_ROW)
-		v = sqlite3_column_int64(stmt, 0);
+	dbfile_query_i64(db, sql, &v);
 	return v;
+}
+
+int dbfile_query_i64(sqlite3 *db, const char *sql, int64_t *out)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+
+	*out = 0;
+	if (ret)
+		return ret;
+	ret = sqlite3_step(stmt);
+	if (ret == SQLITE_ROW) {
+		*out = sqlite3_column_int64(stmt, 0);
+		return 0;
+	}
+	return ret == SQLITE_DONE ? 0 : ret;
 }
 
 /*

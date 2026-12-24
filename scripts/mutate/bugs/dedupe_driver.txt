@@ -161,3 +161,20 @@
 		return;
 ===
 >>>
+
+# an interrupted run says it scanned what it queued
+# Caught by test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed.
+<<<
+	return cut_short ? scan->hashed_files + copied->files : queued;
+===
+	return queued;
+>>>
+
+# a scan cut short forgets the copied files
+# Not a shipped bug: written with files_done(). Caught by
+# test_dedupe_driver_a_scan_cut_short_counts_the_files_it_hashed.
+<<<
+	return cut_short ? scan->hashed_files + copied->files : queued;
+===
+	return cut_short ? scan->hashed_files : queued;
+>>>

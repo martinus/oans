@@ -49,12 +49,12 @@ MU_TEST(test_dbfile_report_dup_summary_counts_what_the_dedupe_would_load) {
 
 	put_dup_fixture(db);
 
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, NULL, 0, NULL);
+	mu_check(!dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, NULL, 0, NULL));
 	mu_check(groups == 2);
 	mu_check(dupfiles == 5);
 	mu_check(reclaim == 2 * 100 + 50);
 
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 4, &ntop);
+	mu_check(!dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 4, &ntop));
 	mu_check(groups == 2 && dupfiles == 5 && reclaim == 250);
 	mu_check(ntop == 2);
 	/* Most reclaimable first. */
@@ -69,7 +69,7 @@ MU_TEST(test_dbfile_report_dup_summary_counts_what_the_dedupe_would_load) {
 	free(top[1].path);
 
 	/* A short table still counts every group. */
-	dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 1, &ntop);
+	mu_check(!dbfile_dup_summary(db, &groups, &dupfiles, &reclaim, top, 1, &ntop));
 	mu_check(groups == 2 && dupfiles == 5 && reclaim == 250);
 	mu_check(ntop == 1 && top[0].waste == 200);
 	free(top[0].path);
@@ -89,7 +89,7 @@ MU_TEST(test_dbfile_report_size_summary_reads_every_size) {
 	put_hashed(db, "/t/e", 5, 20, 4, 0);
 
 	memset(&sz, 0x5a, sizeof(sz));
-	dbfile_get_size_summary(db, 5, &sz);
+	mu_check(!dbfile_get_size_summary(db, 5, &sz));
 	mu_check(sz.hashed == 4);
 	mu_check(sz.logical == 1100);
 	mu_check(sz.largest == 1000);
@@ -97,13 +97,13 @@ MU_TEST(test_dbfile_report_size_summary_reads_every_size) {
 
 	/* No buffer (what an allocation failure leaves): one query per figure. */
 	memset(&sz, 0x5a, sizeof(sz));
-	dbfile_get_size_summary(db, 0, &sz);
+	mu_check(!dbfile_get_size_summary(db, 0, &sz));
 	mu_check(sz.hashed == 4);
 	mu_check(sz.logical == 1100);
 	mu_check(sz.largest == 1000);
 	mu_check(sz.median == 30);
 
-	dbfile_get_file_totals(db, &logical, &hashed);
+	mu_check(!dbfile_get_file_totals(db, &logical, &hashed));
 	mu_check(logical == 1100);
 	mu_check(hashed == 4);
 }
@@ -121,7 +121,7 @@ MU_TEST(test_dbfile_report_size_summary_reads_no_more_than_it_counted) {
 	int i;
 
 	memset(&sz, 0x5a, sizeof(sz));
-	dbfile_get_size_summary(db, 5, &sz);	/* all five gone since */
+	mu_check(!dbfile_get_size_summary(db, 5, &sz));	/* all five gone since */
 	mu_check(sz.hashed == 0 && sz.logical == 0 && sz.largest == 0);
 	mu_check(sz.median == 0);
 
@@ -132,7 +132,7 @@ MU_TEST(test_dbfile_report_size_summary_reads_no_more_than_it_counted) {
 		put_hashed(db, name, i, 10, i, 0);
 	}
 	memset(&sz, 0x5a, sizeof(sz));
-	dbfile_get_size_summary(db, 3, &sz);	/* two more since */
+	mu_check(!dbfile_get_size_summary(db, 3, &sz));	/* two more since */
 	mu_check(sz.logical == 30);
 	mu_check(sz.hashed == 3);
 	mu_check(sz.largest == 10 && sz.median == 10);
@@ -143,7 +143,7 @@ MU_TEST(test_dbfile_report_identity_reads_the_header) {
 	struct dbfile_identity id;
 
 	memset(&id, 0x5a, sizeof(id));
-	dbfile_get_identity(db, &id);
+	mu_check(!dbfile_get_identity(db, &id));
 	mu_check(id.app_id == OANS_APP_ID);
 	/* A power of two SQLite accepts, and more of them than pages. */
 	mu_check(id.page_size >= 512 && id.page_size <= 65536);
@@ -152,29 +152,17 @@ MU_TEST(test_dbfile_report_identity_reads_the_header) {
 	mu_check(id.freelist <= id.page_count);
 }
 
-struct seen_runs {
-	int n;
-	struct dbfile_run_row rows[25];
-};
-
-static void collect_run(const struct dbfile_run_row *row, void *arg)
-{
-	struct seen_runs *seen = arg;
-
-	if (seen->n < 25)
-		seen->rows[seen->n] = *row;
-	seen->n++;
-}
-
 /*
  * Every column distinct, so a swapped read shows; the skip buckets differ too,
  * so the sum is not a multiple of one of them.
  */
-MU_TEST(test_dbfile_report_recent_runs_lists_the_last_twenty_newest_first) {
+MU_TEST(test_dbfile_report_recent_runs_lists_the_last_ones_newest_first) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	struct seen_runs seen = { 0 };
-	int i;
+	struct dbfile_run_row rows[25];
+	int i, n = -1;
 
+	mu_assert_int_eq(0, dbfile_get_recent_runs(db, rows, 20, &n));
+	mu_assert_int_eq(0, n);
 	for (i = 1; i <= 22; i++) {
 		struct run_record r = {
 			.ts = 1000 + i, .duration_ms = 2000 + i,
@@ -188,10 +176,10 @@ MU_TEST(test_dbfile_report_recent_runs_lists_the_last_twenty_newest_first) {
 		mu_check(dbfile_record_run(db, &r) == 0);
 	}
 
-	dbfile_iter_recent_runs(db, collect_run, &seen);
-	mu_check(seen.n == 20);
+	mu_assert_int_eq(0, dbfile_get_recent_runs(db, rows, 20, &n));
+	mu_assert_int_eq(20, n);
 	for (i = 0; i < 20; i++) {
-		const struct dbfile_run_row *row = &seen.rows[i];
+		const struct dbfile_run_row *row = &rows[i];
 		int run = 22 - i;
 
 		mu_check(row->ts == 1000 + run);

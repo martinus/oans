@@ -1276,6 +1276,9 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	case HASH_DONE:
 		break;
 	case HASH_STOPPED:
+		/* Neither a finished file nor its unread rest: the run stops
+		 * here, and the last hashing record must not read 100%. */
+		finish = NULL;
 		return;
 	case HASH_READ_FAILED: {
 		declare_display_path(disp, file->path);

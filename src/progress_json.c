@@ -118,13 +118,14 @@ void progress_json_emit(const struct progress_state *ps, enum jphase phase)
 /* Emitted once at the end of a run when --progress=json is set. */
 void progress_json_done(const struct progress_state *ps,
 			uint64_t files_scanned, uint64_t groups,
-			uint64_t reclaimed)
+			uint64_t reclaimed, int exit_status)
 {
 	if (!ps->json)
 		return;
 	fprintf(stderr, "{\"event\":\"done\",\"elapsed_sec\":%.2f,"
 		"\"files_scanned\":%" PRIu64 ",\"groups_deduped\":%" PRIu64 ","
-		"\"reclaimed_bytes\":%" PRIu64 "}\n",
-		elapsed_seconds(), files_scanned, groups, reclaimed);
+		"\"reclaimed_bytes\":%" PRIu64 ",\"exit_status\":%d}\n",
+		elapsed_seconds(), files_scanned, groups, reclaimed,
+		exit_status);
 	fflush(stderr);
 }
