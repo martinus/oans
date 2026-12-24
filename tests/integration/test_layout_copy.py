@@ -16,11 +16,13 @@ Physical-layout assertions, so serial - see DuperemoveTest.serial.
 import fcntl
 import json
 import os
+import signal
 import struct
 import subprocess
 
-from harness import (DuperemoveTest, requires_btrfs, requires_reflink,
-                     fiemap_extents)
+from harness import (DUPEREMOVE, DuperemoveTest, fiemap_extents,
+                     requires_btrfs, requires_real_binary, requires_reflink,
+                     skip_without_hooks)
 
 MiB = 1 << 20
 
@@ -245,3 +247,62 @@ class LayoutCopyTest(DuperemoveTest):
                   for n in ("X", "Y"))
         self.assertNotEqual(dx, dy, "Y was stored with X's digest")
 
+
+
+@requires_reflink
+class DonorRewrittenTest(DuperemoveTest):
+    """One clone of a pair is written to while it is hashed.
+
+    The donor's map is taken before its bytes are read, so a rewrite in between
+    leaves a digest of the new bytes beside the old layout, the one the other
+    clone still has. Copied, that clone kept a digest of bytes it never held,
+    and nothing hashed it again.
+    """
+
+    @requires_real_binary   # the hook stops oans, not a wrapper around it
+    def test_a_clone_does_not_take_a_rewritten_donors_digest(self):
+        size = 8 * MiB
+        data = os.urandom(size)
+        self.write("tree/a", data)
+        self.reflink("tree/a", "tree/b")
+        self.sync()
+        env = dict(os.environ, DUPEREMOVE_CHECKPOINT_BYTES=str(MiB),
+                   DUPEREMOVE_CHECKPOINT_PAUSE="1")
+        skip_without_hooks(env)
+        p = subprocess.Popen(
+            [DUPEREMOVE, "-q", "--io-threads=1", "--hashfile", self.hf,
+             "-r", self.path("tree")],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        try:
+            _, status = os.waitpid(p.pid, os.WUNTRACED)
+            self.assertTrue(os.WIFSTOPPED(status), "no checkpoint pause")
+            donor = self.hf_scalar(
+                "select f.filename from scan_checkpoints c "
+                "join files f on f.id = c.fileid")
+            victim = self.path("tree", {"a": "b", "b": "a"}[donor[-1]])
+            # The tail: mapped, and not read yet.
+            with open(donor, "r+b") as f:
+                f.seek(size - 64 * 1024)
+                f.write(os.urandom(64 * 1024))
+                f.flush()
+                os.fsync(f.fileno())
+            # The other clone, hashed on its own, stops at its checkpoint too.
+            while os.WIFSTOPPED(status):
+                os.kill(p.pid, signal.SIGCONT)
+                _, status = os.waitpid(p.pid, os.WUNTRACED)
+            p.returncode = os.waitstatus_to_exitcode(status)
+        finally:
+            if p.returncode is None:
+                p.kill()
+                p.wait(timeout=60)
+        self.assertEqual(0, p.returncode, "run failed")
+
+        got = self.hf_scalar("select hex(digest) from files where filename = ?",
+                             (victim,))
+        self.write("ref/ref", data)
+        self.scan(self.path("ref"))
+        self.assertDmOk()
+        want = self.hf_scalar(
+            "select hex(digest) from files where filename like '%/ref/ref'")
+        self.assertIsNotNone(want)
+        self.assertEqual(want, got, "the clone's digest is of its own bytes")

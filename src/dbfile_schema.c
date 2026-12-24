@@ -1220,11 +1220,9 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * else by live fiemap; the two disagreed, so a window could dedupe into a file
  * that an overlapping earlier window was still relocating, stranding a cluster.
  *
- * Ranking: a read-only member first (the kernel will not write one, so it is
- * the copy that must be the source), then fewest extents as of its scan, then
- * lowest id to break ties. Every window sees the same rows, so every window
- * reaches the same answer, and since the target is never a destination it never
- * moves underneath anyone.
+ * The ranking is FILES_TARGET_ORDER. Every window sees the same rows, so every
+ * window reaches the same answer, and since the target is never a destination it
+ * never moves underneath anyone.
  *
  * `grp` counts every member too, not only those up to ?2. The target can sit
  * in a later window, and a member alone in an earlier one used to see a group
@@ -1233,13 +1231,12 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * hashfile.
  *
  * Every window of *one run*, that is. A copy that arrives in a later run can
- * outrank every older one (fewer extents, or read-only), and the older copies
- * were deduped onto the previous target in an earlier run (#272). So the
- * window holding a target that is new this run (its generation in (?1, ?2],
- * and so above ?3, where this dedupe phase started) also loads every member at
- * or below ?3, and they move onto it. Members of earlier windows of this run
- * are not reloaded: every window of the run elected the same target, so they
- * are on it already.
+ * outrank every older one, and the older copies were deduped onto the previous
+ * target in an earlier run (#272). So the window holding a target that is new
+ * this run (its generation in (?1, ?2], and so above ?3, where this dedupe phase
+ * started) also loads every member at or below ?3, and they move onto it.
+ * Members of earlier windows of this run are not reloaded: every window of the
+ * run elected the same target, so they are on it already.
  *
  * So a window can hold the target and no copy to move onto it: the target is
  * this window's only member and the rest sit in later windows, or in earlier
@@ -1264,7 +1261,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "	select digest, size, id, dedupe_seq from ( "			\
 "		select digest, size, id, dedupe_seq, row_number() over ( "	\
 "			partition by digest, size "			\
-"			order by (flags & 2) desc, nr_extents, id) rn "	\
+"			order by " FILES_TARGET_ORDER("") ") rn "	\
 "		from files where not (flags & 1) "			\
 "		and (digest, size) in (select digest, size from grp)) t "	\
 "	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\

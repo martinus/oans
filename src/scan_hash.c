@@ -29,6 +29,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <glib.h>
@@ -167,10 +168,9 @@ _Static_assert(63 - (SCAN_BUCKET_FLOOR_LOG2 - 1) < SCAN_NBUCKETS,
  * since a printer that stopped waking it would otherwise pass in 10 s. The
  * worker reads it through test_hook() itself: main() set it before any thread.
  *
- * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_hole_digests) hashes a hole the
- * scan reads into the next extent's digest: what binaries before
- * FILE_HOLE_EXTENT_CHECKED did, so a test can leave the rows and checkpoints
- * such a binary leaves.
+ * DUPEREMOVE_OLD_HOLE_DIGESTS (sh->cfg.hash.old_digests) hashes holes as
+ * binaries before FILE_HOLE_EXTENT_CHECKED did, so a test can leave the rows and
+ * checkpoints such a binary leaves.
  */
 #define HASH_AWAIT_FRAME_MS	10000
 
@@ -192,13 +192,6 @@ static inline unsigned int checkpoint_pause_at(const struct scan_hash *sh)
 	(void)sh;
 	return 0;
 #endif
-}
-
-unsigned int scan_hash_kinds(const struct hash_params *p)
-{
-	return FILE_HASH_KINDS_KNOWN |
-	       (p->extent_hashes ? FILE_EXTENT_HASHES : 0) |
-	       (p->block_hashes ? FILE_BLOCK_HASHES : 0);
 }
 
 void scan_resume_drop(struct scan_resume *resume)
@@ -461,42 +454,6 @@ err:
 	return 1;
 }
 
-/* The staged rows of one file, for a unit to store. */
-static int store_block_batch(struct hash_rows *rows, int64_t fileid,
-			     struct dbhandle *db)
-{
-	int ret;
-
-	if (!rows->blocks_index)
-		return 0;
-
-	ret = dbfile_store_block_hashes(db, fileid, rows->blocks_index,
-					rows->blocks);
-	if (ret)
-		return ret;
-
-	hash_rows_blocks_stored(rows);
-	return 0;
-}
-
-/* The same, for the extent digests staged so far. */
-static int store_extent_batch(struct hash_rows *rows, int64_t fileid,
-			      struct dbhandle *db)
-{
-	int ret;
-
-	if (!rows->extents_index)
-		return 0;
-
-	ret = dbfile_store_extent_hashes(db, fileid, rows->extents_index,
-					 rows->extents);
-	if (ret)
-		return ret;
-
-	rows->extents_index = 0;
-	return 0;
-}
-
 /*
  * One file on a csum worker: what the hashing core's sink and source need.
  */
@@ -571,9 +528,12 @@ static void job_progress(void *arg, uint64_t bytes)
 }
 
 struct checkpoint_unit {
+	/* Staged, and still so after the unit stored them: whether they are in
+	 * the hashfile is known only once the unit is kept, and one that fails
+	 * after this rolls them back (write_checkpoint()). */
 	struct hash_rows *rows;
 	int64_t fileid;
-	unsigned int kinds;	/* scan_hash_kinds() */
+	unsigned int flags;	/* hash_core_row_flags() */
 	const struct scan_checkpoint *cp;
 };
 
@@ -582,9 +542,12 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
 	struct checkpoint_unit *u = arg;
 	int ret;
 
-	ret = store_extent_batch(u->rows, u->fileid, wdb);
+	ret = dbfile_store_extent_hashes(wdb, u->fileid, u->rows->extents_index,
+					 u->rows->extents);
 	if (!ret)
-		ret = store_block_batch(u->rows, u->fileid, wdb);
+		ret = dbfile_store_block_hashes(wdb, u->fileid,
+						u->rows->blocks_index,
+						u->rows->blocks);
 	if (!ret)
 		ret = dbfile_store_checkpoint(wdb, u->fileid, u->cp);
 	/*
@@ -593,7 +556,7 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
 	 * keep that up. No other flag means anything before the digest.
 	 */
 	if (!ret)
-		ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
+		ret = dbfile_set_file_flags(wdb, u->fileid, u->flags);
 	return ret;
 }
 
@@ -604,7 +567,9 @@ static int checkpoint_work(struct dbhandle *wdb, void *arg)
  * Everything the resume needs lands in one transaction: the hashes for the
  * region just covered, and the checkpoint that claims that region is done. That
  * is what makes a kill at any instant safe - the two can never be committed
- * apart, so a resumed scan can neither skip a region nor hash one twice.
+ * apart, so a resumed scan can neither skip a region nor hash one twice. If it
+ * fails, the hashes stay staged for the next write: the scan goes on, and rows
+ * dropped here would be missing from a file marked as hashed.
  *
  * Committed rather than left to the batched writer's ten-second cadence: a
  * checkpoint that is still in an open transaction protects nothing, and the
@@ -646,10 +611,16 @@ static int write_checkpoint(struct scan_writer *w, struct hash_core *hc,
 	cp.ext_len = ext.len;
 	cp.has_ext_state = ext.saved;
 
-	return scanw_unit(w, &ops,
-			  &(struct checkpoint_unit){ &hc->rows, fileid,
-						    scan_hash_kinds(&hc->p),
-						    &cp });
+	ret = scanw_unit(w, &ops,
+			 &(struct checkpoint_unit){ &hc->rows, fileid,
+					hash_core_row_flags(&hc->p, hc->fiemap,
+							    hc->filesize),
+					&cp });
+	if (ret)
+		return ret;
+	hc->rows.extents_index = 0;
+	hash_rows_blocks_stored(&hc->rows);
+	return 0;
 }
 
 /*
@@ -899,9 +870,13 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	 */
 	abort_on(u->inlined && u->rows.blocks_flushed != 0);
 
-	ret = u->inlined ? 0 : store_block_batch(&u->rows, fileid, wdb);
+	ret = u->inlined ? 0 :
+	      dbfile_store_block_hashes(wdb, fileid, u->rows.blocks_index,
+					u->rows.blocks);
 	if (!ret)
-		ret = store_extent_batch(&u->rows, fileid, wdb);
+		ret = dbfile_store_extent_hashes(wdb, fileid,
+						 u->rows.extents_index,
+						 u->rows.extents);
 	if (!ret)
 		ret = scanw_fault_point(u->writer);
 	if (ret)
@@ -1080,6 +1055,49 @@ static void free_job_fiemap(struct hash_core *hc)
 	hash_core_free(hc);
 }
 
+/*
+ * Whether what a file is hashed to may be copied to its clones (#206): only if
+ * nothing wrote to it from before its extents were mapped until after its last
+ * byte was read. A write in between moves the file to new extents, so its map
+ * still matches a clone's, while part of the digest is of bytes the clone never
+ * held.
+ *
+ * ctime is the witness, since utimensat() can put an mtime back. It is stamped
+ * from the coarse clock, so a write in the tick of the first fstat() would not
+ * show: that file is no donor. Nor is a resumed one whose head an earlier run
+ * hashed at another mtime.
+ */
+struct donor_watch {
+	struct stat	st;
+	bool		ok;
+};
+
+/* As the walk stores an mtime (walk_stat_of()). */
+static uint64_t timespec_ns(const struct timespec *ts)
+{
+	return ts->tv_sec * 1000000000 + ts->tv_nsec;
+}
+
+static void donor_watch_begin(struct donor_watch *w, int fd,
+			      const struct file_to_scan *file)
+{
+	struct timespec now;
+
+	w->ok = !clock_gettime(CLOCK_REALTIME_COARSE, &now) &&
+		!fstat(fd, &w->st) &&
+		timespec_ns(&w->st.st_ctim) < timespec_ns(&now) &&
+		(!file->resume || timespec_ns(&w->st.st_mtim) == file->mtime);
+}
+
+static bool donor_unchanged(const struct donor_watch *w, int fd)
+{
+	struct stat st;
+
+	return w->ok && !fstat(fd, &st) && st.st_size == w->st.st_size &&
+	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim) &&
+	       timespec_ns(&st.st_ctim) == timespec_ns(&w->st.st_ctim);
+}
+
 static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 {
 	struct scan_hash *sh = wk->sh;
@@ -1088,7 +1106,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	struct pscan_thread *tprogress = wk->slot;
 	struct csum_phases *ph = wk->ph;
 	uint64_t t0, read0, lock0;
-	int ret = 0;
+	int ret = 0, err;
 	bool not_regular;
 	enum hash_result res;
 
@@ -1143,6 +1161,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	 * file as a donor if it hashes cleanly. */
 	unsigned char layout_key[DIGEST_LEN];
 	bool has_layout_key = false;
+	struct donor_watch watch = { .ok = false };
 
 	uint64_t t_start = mono_ns(), t_hash = 0, t_done = 0;	/* calibration */
 	uint64_t hashed_from = 0;
@@ -1194,17 +1213,25 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 	phase_add(ph, CSUM_READ, t0);
 
+	if (layout_copy_wanted(cfg->layout, hc.filesize))
+		donor_watch_begin(&watch, job.fd, file);
+
 	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
+	err = errno;
 	phase_add(ph, CSUM_FIEMAP, t0);
 	if (!hc.fiemap) {
-		if (errno == EAGAIN) {
-			declare_display_path(disp, file->path);
+		declare_display_path(disp, file->path);
 
+		if (err == EAGAIN) {
 			eprintf("%s: extents changed while mapping it. "
 				"Skipped - it is probably still being written; "
 				"the next run will hash it.\n", disp);
 			filescan_count_skip(cfg->stats, SCAN_SKIP_CHANGED);
+		} else {
+			eprintf("Unable to map the extents of %s: %s. "
+				"Skipping.\n", disp, strerror(err));
+			filescan_count_errno_skip(cfg->stats, err);
 		}
 		return;
 	}
@@ -1229,7 +1256,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 				.filesize = hc.filesize,
 				.fileid = file->fileid,
 				.fd = job.fd,
-				.kinds = scan_hash_kinds(&hc.p),
+				.flags = hash_core_row_flags(&hc.p, hc.fiemap,
+							     hc.filesize),
 				.readonly_subvol = cfg->readonly_subvol,
 				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
 				.tprogress = tprogress,
@@ -1306,6 +1334,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		return;
 	}
 
+	has_layout_key = has_layout_key && donor_unchanged(&watch, job.fd);
+
 	t_done = mono_ns();	/* calibration: read+hash done, finalize/DB follow */
 
 	t0 = phase_now(ph);
@@ -1345,7 +1375,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 		.tprogress = tprogress,
 		.rows = hash_core_take_rows(&hc),
 		.fileid = file->fileid,
-		.flags = FILE_SCAN_CHECKED | scan_hash_kinds(&hc.p) |
+		.flags = hash_core_row_flags(&hc.p, hc.fiemap, hc.filesize) |
 			 (inlined ? FILE_INLINED : 0) |
 			 (rdonly_subvol ? FILE_RO_SUBVOL : 0),
 		.nr_extents = hc.fiemap->fm_mapped_extents,
@@ -1538,7 +1568,8 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 	g_mutex_init(&sh->q.lock);
 	g_cond_init(&sh->q.cond);
 	sh->cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
-	sh->cfg.hash.old_hole_digests = test_hook(HOOK_OLD_HOLE_DIGESTS) != NULL;
+	sh->cfg.hash.zero_max = HASH_ZERO_MAX;
+	sh->cfg.hash.old_digests = test_hook(HOOK_OLD_HOLE_DIGESTS);
 
 	test_hook_uint(HOOK_BLOCK_BATCH, BLOCK_BATCH_MAX,
 		       &sh->cfg.hash.block_batch_max);

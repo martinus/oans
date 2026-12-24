@@ -49,12 +49,6 @@ struct scan_resume {
 	uint64_t ext_len;
 };
 
-/*
- * The kinds of hashes a run with these parameters computes, as bits of
- * files.flags (file_flags.h): FILE_HASH_KINDS_KNOWN with FILE_*_HASHES.
- */
-unsigned int scan_hash_kinds(const struct hash_params *p);
-
 /* Release checksums nothing has taken ownership of yet. */
 void scan_resume_drop(struct scan_resume *resume);
 
@@ -96,7 +90,8 @@ struct scan_hash_cfg {
 	bool			time_phases;
 	/*
 	 * blocksize, block_hashes, skip_zeroes, extent_hashes. The test
-	 * hooks' block_batch_max and old_hole_digests are scan_hash_start()'s.
+	 * hooks' block_batch_max and old_digests, and zero_max, are
+	 * scan_hash_start()'s.
 	 */
 	struct hash_params	hash;
 	/* A hashfile outlives the run, so checkpoints are worth taking (#159). */

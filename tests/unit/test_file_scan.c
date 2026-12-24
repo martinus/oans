@@ -648,6 +648,66 @@ MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
 }
 
 /*
+ * An up-to-date row is kept unless an older binary may have got it wrong. One
+ * without FILE_ZERO_RUN_CHECKED is hashed again if its file has a whole block
+ * of hole, and one whose file cannot be mapped is kept, but not in silence: the
+ * file is named (/proc has no FIEMAP), and one whose extents changed all the
+ * while is called that, not "Resource temporarily unavailable".
+ */
+MU_TEST(test_a_row_hashed_with_a_hole_in_it_is_rehashed) {
+	const unsigned int old = FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED;
+	const size_t size = 2 * blocksize;
+	struct fiemap *fm = NULL;
+	bool dense, sparse, marked, unmapped, named, unstable, changed;
+	char dir[PATH_MAX], path[2][PATH_MAX];
+	struct capture c;
+	char *out, *err;
+	unsigned int mark = 0;
+	int fd;
+
+	scratch_make(dir, "recheck");
+	scratch_file(dir, "dense", size, 'x', path[0]);
+	scratch_file(dir, "sparse", size / 2, 'x', path[1]);
+	if (truncate(path[1], size))
+		abort();
+	fd = open(path[1], O_RDONLY);
+	if (fd >= 0) {
+		fm = do_fiemap(fd);
+		close(fd);
+	}
+	dense = scan_row_ok(path[0], size, old, &mark);
+	sparse = scan_row_ok(path[1], size, old, &mark);
+	marked = scan_row_ok(path[1], size, FILE_SCAN_CHECKED, &mark);
+	capture_start(&c);
+	unmapped = scan_row_ok("/proc/self/status", size, old, &mark);
+	capture_stop(&c, &out, &err);
+	named = strstr(err, "/proc/self/status") != NULL;
+	g_free(out);
+	g_free(err);
+	setenv("DUPEREMOVE_FIEMAP_UNSTABLE", "1", 1);
+	test_hooks_load();
+	capture_start(&c);
+	unstable = scan_row_ok(path[0], size, old, &mark);
+	capture_stop(&c, &out, &err);
+	unsetenv("DUPEREMOVE_FIEMAP_UNSTABLE");
+	test_hooks_load();
+	changed = strstr(err, "/dense: extents changed while") != NULL;
+	g_free(out);
+	g_free(err);
+	scratch_remove(dir);
+
+	mu_check(unmapped && named);
+	mu_check(dense && marked);
+	if (!fm) {
+		printf("\n[file_scan] skipping %s: no FIEMAP here\n", __func__);
+		return;
+	}
+	free(fm);
+	mu_check(!sparse);
+	mu_check(unstable && changed);
+}
+
+/*
  * A file seeded from its checkpoint is met again by the walk: its row was
  * written, so the second visit is known, also for a file of one link.
  */

@@ -7,7 +7,8 @@
 
 /*
  * Only this binary's own states restore. One of "OANSCSM1" is from a binary
- * whose extent digests took in the hole before their extent.
+ * whose extent digests took in the hole before their extent, one of "OANSCSM2"
+ * from one whose file digests took a hole as its offset and length.
  */
 MU_TEST(test_running_checksum_refuses_another_generation) {
 	size_t len = running_checksum_state_size();
@@ -18,12 +19,12 @@ MU_TEST(test_running_checksum_refuses_another_generation) {
 
 	mu_check(running_checksum_save(c, blob, len) == 0);
 	finish_running_checksum(c, NULL);
-	mu_check(*gen == '2');
-	*gen = '1';
-	mu_check(running_checksum_restore(blob, len) == NULL);
-	*gen = '3';
-	mu_check(running_checksum_restore(blob, len) == NULL);
-	*gen = '2';
+	mu_check(*gen == '4');
+	for (char v = '1'; v < '4'; v++) {
+		*gen = v;
+		mu_check(running_checksum_restore(blob, len) == NULL);
+	}
+	*gen = '4';
 	mu_check(running_checksum_restore(blob, len - 1) == NULL);
 	c = running_checksum_restore(blob, len);
 	mu_check(c != NULL);

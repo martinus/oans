@@ -23,8 +23,8 @@ class LeastFragmentedTargetTest(DuperemoveTest):
         Built so the two rules disagree: the fragmented copies are scanned
         in a run of their own first, so they hold the lowest ids, and only
         then is the contiguous copy added. A target chosen by id alone
-        lands every copy on a fragmented one. The ranking itself (read-only,
-        then fewest extents, then id) is the unit test
+        lands every copy on a fragmented one. The ranking itself
+        (FILES_TARGET_ORDER) is the unit test
         test_the_whole_file_target_prefers_readonly_then_fewest_extents;
         this one checks the dedupe acts on it.
         """

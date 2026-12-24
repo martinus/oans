@@ -37,3 +37,47 @@
 ===
 "and wo.dedupe_seq <= ?1 "
 >>>
+
+# ---------------------------------------------------------------- #172, #197
+
+# a read-only member stops being preferred as the target
+# The kernel will not write into a read-only subvolume, so such a member has to
+# be the source rather than a destination. Rank it like any other and the
+# dedupe simply fails on every group that has one - having read every byte
+# first.
+<<<
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+===
+"(" F "flags & 1024) desc, " F "nr_extents, " F "id"
+>>>
+
+# the target is elected by lowest id rather than least fragmented
+# Every copy inherits the target's fragmentation, so deduping a group against
+# its most shredded member leaves all of them shredded - measured roughly
+# linear in the target's extent count. Nothing reports it; the run succeeds and
+# the tree is quietly worse laid out than before.
+# End to end, test_least_fragmented_target.py's
+# test_dedupe_prefers_contiguous_target fails on it too.
+<<<
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+===
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "id"
+>>>
+
+# a file with a hole is ranked like any other
+# Not shipped as an error of its own: until FILE_ZERO_RUN_CHECKED a sparse file
+# and its dense copy had different digests. With one digest the dense copy won,
+# being the less fragmented, and dedupe filled the sparse file's holes with
+# references to zeroes on disk.
+<<<
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+===
+"(" F "flags & 2) desc, " F "nr_extents, " F "id"
+>>>
+
+# a file with a hole outranks a read-only one
+<<<
+"(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+===
+"(" F "flags & 1024) desc, (" F "flags & 2) desc, " F "nr_extents, " F "id"
+>>>

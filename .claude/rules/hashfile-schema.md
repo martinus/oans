@@ -38,7 +38,7 @@ paths:
 
 # Which hashes a row has
 
-- `files.flags` says which kinds the hashing run computed: `FILE_EXTENT_HASHES`, `FILE_BLOCK_HASHES`, and `FILE_HASH_KINDS_KNOWN` that the two are meaningful. A row lacking a kind the run needs (`scan_hash_kinds()`) is rehashed (`row_is_current()`, `file_scan.c`) unless the file cannot be opened (then it keeps the hashes it has); one with more is left alone. Before, a partial run after an ordinary one or after `--prune-block-hashes` found nothing, exit 0.
+- `files.flags` says which kinds the hashing run computed: `FILE_EXTENT_HASHES`, `FILE_BLOCK_HASHES`, and `FILE_HASH_KINDS_KNOWN` that the two are meaningful. A row lacking a kind the run needs (`hash_core_kinds()`) is rehashed (`row_is_current()`, `file_scan.c`) unless the file cannot be opened (then it keeps the hashes it has); one with more is left alone. Before, a partial run after an ordinary one or after `--prune-block-hashes` found nothing, exit 0.
 - Never judge a current row by its `extents`/`blocks` rows: zeroes under `--skip-zeroes` and inlined files have none, and whole-file dedupe deletes its members' extent rows; such files would be rehashed every run.
 - An older binary's row (no known bit) is asked for its rows once (`row_kinds()`, `dbfile_stored_hash_kinds()`), and the answer is stored. A whole-file member counts as having its extents, or an upgrade rehashes every duplicate; that also covers members hashed by an old `only_whole_files` run, which nothing tells apart.
 - Whatever deletes hash rows of a kind for good clears its bit in the same transaction (`dbfile_drop_block_hashes()`, also when `blocks` is empty already: an older binary may have emptied it).

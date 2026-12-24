@@ -166,6 +166,49 @@ static bool hb_stop;
 static bool hb_open_stops;	/* open the file, and stop from then on */
 static unsigned int hb_calls, hb_held[4];
 
+/*
+ * And hf_touch(): when a worker hashes the file `path`, write to it at the
+ * chosen point, keeping its size and mtime.
+ */
+enum hf_when { HF_NEVER, HF_BEFORE_MAP, HF_AFTER_MAP, HF_IN_PASS };
+static struct {
+	const char	*path;
+	enum hf_when	when;
+	unsigned int	passes;		/* interrupted() calls since the map */
+} hf;
+
+static void hf_touch(enum hf_when now)
+{
+	struct stat st;
+	int fd;
+
+	if (!hf.path || hf.when != now)
+		return;
+	hf.when = HF_NEVER;
+	fd = open(hf.path, O_WRONLY);
+	if (fd < 0 || fstat(fd, &st) || pwrite(fd, "changed", 7, 0) != 7 ||
+	    futimens(fd, (struct timespec[]){ st.st_atim, st.st_mtim }) ||
+	    close(fd))
+		abort();
+	/* Past the tick of the write, or a watch that starts too late refuses
+	 * the file for that alone. */
+	g_usleep(20000);
+}
+
+struct fiemap *scan_hash_test_fiemap(int fd)
+{
+	struct fiemap *fm;
+	int err;
+
+	hf_touch(HF_BEFORE_MAP);
+	fm = do_fiemap(fd);
+	err = errno;
+	hf_touch(HF_AFTER_MAP);
+	hf.passes = 0;
+	errno = err;
+	return fm;
+}
+
 static void hb_record(void)
 {
 	if (hb_calls < G_N_ELEMENTS(hb_held))
@@ -175,6 +218,8 @@ static void hb_record(void)
 
 bool scan_hash_test_interrupted(void)
 {
+	if (hf.path && ++hf.passes == 2)
+		hf_touch(HF_IN_PASS);
 	if (!hb_watched)
 		return interrupted();
 	hb_record();
@@ -511,6 +556,402 @@ MU_TEST(test_a_failed_unit_in_a_hash_batch_keeps_the_others) {
 	mu_assert_int_eq(3, wk.batches.files);
 }
 
+/*
+ * Hash the file at `path` (its row is ids[0]) on this thread, as a csum worker
+ * does, and write its final unit.
+ */
+static void hf_hash(struct csum_worker *wk, int64_t id, const char *path,
+		    uint64_t size)
+{
+	struct file_to_scan *f = calloc(1, sizeof(*f));
+
+	if (!f || !(f->path = strdup(path)))
+		abort();
+	f->fileid = id;
+	f->filesize = size;
+	csum_whole_file(wk, f);
+	done_batch_flush(wk, HASH_FLUSH_END);
+	free(wk->buffer.buf);
+	wk->buffer.buf = NULL;
+}
+
+static bool hf_no_ro_subvol(const void *ctx, int fd)
+{
+	(void)ctx;
+	(void)fd;
+	return false;
+}
+
+/* hb_init() for real files: what csum_whole_file() reads of the scan. */
+static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
+		    uint64_t ino, struct pscan_thread *slot)
+{
+	hb_init(fs, wk, ids, 1, ino, slot);
+	layout_copy_init(&fs->layout, true);
+	fs->hash.cfg.layout = &fs->layout;
+	fs->hash.cfg.readonly_subvol = hf_no_ro_subvol;
+	fs->hash.cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
+	fs->hash.cfg.hash.zero_max = HASH_ZERO_MAX;
+	fs->hash.cfg.hash.extent_hashes = true;
+}
+
+/*
+ * A file written to while it is hashed is no donor for the layout copy: its map
+ * still matches a clone of what it was, but part of its digest is of the new
+ * bytes. Written before the map, between map and reads, or between two reads,
+ * with size and mtime unchanged after. Left alone, it is one.
+ */
+MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
+	const enum hf_when when[] = { HF_NEVER, HF_BEFORE_MAP, HF_AFTER_MAP,
+				      HF_IN_PASS };
+	const size_t size = 3 * READ_BUF_LEN;
+	char dir[PATH_MAX];
+	char path[PATH_MAX];
+	size_t donors[4];
+	bool touched[4], mapped = true;
+	uint64_t written[4];
+	uint32_t *data = malloc(size);
+
+	if (!data)
+		abort();
+	/* Incompressible: a compressed extent makes no layout key. */
+	for (uint32_t i = 0, x = 1; i < size / sizeof(*data); i++) {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		data[i] = x;
+	}
+	scratch_make(dir, "donor");
+	for (unsigned int i = 0; i < 4; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		struct pscan_thread slot = {0};
+		struct csum_worker wk;
+		int64_t ids[1];
+		_cleanup_(freep) struct fiemap *fm = NULL;
+		unsigned char key[DIGEST_LEN];
+		int fd;
+
+		scratch_file(dir, "f", 0, 0, path);
+		fd = open(path, O_WRONLY);
+		if (fd < 0 || write(fd, data, size) != (ssize_t)size)
+			abort();
+		fm = do_fiemap(fd);
+		close(fd);
+		mapped = mapped && fm && fiemap_layout_key(fm, size, key);
+		g_usleep(20000);	/* past the clock tick of the write */
+
+		hf_init(&fs, &wk, ids, 931000 + i, &slot);
+		hf.path = path;
+		hf.when = when[i];
+		hf_hash(&wk, ids[0], path, size);
+		touched[i] = hf.when == HF_NEVER;
+		hf.path = NULL;
+		donors[i] = fs.layout.donors.count;
+		written[i] = hb_written(&fs, ids, 1);
+		layout_copy_free(&fs.layout);
+	}
+	scratch_remove(dir);
+	free(data);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	for (unsigned int i = 0; i < 4; i++) {
+		mu_check(touched[i]);
+		mu_assert_int_eq(1, written[i]);
+		mu_assert_int_eq(i == 0, donors[i]);
+	}
+}
+
+/*
+ * What the watch itself asks: a file whose last change is in the current clock
+ * tick is refused, since a write right after would leave the same ctime; so is
+ * a resumed one whose mtime is not the listing's, and one that cannot be
+ * stat'ed.
+ */
+MU_TEST(test_donor_watch_needs_a_settled_file) {
+	char dir[PATH_MAX];
+	struct scan_resume resume = {0};
+	struct file_to_scan fresh = {0}, resumed = { .resume = &resume };
+	struct donor_watch w;
+	unsigned int refused = 0, same_tick = 0, same_tick_ok = 0;
+	bool settled, same, other, bad;
+	char path[PATH_MAX];
+	struct stat st;
+	int fd;
+
+	scratch_make(dir, "watch");
+	/*
+	 * A tick may end between the two calls, but not every time. The ctime
+	 * of a file nobody has read yet is mostly that of the tick itself; one
+	 * read before may be finer than the clock, and then lies past it.
+	 */
+	for (unsigned int i = 0; i < 50; i++) {
+		struct timespec tick;
+
+		scratch_file(dir, "f", 1, 'x', path);
+		fd = open(path, O_RDWR);
+		if (fd < 0)
+			abort();
+		donor_watch_begin(&w, fd, &fresh);
+		clock_gettime(CLOCK_REALTIME_COARSE, &tick);
+		if (timespec_ns(&w.st.st_ctim) == timespec_ns(&tick)) {
+			same_tick++;
+			same_tick_ok += w.ok;
+		}
+		close(fd);
+		unlink(path);
+	}
+	scratch_file(dir, "f", 4096, 'x', path);
+	fd = open(path, O_RDWR);
+	if (fd < 0)
+		abort();
+	for (unsigned int i = 0; i < 50; i++) {
+		if (pwrite(fd, "y", 1, 0) != 1)
+			abort();
+		donor_watch_begin(&w, fd, &fresh);
+		refused += !w.ok;
+	}
+	g_usleep(20000);
+	donor_watch_begin(&w, fd, &fresh);
+	settled = w.ok && donor_unchanged(&w, fd);
+	if (fstat(fd, &st))
+		abort();
+	resumed.mtime = st.st_mtim.tv_sec * 1000000000ULL + st.st_mtim.tv_nsec;
+	donor_watch_begin(&w, fd, &resumed);
+	same = w.ok;
+	resumed.mtime--;
+	donor_watch_begin(&w, fd, &resumed);
+	other = w.ok;
+	close(fd);
+	donor_watch_begin(&w, fd, &fresh);
+	bad = w.ok;
+	scratch_remove(dir);
+
+	if (!same_tick)
+		printf("[scan_hash] skipping the same-tick case: none seen\n");
+	mu_assert_int_eq(0, same_tick_ok);
+	mu_check(refused > 0);
+	mu_check(settled);
+	mu_check(same);
+	mu_check(!other);
+	mu_check(!bad);
+}
+
+/*
+ * A file whose extents cannot be mapped is named, with the error, and counted
+ * as skipped. It used to print the error alone and count nothing, so a run
+ * that left files out ended like a complete one. /proc has no FIEMAP.
+ */
+MU_TEST(test_a_file_that_cannot_be_mapped_is_named_and_counted) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	uint64_t skips[SCAN_SKIP__COUNT];
+	struct csum_worker wk;
+	struct capture c;
+	char *out, *err, *want;
+	int64_t ids[1];
+	bool named;
+
+	hf_init(&fs, &wk, ids, 931100, &slot);
+	capture_start(&c);
+	hf_hash(&wk, ids[0], "/proc/self/status", 4096);
+	capture_stop(&c, &out, &err);
+	/* procfs has no FIEMAP. */
+	want = g_strdup_printf("/proc/self/status: %s.", strerror(EOPNOTSUPP));
+	named = strstr(err, want) != NULL;
+	g_free(want);
+	g_free(out);
+	g_free(err);
+	filescan_get_skips(&fs.stats, skips);
+	layout_copy_free(&fs.layout);
+
+	mu_check(named);
+	mu_assert_int_eq(1, skips[SCAN_SKIP_UNREADABLE]);
+	mu_assert_int_eq(0, skips[SCAN_SKIP_CHANGED]);
+	mu_check(hb_written(&fs, ids, 1) == 0);
+}
+
+static int hf_sql_work(struct dbhandle *wdb, void *arg)
+{
+	return sqlite3_exec(wdb->db, arg, NULL, NULL, NULL);
+}
+
+static int hf_count_work(struct dbhandle *wdb, void *arg)
+{
+	int64_t *id = arg;
+	char sql[160];
+
+	snprintf(sql, sizeof(sql), "select (select count(*) from extents where"
+		 " fileid = %" PRId64 ") * 100 + (select count(*) from blocks"
+		 " where fileid = %" PRId64 ")", *id, *id);
+	*id = dbfile_query_u64(wdb->db, sql);
+	return 0;
+}
+
+struct hf_flags {
+	int64_t id;
+	unsigned int clear, set;	/* before the row is read */
+	unsigned int flags;	/* out */
+};
+
+static int hf_flags_work(struct dbhandle *wdb, void *arg)
+{
+	struct hf_flags *f = arg;
+	char sql[128];
+
+	snprintf(sql, sizeof(sql), "update files set flags = flags & ~%u | %u"
+		 " where id = %" PRId64, f->clear, f->set, f->id);
+	if (sqlite3_exec(wdb->db, sql, NULL, NULL, NULL))
+		abort();
+	snprintf(sql, sizeof(sql), "select flags from files where id = %" PRId64,
+		 f->id);
+	f->flags = dbfile_query_u64(wdb->db, sql);
+	return 0;
+}
+
+/*
+ * A row says whether its file has a hole, for the election of a dedupe target.
+ * The one hashed says so, and so does an older binary's that its recheck keeps:
+ * this hole is within the only block, so it changes no digest. That row did not
+ * say which hashes it has either. One look settles both, and what the row said
+ * besides stays.
+ */
+MU_TEST(test_a_row_says_that_its_file_has_a_hole) {
+	static const struct scanw_ops ops = { .work = hf_flags_work };
+	const unsigned int kinds = FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES;
+	const unsigned int old = FILE_SCAN_CHECKED & ~FILE_ZERO_RUN_CHECKED;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	const size_t size = 100000, data[2] = { size, 16384 };
+	unsigned int hashed[2], cleared[2], rechecked[2];
+	char dir[PATH_MAX], path[PATH_MAX];
+	bool kept[2], mapped = true;
+
+	scratch_make(dir, "holes");
+	for (unsigned int i = 0; i < 2; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		_cleanup_(freep) struct fiemap *fm = NULL;
+		struct pscan_thread slot = {0};
+		struct csum_worker wk;
+		struct hf_flags f = {0};
+		struct file row = { .size = size };
+		int64_t ids[1];
+		int fd;
+
+		scratch_file(dir, "f", data[i], 'x', path);
+		if (truncate(path, size))
+			abort();
+		fd = open(path, O_RDONLY);
+		if (fd >= 0) {
+			fm = do_fiemap(fd);
+			close(fd);
+		}
+		/* tmpfs has no map, and some filesystems no holes this small. */
+		mapped = mapped && fm && fiemap_has_hole(fm, size) == (i == 1);
+
+		hf_init(&fs, &wk, ids, 932000 + i, &slot);
+		hf_hash(&wk, ids[0], path, size);
+		f.id = ids[0];
+		scanw_unit(fs.writer, &ops, &f);
+		hashed[i] = f.flags;
+
+		f.clear = ~old;
+		f.set = FILE_DEDUPE_REFUSED;
+		scanw_unit(fs.writer, &ops, &f);
+		cleared[i] = f.flags;
+		row.id = ids[0];
+		row.flags = f.flags;
+		fs.params.hash = fs.hash.cfg.hash;
+		kept[i] = row_is_current(&fs, db, path, &row);
+		f.clear = f.set = 0;
+		scanw_unit(fs.writer, &ops, &f);
+		rechecked[i] = f.flags;
+		layout_copy_free(&fs.layout);
+		unlink(path);
+	}
+	scratch_remove(dir);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		unsigned int want = FILE_SCAN_CHECKED | kinds |
+				    (i ? FILE_HAS_HOLE : 0);
+
+		mu_check(kept[i]);
+		mu_assert_int_eq(want, hashed[i]);
+		mu_assert_int_eq(old | FILE_DEDUPE_REFUSED, cleared[i]);
+		mu_assert_int_eq(want | FILE_DEDUPE_REFUSED, rechecked[i]);
+	}
+}
+
+/*
+ * A checkpoint that cannot be written takes its rows back out of the hashfile,
+ * so they must still be staged for the next write. They were marked as stored
+ * within the failed unit, and the file was finished without them.
+ */
+MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
+	static const struct scanw_ops sql = { .work = hf_sql_work };
+	static const struct scanw_ops count = { .work = hf_count_work };
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	struct extent_csum extents[2] = { { .loff = 0, .poff = 1 << 20,
+					    .len = 4096 },
+					  { .loff = 4096, .poff = 2 << 20,
+					    .len = 4096 } };
+	struct block_csum blocks[3] = { { .loff = 0 }, { .loff = 4096 },
+					{ .loff = 8192 } };
+	struct hash_core hc = { .off = 12288, .filesize = 1 << 20,
+				.rows = { .extents = extents,
+					  .extents_count = 2,
+					  .extents_index = 2,
+					  .blocks = blocks,
+					  .blocks_count = 3,
+					  .blocks_index = 3 } };
+	const struct fm_rec recs[] = { { 0, 1 << 20, 65536, 0 } };
+	_cleanup_(freep) struct fiemap *map = mkmap(recs, 1);
+	static const struct scanw_ops flags = { .work = hf_flags_work };
+	struct hf_flags row = {0};
+	int64_t ids[1], n[2];
+	int failed, stored;
+
+	hb_init(&fs, &wk, ids, 1, 931200, NULL);
+	hash_core_start(&hc);
+	hc.fiemap = map;
+	/* On the writer's own connection, so it goes with it. */
+	if (scanw_unit(fs.writer, &sql, "create temp trigger fail_ck before "
+		       "insert on scan_checkpoints begin "
+		       "select raise(abort, 'test'); end"))
+		abort();
+	failed = write_checkpoint(fs.writer, &hc, ids[0], 7);
+	mu_assert_int_eq(2, hc.rows.extents_index);
+	mu_assert_int_eq(3, hc.rows.blocks_index);
+	mu_assert_int_eq(0, hc.rows.blocks_flushed);
+	n[0] = ids[0];
+	scanw_unit(fs.writer, &count, &n[0]);
+
+	if (scanw_unit(fs.writer, &sql, "drop trigger fail_ck"))
+		abort();
+	stored = write_checkpoint(fs.writer, &hc, ids[0], 7);
+	n[1] = ids[0];
+	scanw_unit(fs.writer, &count, &n[1]);
+	row.id = ids[0];
+	scanw_unit(fs.writer, &flags, &row);
+
+	mu_check(failed != 0);
+	mu_assert_int_eq(0, n[0]);
+	mu_check(stored == 0);
+	mu_assert_int_eq(203, n[1]);
+	mu_assert_int_eq(0, hc.rows.extents_index);
+	mu_assert_int_eq(0, hc.rows.blocks_index);
+	mu_assert_int_eq(3, hc.rows.blocks_flushed);
+	/* The row says what a finished one of this run says. */
+	mu_assert_int_eq(FILE_SCAN_CHECKED | FILE_HAS_HOLE |
+			 FILE_HASH_KINDS_KNOWN, row.flags);
+}
+
 static bool lc_not_readonly(const void *ctx [[maybe_unused]],
 			    int fd [[maybe_unused]])
 {
@@ -615,12 +1056,12 @@ MU_TEST(test_scan_hash_kinds_follow_the_parameters) {
 			   e = known | FILE_EXTENT_HASHES,
 			   b = known | FILE_BLOCK_HASHES;
 
-	mu_check(scan_hash_kinds(&(struct hash_params){0}) == known);
-	mu_check(scan_hash_kinds(&(struct hash_params){
+	mu_check(hash_core_kinds(&(struct hash_params){0}) == known);
+	mu_check(hash_core_kinds(&(struct hash_params){
 				 .extent_hashes = true }) == e);
-	mu_check(scan_hash_kinds(&(struct hash_params){
+	mu_check(hash_core_kinds(&(struct hash_params){
 				 .block_hashes = true }) == b);
-	mu_check(scan_hash_kinds(&(struct hash_params){
+	mu_check(hash_core_kinds(&(struct hash_params){
 				 .extent_hashes = true,
 				 .block_hashes = true }) == (e | b));
 }
@@ -646,7 +1087,7 @@ MU_TEST(test_a_checkpoint_says_which_hashes_its_run_computed) {
 	for (unsigned int i = 0; i < ARRAY_SIZE(kinds); i++) {
 		_cleanup_(file_cleanup) struct file got = {0};
 
-		u.kinds = kinds[i];
+		u.flags = kinds[i];
 		mu_assert_int_eq(0, checkpoint_work(db, &u));
 		mu_assert_int_eq(0, dbfile_describe_file(db, 930700, 0, &got));
 		mu_check(got.flags == kinds[i]);

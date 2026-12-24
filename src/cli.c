@@ -246,7 +246,7 @@ enum cli_status cli_parse(int argc, char **argv, struct run_request *req)
 			/* A multiple of 4K, the smallest filesystem block: a
 			 * block that ends inside one can never be shared whole
 			 * (5000 used to be accepted). A power of two is not
-			 * needed; fill_buffer() keeps the block grid. */
+			 * needed; the scan keeps the block grid. */
 			if (bs < MIN_BLOCKSIZE || bs > MAX_BLOCKSIZE ||
 			    bs % MIN_BLOCKSIZE) {
 				eprintf("Error: Blocksize must be a multiple of "

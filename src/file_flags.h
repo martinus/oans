@@ -58,9 +58,29 @@
  */
 #define FILE_DEDUPE_REFUSED	0x0020
 
+/*
+ * The file digest was computed by a binary that hashes a run of blocks without
+ * data as the zeroes it reads back (HASH_ZERO_MAX, hash_core.h). Older ones
+ * put the offset and length of a hole into the digest instead, so equal files
+ * with a hole in one and written or preallocated zeroes in the other never
+ * formed a group. Rechecked once like FILE_UNWRITTEN_CHECKED
+ * (hash_core_zero_runs_changed()), and set together with it.
+ */
+#define FILE_ZERO_RUN_CHECKED	0x0200
+
+/*
+ * Part of the file is a hole, by the map its digest was computed from (or by
+ * the one that rechecked an older row). Its copies with the zeroes written out
+ * have the same digest, and the election of a group's target prefers it to them
+ * (FILES_TARGET_ORDER, dbfile_int.h): deduped the other way round, the holes
+ * would be filled with references to zeroes on disk. Stored for the same
+ * reason as FILE_RO_SUBVOL. No recheck bit: FILE_ZERO_RUN_CHECKED came with it.
+ */
+#define FILE_HAS_HOLE		0x0400
+
 /* Every recheck bit: a row with all of them needs no fiemap. */
 #define FILE_SCAN_CHECKED	(FILE_UNWRITTEN_CHECKED | FILE_EOF_EXTENT_CHECKED | \
-				 FILE_HOLE_EXTENT_CHECKED)
+				 FILE_HOLE_EXTENT_CHECKED | FILE_ZERO_RUN_CHECKED)
 
 /*
  * Which hashes the file was hashed with, so that a run needing a kind an
