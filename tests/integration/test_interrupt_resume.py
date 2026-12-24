@@ -75,7 +75,13 @@ class InterruptResumeTest(DuperemoveTest):
         self.write("data/a", os.urandom(64 * KiB))
         self.sync()
         self.interrupted("vm/big.img")
-        self.assertNotResumed("-r", "--exclude", "vm", self.path("data"))
+        self.dm("-rv", "--exclude", "vm", self.path("data"), env=CKPT,
+                quiet=False)
+        self.assertEqual(0, self.rc, self.out)
+        self.assertNotIn("partially hashed file", self.out)
+        # Its row goes, and the checkpoint with it, as any excluded file's.
+        self.assertEqual(0, self.hf_count("scan_checkpoints"))
+        self.assertEqual(1, self.hf_count("files"))
 
     def test_without_r_a_file_in_a_subdirectory_is_not_seeded(self):
         self.write("data/vm/big.img", os.urandom(6 * MiB))

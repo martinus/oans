@@ -672,9 +672,16 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		struct prune_report pr = {0};
 		int64_t pruned = filescan_prune_deleted(fs, db, &pr);
 
-		if (pruned > 0)
+		int64_t deleted = pruned - pr.rejected;
+
+		if (pruned > 0 && deleted)
 			qprintf("Pruned %lld deleted file%s from the hashfile\n",
-				(long long)pruned, pruned == 1 ? "" : "s");
+				(long long)deleted, deleted == 1 ? "" : "s");
+		if (pruned > 0 && pr.rejected)
+			qprintf("Dropped %lld file%s from the hashfile that "
+				"this scan leaves out\n",
+				(long long)pr.rejected,
+				pr.rejected == 1 ? "" : "s");
 		/*
 		 * Not only -v: the prune is by existence, so a filesystem that
 		 * is not mounted right now loses its rows, and they are hashed

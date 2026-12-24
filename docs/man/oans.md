@@ -109,7 +109,11 @@ file is recorded once.
     program's data. If it exists, `oans` compares the
     stored size/mtime of each recorded path and re-hashes only what changed.
     Paths that no longer exist on disk are pruned automatically (by existence,
-    so files merely outside the paths scanned this run are kept); the database
+    so files merely outside the paths scanned this run are kept). Files inside
+    those paths that this run's options leave out (**\--exclude**, the size
+    limits, **\--skip-readonly-subvols**), or that are no regular files any
+    more, are dropped as well, so they take no part in deduplication; a later
+    run that lets them in again re-hashes them. The database
     is compacted once enough of it is free.
 
     New files are added to the hashfile only when they are reachable from the
@@ -154,6 +158,8 @@ file is recorded once.
   ~ Skip regular files smaller than *SIZE* bytes (suffixes `K`/`M`/`G`
     accepted). Trees full of tiny files scan much faster this way, since such
     files rarely dedupe usefully. Default **1**, which skips only empty files.
+    Skipped files already in the hashfile are dropped from it, so lowering the
+    limit later means re-hashing them.
 
 <!-- Keep the blank line between this term and its `~` body below: without it
      pandoc >=3.9 collapses this multi-paragraph definition into a single block. -->
@@ -168,10 +174,9 @@ file is recorded once.
 
     <!-- -->
 
-    Like **\--min-filesize**, this shapes only what is *scanned*. A file hashed
-    by an earlier run and excluded by a later **\--max-filesize** keeps its rows
-    until it is deleted from disk — pruning is by existence, not by whether a
-    run covered the file — so it is simply not re-scanned, and never re-deduped.
+    Like **\--min-filesize**, this drops the skipped files an earlier run stored
+    in the hashfile, so they are never deduped; raising or removing the limit
+    later means re-hashing them.
 
 **\--skip-zeroes**
   ~ Detect and skip all-zero blocks while reading. Speeds up scanning of sparse
@@ -213,6 +218,13 @@ file is recorded once.
     Excluding a directory prunes the walk there, so naming a directory also
     skips everything inside it — there is no need to add a wildcard for its
     contents. Negation (`!`) is not supported.
+
+    <!-- -->
+
+    Files an earlier run stored in the hashfile and this run excludes are
+    dropped from it, so they are not deduped either. That includes a pattern
+    given only once, on top of a replay. Removing the pattern later means
+    re-hashing them.
 
     <!-- -->
 
@@ -422,7 +434,9 @@ to, a replay included.
     Detection is by property (the subvolume's read-only flag), not by directory
     name, so it never fires on a writable directory that merely happens to be
     called `.snapshots`. The number skipped is reported in the run summary and
-    in **\--json**; the choice is stored in the hashfile and replayed.
+    in **\--json**; the choice is stored in the hashfile and replayed. Snapshot
+    files an earlier run stored in the hashfile are dropped from it, so nothing
+    is deduped against them; turning the option off later means re-hashing them.
 
     A whole-file group with a member in a read-only subvolume prefers it as the
     dedupe **target**, so the writable copies are rewritten to point at it rather

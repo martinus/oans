@@ -29,7 +29,7 @@ that `layers.txt` names, and nothing above it.
 | **platform** | Wrappers around the kernel, libc and GLib, and generic data structures: FIEMAP (`fiemap.c`), long paths (`longpath.c`), storage detection (`storage.c`), thread pools (`threads.c`), the run's nice value and I/O class (`priority.c`), the hash functions (`csum.c`) and the hashing core (`hash_core.c`), the rbtree, `u128set.c`, and the dedupe workers' system-call table (`dedupe_io.c`). |
 | **model** | The in-memory model of the dedupe phase: files (`filerec.c`), block hashes (`hash-tree.c`), groups of duplicate extents (`results-tree.c`). |
 | **hashfile** | The SQLite hashfile, `dbfile_*.c`. The only layer that speaks SQL. |
-| **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted files (`prune.c`). |
+| **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted and left-out files (`prune.c`). |
 | **front** | `main()` (`oans.c`), the command line (`cli.c`, `opt.h`), the report modes (`report.c`), the stored scan configuration (`scan_config.c`), `-R` and file lists on stdin (`hashfile_admin.c`), and the driver of the scan and dedupe phases (`dedupe_driver.c`). |
 
 **model** and **hashfile** are peers: neither uses the other. They meet in the
@@ -127,7 +127,7 @@ flowchart TD
     end
 
     writer --> db[("hashfile<br/>SQLite in WAL mode")]
-    db --> prep["prune deleted files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
+    db --> prep["prune deleted and left-out files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
     prep -- "without -d" --> print["print the duplicate groups<br/>report_duplicates()<br/>(-q without -v: nothing, the run ends)"]
     prep -- "with -d" --> producer
 
@@ -167,7 +167,9 @@ flowchart TD
    scan writer. Every file gets a *generation* number (see
    [the hashfile](#5-the-hashfile)).
 4. **Find duplicates.** `process_duplicates()` drops the rows of files that
-   are gone from disk ([`prune.c`](../src/prune.c)), builds the search indexes,
+   are gone from disk, and of files below this run's roots that its options
+   leave out ([`prune.c`](../src/prune.c), asking the scan's filter in
+   [`scan_roots.c`](../src/scan_roots.c)), builds the search indexes,
    and estimates the work for the progress bar. Without `-d`, `-q` (and no
    `-v`) leaves nothing to print, so such a run stops after the prune. The SQL that groups
    identical files and extents is in [`dbfile_load.c`](../src/dbfile_load.c).

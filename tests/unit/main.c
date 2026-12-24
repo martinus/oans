@@ -111,6 +111,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_listing_snapshot_is_refreshed_at_the_next_look_at_the_clock);
 	MU_RUN(test_the_consumer_counts_each_regular_file_it_examines);
 	MU_RUN(test_a_link_to_an_up_to_date_file_is_scanned_once);
+	MU_RUN(test_a_file_met_twice_is_scanned_once);
+	MU_RUN(test_a_row_under_a_left_out_link_moves_to_the_visited_one);
 	MU_RUN(test_the_link_set_counts_an_inode_once_per_subvolume);
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_layout_key);
@@ -282,6 +284,15 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prune_asks_no_stat_for_what_the_walk_saw);
 	MU_RUN(test_prune_a_gone_tree_costs_a_stat_per_level_not_per_file);
 	MU_RUN(test_prune_grows_past_its_initial_capacity);
+	MU_RUN(test_prune_drops_what_the_scan_rejects);
+	MU_RUN(test_scan_roots_a_path_is_left_out_by_where_it_lies);
+	MU_RUN(test_scan_roots_without_recurse_a_deeper_path_is_not_judged);
+	MU_RUN(test_scan_roots_the_root_directory_covers_everything);
+	MU_RUN(test_scan_roots_overlap);
+	MU_RUN(test_scan_roots_a_row_goes_by_what_is_at_its_path);
+	MU_RUN(test_scan_roots_a_row_of_another_subvolume_goes);
+	MU_RUN(test_scan_roots_a_row_in_a_skipped_subvolume_goes);
+	MU_RUN(test_subvol_cache_asks_the_directory_of_an_unreadable_file);
 	/* The report modes' queries (dbfile_report.c). Each stores its own rows
 	 * and closes its handle, so they come after every test that needs the
 	 * file empty. */

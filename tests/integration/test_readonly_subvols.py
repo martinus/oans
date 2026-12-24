@@ -117,6 +117,32 @@ class ReadonlySubvolTest(DuperemoveTest):
                          len(self.hf_query("select filename from files")),
                          "the replay scanned the snapshot the skip excluded")
 
+    def test_a_file_named_as_the_root_is_skipped_too(self):
+        """Nothing was known to be btrfs before the first root was locked, so
+        the filter let a file of the snapshot in."""
+        self._live_dups()
+        snap = self._snapshot("snap1")
+        self.dm("-d", SKIP, os.path.join(snap, "a.bin"), quiet=False)
+        self.assertDmOk()
+        self.assertEqual(0, self.hf_count("files"))
+        self.assertIn("1 read-only subvolume skipped", self.out)
+
+    def test_an_unreadable_file_is_skipped_not_reported(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read every file")
+        self._live_dups()
+        os.chmod(os.path.join(self.live, "a.bin"), 0)
+        snap = self._snapshot("snap1")
+        for args in (["-r", snap],
+                     [os.path.join(self.live, "b.bin"),
+                      os.path.join(snap, "a.bin")]):
+            self.drop_hashfile()
+            self.dm(SKIP, *args, quiet=False)
+            self.assertDmOk(args)
+            self.assertNotIn("Permission denied", self.out)
+            self.assertIn("1 read-only subvolume skipped", self.out)
+            self.assertNotIn("snap1", self._scanned())
+
     def test_writable_snapshot_is_scanned_even_when_skipping(self):
         """Read-only-ness is the criterion, not "is a snapshot"."""
         self._live_dups()

@@ -15,3 +15,4 @@ paths:
 - `--skip-readonly-subvols` (off; no longer tri-state or `-d`-derived) stays for cost: snapper/Timeshift snapshots share live extents (20 snapshots read ~20 TiB per TiB), while rsync-then-snapshot backups hold copies worth deduping.
 - Accepted trade: a file deduped against a snapshot points at its extents, so deleting the snapshot frees less than its size.
 - 1.7.x stored `opt_skip_readonly_subvols = -1` (old "auto"); `dbfile_load_scan_config()` (`dbfile_history.c`) coerces `< 0` to 0. Only an explicit `1` survives a replay.
+- `check_root()` asks again after `fs_lock_root()`: before the first root is locked nothing is known to be btrfs, and a file named as the first root was let in. An unreadable entry is answered through its directory, if on the same device (`open_parent_on()`), or it was admitted and reported as an error.

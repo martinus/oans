@@ -128,8 +128,13 @@ status 1), since a mistyped path can name another program\(cqs data.
 If it exists, \f[CR]oans\f[R] compares the stored size/mtime of each
 recorded path and re\-hashes only what changed.
 Paths that no longer exist on disk are pruned automatically (by
-existence, so files merely outside the paths scanned this run are kept);
-the database is compacted once enough of it is free.
+existence, so files merely outside the paths scanned this run are kept).
+Files inside those paths that this run\(cqs options leave out
+(\f[B]\-\-exclude\f[R], the size limits,
+\f[B]\-\-skip\-readonly\-subvols\f[R]), or that are no regular files any
+more, are dropped as well, so they take no part in deduplication; a
+later run that lets them in again re\-hashes them.
+The database is compacted once enough of it is free.
 .PP
 New files are added to the hashfile only when they are reachable from
 the \f[I]file\f[R] arguments, so normally you pass the same paths and
@@ -186,6 +191,8 @@ Skip regular files smaller than \f[I]SIZE\f[R] bytes (suffixes
 Trees full of tiny files scan much faster this way, since such files
 rarely dedupe usefully.
 Default \f[B]1\f[R], which skips only empty files.
+Skipped files already in the hashfile are dropped from it, so lowering
+the limit later means re\-hashing them.
 .TP
 \f[B]\-\-max\-filesize\f[R]=\f[I]SIZE\f[R]
 Skip regular files larger than \f[I]SIZE\f[R] bytes (suffixes
@@ -198,12 +205,9 @@ It is an error to give a \f[I]SIZE\f[R] below
 \f[B]\-\-min\-filesize\f[R], since nothing could then be scanned.
 .RS
 .PP
-Like \f[B]\-\-min\-filesize\f[R], this shapes only what is
-\f[I]scanned\f[R].
-A file hashed by an earlier run and excluded by a later
-\f[B]\-\-max\-filesize\f[R] keeps its rows until it is deleted from disk
-\(em pruning is by existence, not by whether a run covered the file \(em
-so it is simply not re\-scanned, and never re\-deduped.
+Like \f[B]\-\-min\-filesize\f[R], this drops the skipped files an
+earlier run stored in the hashfile, so they are never deduped; raising
+or removing the limit later means re\-hashing them.
 .RE
 .TP
 \f[B]\-\-skip\-zeroes\f[R]
@@ -259,6 +263,11 @@ Excluding a directory prunes the walk there, so naming a directory also
 skips everything inside it \(em there is no need to add a wildcard for
 its contents.
 Negation (\f[CR]!\f[R]) is not supported.
+.PP
+Files an earlier run stored in the hashfile and this run excludes are
+dropped from it, so they are not deduped either.
+That includes a pattern given only once, on top of a replay.
+Removing the pattern later means re\-hashing them.
 .PP
 A pattern that matches nothing during the scan is reported as a warning;
 a malformed one (an unterminated \f[CR][\f[R]) is an error and
@@ -504,6 +513,9 @@ directory name, so it never fires on a writable directory that merely
 happens to be called \f[CR].snapshots\f[R].
 The number skipped is reported in the run summary and in
 \f[B]\-\-json\f[R]; the choice is stored in the hashfile and replayed.
+Snapshot files an earlier run stored in the hashfile are dropped from
+it, so nothing is deduped against them; turning the option off later
+means re\-hashing them.
 .PP
 A whole\-file group with a member in a read\-only subvolume prefers it
 as the dedupe \f[B]target\f[R], so the writable copies are rewritten to

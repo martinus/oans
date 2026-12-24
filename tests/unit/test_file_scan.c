@@ -618,3 +618,64 @@ MU_TEST(test_a_link_to_an_up_to_date_file_is_scanned_once) {
 	mu_check(t.files == 1);
 	mu_check(t.bytes == 4096);
 }
+
+/*
+ * A file below two of the roots is met twice, and is one file scanned, also on
+ * a rerun, where it is up to date and nothing marks its inode seen. A file met
+ * twice without overlapping roots was seeded from its checkpoint before the
+ * walk: its row was written, so the second visit is known.
+ */
+MU_TEST(test_a_file_met_twice_is_scanned_once) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	struct walk_stat st = { .mode = S_IFREG | 0644, .ino = 910811,
+				.size = 4096, .nlink = 1, .mtime = 1000 };
+	_cleanup_(rb_free) struct filescan fs;
+	struct scan_totals t;
+	int64_t ids[2];
+
+	put_file(db, "/rb/two", 910811, 0);
+	rb_init(&fs);
+	fs.roots.overlap = true;
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/two", db, &st));
+	mu_assert_int_eq(0, fs.rows.n);		/* up to date: no row */
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/two", db, &st));
+	filescan_get_totals(&fs.stats, &t);
+	mu_check(t.files == 1);
+	mu_check(t.bytes == 4096);
+
+	fs.roots.overlap = false;
+	st.ino = 910812;
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/seeded", db, &st));
+	row_batch_flush(&fs);
+	mu_assert_int_eq(1, rb_queued(&fs, ids, 2));
+	mu_assert_int_eq(0, __scan_file(&fs, "/rb/seeded", db, &st));
+	filescan_get_totals(&fs.stats, &t);
+	mu_check(t.files == 2);
+}
+
+/*
+ * A hard-linked file whose row names a link this run leaves out: the row must
+ * take the name the run was let in by, or the prune drops the row and the file
+ * is missing from the dedupe phase. A link outside the roots keeps the row.
+ */
+MU_TEST(test_a_row_under_a_left_out_link_moves_to_the_visited_one) {
+	_cleanup_(rb_free) struct filescan fs;
+
+	rb_init(&fs);
+	exclude_free();
+	if (add_exclude_pattern("*.skip"))
+		abort();
+	exclude_compile();
+	scan_roots_begin(&fs.roots);
+	fs.roots.recurse = true;
+	mu_check(!row_name_left_out(&fs.roots, "/r/a.skip", "/r/a"));
+	/* A directory root, as scan_roots_add() records it (ROOT_DIR). */
+	g_hash_table_insert(fs.roots.roots, g_strdup("/r"), GINT_TO_POINTER(1));
+	mu_check(row_name_left_out(&fs.roots, "/r/a.skip", "/r/a"));
+	mu_check(!row_name_left_out(&fs.roots, "/r/a.skip", "/r/a.skip"));
+	mu_check(!row_name_left_out(&fs.roots, "/r/b", "/r/a"));
+	mu_check(!row_name_left_out(&fs.roots, "/q/a.skip", "/r/a"));
+	mu_check(!row_name_left_out(&fs.roots, NULL, "/r/a"));
+	scan_roots_free(&fs.roots);
+	exclude_free();
+}

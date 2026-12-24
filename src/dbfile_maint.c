@@ -164,7 +164,8 @@ int dbfile_each_file_path(struct dbhandle *db,
 	struct dbfile_path_row row;
 	int ret;
 
-	ret = sqlite3_prepare_v2(db->db, "select id, filename from files;",
+	ret = sqlite3_prepare_v2(db->db,
+				 "select id, filename, ino, subvol from files;",
 				 -1, &sel, NULL);
 	if (ret) {
 		perror_sqlite(ret, "preparing prune-missing query");
@@ -176,6 +177,8 @@ int dbfile_each_file_path(struct dbhandle *db,
 		if (skip && skip(row.fileid, skip_ctx))
 			continue;
 		row.filename = (const char *)sqlite3_column_text(sel, 1);
+		row.ino = sqlite3_column_int64(sel, 2);
+		row.subvol = sqlite3_column_int64(sel, 3);
 
 		ret = fn(&row, priv);
 		if (ret)

@@ -19,3 +19,4 @@ paths:
   - "Compiled" includes the JIT: GLib JIT-compiles a `GRegex` on its first match, unlocked, so `glob_set_compile()` matches every regex once (`jit_now()`). Without it two walkers first meeting an excluded path JIT-compiled one per-pattern regex at once: a race inside PCRE2 that TSAN cannot see, found as an 80-byte ASAN leak in `test_interior_slash_matches_any_depth` (2 in 300 scans). A new `GRegex` a walker matches gets the same call.
 - The hashfile and its `-wal`/`-shm` go in via `add_exclude_path()` (literal, from `cli_parse()`), never as globs: `*` or `[` in that path must not be a wildcard.
 - Per-pattern match counts back the "matched nothing" warning; `glob_set_stat()` enumerates user patterns only.
+- The set lives until `filescan_release()`: the prune matches stored rows against it (`hashfile-sqlite.md`), each directory below the root and then the file, as the walk would have met them.

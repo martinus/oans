@@ -15,8 +15,12 @@
 # would drop every file outside it. Nothing says so at the time - the next full
 # scan just rehashes everything, which reads as slow rather than as broken.
 <<<
-		if (!path_is_gone(w->stat_fn, fn))
-			return 0;
+		if (!path_is_gone(w->stat_fn, fn)) {
+			if (!w->ask->reject || !w->ask->reject(row, w->ask->ctx))
+				return 0;
+			w->report->rejected++;
+			return prune_collect(w, row->fileid);
+		}
 ===
 >>>
 
@@ -37,7 +41,7 @@
 # because a test that never passes a `seen` oracle cannot tell the difference.
 # (The hashfile side of the same short-circuit is in bugs/dbfile_maint.txt.)
 <<<
-	if (dbfile_each_file_path(db, seen, seen_ctx, prune_row, &w) == 0)
+	if (dbfile_each_file_path(db, ask->seen, ask->ctx, prune_row, &w) == 0)
 ===
 	if (dbfile_each_file_path(db, NULL, NULL, prune_row, &w) == 0)
 >>>
@@ -55,7 +59,28 @@
 # The scan's seen-set comes in as the oracle's context. Dropped, the oracle
 # has no set to ask: every row is stat'd (or the oracle reads NULL).
 <<<
-	return prune_missing(db, seen, seen_ctx, longpath_stat, report);
+	if (dbfile_each_file_path(db, ask->seen, ask->ctx, prune_row, &w) == 0)
 ===
-	return prune_missing(db, seen, NULL, longpath_stat, report);
+	if (dbfile_each_file_path(db, ask->seen, NULL, prune_row, &w) == 0)
+>>>
+
+# a stored row the scan leaves out stays, since its file exists
+# A file excluded, over --max-filesize, truncated or replaced by a FIFO since
+# an earlier run keeps its row, and the dedupe phase dedupes it by the old
+# digest. Caught by test_prune_drops_what_the_scan_rejects.
+<<<
+			if (!w->ask->reject || !w->ask->reject(row, w->ask->ctx))
+				return 0;
+			w->report->rejected++;
+			return prune_collect(w, row->fileid);
+===
+			return 0;
+>>>
+
+# a rejected row is reported as a deleted file (not shipped)
+# "Pruned 1 deleted file" for one that is still there. Caught by
+# test_prune_drops_what_the_scan_rejects.
+<<<
+			w->report->rejected++;
+===
 >>>

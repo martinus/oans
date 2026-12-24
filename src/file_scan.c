@@ -63,6 +63,7 @@
 #include "scan_hash.h"
 #include "hash_core.h"
 #include "layout_copy.h"
+#include "prune.h"
 
 static int __scan_file(struct filescan *fs, const char *path,
 		       struct dbhandle *db, const struct walk_stat *st);
@@ -270,6 +271,7 @@ int filescan_walk_run(struct filescan *fs, struct dbhandle *db)
 	uint64_t loop0;
 	int ret = 0;
 
+	scan_roots_find_overlap(&fs->roots);
 	/* Ahead of the walkers, so these sit at the head of the file queue. */
 	scan_roots_seed_checkpointed(&fs->roots, db);
 
@@ -344,6 +346,19 @@ static bool is_file_renamed(const char *path_in_db, const char *path,
 	/* longpath: the scan records paths over PATH_MAX (#117). */
 	return longpath_lstat(path_in_db, &old) != 0 ||
 	       old.st_ino != st->ino || old.st_dev != st->dev;
+}
+
+/*
+ * Whether the row of the file visited as `path` names another link of it that
+ * this run leaves out (an --exclude added since, say). The row then moves to
+ * the name the run was let in by: the dedupe phase opens a file by its row's
+ * name. A name outside the roots is not this run's to judge and stays.
+ */
+static bool row_name_left_out(const struct scan_rootset *roots,
+			      const char *path_in_db, const char *path)
+{
+	return path_in_db && path_in_db[0] && strcmp(path_in_db, path) != 0 &&
+	       scan_roots_reject_path(roots, path_in_db);
 }
 
 /* Write one batched file row (struct scan_row). */
@@ -717,16 +732,6 @@ static int __scan_file(struct filescan *fs, const char *path,
 	}
 
 	/*
-	 * The summary's "Files scanned": once per inode, so a tree of hard
-	 * links (rsnapshot) does not show many times its size. Not by the
-	 * seen-inode set below: an up-to-date file writes no row, so a rerun
-	 * would count each of its links.
-	 */
-	if (st->nlink < 2 ||
-	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
-
-	/*
 	 * The inode's row still waits in the row batch: write it, which marks
 	 * the inode seen, so the check below skips this link as it would one
 	 * whose row is already written.
@@ -744,6 +749,17 @@ static int __scan_file(struct filescan *fs, const char *path,
 		return 0;
 
 	/*
+	 * The summary's "Files scanned": once per inode, so a tree of hard
+	 * links (rsnapshot) does not show many times its size, and a file
+	 * below two of the roots is one file. The seen-inode set above is not
+	 * enough: an up-to-date file writes no row, so a rerun would count each
+	 * of its links.
+	 */
+	if ((st->nlink < 2 && !fs->roots.overlap) ||
+	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
+		scan_stats_add_examined(&fs->stats, st->size);
+
+	/*
 	 * Check the database to see if that file need rescan or not.
 	 */
 	t0 = consumer_now(fs);
@@ -754,7 +770,8 @@ static int __scan_file(struct filescan *fs, const char *path,
 		return 0;
 	}
 
-	file_renamed = is_file_renamed(dbfile.filename, path, st);
+	file_renamed = is_file_renamed(dbfile.filename, path, st) ||
+		       row_name_left_out(&fs->roots, dbfile.filename, path);
 	unchanged = dbfile.mtime == st->mtime
 		    && dbfile.size == st->size;
 
@@ -865,6 +882,7 @@ void filescan_init(struct filescan *fs, const struct filescan_params *p,
 			.walk = &fs->walk,
 		},
 	};
+	fs->filter_live = true;
 	g_mutex_init(&fs->subvols.ro_lock);
 	fs_lock_init(&fs->lock, &fs->stats);
 
@@ -932,22 +950,40 @@ void filescan_free(struct filescan *fs)
 	/* The scan's stats end here: the dedupe phase reads no clock for them. */
 	if (fs->params.stats)
 		dbfile_lock_timing(false);
-	subvol_cache_free(&fs->subvols);
-	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
-	ro_subvol_cache_free(&fs->subvols);
-	g_mutex_clear(&fs->subvols.ro_lock);
 	fs_lock_free(&fs->lock);
 	scan_seen_free_inodes(&fs->seen);
-	scan_roots_free(&fs->roots);
 	layout_copy_free(&fs->layout);
+	/* The prune still asks the rest: filescan_release(). */
+}
 
-	exclude_free();
+/* The prune's oracles (prune.h), on the scan. */
+static bool row_was_seen(int64_t id, void *ctx)
+{
+	const struct filescan *fs = ctx;
+
+	return scan_seen_file(&fs->seen, id);
+}
+
+static bool row_is_left_out(const struct dbfile_path_row *row, void *ctx)
+{
+	const struct filescan *fs = ctx;
+
+	return scan_roots_reject_row(&fs->roots, row->filename, row->ino,
+				     row->subvol);
 }
 
 int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
 			       struct prune_report *report)
 {
-	return scan_seen_prune(&fs->seen, db, report);
+	const struct prune_oracles ask = {
+		.seen = row_was_seen,
+		.reject = row_is_left_out,
+		.ctx = fs,
+	};
+	int64_t pruned = prune_missing_files(db, &ask, report);
+
+	filescan_release(fs);
+	return pruned;
 }
 
 const struct scan_stats *filescan_stats(const struct filescan *fs)
@@ -1002,4 +1038,13 @@ unsigned int filescan_walk_threads(const struct filescan *fs)
 void filescan_release(struct filescan *fs)
 {
 	scan_seen_free_files(&fs->seen);
+	if (!fs->filter_live)
+		return;
+	fs->filter_live = false;
+	scan_roots_free(&fs->roots);
+	/* Walkers (joined in filescan_walk_run()) and csum workers were its readers. */
+	subvol_cache_free(&fs->subvols);
+	ro_subvol_cache_free(&fs->subvols);
+	g_mutex_clear(&fs->subvols.ro_lock);
+	exclude_free();
 }

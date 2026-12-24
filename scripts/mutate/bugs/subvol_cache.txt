@@ -1,0 +1,28 @@
+# file: src/subvol_cache.c
+#
+# The per-device subvolume answers, broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/subvol_cache.txt
+#
+# Whether a subvolume is read-only needs btrfs; the unit suite checks only that
+# a device was asked. test_readonly_subvols.py covers the answers.
+
+# an unreadable file does not say which subvolume it is in
+# Under --skip-readonly-subvols such a file of a snapshot is let in, and
+# reported as unreadable. Caught by
+# test_subvol_cache_asks_the_directory_of_an_unreadable_file.
+<<<
+	if (fd == -1)
+		fd = open_parent_on(path, dev);
+===
+>>>
+
+# its directory answers whatever device it is on (not shipped)
+# The mount point of a snapshot answers for the subvolume around it, and the
+# wrong answer is cached for every file of the device. Caught by
+# test_subvol_cache_asks_the_directory_of_an_unreadable_file.
+<<<
+	if (fd != -1 && (fstat(fd, &st) || st.st_dev != dev)) {
+===
+	if (fd != -1 && fstat(fd, &st)) {
+>>>

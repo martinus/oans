@@ -1,0 +1,141 @@
+# file: src/scan_roots.c
+#
+# Which files a scan reaches, and which stored rows it leaves out, broken on
+# purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/scan_roots.txt
+#
+# The rules for a stored row fail in both directions in silence: one too few
+# and an excluded file is deduped, one too many and a shared hashfile loses the
+# rows of another tree, which reads as a slow next run. The tests are in
+# test_scan_roots.c. Locking a root needs a real filesystem, so check_root() is
+# covered by tests/integration only (test_readonly_subvols.py).
+
+# ---------------------------------------------------------------- not shipped
+
+# The prune asked nothing of the scan before (bugs/prune.txt holds that one);
+# these break the answer it gets now.
+
+# only the file's own name is matched against --exclude
+# Excluding a directory keeps the rows of every file in it. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+		rejected = is_excluded(dir, true) ||
+			   (r->skip_readonly_subvols &&
+===
+		rejected = (r->skip_readonly_subvols &&
+>>>
+
+# a directory is matched as if it were a file
+# "build/" names directories only and would match nothing. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+		rejected = is_excluded(dir, true) ||
+===
+		rejected = is_excluded(dir, false) ||
+>>>
+
+# rows outside the roots are judged by this run's options
+# A hashfile shared between trees loses the other trees' rows. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (!root_in_reach(r, path, &kind, &len))
+		return false;
+	if (kind == ROOT_REJECTED)
+===
+	if (!root_in_reach(r, path, &kind, &len)) {
+		kind = ROOT_DIR;
+		len = 0;
+	}
+	if (kind == ROOT_REJECTED)
+>>>
+
+# rows a run without -r never reaches are judged too
+# Caught by test_scan_roots_without_recurse_a_deeper_path_is_not_judged.
+<<<
+	       (r->recurse || !path[*len] || !strchr(path + *len + 1, '/'));
+===
+	       true;
+>>>
+
+# a root the run left out is taken for one it was never given
+# `oans --max-filesize=1M big.img` keeps big.img's row. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (kind == ROOT_REJECTED)
+		return true;
+	if (!path[len])
+===
+	if (kind == ROOT_REJECTED)
+		return false;
+	if (!path[len])
+>>>
+
+# a root the user named is matched against --exclude again
+# The scan took it, and the prune would drop its row right after. Caught by
+# test_scan_roots_a_path_is_left_out_by_where_it_lies.
+<<<
+	if (!path[len])
+		return false;			/* a root it took */
+===
+	if (!path[len])
+		return is_excluded(path, false);
+>>>
+
+# a FIFO, symlink or directory keeps the row of the file it replaced
+# Caught by test_scan_roots_a_row_goes_by_what_is_at_its_path.
+<<<
+	if (!S_ISREG(st.st_mode) ||
+	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
+	    SCAN_ADMITTED)
+===
+	if (S_ISREG(st.st_mode) &&
+	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
+	    SCAN_ADMITTED)
+>>>
+
+# the size limits are not asked
+# Caught by test_scan_roots_a_row_goes_by_what_is_at_its_path.
+<<<
+	if (!S_ISREG(st.st_mode) ||
+	    scan_filter_config(r, path, st.st_mode, st.st_size) !=
+	    SCAN_ADMITTED)
+===
+	if (!S_ISREG(st.st_mode))
+>>>
+
+# a row whose name another file has stays
+# The other file is up to date under another link, so nothing replaces the row,
+# and the dedupe phase opens a file that never had this digest. Caught by
+# test_scan_roots_a_row_goes_by_what_is_at_its_path.
+<<<
+	if (st.st_ino != ino)
+		return true;
+===
+>>>
+
+# the same inode number in another subvolume passes for the file
+# Caught by test_scan_roots_a_row_of_another_subvolume_goes.
+<<<
+	if (fs_lock_get(r->lock)->is_btrfs &&
+	    subvol_cache_get(r->subvols, st.st_dev, &now) && now != subvol)
+		return true;
+===
+	(void)now;
+>>>
+
+# a row in a read-only subvolume stays under --skip-readonly-subvols
+# Caught by test_scan_roots_a_row_in_a_skipped_subvolume_goes.
+<<<
+	return in_skipped_subvol(r, path, st.st_dev, NULL);
+===
+	return false;
+>>>
+
+# no two roots ever overlap
+# Caught by test_scan_roots_overlap.
+<<<
+			     above == ROOT_DIR;
+===
+			     above == ROOT_FILE;
+>>>

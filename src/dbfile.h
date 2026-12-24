@@ -520,6 +520,8 @@ int dbfile_prune_unscanned_files(struct dbhandle *db);
 struct dbfile_path_row {
 	int64_t		fileid;
 	const char	*filename;
+	uint64_t	ino;
+	uint64_t	subvol;
 };
 typedef int (*dbfile_path_row_fn)(const struct dbfile_path_row *row,
 				  void *priv);

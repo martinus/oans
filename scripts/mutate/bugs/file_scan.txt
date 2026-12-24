@@ -57,6 +57,41 @@
 		dbfile_remove_file(wdb, dbfile->filename);
 >>>
 
+# ---------------------------------------------------------------- overlap
+
+# a file below two of the roots counts as scanned twice
+# "Files scanned 2" for one file. Caught by
+# test_a_file_met_twice_is_scanned_once.
+<<<
+	if ((st->nlink < 2 && !fs->roots.overlap) ||
+===
+	if (st->nlink < 2 ||
+>>>
+
+# a file seeded from its checkpoint is counted again when the walk finds it
+# The count came before the seen-inode check. Caught by
+# test_a_file_met_twice_is_scanned_once.
+<<<
+	if (scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
+		return 0;
+===
+	if (scan_seen_inode(&fs->seen, st->ino, dbfile.subvol)) {
+		scan_stats_add_examined(&fs->stats, st->size);
+		return 0;
+	}
+>>>
+
+# a row keeps the name of a link the run leaves out (not shipped)
+# The prune drops it for that name, and the file, let in under another, is
+# missing from the dedupe phase until the next run. Caught by
+# test_a_row_under_a_left_out_link_moves_to_the_visited_one.
+<<<
+	return path_in_db && path_in_db[0] && strcmp(path_in_db, path) != 0 &&
+	       scan_roots_reject_path(roots, path_in_db);
+===
+	return false;
+>>>
+
 # ---------------------------------------------------------------- not shipped
 
 # The blocks below were written with the consumer's row batch (file rows
@@ -188,7 +223,7 @@
 # holds. Caught by test_the_consumer_counts_each_regular_file_it_examines and
 # test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (st->nlink < 2 ||
+	if ((st->nlink < 2 && !fs->roots.overlap) ||
 	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
 		scan_stats_add_examined(&fs->stats, st->size);
 ===
@@ -200,21 +235,17 @@
 # link is up to date and writes no row, so every further link counts again.
 # Caught by test_a_link_to_an_up_to_date_file_is_scanned_once.
 <<<
-	if (st->nlink < 2 ||
+	if ((st->nlink < 2 && !fs->roots.overlap) ||
 	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
 ===
-	if (row_batch_has_inode(&fs->rows, st->ino, dbfile.subvol))
-		row_batch_flush(fs);
 	if (!scan_seen_inode(&fs->seen, st->ino, dbfile.subvol))
-		scan_stats_add_examined(&fs->stats, st->size);
 >>>
 
 # no file is counted as examined
 # "Files scanned 0" after a scan of a whole tree. Caught by
 # test_the_consumer_counts_each_regular_file_it_examines.
 <<<
-	if (st->nlink < 2 ||
+	if ((st->nlink < 2 && !fs->roots.overlap) ||
 	    scan_seen_first_link(&fs->seen, st->ino, dbfile.subvol))
 		scan_stats_add_examined(&fs->stats, st->size);
 ===

@@ -111,9 +111,10 @@ struct scan_row_batch {
 
 /*
  * One scan's state, owned by the caller: filescan_init() sets it up,
- * filescan_free() releases all but the seen-file set, which the prune after
- * the scan reads (filescan_prune_deleted()) and filescan_release() frees for
- * a run that ends before it. Zero it before filescan_init(); only the
+ * filescan_free() releases all but what the prune after the scan reads: the
+ * seen-file set and the walk's filter (the roots, the exclude set, the
+ * subvolume caches). filescan_prune_deleted() frees those, or
+ * filescan_release() for a run that ends before it. Zero it before filescan_init(); only the
  * functions below touch its fields.
  *
  * Nothing here is locked (.claude/rules/scan-walk.md). The consumer thread
@@ -168,6 +169,8 @@ struct filescan {
 	/* The one filesystem the scan covers; outlives the scan. */
 	struct fs_lock		lock;		/* fs_lock.h */
 	struct scan_rootset	roots;		/* scan_roots.h */
+	/* The filter is set up; filescan_release() has it to free. */
+	bool			filter_live;
 	/* The directory walk: walker threads and their queues. */
 	struct scan_walk	walk;		/* scan_walk.h */
 	struct scan_seen	seen;		/* scan_seen.h */
@@ -208,10 +211,12 @@ void filescan_walk_begin(struct filescan *fs);
 int filescan_walk_run(struct filescan *fs, struct dbhandle *db);
 
 /*
- * Remove hashfile rows for files deleted from disk since the last scan. Uses
- * the walk's seen-set (built during filescan_walk_run) to skip re-stat()ing
- * files it already confirmed, so call this after filescan_free(). Returns the
- * number of rows pruned, or -1 on error. Frees the seen-set.
+ * Remove hashfile rows for files deleted from disk since the last scan, and
+ * rows below this run's roots that it leaves out (scan_roots_reject_row()), so
+ * neither takes part in the dedupe phase. Uses the walk's seen-set (built
+ * during filescan_walk_run) to skip re-stat()ing files it already confirmed, so
+ * call this after filescan_free(). Returns the number of rows pruned, or -1 on
+ * error. Does filescan_release().
  */
 struct prune_report;
 int64_t filescan_prune_deleted(struct filescan *fs, struct dbhandle *db,
