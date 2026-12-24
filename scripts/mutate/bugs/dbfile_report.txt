@@ -2,8 +2,9 @@
 #
 # The report modes' queries. An SQLite error read as a 0 reached --json and
 # --stats as "nothing tracked", with exit 0: a dashboard's alarm on it never
-# fired. All are caught by
-# test_report_a_query_that_fails_is_an_error_and_not_a_zero.
+# fired. Caught by
+# test_report_a_query_that_fails_is_an_error_and_not_a_zero, if a block names no
+# other test.
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_report.txt
 
@@ -48,4 +49,13 @@
 			.skipped = sqlite3_column_int64(stmt, 5),
 		};
 	return 0;
+>>>
+
+# file sizes that add up to more than 2^63 fail --json
+# "integer overflow", and exit 1: two sparse files are enough. Caught by
+# test_dbfile_report_file_totals_past_an_int64.
+<<<
+	return query_figure(db, "select cast(total(size) as integer) from files",
+===
+	return query_figure(db, "select ifnull(sum(size), 0) from files",
 >>>

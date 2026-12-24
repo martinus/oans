@@ -183,12 +183,6 @@ static void push_results(struct dedupe_phase *ph, struct dedupe_batch *batch,
 		 */
 		uint64_t w0 = dext_work(producer_dext(sorted[i]));
 
-		/* A single group can't verify a pebibyte; a value this big is
-		 * a corrupt dext, not work. (The freed-dext read this guards
-		 * against fed len * (0 - 1): 128 MiB * (2^32 - 1) ~= 2^59, so
-		 * the cap must sit well below that.) */
-		abort_on(w0 > 1ULL << 50);
-
 		abort_on(!item);	/* OOM */
 		item->dext = sorted[i];
 		item->batch = batch;
@@ -299,6 +293,9 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 	ph->env.curr_dedupe_pass = 0;
 	ph->env.total_dedupe_passes = 0;
 	ph->env.leading_spaces = 0;
+	g_mutex_init(&ph->env.freed_lock);
+	ph->env.freed = (struct range_set){ 0 };
+	ph->env.freed_changes = 0;
 	ph->env.tally.dest_deduped = 0;
 	ph->env.tally.dest_changed = 0;
 	ph->env.tally.dest_differs = 0;
@@ -323,6 +320,8 @@ struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)
 	dedupe_queue_close(&ph->queue);
 	g_cond_clear(&ph->queue.producer_cond);
 	g_mutex_clear(&ph->queue.producer_mutex);
+	g_mutex_clear(&ph->env.freed_lock);
+	range_set_free(&ph->env.freed);
 
 	/* Every batch was reaped, and with it every ref. */
 	filerec_check_unreferenced();

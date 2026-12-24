@@ -75,7 +75,7 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 				struct dupe_extents *dext,
 				struct group_progress *gp, bool whole_file_dedup,
 				struct results_tree *res,
-				uint64_t *fiemap_bytes, uint64_t *freed_bytes)
+				uint64_t *fiemap_bytes)
 {
 	int ret;
 	unsigned long long passno = __atomic_add_fetch(&env->curr_dedupe_pass, 1, __ATOMIC_SEQ_CST);
@@ -85,8 +85,7 @@ static int extent_dedupe_worker(struct dedupe_env *env,
 	struct dedupe_sink_row *rows;
 	unsigned int members = 0, n = 0;
 
-	ret = dedupe_extent_list(env, dext, gp, whole_file_dedup, res,
-				 fiemap_bytes, freed_bytes, passno);
+	ret = dedupe_extent_list(env, dext, gp, res, fiemap_bytes, passno);
 	if (ret) {
 		if (ret == DEDUPE_EXTENTS_CLEANED)
 			return 0;
@@ -155,7 +154,6 @@ static void batch_maybe_complete_locked(struct dedupe_batch *batch)
 static void dedupe_worker_body(void *priv)
 {
 	uint64_t fiemap_bytes = 0ULL;
-	uint64_t freed_bytes = 0ULL;
 	struct dedupe_work_item *item = priv;
 	struct dupe_extents *dext = item->dext;
 	struct dedupe_batch *batch = item->batch;
@@ -175,13 +173,13 @@ static void dedupe_worker_body(void *priv)
 	_cleanup_(pscan_reset_thread) struct pscan_thread *slot =
 		pscan_claim_slot_for(gettid(), thread_deduping,
 				     dext_first_path(dext), dext_work(dext));
-	struct group_progress gp = { .slot = slot, .ticked = 0 };
 	/*
 	 * The group's total byte work, captured BEFORE any dedupe: the worker
 	 * can free dext (results_tree_free_group()), so de_len/de_num_dupes
 	 * must not be read afterwards.
 	 */
 	uint64_t w0 = dext_work(dext);
+	struct group_progress gp = { .slot = slot, .work = w0 };
 
 	free(item);	/* the item is consumed; dext/batch captured above */
 
@@ -207,27 +205,22 @@ static void dedupe_worker_body(void *priv)
 		return;
 	}
 
-	extent_dedupe_worker(q->env, dext, &gp, whole_file, res, &fiemap_bytes,
-			     &freed_bytes);
+	extent_dedupe_worker(q->env, dext, &gp, whole_file, res, &fiemap_bytes);
 
 	/*
 	 * Settle up the byte bar: credit whatever work never reached the kernel
 	 * (poff-cull removals, changed-since-scan, ENOENT/EINVAL failures,
 	 * the DEDUPE_EXTENTS_CLEANED early return) in one lump, so every group
-	 * credits exactly W0. Over-ticking (ioctl retries, clamped lengths) is
-	 * possible and harmless - the 99% cap, monotone clamp and exact upfront
-	 * total absorb it.
+	 * credits exactly W0: group_tick() lets the rounds go no further.
 	 */
-	if (gp.ticked < w0)
-		pdedupe_add_work_done(w0 - gp.ticked);
+	pdedupe_add_work_done(w0 - gp.ticked);
 
 	/*
-	 * Space reclaimed = kernel-deduped bytes (each deduped copy frees its
-	 * length). The fiemap delta counts the surviving copy as newly shared
-	 * too (~2x for pairs), so it is reported only as the "net change in
-	 * shared extents" diagnostic, not as space reclaimed.
+	 * The fiemap delta counts the surviving copy as newly shared too (~2x
+	 * for pairs), so it is reported only as the "net change in shared
+	 * extents" diagnostic; the space reclaimed is account_freed()'s.
 	 */
-	pdedupe_group_done(freed_bytes, fiemap_bytes);
+	pdedupe_group_done(fiemap_bytes);
 
 	/* Last one out of this batch wakes the producer to reap it. */
 	g_mutex_lock(&q->producer_mutex);

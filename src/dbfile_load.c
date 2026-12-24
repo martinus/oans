@@ -12,6 +12,7 @@
 #include "debug.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
+#include "progress.h"
 
 int dbfile_get_file_row(struct dbhandle *db, int64_t fileid,
 			dbfile_file_row_fn fn, void *priv)
@@ -301,8 +302,15 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 #define EXTENTS_OLD_MEMBER						\
 "exists (select 1 " EXTENTS_OLDER_COPY("e") ")"
 
+/*
+ * The sum of the groups' work, `w`, each cut as dext_work() cuts it. total(),
+ * a double (exact to 2^53), because sum() fails the query on overflow.
+ */
+#define SUM_OF_WORK							\
+"cast(total(min(w, " G_STRINGIFY(PDEDUPE_GROUP_WORK_MAX) ")) as integer)"
+
 #define COUNT_FILES_WORK(OLD, WINDOW, KEY)				\
-"select count(w), coalesce(sum(w), 0) from ( "				\
+"select count(w), " SUM_OF_WORK " from ( "				\
 "  select case when o > 0 then size * (c + "				\
 "                  case when " FILES_TARGET_IS_NEW " then o - 1 else 0 end) " \
 "              when c > 1 then size * (c - 1) end as w "		\
@@ -314,7 +322,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "    group by " KEY ", f.size) g)"
 
 #define COUNT_EXTENTS_WORK(OLD, WINDOW)					\
-"select count(w), coalesce(sum(w), 0) from ( "				\
+"select count(w), " SUM_OF_WORK " from ( "				\
 "  select case when " OLD " then e.len * count(*) "			\
 "              when count(*) > 1 then e.len * (count(*) - 1) end as w "	\
 "  from files f cross join extents e on e.fileid = f.id "		\

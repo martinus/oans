@@ -112,6 +112,16 @@
 "  where 1 " WINDOW							\
 >>>
 
+# the total of groups past 2^63 bytes fails the query
+# SQLite's sum() of integers raises an error on overflow, and a few sparse files
+# of an EiB get there: no total, and a bar that means nothing. Caught by
+# test_the_work_estimate_cuts_a_groups_work.
+<<<
+"cast(total(min(w, " G_STRINGIFY(PDEDUPE_GROUP_WORK_MAX) ")) as integer)"
+===
+"coalesce(sum(w), 0)"
+>>>
+
 # the next generation is the one asked about
 # Not shipped: written with dbfile_next_dedupe_seq(). The dedupe phase then
 # loads the window it has just loaded, forever. Caught by

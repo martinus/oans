@@ -19,6 +19,7 @@
 
 #include "list.h"
 #include "ioctl.h"
+#include "range_set.h"
 
 #define MAX_DEDUPES_PER_IOCTL	120
 
@@ -26,18 +27,23 @@ struct dedupe_io_ops;
 
 struct dedupe_ctxt {
 
-	/*
-	 * Starting len/file off saved for the callers convenience -
-	 * the ones below can change during dedupe operations.
-	 */
+	/* The source range. Its length shrinks with the file (see
+	 * clamp_len_to_ioctl_file()). */
 	uint64_t	orig_len;
 	uint64_t	orig_file_off;
 
-	uint64_t	len;
 	struct filerec	*ioctl_file;
 	/* Every system call of this request goes through here (dedupe_io.h). */
 	const struct dedupe_io_ops	*io;
-	uint64_t	ioctl_file_off;
+
+	/*
+	 * Where, from the start of the ranges, any file of this request has
+	 * data (fiemap_data()). The rest is a hole in all of them and, but
+	 * for short ones, is not asked about, so the work follows the data and
+	 * not the length. The caller's; NULL when nothing is known to be a
+	 * hole.
+	 */
+	const struct range_set		*data;
 
 	/* Next two are used for sanity checking */
 	unsigned int		max_queable;
@@ -84,6 +90,9 @@ struct dedupe_ctxt {
 	void			*progress_arg;
 
 	struct file_dedupe_range *same;
+
+	/* What a round's ranges are read into, allocated by the first one. */
+	char			*prefetch_buf;
 };
 
 struct dedupe_ctxt *new_dedupe_ctxt(unsigned int max_extents, uint64_t loff,
@@ -112,13 +121,7 @@ uint64_t dedupe_shareable_len(const struct dedupe_io_ops *io, int fd,
 unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
 
 /*
- * Queue one destination. `unshared` is how many of its bytes are not already
- * on the target's storage - what this dedupe would actually stop duplicating,
- * handed back by pop_one_dedupe_result() so the caller reports space freed
- * rather than bytes the kernel compared (#187). It must be measured against
- * the target (fiemap_unshared_bytes()); passing the full length credits the
- * whole range, which is that over-count, and is only right when the target
- * could not be mapped at all. pop_one_dedupe_result() hands `tag` back, so the
+ * Queue one destination. pop_one_dedupe_result() hands `tag` back, so the
  * caller knows which destination a result is about.
  *
  * Returns:
@@ -127,18 +130,17 @@ unsigned int dedupe_blocksize(const struct dedupe_io_ops *io, int fd);
  *  > 0: ok, can accept more extents
  */
 int add_extent_to_dedupe(struct dedupe_ctxt *ctxt, uint64_t loff,
-			 struct filerec *file, uint64_t unshared, void *tag);
+			 struct filerec *file, void *tag);
 int dedupe_extents(struct dedupe_ctxt *ctxt);
 /*
- * `bytes_freed` is the destination's `unshared` bytes, capped at what the
- * kernel actually processed - i.e. space this dedupe stopped duplicating, not
- * length it compared. `bytes_done` is what the kernel processed. Both count
- * the rounds that succeeded even when a later one failed (#280): the 32 MiB
- * rounds are separate ioctls, and what an earlier one shared stays shared.
+ * The next destination's result; 1 when it is the last. `shared` is how far
+ * into the range it is on the target's storage now: 0 for not at all, and short
+ * of what the kernel compared for a partial last block it does not share. It
+ * counts the rounds that succeeded even when a later one failed (#280): the 32
+ * MiB rounds are separate ioctls, and what an earlier one shared stays shared.
  */
 int pop_one_dedupe_result(struct dedupe_ctxt *ctxt, int *status,
-			  uint64_t *bytes_freed, uint64_t *bytes_done,
-			  void **tag);
+			  uint64_t *shared, void **tag);
 
 /*
  * Dedupe the first block of a `len`-byte range (all of a shorter one) into one

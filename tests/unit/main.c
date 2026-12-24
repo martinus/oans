@@ -133,9 +133,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_fiemap_has_hole);
 	MU_RUN(test_fiemap_layout_key);
 	MU_RUN(test_fiemap_maps_share);
-	MU_RUN(test_fiemap_unshared_bytes);
-	MU_RUN(test_fiemap_unshared_bytes_accumulates);
-	MU_RUN(test_fiemap_phys_set_grows);
+	MU_RUN(test_fiemap_storage_cuts_records_to_the_range);
+	MU_RUN(test_fiemap_storage_of_a_compressed_extent);
+	MU_RUN(test_fiemap_data_covers_every_record_in_whole_blocks);
+	MU_RUN(test_fiemap_storage_measures_what_a_dedupe_frees);
 	MU_RUN(test_sanitize_ctrl);
 	MU_RUN(test_shell_quote);
 	MU_RUN(test_path_at_or_below);
@@ -263,6 +264,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_file_rows_come_target_first_then_by_id);
 	MU_RUN(test_the_work_estimate_counts_only_groups_with_a_new_member);
 	MU_RUN(test_the_first_scan_work_estimate_counts_every_group);
+	MU_RUN(test_the_work_estimate_cuts_a_groups_work);
 	MU_RUN(test_nondupe_extents_are_the_ones_nothing_else_shares);
 	MU_RUN(test_nondupe_extents_grow_past_the_initial_capacity);
 	MU_RUN(test_an_interrupted_load_publishes_nothing);
@@ -375,6 +377,7 @@ MU_TEST_SUITE(test_suite) {
 	 * file empty. */
 	MU_RUN(test_dbfile_report_dup_summary_counts_what_the_dedupe_would_load);
 	MU_RUN(test_dbfile_report_size_summary_reads_every_size);
+	MU_RUN(test_dbfile_report_file_totals_past_an_int64);
 	MU_RUN(test_dbfile_report_size_summary_reads_no_more_than_it_counted);
 	MU_RUN(test_dbfile_report_identity_reads_the_header);
 	MU_RUN(test_dbfile_report_recent_runs_lists_the_last_ones_newest_first);
@@ -400,6 +403,9 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_stats_a_slow_hold_says_what_held_the_lock);
 	/* The scan's helpers: the 128-bit key set behind the seen-inode set
 	 * and the donor table, the --exclude set, the skip counters. */
+	MU_RUN(test_range_set_counts_each_position_once);
+	MU_RUN(test_prop_range_set_is_a_set_of_positions);
+	MU_RUN(test_range_set_fills_its_leaves);
 	MU_RUN(test_u128set_finds_what_was_added_and_nothing_else);
 	MU_RUN(test_u128set_an_uninitialised_set_holds_nothing);
 	MU_RUN(test_u128set_keeps_the_first_value);
@@ -465,8 +471,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_checksum_refuses_any_damaged_header);
 	MU_RUN(test_prop_maps_share_with_themselves);
 	MU_RUN(test_prop_maps_never_share_without_a_real_address);
-	MU_RUN(test_prop_shared_ranges_have_nothing_left_to_free);
-	MU_RUN(test_prop_unshared_bytes_are_bounded_and_credited_once);
+	MU_RUN(test_prop_what_a_dedupe_frees_is_what_only_the_destination_is_on);
+	MU_RUN(test_prop_fiemap_data_is_all_but_the_holes);
 	MU_RUN(test_prop_a_bare_pattern_reads_only_the_basename);
 	MU_RUN(test_prop_adding_a_pattern_never_unexcludes_a_path);
 	MU_RUN(test_prop_a_directory_pattern_never_matches_a_file);
@@ -479,6 +485,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_summary_apportion_sums_to_n_by_largest_remainder);
 
 	/* The dedupe workers against an in-memory filesystem (dedupe_io.h). */
+	MU_RUN(test_a_thread_starts_with_a_small_stack);
 	MU_RUN(test_dedupe_io_splits_a_large_group_by_destinations);
 	MU_RUN(test_dedupe_io_splits_a_long_extent_into_32m_rounds);
 	MU_RUN(test_dedupe_io_closes_the_target_when_the_last_member_is_skipped);
@@ -499,9 +506,10 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_plan_cull_by_poff_drops_only_what_shares_the_target);
 	MU_RUN(test_cull_by_poff_removes_what_it_drops);
 	MU_RUN(test_plan_member_decides_each_fate);
-	MU_RUN(test_plan_member_allows_a_block_of_overshoot);
-	MU_RUN(test_plan_member_measures_against_what_the_group_accounted_for);
+	MU_RUN(test_plan_member_holds_a_last_block_to_the_scanned_size);
+	MU_RUN(test_plan_member_lists_the_storage_of_each_destination);
 	MU_RUN(test_fill_batch_takes_one_call_of_destinations);
+	MU_RUN(test_fill_batch_keeps_nothing_of_a_refused_member);
 	MU_RUN(test_dedupe_round_next_splits_a_request_by_length);
 	MU_RUN(test_dedupe_round_next_asks_one_call_of_destinations);
 	MU_RUN(test_dedupe_round_next_retries_einval_in_whole_blocks);
@@ -523,8 +531,27 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_io_tells_two_extents_of_one_refused_file_apart);
 	MU_RUN(test_dedupe_io_culls_members_on_the_targets_extent_unopened);
 	MU_RUN(test_dedupe_io_does_not_prefetch_a_retry_again);
-	MU_RUN(test_plan_member_credits_the_whole_range_when_the_target_cannot_be_mapped);
-	MU_RUN(test_plan_member_seeds_the_accounted_storage_from_the_target);
+	MU_RUN(test_plan_member_queues_every_member_when_the_target_cannot_be_mapped);
+	MU_RUN(test_dedupe_io_counts_no_storage_the_target_is_on);
+	MU_RUN(test_dedupe_io_counts_nothing_freed_for_an_unmapped_destination);
+	MU_RUN(test_dedupe_io_counts_storage_once_across_groups);
+	MU_RUN(test_dedupe_io_takes_back_storage_a_later_target_is_on);
+	MU_RUN(test_dedupe_io_counts_no_storage_a_failed_destination_is_on);
+	MU_RUN(test_dedupe_io_takes_back_storage_a_failed_member_kept);
+	MU_RUN(test_account_freed_follows_files_another_batch_moved);
+	MU_RUN(test_dedupe_io_counts_no_tail_a_shrunk_target_lost);
+	MU_RUN(test_dedupe_io_drops_a_file_that_changed_within_its_last_block);
+	MU_RUN(test_dedupe_io_does_not_retry_what_the_next_run_cannot_change);
+	MU_RUN(test_dedupe_io_asks_nothing_past_the_end_of_a_shrunk_target);
+	MU_RUN(test_dedupe_io_passes_over_a_hole_of_all_files);
+	MU_RUN(test_dedupe_io_asks_about_a_hole_the_target_has_data_for);
+	MU_RUN(test_dedupe_io_finds_holes_and_storage_inside_the_files);
+	MU_RUN(test_dedupe_io_dedupes_zeros_against_an_all_hole_target);
+	MU_RUN(test_dedupe_io_finds_the_holes_of_each_batch);
+	MU_RUN(test_dedupe_io_ends_a_batch_of_fragmented_files_early);
+	MU_RUN(test_dedupe_round_next_passes_over_holes);
+	MU_RUN(test_dedupe_round_next_takes_short_holes_along);
+	MU_RUN(test_a_groups_work_has_a_limit);
 	MU_RUN(test_dedupe_io_reports_each_skip_under_verbose);
 	MU_RUN(test_dedupe_io_debug_output_escapes_names);
 	MU_RUN(test_dedupe_io_debug_output_names_the_files_of_the_call);

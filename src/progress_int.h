@@ -87,7 +87,7 @@ struct pdedupe_state {
 	 */
 	_Atomic unsigned int	workers;
 	const char *_Atomic	activity;	/* static string */
-	/* reclaimed: honest disk freed (kernel-deduped bytes). net_shared: fiemap
+	/* reclaimed: storage freed (account_freed()). net_shared: fiemap
 	 * "net change in shared extents", a diagnostic for the machine-readable
 	 * line only (it counts the surviving copy as shared too, so ~2x for pairs). */
 	_Atomic uint64_t	reclaimed, net_shared;

@@ -617,12 +617,17 @@ deduplicated, once for each group a file was deduplicated in, and **Duplicate
 groups** the groups deduplicated. A run with nothing to do prints the same
 table with zeros.
 
-**Reclaimed** is the disk space actually freed: for a group of *N* identical
-copies, `oans` keeps one physical copy and frees the other *N*−1, so this is the
-honest bytes-freed figure, not an inflated count. Only data that was still
-duplicated counts towards it — a copy already sharing part of the target's
-storage contributes just the remainder, so a run over an already-deduplicated
-tree reports `0 B` rather than the volume it re-examined. **Already shared**
+**Reclaimed** is the disk space the run stopped using: for a group of *N*
+identical copies, `oans` keeps one physical copy and frees the other *N*−1. Only
+data that was still duplicated counts towards it — a copy already sharing part
+of the target's storage contributes just the remainder, so a run over an
+already-deduplicated tree reports `0 B` rather than the volume it re-examined —
+and a piece of storage counts once, however many groups and copies left it. A
+hole in a sparse file holds nothing and adds nothing; it is not read or compared
+either, unless it is short. `oans` does not know who else uses the storage a
+file leaves. If a file outside the group still does, a snapshot or a reflinked
+copy with other changes for instance, that storage is counted although it is
+freed only when the last such file lets go of it. **Already shared**
 counts files skipped entirely because their storage was already shared. If some
 destinations could not be deduped (the file changed or was replaced since the
 scan, or the kernel refused), a **Not deduped** row reports the counts; re-run with **-v**

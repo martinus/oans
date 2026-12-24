@@ -26,7 +26,7 @@ that `layers.txt` names, and nothing above it.
 | Layer | What it holds |
 | --- | --- |
 | **base** | Output and counters every other module uses: logging (`log.c`), terminal handling (`term.c`), the progress display (`progress*.c`), memory counters (`memstats.c`), test hooks (`test_hooks.c`), the ownership checks (`ownership.h`). |
-| **platform** | Wrappers around the kernel, libc and GLib, and generic data structures: FIEMAP (`fiemap.c`), long paths (`longpath.c`), storage detection (`storage.c`), thread pools (`threads.c`), the run's nice value and I/O class (`priority.c`), the hash functions (`csum.c`) and the hashing core (`hash_core.c`), the rbtree, `u128set.c`, and the dedupe workers' system-call table (`dedupe_io.c`). |
+| **platform** | Wrappers around the kernel, libc and GLib, and generic data structures: FIEMAP (`fiemap.c`), long paths (`longpath.c`), storage detection (`storage.c`), thread pools (`threads.c`), the run's nice value and I/O class (`priority.c`), the hash functions (`csum.c`) and the hashing core (`hash_core.c`), the rbtree, `u128set.c`, `range_set.c`, and the dedupe workers' system-call table (`dedupe_io.c`). |
 | **model** | The in-memory model of the dedupe phase: files (`filerec.c`), block hashes (`hash-tree.c`), groups of duplicate extents (`results-tree.c`). |
 | **hashfile** | The SQLite hashfile, `dbfile_*.c`. The only layer that speaks SQL. |
 | **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted and left-out files (`prune.c`). |
@@ -55,7 +55,7 @@ flowchart TD
     L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_roots, scan_seen,<br/>scan_stats, scan_walk, subvol_cache"]
     L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_history,<br/>dbfile_int, dbfile_load, dbfile_maint,<br/>dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
     L_model["<b>model</b><br/>filerec, hash-tree, results-tree"]
-    L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>rbtree, rbtree_augmented, storage,<br/>threads, u128set"]
+    L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>range_set, rbtree, rbtree_augmented,<br/>storage, threads, u128set"]
     L_base["<b>base</b><br/>debug, log, memstats, ownership,<br/>progress, progress_int, progress_json,<br/>progress_printer, progress_tty, term,<br/>test_hooks, tsan, util"]
     L_front --> L_engines
     L_front --> L_hashfile
@@ -277,6 +277,13 @@ watermark moves. Once one of those writes fails, the watermark stays where it is
 for the rest of the run and the run exits 1. Files an error kept from being
 deduped are put back above the watermark at the end of the phase
 ([Generations](#generations)).
+
+The workers share one more thing, the set of disk ranges the run freed so far
+([`range_set.c`](../src/range_set.c), in `struct dedupe_env`): after each batch
+of destinations, and with the ioctls behind it, a worker takes the set's lock,
+adds what they left and takes out what its target is on (mapped again, a few
+times at most, if another batch freed that meanwhile). "Reclaimed" is the size
+of that set.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%

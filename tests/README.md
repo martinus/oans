@@ -141,8 +141,7 @@ equally. Measured with `scripts/mutate/mutate.py` over `src/util.c`, the same
 413 mutants with the properties removed and restored: 213 survivors → 203, all
 ten of them in `sanitize_ctrl`'s truncation arithmetic, which needs a buffer
 that runs out at each possible offset. Over `src/glob.c` they gained nothing at
-all. And writing them for `fiemap_phys_set` found that leaving the address set
-unsorted was caught by nothing whatsoever.
+all.
 
 ## Notes
 

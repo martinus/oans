@@ -362,7 +362,7 @@ MU_TEST(test_the_wind_down_notice_is_said_once) {
  * fiemap against a real file
  *
  * The pure half of fiemap.c is already well covered - fiemap_maps_share() is
- * at 87% killed, phys_set_merge() 84% - because synthetic records beat
+ * at 87% killed - because synthetic records beat
  * coaxing a filesystem into a layout. What was at 0% is everything that takes
  * a *file descriptor*: every function here that issues FS_IOC_FIEMAP.
  *

@@ -71,38 +71,36 @@
 
 # ---------------------------------------------------------------- #187
 
-# the whole compared length is credited as space freed
-# What FIDEDUPERANGE reports is the length it byte-compared, whether or not the
-# range already shared the target's storage. Summing that is what claimed 6.6
-# GiB per run on a tree that never lost a byte of free space.
+# a hole counts as storage
+# The map of a range says where it is stored, and what a hole or the space past
+# the last record holds is nothing. Crediting the length, as the count from the
+# kernel's answer did, claimed 6.6 GiB per run on a tree that never lost a byte
+# of free space. Caught by test_fiemap_storage_cuts_records_to_the_range.
 <<<
-		if (addressable && seen->n &&
-		    bsearch(&e->fe_physical, seen->v, seen->n, sizeof(*seen->v),
-			    cmp_u64))
-			continue;	/* already accounted for */
+	r->start = e->fe_logical > off ? e->fe_logical - off : 0;
 ===
+	r->start = 0;
 >>>
 
-# a record with no address is credited as a saving rather than as duplicated
-# The direction matters: this figure is a saving, so guessing high is the one
-# way to be wrong that a user cannot check.
+# a record with no address counts as storage
+# Its address is 0 or means nothing: delayed data all lands on one place.
+# Caught by test_fiemap_storage_cuts_records_to_the_range.
 <<<
-		bool addressable = !(e->fe_flags & FIEMAP_NO_PHYS);
+		if ((e->fe_flags & FIEMAP_NO_PHYS) ||
+		    !record_in_range(e, off, len, &r))
 ===
-		bool addressable = true;
+		if (!record_in_range(e, off, len, &r))
 >>>
 
 # ---------------------------------------------------------------- #191
 
-# the destination's own storage never joins the accounted-for set
-# Two destinations of one group can already share an extent with each other.
-# Crediting both in full claims twice what releasing that one extent frees.
+# a compressed extent is freed while a part of it is in use
+# It has one address for all its parts, and goes back to the disk whole. Caught
+# by test_fiemap_storage_of_a_compressed_extent.
 <<<
-	if (fresh)
-		phys_set_merge(seen, fresh, sort_uniq(fresh, n_fresh));
-	return unshared;
+	if (p->addr & ENCODED_ADDR) {
 ===
-	return unshared;
+	if (0) {
 >>>
 
 # records are counted whole instead of clipped to the range
@@ -110,18 +108,20 @@
 # be credited for its whole length, so a 1 GiB extent touched by a 4 KiB dedupe
 # reports a gigabyte freed.
 <<<
-		if (end > dest_end)
-			end = dest_end;
+	r->end = end - off < len ? end - off : len;
 ===
+	r->end = end - off;
 >>>
 
-# the set is left unsorted, so the membership test starts missing addresses
-# bsearch over an unsorted array is not slow, it is wrong - and wrong in the
-# direction that credits storage twice, which is #191 again by another route.
+# a range that is all hole is reported as an error
+# An all-hole target then had nothing to compare with, so its destinations were
+# deduped and credited in full on every run. Caught by
+# test_fiemap_range_answers_for_the_range_asked_for and
+# test_dedupe_io_dedupes_zeros_against_an_all_hole_target.
 <<<
-	set->n = sort_uniq(set->v, n);
+		return calloc(1, sizeof(struct fiemap));	/* a hole */
 ===
-	set->n = n;
+		return NULL;
 >>>
 
 # ---------------------------------------------------------------- #288

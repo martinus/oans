@@ -20,6 +20,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <glib.h>
+
+#include "range_set.h"
+
 struct dupe_extents;
 struct results_tree;
 struct pscan_thread;
@@ -82,6 +86,19 @@ struct dedupe_env {
 	_Atomic unsigned int		leading_spaces;
 	volatile unsigned long long	curr_dedupe_pass;
 	struct dedupe_tally		tally;
+	/*
+	 * The storage this run freed: the addresses (struct storage_piece)
+	 * destinations were moved off, but for those a file of the same group
+	 * is still on. "Reclaimed" is its size, so nothing counts twice,
+	 * whichever groups, windows and threads come across it: in partial
+	 * mode groups overlap, and each credited the bytes they had in common.
+	 * dedupe_phase_end() frees it. The lock is held for no I/O.
+	 */
+	GMutex				freed_lock;
+	struct range_set		freed;
+	/* Counts the changes of `freed`, for one who reads extent maps without
+	 * the lock (account_freed()). */
+	uint64_t			freed_changes;
 };
 
 /*
@@ -94,6 +111,7 @@ struct dedupe_env {
  */
 struct group_progress {
 	struct pscan_thread	*slot;
+	uint64_t		work;	/* W0: what the group may credit */
 	uint64_t		ticked;	/* bytes credited globally for this group */
 };
 
@@ -105,9 +123,8 @@ const char *dext_first_path(struct dupe_extents *dext);
 
 #define	DEDUPE_EXTENTS_CLEANED	(-1)
 int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
-		       struct group_progress *gp, bool whole_file_dedup,
+		       struct group_progress *gp,
 		       struct results_tree *res,
-		       uint64_t *fiemap_bytes, uint64_t *freed_bytes,
-		       unsigned long long passno);
+		       uint64_t *fiemap_bytes, unsigned long long passno);
 
 #endif	/* __DEDUPE_PLAN_H__ */

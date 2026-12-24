@@ -13,11 +13,12 @@ paths:
 - `plan_cull_by_poff()` culls against the target, not pairwise: one survivor per physical offset moved one copy per run. Whole-file groups (`poff = 0`, `GET_DUPLICATE_FILES`) skip it, so if `--dedupe-options=only_whole_files` converges and the default does not, suspect the extent path.
 - `fiemap_maps_share()` compares coverage, not records (a dedupe splits the destination's tail).
   - Never compute `fe_physical + delta`: a compressed extent's `fe_physical` addresses the whole extent. Compare `fe_physical` for equality where both sides are equally deep into their record.
-  - Holes facing holes are shared; a hole facing data is not.
+  - Holes facing holes are shared; a hole facing data is not. Two ranges that are all hole are shared too: `do_fiemap_range()` answers a range without extents with an empty map, and NULL only on error. As NULL it left an all-hole target with nothing to compare, and every run reported the whole length of the zeros beside it.
 - Compare whole blocks via `dedupe_shareable_len()` (the kernel rounds down), but below one block use the untrimmed length, or every sub-block file loses the skip.
   - #280: at EOF on both sides the tail block is shared. Trim the check, never a request unless the kernel asks.
   - #280: the whole-block retry after EINVAL on the first destination is per request (`aligned` in `struct dedupe_ctxt`), skipped if already whole blocks. A process-wide static let one EINVAL (NODATASUM, `chattr +C` copy) trim all later requests, which the check then called done forever.
-  - "Changed since scan" (`plan_member()`) allows `dedupe_blocksize() - 1` of fiemap overshoot, not 4095 (16K/64K blocks).
+  - "Changed since scan" (`size_changed()`): a range that reaches the scanned end (`filerec.size`; fiemap's lengths overshoot it by up to a block less a byte) needs that size to the byte, any other only has to fit. An allowance of a block let a file through that changed inside its last block: the kernel shares nothing with it, reports no error, and the group came back on every run that did not scan its tree.
+  - A group is retried only for a reason the next run can find gone. Status 0 with nothing shared: the row of whichever file changed its size is dropped (`drop_if_changed()`), and only a changed target has the group tried again.
   - A destination failing in a later 32 MiB round keeps earlier rounds' credit; an ioctl failing outright still reports them (`fail_in_flight()`).
 - Bisect by scope: subdirectories and pairs converging while their union does not means the group grew.
 - Pinned by `tests/integration/test_dedupe_idempotent.py`, `test_extent_dedupe.py::test_group_on_two_physical_extents_converges_in_one_run`, unit `test_fiemap_maps_share` (prefer synthetic fiemap records), the fake-filesystem `test_dedupe_io_*`, and the planner's pieces `test_plan_*`, `test_dedupe_round_next_*` (#186 cull, #280 rounds and retries; `dedupe-pipeline.md`).

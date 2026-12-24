@@ -257,8 +257,8 @@ struct fiemap *do_fiemap(int fd)
 /*
  * Like do_fiemap() but only maps the [start, start+length) byte range. The
  * dedupe phase only needs the extent(s) at one offset, so this avoids
- * enumerating the whole (possibly huge/fragmented) file's extent map. Returns
- * NULL when the range maps no extents (a hole) as well as on error.
+ * enumerating the whole (possibly huge/fragmented) file's extent map. A range
+ * that is all hole gets an empty map, without a second ioctl.
  */
 struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 			       uint64_t start, uint64_t length)
@@ -268,7 +268,7 @@ struct fiemap *do_fiemap_range(const struct dedupe_io_ops *io, int fd,
 	int err = count_extents(io, fd, start, length, 0, &count);
 
 	if (!err && count == 0)
-		return NULL;		/* a hole */
+		return calloc(1, sizeof(struct fiemap));	/* a hole */
 	if (!err)
 		fm = fiemap_map(io, fd, start, length, count);
 	if (!fm)
@@ -308,41 +308,40 @@ int fiemap_first_extent_poff(const struct dedupe_io_ops *io, int fd,
 	return 0;
 }
 
+/* The part of record `e` inside [off, off + len), relative to `off`. False when
+ * there is none. */
+static bool record_in_range(const struct fiemap_extent *e, uint64_t off,
+			    uint64_t len, struct range *r)
+{
+	uint64_t end = e->fe_logical + e->fe_length;
+
+	if (end <= off || e->fe_logical >= off + len)
+		return false;
+	r->start = e->fe_logical > off ? e->fe_logical - off : 0;
+	r->end = end - off < len ? end - off : len;
+	return true;
+}
+
 int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 			size_t start_off, size_t end_off, uint64_t *shared)
 {
 	_cleanup_(freep) struct fiemap *fiemap = NULL;
-	struct fiemap_extent *extent;
-
-	size_t extent_loff;
-	size_t extent_end;
 
 	abort_on(start_off >= end_off);
 
-	fiemap = do_fiemap_range(io, fd, start_off, end_off - start_off);
-	if (!fiemap) {
-		*shared = 0;
-		return 0;
-	}
-
 	*shared = 0;
+	fiemap = do_fiemap_range(io, fd, start_off, end_off - start_off);
+	if (!fiemap)
+		return 0;
 
 	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
-		extent = &fiemap->fm_extents[i];
+		const struct fiemap_extent *e = &fiemap->fm_extents[i];
+		struct range r;
 
-		extent_end = extent->fe_logical + extent->fe_length;
-		extent_loff = extent->fe_logical;
-
-		if (start_off <= extent_end && end_off >= extent_loff) {
-			if (!(extent->fe_flags & FIEMAP_EXTENT_DELALLOC)
-					&& extent->fe_flags & FIEMAP_EXTENT_SHARED) {
-				if (extent_loff < start_off)
-					extent_loff = start_off;
-				if (end_off < extent_end)
-					extent_end = end_off;
-				*shared += extent_end - extent_loff;
-			}
-		}
+		if ((e->fe_flags & FIEMAP_EXTENT_SHARED) &&
+		    !(e->fe_flags & FIEMAP_EXTENT_DELALLOC) &&
+		    record_in_range(e, start_off, end_off - start_off, &r))
+			*shared += r.end - r.start;
 	}
 	return 0;
 }
@@ -353,11 +352,12 @@ int fiemap_count_shared(const struct dedupe_io_ops *io, int fd,
 
 /*
  * Unallocated bytes at `off`: fiemap omits holes, so a gap before the record -
- * or having run out of records - is one. `rest` is what remains of the range.
+ * or having run out of records - is one. `rest` is what remains of the range;
+ * a map may hold records past it.
  */
 static uint64_t gap_at(const struct fiemap_extent *e, uint64_t off, uint64_t rest)
 {
-	if (!e)
+	if (!e || e->fe_logical > off + rest)
 		return rest;
 	return e->fe_logical > off ? e->fe_logical - off : 0;
 }
@@ -388,7 +388,7 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 	unsigned int i = 0;	/* both maps advance together, or we bail */
 	uint64_t pos = 0;	/* bytes of the range proven shared so far */
 
-	if (len == 0 || !tgt || !dm || tgt->fm_mapped_extents == 0)
+	if (len == 0 || !tgt || !dm)
 		return false;
 
 	while (pos < len) {
@@ -441,163 +441,67 @@ bool fiemap_maps_share(const struct fiemap *tgt, uint64_t tgt_off,
 	return true;
 }
 
-/* Sorted-unique in place; returns the surviving count. */
-static unsigned int sort_uniq(uint64_t *v, unsigned int n)
-{
-	unsigned int w = 1;
-
-	if (n < 2)
-		return n;
-	qsort(v, n, sizeof(*v), cmp_u64);
-	for (unsigned int i = 1; i < n; i++)
-		if (v[i] != v[w - 1])
-			v[w++] = v[i];
-	return w;
-}
-
-void fiemap_phys_set_init(struct fiemap_phys_set *set, const struct fiemap *fm)
-{
-	unsigned int n = 0;
-
-	set->v = NULL;
-	set->n = set->cap = 0;
-	if (!fm || fm->fm_mapped_extents == 0)
-		return;
-
-	set->v = malloc(fm->fm_mapped_extents * sizeof(*set->v));
-	if (!set->v)
-		return;
-	set->cap = fm->fm_mapped_extents;
-
-	for (unsigned int i = 0; i < fm->fm_mapped_extents; i++) {
-		if (fm->fm_extents[i].fe_flags & FIEMAP_NO_PHYS)
-			continue;	/* no stable address to match against */
-		set->v[n++] = fm->fm_extents[i].fe_physical;
-	}
-	/* Duplicates are common - a compressed extent reports one address for
-	 * every record referencing it - and collapsing them shortens every
-	 * later search. */
-	set->n = sort_uniq(set->v, n);
-}
-
-void fiemap_phys_set_free(struct fiemap_phys_set *set)
-{
-	free(set->v);
-	set->v = NULL;
-	set->n = set->cap = 0;
-}
-
 /*
- * Merge `add` (sorted, unique) into the set. Merging per destination rather
- * than inserting per address keeps this O(n) per destination instead of O(n)
- * per element - the difference between usable and hopeless on the fragmented
- * whole-file groups the sorted array exists for.
- *
- * On allocation failure the set is left as it was: the reported figure loses
- * accuracy for the rest of the group, which is all this feeds.
+ * A compressed extent has one address, whichever part of it a record refers
+ * to, so its bytes get addresses of their own: 128 KiB (btrfs's limit for one)
+ * for each 4 KiB block it could start at, and a bit no disk address has.
  */
-static void phys_set_merge(struct fiemap_phys_set *set, const uint64_t *add,
-			   unsigned int n_add)
+#define ENCODED_ADDR	(1ULL << 63)
+#define ENCODED_SLOT	(128ULL * 1024)
+
+void fiemap_storage(const struct fiemap *fm, uint64_t off, uint64_t len,
+		    GArray *out)
 {
-	unsigned int i, j, k, w;
+	for (unsigned int i = 0; fm && i < fm->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fm->fm_extents[i];
+		struct storage_piece p;
+		struct range r;
 
-	if (!n_add)
-		return;
-
-	if (set->n + n_add > set->cap) {
-		unsigned int cap = set->cap ? set->cap : 16;
-		uint64_t *grown;
-
-		while (cap < set->n + n_add)
-			cap *= 2;
-		grown = realloc(set->v, cap * sizeof(*grown));
-		if (!grown)
-			return;
-		set->v = grown;
-		set->cap = cap;
-	}
-
-	/* Backwards, so the merge can run in place. */
-	i = set->n;
-	j = n_add;
-	k = set->n + n_add;
-	while (j > 0) {
-		if (i > 0 && set->v[i - 1] > add[j - 1])
-			set->v[--k] = set->v[--i];
-		else
-			set->v[--k] = add[--j];
-	}
-	set->n += n_add;
-
-	w = 1;
-	for (i = 1; i < set->n; i++)
-		if (set->v[i] != set->v[w - 1])
-			set->v[w++] = set->v[i];
-	set->n = w;
-}
-
-/*
- * How many bytes of [dest_off, dest_off+len) are NOT already on storage that
- * `seen` accounts for - i.e. how much deduplicating this destination would
- * actually stop duplicating - after which its addresses join the set.
- *
- * The set accumulating is the point. It starts as the target's addresses, but
- * two destinations of one group can already share an extent with *each other*;
- * crediting both in full claimed twice what releasing that one extent frees
- * (#191). Whoever is measured first pays for it, and the rest are free.
- *
- * Membership is by physical address: two records with the same fe_physical are
- * the same stored bytes, so a destination already sitting on accounted-for
- * storage frees nothing, and where in the range it sits is irrelevant to that.
- * Holes contribute nothing, having nothing to free.
- *
- * Approximate at the edges, by at most one extent either way: a partial
- * reference at a different offset into the same uncompressed extent reports a
- * different fe_physical and is counted as unshared, while a compressed extent
- * reports one address for the whole extent so any part of it counts as shared.
- * One address repeated *within* a single destination is also still counted
- * twice. This only feeds the reported figure, never a decision to skip work.
- */
-uint64_t fiemap_unshared_bytes(struct fiemap_phys_set *seen,
-			       const struct fiemap *dm, uint64_t dest_off,
-			       uint64_t len)
-{
-	const uint64_t dest_end = dest_off + len;
-	_cleanup_(freep) uint64_t *fresh = NULL;
-	unsigned int n_fresh = 0;
-	uint64_t unshared = 0;
-
-	/* No destination map means we could not tell: assume nothing is shared,
-	 * which is what the figure said before it could tell at all. */
-	if (!dm)
-		return len;
-
-	fresh = malloc(dm->fm_mapped_extents * sizeof(*fresh));
-
-	for (unsigned int i = 0; i < dm->fm_mapped_extents; i++) {
-		const struct fiemap_extent *e = &dm->fm_extents[i];
-		uint64_t start = e->fe_logical > dest_off ? e->fe_logical : dest_off;
-		uint64_t end = e->fe_logical + e->fe_length;
-		bool addressable = !(e->fe_flags & FIEMAP_NO_PHYS);
-
-		if (end > dest_end)
-			end = dest_end;
-		if (end <= start)
+		/* Not on disk yet, or in the metadata: nothing to free. */
+		if ((e->fe_flags & FIEMAP_NO_PHYS) ||
+		    !record_in_range(e, off, len, &r))
 			continue;
 
-		if (addressable && seen->n &&
-		    bsearch(&e->fe_physical, seen->v, seen->n, sizeof(*seen->v),
-			    cmp_u64))
-			continue;	/* already accounted for */
-
-		unshared += end - start;
-		if (addressable && fresh)
-			fresh[n_fresh++] = e->fe_physical;
+		p.off = r.start;
+		p.len = r.end - r.start;
+		p.addr = off + r.start - e->fe_logical;
+		if (e->fe_flags & FIEMAP_EXTENT_ENCODED)
+			p.addr += ENCODED_ADDR |
+				  e->fe_physical / 4096 * ENCODED_SLOT;
+		else
+			p.addr += e->fe_physical;
+		g_array_append_val(out, p);
 	}
+}
 
-	if (fresh)
-		phys_set_merge(seen, fresh, sort_uniq(fresh, n_fresh));
-	return unshared;
+struct range storage_held(const struct storage_piece *p)
+{
+	struct range r = { p->addr, p->addr + p->len };
+
+	if (p->addr & ENCODED_ADDR) {
+		r.start -= r.start % ENCODED_SLOT;
+		r.end = r.start + ENCODED_SLOT;
+	}
+	return r;
+}
+
+void fiemap_data(const struct fiemap *fm, uint64_t off, uint64_t len,
+		 unsigned int bs, struct range_set *out)
+{
+	struct range r;
+
+	if (!fm) {
+		range_set_add(out, 0, len);
+		return;
+	}
+	for (unsigned int i = 0; i < fm->fm_mapped_extents; i++) {
+		if (!record_in_range(&fm->fm_extents[i], off, len, &r))
+			continue;
+		r.start -= r.start % bs;
+		r.end += bs - 1;
+		r.end -= r.end % bs;
+		range_set_add(out, r.start, r.end < len ? r.end : len);
+	}
 }
 
 /*

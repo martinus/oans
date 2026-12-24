@@ -123,15 +123,12 @@ class ConvergenceTest(DuperemoveTest):
     # Layouts where the reported figure is exactly the storage freed. The two
     # two-class ones are here because of #191: their members already share
     # storage with each other, which used to be credited once per member.
-    EXACT = ("independent", "three_way", "sparse", "trailing_hole",
-             "half_shared", "two_physical_classes", "two_extent_classes")
+    EXACT = ("independent", "three_way", "unaligned", "sub_block", "sparse",
+             "trailing_hole", "half_shared", "two_physical_classes",
+             "two_extent_classes")
     # Already as shared as the kernel can make them, so a run must free nothing
     # and say so - the case an over-reporting figure used to hide.
     NOTHING_TO_FREE = ("split_tail",)
-    # Layouts that free whole blocks while the figure counts logical bytes, so
-    # it understates by up to one block - the harmless direction, and inherent
-    # to Reclaimed being a logical figure.
-    BLOCK_ROUNDED = ("unaligned", "sub_block")
 
     def _build(self, names, root):
         """Build each named layout under its own directory in `root`."""
@@ -179,7 +176,7 @@ class ConvergenceTest(DuperemoveTest):
         releasing that one extent frees (#191).
         """
         seen = 0
-        for name in self.EXACT + self.BLOCK_ROUNDED + self.NOTHING_TO_FREE:
+        for name in self.EXACT + self.NOTHING_TO_FREE:
             with self.subTest(layout=name):
                 # Its own root, so each run scans only this layout.
                 tree = self._build([name], f"t_{name}")
@@ -197,17 +194,10 @@ class ConvergenceTest(DuperemoveTest):
                 if name in self.NOTHING_TO_FREE:
                     self.assertEqual(0, freed, "expected nothing to free")
                     self.assertEqual(0, reported, "claimed a saving it did not make")
-                elif name in self.EXACT:
+                else:
                     self.assertGreater(freed, 0, "nothing was deduplicated")
                     self.assertEqual(freed, reported,
                                      "reported Reclaimed is not what was freed")
-                else:
-                    self.assertGreater(freed, 0, "nothing was deduplicated")
-                    # Over-claiming is #187; understating by block rounding is
-                    # inherent to reporting logical bytes.
-                    self.assertLessEqual(reported, freed, "over-claimed")
-                    self.assertLess(freed - reported, 64 * KiB,
-                                    "shortfall exceeds block rounding")
                 self.assertEqual(digest, self.tree_digest(tree),
                                  "dedupe preserved file contents")
 

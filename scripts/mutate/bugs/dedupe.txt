@@ -61,12 +61,9 @@
 # shared, but any failing status zeroed the space freed. Caught by
 # test_dedupe_io_keeps_earlier_rounds_of_a_destination_failing_later.
 <<<
-	*bytes_freed = req->req_unshared < req->req_total ?
-		       req->req_unshared : req->req_total;
+	*shared = req->req_shared;
 ===
-	*bytes_freed = req->req_status ? 0 :
-		       (req->req_unshared < req->req_total ?
-			req->req_unshared : req->req_total);
+	*shared = req->req_status ? 0 : req->req_shared;
 >>>
 
 # an ioctl that fails outright leaves its requests unreported
@@ -93,32 +90,17 @@
 # by test_dedupe_io_finishes_a_destination_shared_piecemeal and
 # test_dedupe_round_next_continues_each_destination_where_it_stands.
 <<<
-		base = req->req_total < base ? req->req_total : base;
+		base = req->req_pos < base ? req->req_pos : base;
+	next_data(ctxt, base, &end);
 	list_for_each_entry(req, &ctxt->queued, req_list)
-		if (req->req_total > base && req->req_total < ahead)
-			ahead = req->req_total;
-
-	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
-	ctxt->len = ahead - base;
-	set_aligned_same_length(ctxt, same);
-	same->src_offset = ctxt->ioctl_file_off;
-
-	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
-		if (req->req_total != base)
-			continue;
+		if (req->req_pos > base && req->req_pos < end)
+			end = req->req_pos;
 ===
-		base = base == UINT64_MAX || req->req_total > base ?
-		       req->req_total : base;
+		base = base == UINT64_MAX || req->req_pos > base ?
+		       req->req_pos : base;
+	next_data(ctxt, base, &end);
 	list_for_each_entry(req, &ctxt->queued, req_list)
-		if (req->req_total > base && req->req_total < ahead)
-			ahead = req->req_total;
-
-	ctxt->ioctl_file_off = ctxt->orig_file_off + base;
-	ctxt->len = ahead - base;
-	set_aligned_same_length(ctxt, same);
-	same->src_offset = ctxt->ioctl_file_off;
-
-	list_for_each_entry_safe(req, tmp, &ctxt->queued, req_list) {
+		req->req_pos = base;
 >>>
 
 # the destinations furthest behind are asked past the next one's offset
@@ -127,8 +109,8 @@
 # Caught by
 # test_dedupe_round_next_continues_each_destination_where_it_stands.
 <<<
-		if (req->req_total > base && req->req_total < ahead)
-			ahead = req->req_total;
+		if (req->req_pos > base && req->req_pos < end)
+			end = req->req_pos;
 ===
 		(void)req;
 >>>
@@ -139,9 +121,10 @@
 # same answer, forever. Caught by
 # test_dedupe_round_next_ends_each_destination_on_its_own.
 <<<
-		done = info->status || !info->bytes_deduped ||
+			 queue_or_complete(ctxt, req, info->status ||
+						      !info->bytes_deduped);
 ===
-		done = info->status ||
+			 queue_or_complete(ctxt, req, info->status);
 >>>
 
 # less than a block left of a whole-block request is asked for
@@ -150,10 +133,9 @@
 # as failed. Caught by
 # test_dedupe_round_next_ends_each_destination_on_its_own.
 <<<
-		if (ctxt->aligned && ctxt->orig_len - req->req_total <
-		    cached_blocksize(ctxt->io, ctxt->ioctl_file->fd))
-			done = true;
-
+	if (ctxt->aligned && ctxt->orig_len - req->req_pos <
+	    cached_blocksize(ctxt->io, ctxt->ioctl_file->fd))
+		done = true;
 ===
 >>>
 
@@ -245,4 +227,78 @@
 	}
 	list_for_each_entry(req, &ctxt->in_progress, req_list) {
 		if (req->req_idx == idx)
+>>>
+
+# ------------------------------------------------- the stack limit
+
+# the prefetch reads into a thread-local buffer
+# A thread's thread-locals come out of its stack, so 1 MiB of them kept every
+# thread from starting at `ulimit -s 1024`, and oans crashed. Caught by
+# test_a_thread_starts_with_a_small_stack.
+<<<
+	while (len) {
+		size_t chunk = len < PREFETCH_BUF_LEN ? len : PREFETCH_BUF_LEN;
+		ssize_t r = ctxt->io->pread(fd, ctxt->prefetch_buf, chunk, off);
+===
+	static __thread char buf[PREFETCH_BUF_LEN];
+
+	while (len) {
+		size_t chunk = len < PREFETCH_BUF_LEN ? len : PREFETCH_BUF_LEN;
+		ssize_t r = ctxt->io->pread(fd, buf, chunk, off);
+>>>
+
+# ---------------------------------------------------------------- holes
+
+# a hole in every file is read and compared
+# The kernel does it at about 1.4 GB/s: a pair of 64 GiB sparse files took 45 s,
+# one of many TiB hours. Caught by test_dedupe_io_passes_over_a_hole_of_all_files
+# and test_dedupe_round_next_passes_over_holes.
+<<<
+	if (ctxt->data) {
+===
+	if (0) {
+>>>
+
+# the hole a request begins with is read and compared
+# (not shipped: half of the fix.) Caught by
+# test_dedupe_io_passes_over_a_hole_of_all_files.
+<<<
+	skip_leading_hole(ctxt);
+
+	while
+===
+	while
+>>>
+
+# each stretch of data gets a call of its own, however short the hole before it
+# (not shipped: the fix's first version.) A 64 MiB file with a hole after each
+# block took 11.5 s instead of 0.4 s. Caught by
+# test_dedupe_round_next_takes_short_holes_along.
+<<<
+		       next.start - r.end < SHORT_HOLE)
+===
+		       next.start == r.end)
+>>>
+
+# holes passed over are missing from the progress
+# (not shipped.) The bar of a sparse file stops short, then jumps. Caught by
+# test_dedupe_round_next_passes_over_holes.
+<<<
+	return req->req_pos - from;
+===
+	return 0;
+>>>
+
+# ---------------------------------------------------------------- a shrunk target
+
+# a partial block the kernel left out counts as shared
+# It shares the last, partial block of a range only if both files end there, and
+# reports it either way. A target that shrank by less than a block had bytes
+# reported as reclaimed that no file shares, and its group was done with for
+# good. Caught by test_dedupe_io_counts_no_tail_a_shrunk_target_lost and
+# test_dedupe_round_next_splits_a_request_by_length.
+<<<
+	return bytes - tail;
+===
+	return bytes;
 >>>

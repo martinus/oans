@@ -108,6 +108,19 @@ MU_TEST(test_dbfile_report_size_summary_reads_every_size) {
 	mu_check(hashed == 4);
 }
 
+/* Sizes are the user's to choose, up to 8 EiB each: two sparse files pass 2^63,
+ * where sum() is an error, and --json failed on such a hashfile. */
+MU_TEST(test_dbfile_report_file_totals_past_an_int64) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	uint64_t logical = 7, hashed = 7;
+
+	put_hashed(db, "/t/a", 1, 7ULL << 60, 1, 0);
+	put_hashed(db, "/t/b", 2, 7ULL << 60, 2, 0);
+	mu_check(!dbfile_get_file_totals(db, &logical, &hashed));
+	mu_check(logical == INT64_MAX);
+	mu_check(hashed == 2);
+}
+
 /*
  * --stats counts the files first and reads the sizes after, and may run while
  * another oans writes the hashfile: the count can be stale either way. The

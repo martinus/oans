@@ -16,7 +16,6 @@ One header, no dependencies, minunit-compatible.
 - Properties complement the tables; their lift is uneven:
   - `src/util.c` (the escapers are in `src/term.c` now): 213 → 203 survivors, all in `sanitize_ctrl`'s truncation boundary, which tables do not cover.
   - `src/glob.c` (305 mutants): nothing gained.
-  - Bug files: only a property catches an unsorted fiemap address set.
   - `longpath.c`: `chunk_end()` was pulled out of `open_ancestor()` as a pure function so properties reach the chunk split without building directory trees: 65 → 61, `chunk_end` 4 → 0 (the rest are the deliberate `LONGPATH_MAXLEN + 1`). Killing `<=` → `<` on the limit needed a `prop_chance` for a slashless path of exactly `LONGPATH_MAXLEN` (the mutant answers `ENAMETOOLONG` for one that fits); components had been capped at 300 characters. Read the residue by function to find such generator gaps.
   - The three hashfile properties on the then `src/dbfile.c` (now `src/dbfile_*.c`): 786 → 785, killing `i > 0` → `i > 1` in `dbfile_layout_matches` (now `src/dbfile_store.c`): a single-extent donor stops matching. Every table fixture has two records, while btrfs reports any contiguous file as one record.
   - `test_prop_a_split_record_is_not_the_layout_it_covers` refuses normalizing adjacent records (#186), a design change no operator generates. Read `caught` as a lower bound (`mutation-testing.md`).
