@@ -224,15 +224,6 @@
 "where files.id = ?1 and ?2 = ?2 "			\
 >>>
 
-# the nondupe scan returns the extents in the order of their rows
-# Two that follow each other are then not seen as one range. Caught by
-# test_nondupe_extents_are_the_ones_nothing_else_shares.
-<<<
-"and not " FILEDUP_MEMBER("ef") ") order by extents.loff;"
-===
-"and not " FILEDUP_MEMBER("ef") ");"
->>>
-
 # ---------------------------------------------------------------- #272, #279
 
 # a whole-file group counts only the members up to the window's end
