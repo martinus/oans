@@ -3091,14 +3091,22 @@ MU_TEST(test_dedupe_io_takes_back_storage_a_failed_member_kept) {
 	mu_check(fk_all_closed());
 }
 
-/*
- * Another thread's group moves this one's files too (partial mode's groups
- * overlap), while the kernel compares: the maps made before name storage they
- * have left. The target is moved during the compare, a destination that fails
- * as the maps are read again, right after its own. All that the two and the
- * destination that was shared were on is free.
- */
-MU_TEST(test_account_freed_follows_files_another_batch_moved) {
+/* Whether pl_env counts all (or, for !all, any) of file i's `len` bytes that
+ * were at `was` as freed. */
+static bool pl_is_freed(uint64_t was, uint64_t len, bool all)
+{
+	struct range r;
+
+	if (!range_set_next(&pl_env.freed, was, &r))
+		return false;
+	return all ? r.start <= was && r.end >= was + len : r.start < was + len;
+}
+
+enum af_moves { AF_NOBODY, AF_DEST, AF_TARGET_THEN_DEST, AF_CASES };
+
+/* A target, a destination that is shared and one that fails, while `moves`. */
+static void af_run(enum af_moves moves)
+{
 	const uint64_t len = 4 * FK_BS;
 	int idx[3];
 	_cleanup_(pl_free) struct pl_group g = {0};
@@ -3108,12 +3116,14 @@ MU_TEST(test_account_freed_follows_files_another_batch_moved) {
 	struct group_progress gp = { .slot = &slot, .work = 2 * len };
 	_cleanup_(dedupe_ctxt_end) struct dedupe_ctxt *ctxt = NULL;
 	struct extent *next;
-	uint64_t was[3];
-	struct fk_file *failing;
+	uint64_t was[3], changes;
+	struct fk_file *target, *failing;
+	unsigned int maps;
 
 	fk_copies(idx, 3, len);
 	for (int i = 0; i < 3; i++)
 		was[i] = fk.files[idx[i]].phys[0];
+	target = &fk.files[idx[0]];
 	failing = &fk.files[idx[2]];
 	failing->fail_call = 1;
 	failing->fail_errno = EIO;
@@ -3123,32 +3133,43 @@ MU_TEST(test_account_freed_follows_files_another_batch_moved) {
 	plan.target = elect_target(&plan, g.dext, &next, &gp);
 	ctxt = new_batch(&plan, g.dext->de_num_dupes, &gp);
 	mu_check(ctxt != NULL);
-	mu_assert_int_eq(0, fill_batch(&plan, ctxt, g.dext, &next, &gp));
-	mu_assert_int_eq(2, plan.nr_dests);
+	mu_check(fill_batch(&plan, ctxt, g.dext, &next, &gp) == 0);
+	mu_check(plan.nr_dests == 2);
 
-	fk_leave(&fk.files[idx[0]]);
-	failing->leave_at = failing->maps + 2;	/* count, then read */
+	if (moves == AF_DEST)
+		fk_leave(failing);
+	if (moves == AF_TARGET_THEN_DEST) {
+		fk_leave(target);
+		failing->leave_at = failing->maps + 2;	/* count, then read */
+	}
+	maps = target->maps;
+	changes = pl_env.freed_changes;
 	run_batch(&plan, ctxt, g.dext);
 
+	/* The look at where the files are now is for this case only. */
+	mu_check((target->maps == maps) == (moves == AF_NOBODY));
+	mu_check(pl_env.freed_changes > changes);
 	mu_check(fk_same_storage(idx[1], idx[0], len));
-	mu_check(failing->maps >= failing->leave_at);
-	for (int i = 0; i < 3; i++) {
-		struct range r;
+	/* Free is what they left, and nothing that they are on. */
+	mu_check(pl_is_freed(was[1], len, true));
+	mu_check(pl_is_freed(was[0], len, true) ==
+		   (moves == AF_TARGET_THEN_DEST));
+	mu_check(pl_is_freed(was[2], len, true) == (moves != AF_NOBODY));
+	for (int i = 0; i < 3; i++)
+		mu_check(!pl_is_freed(fk.files[idx[i]].phys[0], len, false));
+}
 
-		mu_check(range_set_next(&pl_env.freed, was[i], &r));
-		mu_check(r.start <= was[i] && r.end >= was[i] + len);
+/*
+ * Another thread's group moves this one's files too (partial mode's groups
+ * overlap), while the kernel compares: the maps made before name storage they
+ * have left. Either a destination that fails is moved, or the target, and then
+ * that destination while the maps are read again, right after its own.
+ */
+MU_TEST(test_account_freed_follows_files_another_batch_moved) {
+	for (int m = 0; m < AF_CASES; m++) {
+		af_run(m);
+		mu_check(fk_all_closed());
 	}
-	/* And nothing that is in use. */
-	for (int i = 0; i < 3; i++) {
-		uint64_t now = fk.files[idx[i]].phys[0];
-		struct range r;
-
-		mu_check(!range_set_next(&pl_env.freed, now, &r) ||
-			 r.start >= now + len);
-	}
-	dedupe_ctxt_end(&ctxt);
-	pl_plan_end(&plan);
-	mu_check(fk_all_closed());
 }
 
 /*
