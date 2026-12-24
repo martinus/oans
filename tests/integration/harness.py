@@ -183,6 +183,13 @@ def phys_extents(path, dir_fd=None):
             if not (flags & _NO_PHYS)}
 
 
+def block_map(path, bs=4096):
+    """Physical block of each mapped logical block of path."""
+    return {(lo + k) // bs: (ph + k) // bs
+            for lo, ph, ln, _ in fiemap_extents(path)
+            for k in range(0, ln, bs)}
+
+
 def files_share(a, b, dir_fd=None):
     """True if a and b have at least one physical extent in common (reflinked)."""
     return bool(phys_extents(a, dir_fd) & phys_extents(b, dir_fd))

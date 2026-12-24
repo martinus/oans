@@ -6,23 +6,17 @@ used to decide how many copies were left. Hence the physical blocks are counted
 here, not the bytes reclaimed.
 
 A second run reclaims nothing, and one without the first one's hashfile, which
-searches every file again, moves no block if only one copy was left. (It may still ask the kernel for
-ranges that are shared: a source inside an extent is not recognised as such.)
+searches every file again, moves no block if only one copy was left. (It may
+still ask the kernel for ranges that are shared: a source inside an extent is
+not recognised as such.)
 """
 
 import os
 
-from harness import DuperemoveTest, fiemap_extents, requires_reflink
+from harness import DuperemoveTest, block_map, fiemap_extents, requires_reflink
 
 BS = 4096
 KiB = 1 << 10
-
-
-def block_map(path):
-    """Physical block of each mapped logical block."""
-    return {(lo + k) // BS: (ph + k) // BS
-            for lo, ph, ln, _ in fiemap_extents(path)
-            for k in range(0, ln, BS)}
 
 
 @requires_reflink
@@ -34,7 +28,7 @@ class PartialOneCopyTest(DuperemoveTest):
         super().setUp()
         self.blocks = {}
 
-    def write(self, name, spec):
+    def write_spec(self, name, spec):
         """A file of one extent, a block per item of `spec`; equal items are
         equal blocks in every file, 0 is a block of zeroes."""
         for s in spec:
@@ -42,7 +36,25 @@ class PartialOneCopyTest(DuperemoveTest):
         return self.contiguous(f"t/{name}", b"".join(self.blocks[s] for s in spec),
                                max_extents=1)
 
-    def dedupe(self, files):
+    def two_extents(self, relpath, head, tail):
+        """A file of the extents `head` and `tail`, or skip the test. The tail
+        is allocated first: it can neither be cut in two by a sync nor lie
+        right behind the head, which would make them one."""
+        p = self.path(relpath)
+        for _ in range(3):
+            fd = os.open(p, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
+            try:
+                os.posix_fallocate(fd, len(head), len(tail))
+                os.posix_fallocate(fd, 0, len(head))
+                os.pwrite(fd, head + tail, 0)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if [e[2] for e in fiemap_extents(p)] == [len(head), len(tail)]:
+                return p
+        self.skipTest("free space too fragmented for a file of two extents")
+
+    def copies_left(self, files):
         """How many physical blocks each content has after a run."""
         self.sync()
         before = self.tree_digest(self.path("t"))
@@ -69,8 +81,8 @@ class PartialOneCopyTest(DuperemoveTest):
         return copies
 
     def check_once(self, specs):
-        files = [(self.write(n, spec), spec) for n, spec in specs]
-        self.assertEqual({}, {s: n for s, n in self.dedupe(files).items() if n != 1})
+        files = [(self.write_spec(n, spec), spec) for n, spec in specs]
+        self.assertEqual({}, {s: n for s, n in self.copies_left(files).items() if n != 1})
 
     def test_a_third_version_differing_elsewhere(self):
         """The third one's run past its own change is a part of the run the
@@ -96,8 +108,8 @@ class PartialOneCopyTest(DuperemoveTest):
     def test_zeroes_within_one_file(self):
         """A run may not be moved onto itself: the kernel refuses it whole."""
         spec = [0] * 8 + [1] + [0] * 20
-        f = self.write("f", spec)
-        self.assertLessEqual(self.dedupe([(f, spec)])[0], 2)
+        f = self.write_spec("f", spec)
+        self.assertLessEqual(self.copies_left([(f, spec)])[0], 2)
 
     def test_a_source_that_an_extent_group_moves(self):
         """c's run is in b only, and the first part of it lies in an extent
@@ -105,11 +117,7 @@ class PartialOneCopyTest(DuperemoveTest):
         shares what b gives up."""
         same, x = os.urandom(256 * KiB), os.urandom(64 * KiB)
         a = self.contiguous("t/a", same, max_extents=1)
-        b = self.contiguous("t/b", same, max_extents=1)
-        with open(b, "ab") as f:
-            f.write(x)
-            f.flush()
-            os.fsync(f.fileno())
+        b = self.two_extents("t/b", same, x)
         c = self.contiguous("t/c", os.urandom(BS) + same[-128 * KiB:] + x,
                             max_extents=1)
         # The delay holds each group back, so that not waiting shows.

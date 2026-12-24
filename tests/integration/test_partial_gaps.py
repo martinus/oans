@@ -12,17 +12,9 @@ blocks says both what was found and that no run was too long.
 
 import os
 
-from harness import DuperemoveTest, fiemap_extents, requires_reflink
+from harness import DuperemoveTest, block_map, requires_reflink
 
 BS = 4096
-KiB = 1 << 10
-
-
-def block_map(path):
-    """Physical block of each mapped logical block."""
-    return {(lo + k) // BS: (ph + k) // BS
-            for lo, ph, ln, _ in fiemap_extents(path)
-            for k in range(0, ln, BS)}
 
 
 @requires_reflink
