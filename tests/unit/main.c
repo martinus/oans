@@ -504,6 +504,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
 	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);
+	MU_RUN(test_dedupe_driver_a_lost_window_fails_the_run);
 	MU_RUN(test_dedupe_driver_a_scan_without_a_writer_fails);
 	MU_RUN(test_dedupe_driver_report_mode_prints_the_groups);
 	MU_RUN(test_dedupe_driver_quiet_report_mode_loads_nothing);

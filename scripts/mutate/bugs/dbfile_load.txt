@@ -113,3 +113,15 @@
 ===
 		 "select min(dedupe_seq) from files where dedupe_seq >= %u;",
 >>>
+
+# a failed look for the next generation finds none
+# Never shipped. Caught by the same test.
+<<<
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return ret;
+===
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return 0;
+>>>

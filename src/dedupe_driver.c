@@ -515,16 +515,24 @@ static struct dedupe_sink_ops dedupe_sink_for_run(struct dedupe_sink_hashfile *s
 
 /*
  * Where the window at or after `from` that has a file begins, or `max` when
- * none has. The windows keep their grid; those without a file have nothing to
+ * none has, into *at; nonzero when the hashfile could not say, and then *at is
+ * `from`: the windows from there on are not done. The windows keep their grid; those without a file have nothing to
  * load, and a hashfile whose highest generation is far off (many small runs, a
  * damaged row) has millions.
  */
-static unsigned int next_window(struct dbhandle *db, unsigned int from,
-				unsigned int max, unsigned int stride)
+static int next_window(struct dbhandle *db, unsigned int from,
+		       unsigned int max, unsigned int stride, unsigned int *at)
 {
-	unsigned int next = from < max ? dbfile_next_dedupe_seq(db, from) : 0;
+	unsigned int next = 0;
 
-	return next ? from + (next - 1 - from) / stride * stride : max;
+	*at = from;
+	if (from < max && dbfile_next_dedupe_seq(db, from, &next)) {
+		eprintf("Error: cannot tell which files are left to check for "
+			"duplicates; the next run checks them\n");
+		return -1;
+	}
+	*at = next ? from + (next - 1 - from) / stride * stride : max;
+	return 0;
 }
 
 /*
@@ -569,10 +577,15 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	for (;; i += stride) {
 		unsigned int hi;
 		struct dedupe_batch *batch;
+		int ret;
 
 		load_lock(inmem);
-		i = next_window(pdb, i, max, stride);
+		ret = next_window(pdb, i, max, stride, &i);
 		load_unlock(inmem);
+		if (ret) {
+			load_failed(dd, i);
+			break;
+		}
 		if (i >= max)
 			break;
 		hi = i + stride < max ? i + stride : max;
@@ -777,9 +790,13 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		ret = stream_duplicates(dd, cfg, db, first_seq, max, stride,
 					report);
 	} else {
-		for (unsigned int i = next_window(db, first_seq, max, stride);
-		     i < max; i = next_window(db, i + stride, max, stride)) {
-			unsigned int hi = i + stride < max ? i + stride : max;
+		for (unsigned int i = first_seq; ; i += stride) {
+			unsigned int hi;
+
+			ret = next_window(db, i, max, stride, &i);
+			if (ret || i >= max)
+				break;
+			hi = i + stride < max ? i + stride : max;
 
 			if (interrupted())
 				break;

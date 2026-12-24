@@ -188,18 +188,54 @@
 # walked there window by window, two million of them to 2^31. Caught by
 # test_dedupe_driver_the_next_window_is_one_with_a_file.
 <<<
-	return next ? from + (next - 1 - from) / stride * stride : max;
+	*at = next ? from + (next - 1 - from) / stride * stride : max;
 ===
-	return next ? from : max;
+	*at = next ? from : max;
 >>>
 
 # the next window starts at the file, off the grid
 # Not shipped: the window then ends elsewhere than the pass count and the
 # watermark of a run that loads them all. Caught by the same test.
 <<<
-	return next ? from + (next - 1 - from) / stride * stride : max;
+	*at = next ? from + (next - 1 - from) / stride * stride : max;
 ===
-	return next ? next - 1 : max;
+	*at = next ? next - 1 : max;
+>>>
+
+# a window that cannot be looked up reads as "no more files"
+# Never shipped, as are the next two: the phase ended early and the run exited
+# 0. Caught by test_dedupe_driver_a_lost_window_fails_the_run.
+<<<
+			"duplicates; the next run checks them\n");
+		return -1;
+	}
+===
+			"duplicates; the next run checks them\n");
+		*at = max;
+		return 0;
+	}
+>>>
+
+# the dedupe phase does not fail for it
+<<<
+		if (ret) {
+			load_failed(dd, i);
+			break;
+		}
+===
+		if (ret)
+			break;
+>>>
+
+# the report does not fail for it
+<<<
+			if (ret || i >= max)
+				break;
+===
+			if (ret || i >= max) {
+				ret = 0;
+				break;
+			}
 >>>
 
 # a scan goes on without its writer

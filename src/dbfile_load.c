@@ -223,14 +223,21 @@ unsigned int get_max_dedupe_seq(struct dbhandle *db)
 	return sqlite3_column_int64(stmt, 0);
 }
 
-unsigned int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq)
+int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
+			   unsigned int *next)
 {
 	char sql[80];
+	int64_t v;
+	int ret;
 
 	snprintf(sql, sizeof(sql),
 		 "select min(dedupe_seq) from files where dedupe_seq > %u;",
 		 seq);
-	return dbfile_query_u64(db->db, sql);
+	ret = dbfile_query_i64(db->db, sql, &v);
+	if (ret)
+		perror_sqlite(ret, "looking up the next dedupe generation");
+	*next = v;
+	return ret;
 }
 
 /*

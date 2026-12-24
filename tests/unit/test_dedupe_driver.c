@@ -158,23 +158,25 @@ MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	unsigned int max = 2000000000, got[8];
+	bool bad = false;
 
 	put_row(db, "/w/a", 1, 1, 4096, 10);
 	put_row(db, "/w/b", 2, 1, 4096, 24);
 	put_row(db, "/w/c", 3, 1, 4096, max);
-	got[0] = next_window(db, 0, max, 10);	/* (0, 10] */
-	got[1] = next_window(db, 10, max, 10);	/* (20, 30] */
-	got[2] = next_window(db, 30, max, 10);	/* (max - 10, max] */
-	got[3] = next_window(db, max, max, 10);
-	got[4] = next_window(db, max + 10, max, 10);
-	got[5] = next_window(db, 3, max, 10);	/* (3, 13]: the grid is `from`'s */
-	got[6] = next_window(db, 13, max, 10);	/* (23, 33] */
+	bad |= next_window(db, 0, max, 10, &got[0]);	/* (0, 10] */
+	bad |= next_window(db, 10, max, 10, &got[1]);	/* (20, 30] */
+	bad |= next_window(db, 30, max, 10, &got[2]);	/* (max - 10, max] */
+	bad |= next_window(db, max, max, 10, &got[3]);
+	bad |= next_window(db, max + 10, max, 10, &got[4]);
+	bad |= next_window(db, 3, max, 10, &got[5]);	/* (3, 13]: the grid is `from`'s */
+	bad |= next_window(db, 13, max, 10, &got[6]);	/* (23, 33] */
 	exec(db, "delete from files");
-	got[7] = next_window(db, 0, max, 10);
+	bad |= next_window(db, 0, max, 10, &got[7]);
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(path);
 
+	mu_check(!bad);
 	mu_assert_int_eq(0, (int)got[0]);
 	mu_assert_int_eq(20, (int)got[1]);
 	mu_assert_int_eq((int)max - 10, (int)got[2]);
@@ -183,6 +185,71 @@ MU_TEST(test_dedupe_driver_the_next_window_is_one_with_a_file) {
 	mu_assert_int_eq(3, (int)got[5]);
 	mu_assert_int_eq(23, (int)got[6]);
 	mu_assert_int_eq((int)max, (int)got[7]);
+}
+
+static int dd_connect_deny_min(sqlite3 *db, char **err, const void *api)
+{
+	(void)err, (void)api;
+	return sqlite3_set_authorizer(db, deny_min, NULL);
+}
+
+/*
+ * A hashfile that cannot say where the next window is ends the phase as a
+ * failed load does: the run fails, and the watermark stays before the files it
+ * did not get to. It read as "no more files", and the run exited 0.
+ */
+MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
+	int ret[2];
+	bool said[2], failed[2];
+	unsigned int failed_at[2], stored[2];
+
+	for (int dedupe = 0; dedupe < 2; dedupe++) {
+		char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+		struct dedupe_driver dd;
+		struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+		struct options cfg = { .batch_size = 1024, .hashfile = path,
+				       .run_dedupe = dedupe,
+				       .dedupe_threads = 1 };
+		struct dedupe_report report = {0};
+		struct filescan fs = {0};
+		int saved_q = quiet;
+		struct capture c;
+
+		scratch_file(dir, "f", 8192, 'a', f);
+		put_row(db, f, 1, 0, 8192, 9);
+		dd.config.dedupe_seq = 4;
+		if (dbfile_sync_config(db, &dd.config))
+			abort();
+		quiet = 0;
+		capture_start(&c);
+		/* The dedupe phase reads through a handle of its own. */
+		sqlite3_set_authorizer(db->db, deny_min, NULL);
+		sqlite3_auto_extension((void (*)(void))dd_connect_deny_min);
+		ret[dedupe] = process_duplicates(&dd, &fs, &cfg, db, &report);
+		sqlite3_cancel_auto_extension(
+			(void (*)(void))dd_connect_deny_min);
+		sqlite3_set_authorizer(db->db, NULL, NULL);
+		capture_stop(&c, &out, &err);
+		quiet = saved_q;
+		said[dedupe] = strstr(err, "Error: cannot tell which files are "
+				      "left to check") != NULL;
+		failed[dedupe] = dd.load_failed_any;
+		failed_at[dedupe] = dd.load_failed_at;
+		stored[dedupe] = dd_stored_seq(db);
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(path);
+		g_free(out);
+		g_free(err);
+	}
+	for (int i = 0; i < 2; i++) {
+		mu_check(ret[i] != 0);
+		mu_check(said[i]);
+		mu_assert_int_eq(4, (int)stored[i]);
+	}
+	mu_check(failed[1]);
+	mu_assert_int_eq(4, (int)failed_at[1]);
 }
 
 /*
