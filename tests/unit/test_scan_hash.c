@@ -1137,3 +1137,91 @@ MU_TEST(test_a_resume_needs_the_extents_before_it) {
 		mu_check(hc.off == (cases[i].adopted ? cases[i].off : 0));
 	}
 }
+
+struct resume_rows {
+	int64_t id;
+	const char *sql;		/* before the rest, or NULL */
+	struct dbhandle *db;		/* out: the writer's */
+	unsigned int extents, blocks, flags;	/* out: what the file has */
+};
+
+static int resume_rows_work(struct dbhandle *wdb, void *arg)
+{
+	struct resume_rows *r = arg;
+	g_autofree char *of = g_strdup_printf("where fileid = %" PRId64, r->id);
+	g_autofree char *extents = g_strdup_printf(
+		"select count(*) from extents %s", of);
+	g_autofree char *blocks = g_strdup_printf(
+		"select count(*) from blocks %s", of);
+	g_autofree char *flags = g_strdup_printf(
+		"select flags from files where id = %" PRId64, r->id);
+
+	r->db = wdb;
+	if (r->sql)
+		exec(wdb, r->sql);
+	r->extents = dbfile_query_u64(wdb->db, extents);
+	r->blocks = dbfile_query_u64(wdb->db, blocks);
+	r->flags = dbfile_query_u64(wdb->db, flags);
+	return 0;
+}
+
+/*
+ * A run without block hashes takes up a file of one that had them: the block
+ * rows go, and the row's claim to them, with what is past the checkpoint. When
+ * one of these writes fails nothing has changed and the file is not taken up.
+ */
+MU_TEST(test_a_resume_drops_what_its_run_does_not_compute_or_is_none) {
+	const unsigned int head = FILE_HASH_KINDS_KNOWN | FILE_EXTENT_HASHES,
+			   both = head | FILE_BLOCK_HASHES;
+	static const struct scanw_ops ops = { .work = resume_rows_work };
+	const size_t cap = running_checksum_state_size();
+	struct extent_csum extents[2] = {
+		{ .loff = 0, .poff = 1 << 20, .len = 4096 },
+		{ .loff = 4096, .poff = 2 << 20, .len = 4096 },
+	};
+	struct block_csum blocks[2] = { { .loff = 0 }, { .loff = 4096 } };
+	_cleanup_(freep) void *state = calloc(1, cap);
+	struct scan_checkpoint cp = { .loff = 4096, .size = 8192, .mtime = 1,
+				      .file_state = state };
+	struct running_checksum *csum = start_running_checksum();
+	_cleanup_(rb_free) struct filescan fs;
+	struct csum_worker wk;
+	int64_t id;
+
+	mu_check(state && !running_checksum_save(csum, state, cap));
+	finish_running_checksum(csum, NULL);
+	hb_init(&fs, &wk, &id, 1, 930900, NULL);
+	fs.hash.cfg.hash.extent_hashes = true;
+	for (int fails = 1; fails >= 0; fails--) {
+		struct resume_rows r = { .id = id, .sql = fails ?
+			"create temp trigger stop before delete on blocks "
+			"begin select raise(abort, 'stop'); end" :
+			"drop trigger stop" };
+		struct scan_resume resume = {0};
+		struct capture c;
+		char *out, *err;
+		bool resumed;
+
+		scanw_unit(fs.writer, &ops, &r);
+		if (fails &&
+		    (dbfile_store_extent_hashes(r.db, id, 2, extents) ||
+		     dbfile_store_block_hashes(r.db, id, 2, blocks) ||
+		     dbfile_set_file_flags(r.db, id, both) ||
+		     dbfile_store_checkpoint(r.db, id, &cp)))
+			abort();
+		capture_start(&c);
+		resumed = scan_hash_resume(&fs.hash, r.db, id, 8192, 1, "/hb/r",
+					   &resume);
+		capture_stop(&c, &out, &err);
+		g_free(out);
+		g_free(err);
+		r.sql = NULL;
+		scanw_unit(fs.writer, &ops, &r);
+		mu_check(resumed == !fails);
+		mu_check(!resume.csum == !!fails);
+		scan_resume_drop(&resume);
+		mu_assert_int_eq(fails ? 2 : 1, (int)r.extents);
+		mu_assert_int_eq(fails ? 2 : 0, (int)r.blocks);
+		mu_check(r.flags == (fails ? both : head));
+	}
+}

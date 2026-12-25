@@ -279,6 +279,25 @@
 		ret = dbfile_add_file_flags(wdb, u->fileid, u->flags);
 >>>
 
+# a resume leaves the hashes of a kind its run does not compute
+# The finished file's row did not claim its head's block or extent rows, but they
+# stayed. Up to 1.16.1. Caught by
+# test_a_resume_drops_what_its_run_does_not_compute_or_is_none.
+<<<
+	if (!u->params->block_hashes)
+		ret = dbfile_remove_block_hashes(wdb, u->fileid);
+===
+>>>
+
+# a resume whose rows could not be dropped goes on
+# Not a shipped bug: the failed unit is rolled back, so the rows past the
+# checkpoint are there when the run stores its own. Caught by the same test.
+<<<
+					      .params = &sh->cfg.hash })) {
+===
+					      .params = &sh->cfg.hash }) && 0) {
+>>>
+
 # a checkpoint without extent state is resumed inside a data extent
 # #281: the extent's digest covered only the part from the offset on, for good.
 # Caught by test_a_resume_needs_the_extents_before_it.

@@ -266,9 +266,7 @@ class HashKindsTest(DuperemoveTest):
         one = "--io-threads=1"
         for full, less in ((PARTIAL, WHOLE), (PARTIAL, one), (one, WHOLE)):
             with self.subTest(full=full, less=less):
-                for f in os.listdir(os.path.dirname(self.hf)):
-                    if f.startswith(os.path.basename(self.hf)):
-                        os.unlink(os.path.join(os.path.dirname(self.hf), f))
+                self.drop_hashfile()
                 self.run_scan(full, one, env=dict(
                     STOP, DUPEREMOVE_CHECKPOINT_STOP="3"))
                 self.assertEqual(2, self.hf_count("scan_checkpoints"))

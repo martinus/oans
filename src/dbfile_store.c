@@ -147,6 +147,16 @@ int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid)
 						   FILE_EXTENTS_KEPT);
 }
 
+int dbfile_remove_block_hashes(struct dbhandle *db, int64_t fileid)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.remove_block_hashes;
+	int ret = run_by_fileid_arg(stmt, fileid, 0);
+
+	if (ret)
+		return ret;
+	return dbfile_clear_file_flags(db, fileid, FILE_BLOCK_HASHES);
+}
+
 int dbfile_keep_extent_hashes(struct dbhandle *db, int64_t fileid)
 {
 	return dbfile_add_file_flags(db, fileid, FILE_EXTENT_HASHES |
@@ -195,22 +205,21 @@ int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
 	return !memcmp(digest, layout, DIGEST_LEN);
 }
 
-int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid,
-			      uint64_t blocks_from, uint64_t extents_from)
+int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *b = db->stmts.remove_block_hashes;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *e = db->stmts.remove_extent_hashes;
 
-	ret = run_by_fileid_arg(b, fileid, blocks_from);
+	ret = run_by_fileid_arg(b, fileid, loff);
 	if (ret)
 		return ret;
-	return run_by_fileid_arg(e, fileid, extents_from);
+	return run_by_fileid_arg(e, fileid, loff);
 }
 
 int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid)
 {
-	return dbfile_remove_hashes_from(db, fileid, 0, 0);
+	return dbfile_remove_hashes_from(db, fileid, 0);
 }
 
 int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,

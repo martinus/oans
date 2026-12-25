@@ -3,7 +3,7 @@
 one, and list the trees where that still frees something: what the many runs
 lost, a single one finds (#469).
 
-    scripts/fresh-sweep.py                        # 200 trees, about 5 s
+    scripts/fresh-sweep.py                        # 200 trees, a few seconds
     make fresh-sweep                              # as the gates and CI run it
     scripts/fresh-sweep.py --base BIN             # is a loss new? asks BIN too
     scripts/fresh-sweep.py --seed 7 -n 5000       # other trees
@@ -16,9 +16,9 @@ rename(), renamed (or two files swapped, or three rotated), reflinked or deleted
 Batch and window sizes are random, so groups span both. A third of the runs are
 unlike the others: without -d, with other --dedupe-options, with a file excluded
 or below the minimum size, stopped in the scan or the dedupe, or both (needs a
-build with test hooks). Three ordinary runs settle the tree; a fourth must free nothing
-and leave the rows alone, and then the fresh hashfile must have nothing to free
-either. After each run no content may have more than two sets of kept extent rows,
+build with test hooks). Three ordinary runs settle the tree; a fourth must free
+nothing and leave the rows alone, and then the fresh hashfile must have nothing
+to free either. After each run no content may have more than two sets of kept extent rows,
 and no file extent rows it does not claim.
 
 With --base another binary gets each bad tree with the same changes, and what it
@@ -134,9 +134,9 @@ class Tree:
             # The last one goes to a name that may be somebody's.
             names.append(rng.choice([n for n in map(str, range(8))
                                      if n not in names]))
-            move = list(zip(names, names[1:]))
         else:
-            move = list(zip(names, names[1:] + names[:1]))
+            names.append(names[0])
+        move = list(zip(names, names[1:]))
         for old, _ in move:
             os.rename(self.path(old), self.path(old + ".old"))
         for old, new in move:
@@ -253,14 +253,15 @@ def outcome(args, oans, work, seed, tag):
 
 
 def one_tree(args, work, seed):
-    """What is wrong with it, whether the base has it too, and the Tree."""
+    """What is wrong with it, whether the base has it too, and how many runs
+    freed something and were stopped. Not the Tree: it holds its contents."""
     bad, tree = outcome(args, args.oans, work, seed, "new")
     if not bad:
-        return None, False, tree
+        return None, False, tree.freed, tree.stopped
     base = args.base and outcome(args, args.base, work, seed, "base")[0]
     print(f"{seed}: {bad}{f' (base: {base or "ok"})' if args.base else ''}\n"
           f"    {'; '.join(tree.log)}", flush=True)
-    return bad, bool(base), tree
+    return bad, bool(base), tree.freed, tree.stopped
 
 
 def main():
@@ -295,14 +296,14 @@ def main():
         pool.shutdown(cancel_futures=True)
         shutil.rmtree(work, ignore_errors=True)
     bad, both = [g[0] for g in got if g[0]], sum(g[1] for g in got)
-    stopped = sum(g[2].stopped for g in got)
-    freed = sum(g[2].freed for g in got)
+    freed, stopped = sum(g[2] for g in got), sum(g[3] for g in got)
     lost = sum(isinstance(b, Lost) for b in bad)
     print(f"{len(bad)} of {len(trees)} trees bad" +
           (f", {both} of them with the base too" if args.base else "") +
           (f"; {args.lost_ok:g}% may lose something" if args.lost_ok else ""))
     print(f"{freed} runs freed something, {stopped} were interrupted")
-    if not args.tree and not (freed and stopped):
+    # A few trees can do without either.
+    if len(trees) >= 50 and not (freed and stopped):
         print("nothing deduped or nothing interrupted: this checked nothing "
               "(a build without test hooks?)")
         return 1

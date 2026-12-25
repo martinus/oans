@@ -284,7 +284,7 @@ for l in $legs; do
 		continue
 	fi
 	echo; echo "--- $l: last matching lines of $root/$l.log"
-	grep -nE '(error|warning):|Error|FAIL|failed|SURVIVED|^DIFF|^  (exit|stdout|stderr|dump):|WARNING: ThreadSanitizer|ERROR SUMMARY: [1-9]|definitely lost: [1-9]|Assertion|not self-contained|lint-arch:|do not apply|not a commit|trees bad|^[0-9]+: ' \
+	grep -nE '(error|warning):|Error|FAIL|failed|SURVIVED|^DIFF|^  (exit|stdout|stderr|dump):|WARNING: ThreadSanitizer|ERROR SUMMARY: [1-9]|definitely lost: [1-9]|Assertion|not self-contained|lint-arch:|do not apply|not a commit|trees bad|checked nothing|^[0-9]+: ' \
 		"$root/$l.log" | grep -vE '^[0-9]+:(cc|gcc|clang)( |$)' | tail -25
 done
 echo
