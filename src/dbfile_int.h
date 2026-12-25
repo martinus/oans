@@ -163,8 +163,6 @@ int load_string_rows(sqlite3 *db, const char *sql,
  * store in the caller's transaction (dbfile_history.c). */
 int read_scan_config(sqlite3 *db, struct scan_config *sc);
 int write_scan_config(sqlite3 *db, const struct scan_config *sc);
-/* Set when this run built the hashfile from scratch (dbfile_schema.c). */
-extern bool hashfile_rebuilt;
 
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
 

@@ -344,6 +344,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_freed_pages_are_not_overwritten);
 	MU_RUN(test_dbfile_a_hashfile_keeps_its_path_hash);
 	MU_RUN(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor);
+	MU_RUN(test_dbfile_a_vacuum_needs_a_quarter_of_the_file_free);
 	MU_RUN(test_dbfile_a_version_past_32_bits_is_another_version);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);

@@ -5,8 +5,7 @@ mistyped --hashfile can name another program's data.
 """
 
 import sqlite3
-import subprocess
-from harness import DuperemoveTest, DUPEREMOVE, OANS_APP_ID
+from harness import DuperemoveTest, OANS_APP_ID
 
 
 def app_id(path):
@@ -116,18 +115,3 @@ class AppIdTest(DuperemoveTest):
         self.assertEqual(1, self.rc, self.out)
         self.assertIn("is not an oans hashfile", self.out)
         self.assertEqual(before, schema(self.hf), "the file is intact")
-
-    def test_rebuild_is_compacted(self):
-        # A from-scratch build is written at insert density, so oans VACUUMs it
-        # once at the end. Run non-quiet (the message is suppressed by -q) after
-        # forcing a rebuild and check the compaction fired.
-        self.mkrand("tree/a", 8000)
-        self.scan(self.path("tree"))
-        set_app_id(self.hf, 0)  # an unbranded hashfile: rebuilt on the next run
-        proc = subprocess.run(
-            [DUPEREMOVE, "-r", "--hashfile", self.hf, self.path("tree")],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.assertIn("Recreating", proc.stdout)
-        self.assertIn("Compacting", proc.stdout, "rebuilt hashfile is VACUUMed")
-        self.assertEqual(0, sqlite3.connect(self.hf).execute(
-            "PRAGMA freelist_count").fetchone()[0], "no free pages after compaction")

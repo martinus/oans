@@ -196,7 +196,7 @@ commands and comparison binary are documented in the
 - **`--min-filesize`**, the per-pool thread options, **`--no-color`** and **`-q`** added;
   the legacy `--fdupes` mode and other dead/testing options removed.
 - **Automatic housekeeping:** prune deleted files from the hashfile after a scan
-  (stat-based), then VACUUM when a build or prune left it worth it.
+  (stat-based), then VACUUM when that left a quarter of it free.
 - **Branded hashfile** (SQLite `application_id`, format 5.1) so oans and
   duperemove never misread each other's caches.
 - **Drop-in compatibility:** a close superset of duperemove's CLI, and the

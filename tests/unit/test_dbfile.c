@@ -277,7 +277,6 @@ static struct deny_result deny_each_step(const char *sql)
 {
 	struct deny_result r = {0};
 	sqlite3 *db = raw_db(":memory:", sql);
-	bool saved_rebuilt = hashfile_rebuilt;
 	unsigned int saved_bs = blocksize;
 	struct capture c;
 	char *out, *err;
@@ -317,7 +316,6 @@ static struct deny_result deny_each_step(const char *sql)
 	capture_stop(&c, &out, &err);
 	g_free(out);
 	g_free(err);
-	hashfile_rebuilt = saved_rebuilt;
 	blocksize = saved_bs;
 	return r;
 }
@@ -413,7 +411,6 @@ MU_TEST(test_dbfile_a_damage_check_that_fails_fails_the_open) {
 struct open_fixture {
 	char		dir[PATH_MAX];
 	char		*path, *out, *err;
-	bool		saved_rebuilt;
 	unsigned int	saved_blocksize;
 };
 
@@ -422,14 +419,11 @@ static void of_begin(struct open_fixture *f)
 	scratch_make(f->dir, "open");
 	f->path = g_strdup_printf("%s/h.db", f->dir);
 	f->out = f->err = NULL;
-	f->saved_rebuilt = hashfile_rebuilt;
 	f->saved_blocksize = blocksize;
-	hashfile_rebuilt = false;
 }
 
 static void of_end(struct open_fixture *f)
 {
-	hashfile_rebuilt = f->saved_rebuilt;
 	blocksize = f->saved_blocksize;
 	scratch_remove(f->dir);
 	g_free(f->path);
@@ -552,11 +546,9 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 
 		of_begin(&f);
 		damage_make(f.path, sql);
-		hashfile_rebuilt = false;
 		db = of_open(&f, OPEN_SCAN, false);
 		mu_assert(db != NULL, sql);
 		mu_assert(rows(db, "files") == !why, sql);
-		mu_assert(hashfile_rebuilt == (why != NULL), sql);
 		mu_assert(why ? strstr(f.err, why) != NULL : !*f.err, sql);
 		mu_assert(config_u64(db, "opt_min_filesize") == 777, sql);
 		mu_assert(rows(db, "scan_roots where path = '/tree'") == 1, sql);
@@ -976,6 +968,68 @@ MU_TEST(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor) {
 	put_row(db, "/tree/d/a", 1, 1, 4096, 1);
 	mu_check(stored_path_hash(db, "/tree/d/a") ==
 		 csum_path_clustered("/tree/d/a"));
+}
+
+/* A VACUUM moves the schema version, which nothing else here does. */
+static uint64_t schema_version(struct dbhandle *db)
+{
+	return dbfile_query_u64(db->db, "PRAGMA schema_version");
+}
+
+/*
+ * The end of a run compacts the hashfile once a quarter of it is free, and not
+ * before: not the file a first run wrote, which it did up to 1.16.1. Each row
+ * of `filler` has a page of its own.
+ */
+MU_TEST(test_dbfile_a_vacuum_needs_a_quarter_of_the_file_free) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(freep) char *want = NULL;
+	uint64_t total, at_first, version, freed;
+	int saved_verbose = verbose;
+	struct capture c;
+
+	of_begin(&f);
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	exec(db, "create table filler(x)");
+	do {
+		exec(db, "insert into filler values(zeroblob(4000))");
+		total = dbfile_query_u64(db->db, "PRAGMA page_count");
+	} while (total < 64 || total % 4);
+	at_first = dbfile_query_u64(db->db, "PRAGMA freelist_count");
+	version = schema_version(db);
+	mu_assert_int_eq(0, (int)at_first);
+
+	for (freed = 0; freed < total / 4; ) {
+		dbfile_maybe_vacuum(db);
+		mu_check(schema_version(db) == version);
+		exec(db, "delete from filler where rowid = "
+			 "(select max(rowid) from filler)");
+		freed = dbfile_query_u64(db->db, "PRAGMA freelist_count");
+	}
+	mu_check(freed * 4 == total);
+
+	g_free(f.out);
+	g_free(f.err);
+	capture_start(&c);
+	verbose = 1;
+	exec(db, "begin");		/* SQLite refuses it in a transaction */
+	dbfile_maybe_vacuum(db);
+	exec(db, "commit");
+	dbfile_maybe_vacuum(db);
+	verbose = saved_verbose;
+	capture_stop(&c, &f.out, &f.err);
+	want = g_strdup_printf("Vacuuming hashfile: %1$" PRIu64 " of %2$" PRIu64
+			       " pages free ... \n"
+			       "Vacuuming hashfile: %1$" PRIu64 " of %2$" PRIu64
+			       " pages free ... done\n", freed, total);
+	mu_assert_string_eq(want, f.out);
+	mu_check(strstr(f.err, "vacuuming hashfile") != NULL);
+	mu_check(schema_version(db) != version);
+	mu_assert_int_eq(0, (int)dbfile_query_u64(db->db,
+						  "PRAGMA freelist_count"));
+	mu_check(dbfile_query_u64(db->db, "PRAGMA page_count") < total);
 }
 
 /* A number past what the key's type holds is not read as its low 32 bits. */

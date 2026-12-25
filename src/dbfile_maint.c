@@ -51,9 +51,9 @@ int dbfile_create_search_indexes(struct dbhandle *db)
  * removed from the hashfile), which is exactly when the rewrite pays off. So
  * VACUUM only when a meaningful fraction of the file is actually free.
  *
- * The exception is a from-scratch build (hashfile_rebuilt): it has no freelist,
- * but its pages sit at insert density - the random-key path_hash/digest indexes
- * fill to only ~2/3 - so a one-off VACUUM meaningfully compacts it.
+ * Not after a first run either, which has no free page: compacting its 86-90%
+ * full ones saves a tenth of the file, for about 50 s and 9 GB of writes at the
+ * end of a scan of 15M files.
  */
 #define VACUUM_FREE_PCT		25
 
@@ -100,34 +100,23 @@ void dbfile_maybe_vacuum(struct dbhandle *db)
 	freelist = dbfile_query_u64(db->db, "PRAGMA freelist_count");
 	total = dbfile_query_u64(db->db, "PRAGMA page_count");
 
-	if (!hashfile_rebuilt &&
-	    (total == 0 || freelist * 100 < total * VACUUM_FREE_PCT))
+	if (total == 0 || freelist * 100 < total * VACUUM_FREE_PCT)
 		return;
 
 	/* Announce without a trailing newline and finish the line with "done"
 	 * afterwards, so the compaction never looks like it is still running once
 	 * it has completed. The progress printer is not running here, so the
 	 * partial line is buffered - flush it before the (possibly slow) VACUUM. */
-	if (hashfile_rebuilt) {
-		qprintf("Compacting the rebuilt hashfile ... ");
-	} else {
-		vprintf("Vacuuming hashfile: %"PRIu64" of %"PRIu64" pages free ... ",
-			freelist, total);
-	}
+	vprintf("Vacuuming hashfile: %"PRIu64" of %"PRIu64" pages free ... ",
+		freelist, total);
 	fflush(stdout);
 
 	/* Maintenance only: a failure here must not fail the run. */
 	ret = sqlite3_exec(db->db, "VACUUM", NULL, NULL, NULL);
 
 	if (ret) {
-		if (hashfile_rebuilt) {
-			qprintf("\n");
-		} else {
-			vprintf("\n");
-		}
+		vprintf("\n");
 		perror_sqlite(ret, "vacuuming hashfile");
-	} else if (hashfile_rebuilt) {
-		qprintf("done\n");
 	} else {
 		vprintf("done\n");
 	}

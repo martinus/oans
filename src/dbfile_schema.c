@@ -606,13 +606,6 @@ static int dbfile_set_modes(sqlite3 *db, bool readonly)
 }
 
 /*
- * Set when this run built the hashfile from scratch - a brand-new file or one
- * recreated after a failed check. Such a file is written at insert density with
- * no freelist, so dbfile_maybe_vacuum() forces a one-off compaction for it.
- */
-bool hashfile_rebuilt;
-
-/*
  * Drop every table and view, and the indexes with them. `files` goes last: once
  * no table references it, SQLite drops it without deleting its rows one by one.
  */
@@ -776,7 +769,6 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
 	scan_config_free(&sc);
 	if (ret)
 		return ret;
-	hashfile_rebuilt |= fresh;
 
 	if (cfg.blocksize != blocksize) {
 		vprintf("Using blocksize %uK from hashfile (%uK "
