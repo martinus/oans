@@ -1262,14 +1262,15 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  *
  * A window must not read all members of its groups, or a group is read again in
  * every window that holds one of its members: on 15M files, 1.8M groups of up
- * to 1,034, that was most of a report's 10 minutes. idx_files_groups is in the
- * election's order, so a group's target is the first row there, and the rest is
- * read from the window's files. Two things keep SQLite to that: `limit -1`,
- * which stops it from merging `e` and `tgt` into the outer query and electing
- * once per member and use, and the cross joins, which keep it from looking a
- * window's files up by group. The three parts of `r`: the window's members, the
- * target among them if it is one; a target outside the window; the older copies
- * that a target new this run takes with it (#272).
+ * to 1,034, that was most of a report's 10 minutes. A group's target is the
+ * first row of its idx_files_first or, if that has none, of its
+ * idx_files_groups (FILES_ELECTED()), and the rest is read from the window's
+ * files. Two things keep SQLite to that: `limit -1`, which stops it from merging
+ * `e` and `tgt` into the outer query and electing once per member and use, and
+ * the cross joins, which keep it from looking a window's files up by group. The
+ * three parts of `r`: the window's members, the target among them if it is one;
+ * a target outside the window; the older copies that a target new this run takes
+ * with it (#272).
  */
 #define GET_DUPLICATE_FILES							\
 "with win(digest, size) as ( "						\
