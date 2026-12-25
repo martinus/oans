@@ -911,6 +911,7 @@ MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 		_cleanup_(of_end) struct open_fixture f;
 		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 		_cleanup_(dbfile_close_cleanup) struct dbhandle *writer = NULL;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *report = NULL;
 		_cleanup_(freep) char *row = NULL;
 		struct dbfile_config cfg;
 
@@ -921,6 +922,12 @@ MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 			"(1, 1, '%s', %" PRId64 ", 1);", cases[i].sql, old,
 			(int64_t)cases[i].hash(old));
 		sqlite3_close(raw_db(f.path, row));
+
+		report = of_open(&f, OPEN_REPORT, false);
+		mu_check(report != NULL);
+		mu_check(report->clustered_paths == (cases[i].minor == 1));
+		dbfile_close_handle(report);
+		report = NULL;
 
 		db = of_open(&f, OPEN_SCAN, false);
 		mu_check(db != NULL);
@@ -996,7 +1003,7 @@ MU_TEST(test_dbfile_a_vacuum_needs_a_quarter_of_the_file_free) {
 	do {
 		exec(db, "insert into filler values(zeroblob(4000))");
 		total = dbfile_query_u64(db->db, "PRAGMA page_count");
-	} while (total < 64 || total % 4);
+	} while (total < 512 || total % 4);	/* 1% is a few pages */
 	at_first = dbfile_query_u64(db->db, "PRAGMA freelist_count");
 	version = schema_version(db);
 	mu_assert_int_eq(0, (int)at_first);

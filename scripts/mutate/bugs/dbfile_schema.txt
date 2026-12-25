@@ -908,3 +908,13 @@ name = 'config') or "
 		cfg.minor = old_minor;
 		if (!spec->blocksize_given && blocksize_sound(old_bs))
 >>>
+
+# a report's handle does not know the hashfile's path hash
+# Nothing reads it there today. Caught by
+# test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+		*minor = cfg.minor;
+		return 0;
+===
+		return 0;
+>>>
