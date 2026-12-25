@@ -78,6 +78,20 @@ uint64_t csum_path(const char *path)
 	return XXH3_64bits(path, strlen(path));
 }
 
+/* Bits of csum_path_clustered() that name the directory; the path has the rest. */
+#define PATH_DIR_BITS	12
+
+uint64_t csum_path_clustered(const char *path)
+{
+	size_t len = strlen(path), dir = len;
+
+	/* The directory above the file's own: two slashes from the end. */
+	for (unsigned int up = 0; up < 2 && dir; )
+		up += path[--dir] == '/';
+	return XXH3_64bits(path, dir) << (64 - PATH_DIR_BITS) |
+	       XXH3_64bits(path, len) >> PATH_DIR_BITS;
+}
+
 void running_checksum_init(struct running_checksum *c)
 {
 	/*

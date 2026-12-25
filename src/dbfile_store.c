@@ -51,6 +51,12 @@ int dbfile_update_extent_poff(struct dbhandle *db, int64_t fileid,
 	return run_with_numbers(forget, (uint64_t[]){ fileid, loff, len }, 3);
 }
 
+/* What files.path_hash holds for a path in this hashfile. */
+static uint64_t path_hash(const struct dbhandle *db, const char *path)
+{
+	return db->clustered_paths ? csum_path_clustered(path) : csum_path(path);
+}
+
 /* Returns 0 on error, and the inserted rowid on success */
 int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile)
 {
@@ -69,7 +75,7 @@ int64_t dbfile_store_file_info(struct dbhandle *db, struct file *dbfile)
 	if (ret)
 		goto bind_error;
 
-	ret = sqlite3_bind_int64(stmt, 4, csum_path(dbfile->filename));
+	ret = sqlite3_bind_int64(stmt, 4, path_hash(db, dbfile->filename));
 	if (ret)
 		goto bind_error;
 
@@ -686,7 +692,7 @@ int dbfile_remove_file(struct dbhandle *db, const char *filename)
 		dprintf("Remove file \"%s\" from the db\n", disp);
 	}
 
-	ret = sqlite3_bind_int64(stmt, 1, csum_path(filename));
+	ret = sqlite3_bind_int64(stmt, 1, path_hash(db, filename));
 	if (ret) {
 		perror_sqlite(ret, "binding path_hash for sql");
 		return ret;

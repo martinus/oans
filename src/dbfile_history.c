@@ -576,6 +576,9 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
+	/* No row: a creation that died half-way, by a version that stored its
+	 * config row by row. Those wrote 5.0. */
+	cfg->minor = 0;
 	ret = get_config_int(stmt, "version_minor", &cfg->minor);
 	if (ret)
 		goto out;

@@ -71,6 +71,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_running_checksum_refuses_another_generation);
 	MU_RUN(test_a_reused_running_checksum_saves_what_a_fresh_one_does);
 	MU_RUN(test_digest_to_hex);
+	MU_RUN(test_csum_path_values_are_the_format);
+	MU_RUN(test_csum_path_clustered_takes_12_bits_from_the_directory_above);
 	MU_RUN(test_is_block_zeroed);
 	MU_RUN(test_is_area_ignored);
 	MU_RUN(test_an_extent_digest_leaves_out_the_hole_before_it);
@@ -340,6 +342,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_an_open_that_cannot_write_says_so_once);
 	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
 	MU_RUN(test_dbfile_freed_pages_are_not_overwritten);
+	MU_RUN(test_dbfile_a_hashfile_keeps_its_path_hash);
+	MU_RUN(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor);
 	MU_RUN(test_dbfile_a_version_past_32_bits_is_another_version);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
 	MU_RUN(test_dbfile_files_are_unique_on_the_inode_pair);

@@ -287,3 +287,45 @@ MU_TEST(test_digest_to_hex) {
 	digest_to_hex(out, d, DIGEST_LEN);
 	mu_check(strcmp(out, "000fa5ff12" "0000000000000000000000") == 0);
 }
+
+/*
+ * The two hashes files.path_hash holds are part of the hashfile format, so
+ * their values are pinned: with another one, an existing hashfile keeps two
+ * rows for a path.
+ */
+MU_TEST(test_csum_path_values_are_the_format) {
+	mu_check(csum_path("/tree/dir/file") == UINT64_C(0xa6a4049f76ced450));
+	mu_check(csum_path_clustered("/tree/dir/file") == UINT64_C(0x3cba6a4049f76ced));
+}
+
+/*
+ * The top 12 bits are the directory's above the file's own, so files of one
+ * directory and of its siblings are neighbours in the index; the other 52 are
+ * the whole path's, all that tells two such files apart.
+ */
+MU_TEST(test_csum_path_clustered_takes_12_bits_from_the_directory_above) {
+	static const struct { const char *path, *dir; } cases[] = {
+		{ "/home/u/src/a.c", "/home/u" },
+		{ "/home/u/src/b.c", "/home/u" },
+		{ "/home/u/doc/a.c", "/home/u" },
+		{ "/home/u/src/sub/a.c", "/home/u/src" },
+		{ "/home/u//a.c", "/home/u" },
+		{ "/home/a.c", "" },
+		{ "/a.c", "" },
+		{ "/", "" },
+		{ "a/b", "" },
+		{ "a", "" },
+		{ "", "" },
+	};
+
+	mu_check((csum_path("/home/u") ^ csum_path("/home/u/src")) & 0xfff);
+	mu_check((csum_path("/home/u") ^ csum_path("")) & 0xfff);
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		uint64_t h = csum_path_clustered(cases[i].path);
+
+		mu_assert(h >> 52 == (csum_path(cases[i].dir) & 0xfff),
+			  cases[i].path);
+		mu_assert((h & ((UINT64_C(1) << 52) - 1)) ==
+			  csum_path(cases[i].path) >> 12, cases[i].path);
+	}
+}

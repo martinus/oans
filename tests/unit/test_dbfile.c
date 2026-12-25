@@ -256,8 +256,9 @@ static int deny_nth(void *arg, int action, const char *a, const char *b,
 static int prepare_for_a_scan(sqlite3 *db)
 {
 	const struct open_spec spec = { .mode = OPEN_SCAN };
+	int minor;
 
-	return dbfile_prepare(db, "h.db", &spec);
+	return dbfile_prepare(db, "h.db", &spec, &minor);
 }
 
 /* What stepping a failure through dbfile_prepare() found. */
@@ -531,8 +532,11 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 		{ "update files set dedupe_seq = 2147483648", fseq },
 		{ "update files set dedupe_seq = -1", fseq },
 		/* Not damage, but rebuilt the same way. */
-		{ SET_CONFIG("version_minor", "1"),
-		  "Hash db version mismatch (mine: 5.0, file: 5.1)" },
+		{ SET_CONFIG("version_minor", "2"),
+		  "Hash db version mismatch (mine: 5.1, file: 5.2)" },
+		{ SET_CONFIG("version_minor", "-1"),
+		  "Hash db version mismatch (mine: 5.1, file: 5.-1)" },
+		{ SET_CONFIG("version_minor", "0"), NULL },
 		{ SET_CONFIG("block_size", "4096"), NULL },
 		{ SET_CONFIG("block_size", "5000"), NULL },
 		{ SET_CONFIG("block_size", "1048576"), NULL },
@@ -573,7 +577,8 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		{ SET_CONFIG("dedupe_sequence", "2147483648"), NULL },
 		{ "update files set dedupe_seq = -1", NULL },
 		{ "update files set dedupe_seq = 2147483648", NULL },
-		{ SET_CONFIG("version_minor", "1"),
+		{ SET_CONFIG("version_minor", "0"), NULL },
+		{ SET_CONFIG("version_minor", "2"),
 		  "is left as it is; a scan rebuilds it\n" },
 		{ "PRAGMA application_id = 0",
 		  "was written by duperemove or an older oans; a scan "
@@ -616,8 +621,8 @@ MU_TEST(test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode) {
 		bool given;
 		unsigned int want;
 	} cases[] = {
-		{ SET_CONFIG("version_minor", "1"), false, 8192 },
-		{ SET_CONFIG("version_minor", "1"), true, 65536 },
+		{ SET_CONFIG("version_minor", "2"), false, 8192 },
+		{ SET_CONFIG("version_minor", "2"), true, 65536 },
 		{ "PRAGMA application_id = 0", false, 8192 },
 		{ "update files set dedupe_seq = -1", false, 8192 },
 		{ "update files set dedupe_seq = -1", true, 65536 },
@@ -879,6 +884,100 @@ MU_TEST(test_dbfile_freed_pages_are_not_overwritten) {
 						  "PRAGMA secure_delete"));
 }
 
+static uint64_t stored_path_hash(struct dbhandle *db, const char *path)
+{
+	_cleanup_(freep) char *sql = g_strdup_printf(
+		"select path_hash from files where filename = '%s'", path);
+
+	return dbfile_query_u64(db->db, sql);
+}
+
+/*
+ * A 5.0 hashfile holds csum_path() of every path, a 5.1 one the clustered hash.
+ * Each stays what it is, and whatever writes or looks up a path hash uses the
+ * file's own: with the other one, a path that gets a new inode keeps its old
+ * row beside the new one, and -R finds nothing. The first row is there before
+ * the open, as an earlier run left it.
+ */
+MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
+	static const char old[] = "/tree/d/old", new[] = "/tree/d/new";
+	static const struct {
+		const char *sql;	/* what makes it one of that minor */
+		uint64_t (*hash)(const char *path);
+		int minor;
+	} cases[] = {
+		{ "update config set keyval = 0 where keyname = "
+		  "'version_minor'", csum_path, 0 },
+		/* A creation that died half-way, before 5.1. */
+		{ "delete from config where keyname = 'version_minor'",
+		  csum_path, 0 },
+		{ "select 1", csum_path_clustered, 1 },
+	};
+
+	mu_check(csum_path(old) != csum_path_clustered(old));
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *writer = NULL;
+		_cleanup_(freep) char *row = NULL;
+		struct dbfile_config cfg;
+
+		of_begin(&f);
+		dbfile_close_handle(of_open(&f, OPEN_SCAN, false));
+		row = g_strdup_printf("%s; insert into files(ino, subvol, "
+			"filename, path_hash, dedupe_seq) values "
+			"(1, 1, '%s', %" PRId64 ", 1);", cases[i].sql, old,
+			(int64_t)cases[i].hash(old));
+		sqlite3_close(raw_db(f.path, row));
+
+		db = of_open(&f, OPEN_SCAN, false);
+		mu_check(db != NULL);
+		mu_check(!*f.err);
+		mu_check(dbfile_get_config(db, &cfg) == 0);
+		mu_assert_int_eq(DB_FILE_MAJOR, cfg.major);
+		mu_assert_int_eq(cases[i].minor, cfg.minor);
+		mu_assert_int_eq(cases[i].minor,
+				 (int)config_u64(db, "version_minor"));
+
+		put_row(db, new, 2, 1, 4096, 1);
+		mu_check(stored_path_hash(db, new) == cases[i].hash(new));
+		/* Another inode at the old row's path, by the scan's writer. */
+		writer = dbfile_open_scan_writer(f.path);
+		mu_check(writer != NULL);
+		put_row(writer, old, 3, 1, 4096, 1);
+		mu_check(rows(db, "files") == 2);
+		mu_check(rows(db, "files where ino = 1") == 0);
+		mu_check(stored_path_hash(db, old) == cases[i].hash(old));
+
+		mu_check(dbfile_remove_file(db, old) == 0);
+		mu_check(rows(db, "files") == 1);
+		mu_check(rows(db, "files where ino = 2") == 1);
+
+		/* The end of a run writes the config back. */
+		cfg.dedupe_seq = 9;
+		mu_check(dbfile_sync_config(db, &cfg) == 0);
+		mu_assert_int_eq(cases[i].minor,
+				 (int)config_u64(db, "version_minor"));
+	}
+}
+
+/* Rebuilt, a 5.0 hashfile is a new one: its version and its hashes are. */
+MU_TEST(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+
+	of_begin(&f);
+	damage_make(f.path, "update config set keyval = 0 where keyname in "
+			    "('version_minor', 'block_size')");
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	mu_check(rows(db, "files") == 0);
+	mu_assert_int_eq(DB_FILE_MINOR, (int)config_u64(db, "version_minor"));
+	put_row(db, "/tree/d/a", 1, 1, 4096, 1);
+	mu_check(stored_path_hash(db, "/tree/d/a") ==
+		 csum_path_clustered("/tree/d/a"));
+}
+
 /* A number past what the key's type holds is not read as its low 32 bits. */
 MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
 	_cleanup_(of_end) struct open_fixture f;
@@ -889,8 +988,8 @@ MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
 			    "keyname = 'version_major'");
 	db = of_open(&f, OPEN_REPORT, false);
 	mu_check(!db);
-	mu_check(strstr(f.err, "Hash db version mismatch (mine: 5.0, file: "
-			       "2147483647.0)\n") != NULL);
+	mu_check(strstr(f.err, "Hash db version mismatch (mine: 5.1, file: "
+			       "2147483647.1)\n") != NULL);
 }
 
 /* The highest generation, 0 without a file, and an error when the query fails,

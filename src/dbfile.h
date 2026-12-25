@@ -20,9 +20,14 @@ struct dbfile_config;
  * oans's own hashfile format generation. Forked from upstream duperemove's 4.1;
  * bumped to 5.0 as a deliberate clean break so oans and duperemove never share
  * a version number.
+ *
+ * The minor says which hash files.path_hash holds: csum_path() in a 5.0 file,
+ * csum_path_clustered() in a 5.1 one. A new or rebuilt file gets
+ * DB_FILE_MINOR; an existing one of a lower minor is used as it is and keeps
+ * its own, for every row must have the same hash.
  */
 #define DB_FILE_MAJOR	5
-#define DB_FILE_MINOR	0
+#define DB_FILE_MINOR	1
 
 /*
  * The highest scan generation (files.dedupe_seq, config dedupe_sequence) a scan

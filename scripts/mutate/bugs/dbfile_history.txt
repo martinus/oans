@@ -176,3 +176,12 @@ out:
 ===
 	} else if (false) {
 >>>
+
+# a hashfile that names no minor version is of the newest
+# Not shipped: a creation by 1.16.1 or older that died between two config rows
+# leaves such a file, and those versions write the old path hash into it. Caught
+# by test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	cfg->minor = 0;
+===
+>>>

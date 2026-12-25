@@ -66,8 +66,23 @@ void checksum_block(char *buf, int len, unsigned char *digest);
  * Hash a NUL-terminated path to a 64-bit value. Used as a compact stand-in for
  * the full path in the files table's uniqueness index (the path text itself is
  * still stored, since files must be opened by name to dedupe).
+ *
+ * A hashfile uses one of the two for all its rows, by its format version:
+ * csum_path() up to 5.0, csum_path_clustered() from 5.1 on.
+ *
+ * The clustered one takes its top 12 bits from the directory above the file's
+ * own and the other 52 from the whole path, so a walk's new rows go to index
+ * pages near each other. With csum_path() each goes to a random page, and once
+ * the index outgrows SQLite's cache nearly every row costs a page write
+ * (.claude/rules/hashfile-sqlite.md).
+ *
+ * The price is that two files below one such directory differ by 52 bits only,
+ * and that a collision lets one file's row replace the other's: about 1e-4 for
+ * a million files in one directory, against 3e-8 with all 64 bits. Every bit
+ * more for the directory doubles that.
  */
 uint64_t csum_path(const char *path);
+uint64_t csum_path_clustered(const char *path);
 
 /*
  * Keeping a 'running' checksum - we add data to it a bit at a time.

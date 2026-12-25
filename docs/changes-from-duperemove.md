@@ -109,7 +109,9 @@ commands and comparison binary are documented in the
   rerun with an up-to-date hashfile is bound by the walk, and cold reruns of
   real trees take 10–38 % less time than with 8 (up to 54 % against the old
   default of 4 on a 4-core machine).
-- **Compact 64-bit path-hash index** instead of the full-path index.
+- **Compact 64-bit path-hash index** instead of the full-path index. The files of
+  neighbouring directories are neighbours in it, so a first scan of many
+  millions of files no longer writes a random index page per file.
 - **Largest-files-first (LPT) hashing** to shorten the idle tail.
 - **fiemap streamlining:** ranged queries in the dedupe phase, one shared core,
   a single ioctl for the rescan extent, and a resume cursor that kills an
@@ -195,7 +197,7 @@ commands and comparison binary are documented in the
   the legacy `--fdupes` mode and other dead/testing options removed.
 - **Automatic housekeeping:** prune deleted files from the hashfile after a scan
   (stat-based), then VACUUM when a build or prune left it worth it.
-- **Branded hashfile** (SQLite `application_id`, format 5.0) so oans and
+- **Branded hashfile** (SQLite `application_id`, format 5.1) so oans and
   duperemove never misread each other's caches.
 - **Drop-in compatibility:** a close superset of duperemove's CLI, and the
   stable `net change in shared extents` output line.

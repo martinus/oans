@@ -58,6 +58,13 @@ paths:
     - Warm 5.4M-file rerun `-rq`, 16 walkers, 5 interleaved: `describe` 5.87 -> 5.08 s, consumer loop 6.81 -> 5.98 s, wall 7.61 -> 6.81 s; allocations per file 5.58 -> 1.58 (heaptrack, `performance.md`). Its `-r` report (33M lookaside misses) 66.6 -> 64.2 s. `bench.py --rerun --warm -r 9`: `many` 0.55 -> 0.48 s, `realistic` 0.10 -> 0.09 s; first runs unchanged. Partial-mode report on `many` (8 search threads, ~2.3M misses on the run's handle, ~170k per pool thread): 3.35 -> 2.96 s, peak RSS 326 -> 314 MB. `-d` on an already deduped copy of `many`: 4.77 -> 4.72 s.
     - `dbfile_open_handle_ro()` (the report modes) keeps the default: `-L` and `--stats` miss none (they prepare few statements; high-water 71-119 of 123 slots).
 
+# The path hash (format 5.1)
+
+- `UNIQUE(path_hash)` is the one index a first scan fills at random: with XXH3 of the whole path each row goes to any page, and once the index outgrows the 64 MB cache nearly every row costs a page. Only the file rows of a 15.1M-file scan, inserted in id order: 408 s, 72.8 GB written; without the index 52 s, 7.1 GB.
+- `csum_path_clustered()`: top 12 bits from the directory above the file's own, 52 from the whole path, so files of neighbouring directories share pages. 6M rows: 66 -> 30 s, 15.3 -> 4.8 GB written (16 bits of the file's own directory 33 s; no index 17 s). In the real scan of `/home` (15.3M files; also with clone copies, so not the hash alone) 10.4M -> 2.9M cache pages written.
+- 12 bits and no more: two paths below one directory differ by the other 52 only, and a collision lets one file's row replace the other's (1M files in one directory: 1e-4; 3e-8 with 64 bits).
+- Which hashfile has which hash: `hashfile-schema.md`. A larger cache instead: `dead-ends.md`.
+
 # Long readers block WAL checkpoints (#261)
 
 The WAL restarts only after a checkpoint copies all of it, and nothing newer than an open snapshot is copied (an 8 TB image gave a 513 GB WAL). For the listing read transaction and any new long-lived reader:
@@ -94,5 +101,5 @@ The WAL restarts only after a checkpoint copies all of it, and nothing newer tha
   - The hashfile side does no filesystem I/O: it hands over `{id, filename, ino, subvol}` rows (`dbfile_each_file_path()`, table order, statement finished before it returns) and removes the collected ids (`dbfile_remove_file_ids()`). The stat()s and the gone-directory climb are `prune.c`'s; `test_prune.c` drives them through the static `prune_missing()` with a stand-in stat, so every errno and the stat() count are tested without a filesystem.
   - The seen-oracle is the iterator's `skip(id, skip_ctx)` (the context is the scan's `struct scan_seen`, `scan_seen.c`), asked before the name is read: reading every name and filtering in the callback cost 15% more instructions on a 420k-file hashfile with nothing deleted.
   - Rows below the highest gone directory found so far (adjacent rows, whole subtree) are not `stat()`ed.
-  - A removal of >= half the files copies survivors out and back (`prune_by_rebuild()`, foreign keys off, search indexes dropped and, if the hashfile had them, re-sorted by `dbfile_remove_file_ids()` itself, invisible to callers; their later `dbfile_create_search_indexes()` is then a no-op). Row-by-row deletes hit random `path_hash`/digest index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s; dropping only the digest indexes still left ~22 s in `path_hash`. At 25% gone it is ~even, at 50% 85 -> 29 s.
+  - A removal of >= half the files copies survivors out and back (`prune_by_rebuild()`, foreign keys off, search indexes dropped and, if the hashfile had them, re-sorted by `dbfile_remove_file_ids()` itself, invisible to callers; their later `dbfile_create_search_indexes()` is then a no-op). Row-by-row deletes hit random `path_hash` (5.0 files)/digest index pages: 3.0M of 3.3M rows (1.1 GB) took 124 s vs ~10 s; dropping only the digest indexes still left ~22 s in `path_hash`. At 25% gone it is ~even, at 50% 85 -> 29 s.
   - Extent/block rows go back `order by rowid`: the loaders elect by rowid (#279). `prune_tables` must list every child of `files` (a unit test reads the schema).

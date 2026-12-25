@@ -66,6 +66,11 @@ struct dbhandle {
 	 * has no WAL, so its users take dbfile_lock() themselves. Set at open.
 	 */
 	bool inmem;
+	/*
+	 * files.path_hash is csum_path_clustered(), not csum_path(): the file's
+	 * format is 5.1. Set at open; whatever binds a path hash asks it.
+	 */
+	bool clustered_paths;
 };
 
 #if (SQLITE_VERSION_NUMBER < 3007015)
