@@ -270,49 +270,37 @@ static bool finds_duplicates(const struct options *cfg)
 	return cfg->run_dedupe || !quiet || verbose;
 }
 
-/*
- * Where each pass of this run starts: above its own watermark. A run that
- * leaves a pass out (another --dedupe-options) leaves that pass's watermark
- * behind. With one for all of them, the files it went past were never compared
- * by their extents or blocks, though the hashfile had the hashes.
- */
-struct pass_starts {
-	unsigned int	first;		/* the phase's: the lowest of them */
-	unsigned int	files, extents, blocks;
-};
-
 static struct pass_starts pass_starts(const struct dbfile_config *c,
 				      const struct options *cfg)
 {
-	struct pass_starts s = { c->dedupe_seq, c->dedupe_seq, c->extent_seq,
-				 c->block_seq };
-
-	if (!cfg->only_whole_files)
-		s.first = MIN(s.first, s.extents);
-	if (cfg->do_block_hash)
-		s.first = MIN(s.first, s.blocks);
-	return s;
+	return (struct pass_starts){
+		.files = c->dedupe_seq,
+		.extents = cfg->only_whole_files ? PASS_LEFT_OUT :
+						   c->extent_seq,
+		.blocks = cfg->do_block_hash ? c->block_seq : PASS_LEFT_OUT,
+	};
 }
 
-/* The part of the window (*lo, hi] that a pass has not done; false if none. */
-static bool pass_is_due(unsigned int start, unsigned int *lo, unsigned int hi)
+/* The phase's own start: the lowest of its passes'. */
+static unsigned int first_start(const struct pass_starts *s)
 {
-	*lo = MAX(*lo, start);
-	return *lo < hi;
+	return MIN(s->files, MIN(s->extents, s->blocks));
 }
 
 /*
  * Report-only path (no -d): load the dupe groups for generations (seq_lo,
- * seq_hi] and print them. The dedupe path uses the streaming pipeline below.
- * After a failure it still prints what it has; -1 then, and stderr says that
- * the list is incomplete.
+ * seq_hi] and print them, each pass from its own start on. The dedupe path uses
+ * the streaming pipeline below. After a failure it still prints what it has; -1
+ * then, and stderr says that the list is incomplete.
  */
 static int report_duplicates(const struct options *cfg, struct dbhandle *db,
 			     unsigned int seq_lo, unsigned int seq_hi,
 			     const struct pass_starts *start)
 {
+	unsigned int files_lo = MAX(seq_lo, start->files);
+	unsigned int extents_lo = MAX(seq_lo, start->extents);
+	unsigned int blocks_lo = MAX(seq_lo, start->blocks);
 	bool failed = false;
-	unsigned int lo = seq_lo;
 	struct results_tree res;
 	struct hash_tree dups_tree;
 
@@ -320,8 +308,8 @@ static int report_duplicates(const struct options *cfg, struct dbhandle *db,
 	init_hash_tree(&dups_tree);
 
 	vprintf("Loading identical files...\n");
-	if (pass_is_due(start->files, &lo, seq_hi))
-		failed = dedupe_load_same_files(db, &res, lo, seq_hi,
+	if (files_lo < seq_hi)
+		failed = dedupe_load_same_files(db, &res, files_lo, seq_hi,
 						start->files);
 	print_dupes_table(&res, true);
 	free_results_tree(&res);
@@ -330,20 +318,17 @@ static int report_duplicates(const struct options *cfg, struct dbhandle *db,
 		init_results_tree(&res);
 
 		vprintf("Loading duplicated hashes...\n");
-		lo = seq_lo;
-		if (pass_is_due(start->extents, &lo, seq_hi))
-			failed |= dedupe_load_extent_hashes(db, &res, lo,
-							    seq_hi);
+		if (extents_lo < seq_hi)
+			failed |= dedupe_load_extent_hashes(db, &res,
+							    extents_lo, seq_hi);
 		vprintf("Found %llu identical extents\n", res.num_extents);
-		lo = seq_lo;
-		if (cfg->do_block_hash &&
-		    pass_is_due(start->blocks, &lo, seq_hi)) {
-			if (dedupe_load_block_hashes(db, &dups_tree, lo,
+		if (blocks_lo < seq_hi) {
+			if (dedupe_load_block_hashes(db, &dups_tree, blocks_lo,
 						     seq_hi))
 				failed = true;
 			else
 				failed |= find_additional_dedupe(&dups_tree, &res,
-								 lo);
+								 blocks_lo);
 		}
 
 		print_dupes_table(&res, false);
@@ -393,9 +378,9 @@ static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
 	moves = raise_seq(&moved.dedupe_seq, seq_hi);
-	if (dd->extent_pass)
+	if (dd->start.extents != PASS_LEFT_OUT)
 		moves |= raise_seq(&moved.extent_seq, seq_hi);
-	if (dd->block_pass)
+	if (dd->start.blocks != PASS_LEFT_OUT)
 		moves |= raise_seq(&moved.block_seq, seq_hi);
 	if (!moves)
 		return;
@@ -430,45 +415,44 @@ static void load_failed(struct dedupe_driver *dd, unsigned int seq_lo)
 /* Load what is due of one generation window's groups into a batch and submit
  * it. */
 static void stream_load_batch(struct dedupe_driver *dd,
-			      const struct options *cfg,
 			      struct dbhandle *pdb, bool inmem,
 			      struct dedupe_phase *ph,
 			      struct dedupe_batch *batch,
-			      unsigned int window_lo, unsigned int seq_hi,
-			      const struct pass_starts *start)
+			      unsigned int seq_lo, unsigned int seq_hi)
 {
-	unsigned int seq_lo = window_lo;
+	unsigned int files_lo = MAX(seq_lo, dd->start.files);
+	unsigned int extents_lo = MAX(seq_lo, dd->start.extents);
 	int ret;
 
-	if (pass_is_due(start->files, &seq_lo, seq_hi)) {
+	if (files_lo < seq_hi) {
 		pdedupe_set_activity("loading identical files");
 		load_lock(inmem);
 		ret = dedupe_load_same_files(pdb, dedupe_batch_files(batch),
-					     seq_lo, seq_hi, start->files);
+					     files_lo, seq_hi,
+					     dd->start.files);
 		load_unlock(inmem);
 		if (ret) {
 			eprintf("Error loading whole-file duplicates for "
 				"generations (%u, %u]; deduping what was "
-				"loaded\n", seq_lo, seq_hi);
-			load_failed(dd, seq_lo);
+				"loaded\n", files_lo, seq_hi);
+			load_failed(dd, files_lo);
 		}
 		dedupe_push(ph, batch, true);
 	}
 
-	seq_lo = window_lo;
-	if (cfg->only_whole_files ||
-	    !pass_is_due(start->extents, &seq_lo, seq_hi))
+	if (extents_lo >= seq_hi)
 		return;
 
 	pdedupe_set_activity("loading duplicate extents");
 	load_lock(inmem);
 	ret = dedupe_load_extent_hashes(pdb, dedupe_batch_extents(batch),
-					seq_lo, seq_hi);
+					extents_lo, seq_hi);
 	load_unlock(inmem);
 	if (ret) {
 		eprintf("Error loading duplicate extents for generations "
-			"(%u, %u]; deduping what was loaded\n", seq_lo, seq_hi);
-		load_failed(dd, seq_lo);
+			"(%u, %u]; deduping what was loaded\n", extents_lo,
+			seq_hi);
+		load_failed(dd, extents_lo);
 	}
 
 	dedupe_push(ph, batch, false);
@@ -655,8 +639,8 @@ static int next_window(struct dbhandle *db, unsigned int max,
  */
 static int stream_duplicates(struct dedupe_driver *dd,
 			     const struct options *cfg, struct dbhandle *db,
-			     const struct pass_starts *start, unsigned int max,
-			     unsigned int stride, struct dedupe_report *report)
+			     unsigned int max, unsigned int stride,
+			     struct dedupe_report *report)
 {
 	bool inmem = !cfg->hashfile;
 	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
@@ -664,7 +648,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	struct dedupe_sink_ops sink;
 	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
-	unsigned int lo, hi = start->first;
+	const unsigned int first = first_start(&dd->start);
+	unsigned int lo, hi = first;
 	int more;
 
 	/*
@@ -679,8 +664,6 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
-	dd->extent_pass = !cfg->only_whole_files;
-	dd->block_pass = cfg->do_block_hash;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_hashfile(&hs, db);
 	hs.keep = &dd->away;
@@ -691,7 +674,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 
 	for (;;) {
 		struct dedupe_batch *batch;
-		unsigned int block_lo;
+		unsigned int blocks_lo;
 		bool search;
 
 		load_lock(inmem);
@@ -733,18 +716,16 @@ static int stream_duplicates(struct dedupe_driver *dd,
 		if (cfg->do_block_hash)
 			dedupe_drain(&phase);
 
-		pdedupe_set_batch((lo - start->first) / stride + 1);
+		pdedupe_set_batch((lo - first) / stride + 1);
 		/* The window is done with its last batch. */
-		block_lo = lo;
-		search = cfg->do_block_hash &&
-			 pass_is_due(start->blocks, &block_lo, hi);
+		blocks_lo = MAX(lo, dd->start.blocks);
+		search = blocks_lo < hi;
 		batch = dedupe_begin_batch(&phase, search ? lo : hi);
-		stream_load_batch(dd, cfg, pdb, inmem, &phase, batch, lo, hi,
-				  start);
+		stream_load_batch(dd, pdb, inmem, &phase, batch, lo, hi);
 		dedupe_seal_batch(&phase, batch);
 
 		if (search && !stream_search_blocks(dd, pdb, inmem, &phase,
-						    block_lo, hi))
+						    blocks_lo, hi))
 			break;
 		interrupt_test_batch_tick();
 	}
@@ -850,9 +831,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		       const struct options *cfg, struct dbhandle *db,
 		       struct dedupe_report *report)
 {
-	unsigned int max;
-	/* The watermarks in dd->config move while the phase runs. */
-	struct pass_starts start = pass_starts(&dd->config, cfg);
+	unsigned int max, first;
 	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
 	unsigned int stride, passes;
 	int ret = 0;
@@ -906,8 +885,9 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 			"dedupe; the next run looks for their duplicates\n");
 		return -1;
 	}
-	passes = max > start.first ?
-		(max - start.first + stride - 1) / stride : 0;
+	dd->start = pass_starts(&dd->config, cfg);
+	first = first_start(&dd->start);
+	passes = max > first ? (max - first + stride - 1) / stride : 0;
 
 	if (cfg->run_dedupe)
 		pdedupe_begin(passes, cfg->dedupe_threads);
@@ -944,7 +924,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		uint64_t groups, bytes;
 
 		pdedupe_set_activity("analyzing duplicates");
-		dbfile_count_dupe_work(db, start.files, start.extents,
+		dbfile_count_dupe_work(db, dd->start.files, dd->start.extents,
 				       cfg->only_whole_files, &groups, &bytes);
 		pdedupe_set_estimate(groups);
 		pdedupe_set_work_total(bytes);
@@ -957,10 +937,9 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		 * prints the summary. Filerecs are held per batch and released
 		 * at batch completion - no free_all_filerecs() between batches.
 		 */
-		ret = stream_duplicates(dd, cfg, db, &start, max, stride,
-					report);
+		ret = stream_duplicates(dd, cfg, db, max, stride, report);
 	} else {
-		unsigned int lo, hi = start.first;
+		unsigned int lo, hi = first;
 		bool failed = false;
 
 		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
@@ -972,7 +951,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 			/* Report path is sequential; drop the previous window's
 			 * filerecs, which report_duplicates() recreates. */
 			free_all_filerecs();
-			if (report_duplicates(cfg, db, lo, hi, &start))
+			if (report_duplicates(cfg, db, lo, hi, &dd->start))
 				failed = true;
 		}
 		if (failed)

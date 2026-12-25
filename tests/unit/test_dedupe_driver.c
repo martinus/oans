@@ -9,7 +9,7 @@
  * watermark's callback and load_failed() are static.
  */
 
-static const struct pass_starts from_0 = {0};
+static const struct dbfile_config new_config = {0};
 
 /* A hashfile in a fresh scratch directory, its config read as main() does. */
 static struct dbhandle *dd_hashfile(struct dedupe_driver *dd, char *dir,
@@ -106,21 +106,24 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 /*
  * Each pass has a watermark of its own: a run moves those of the passes it does,
  * and starts above the lowest of them. With one for all, a run without the
- * extent pass went past files whose extents were stored but never compared.
+ * extent pass went past files whose extents were stored but never compared. A
+ * pass left out starts above every generation, so no window has any of it.
  */
 MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	static const struct {
 		bool whole, blocks;	/* the run's options */
-		struct pass_starts at;	/* where it starts */
+		struct pass_starts at;	/* where its passes start */
+		unsigned int first;	/* and the phase */
 		unsigned int hi;	/* how far it gets */
 		unsigned int seq[3];	/* whole-file, extent, block after it */
 	} run[] = {
-		{ true, false, { 0, 0, 0, 0 }, 5, { 5, 0, 0 } },
-		{ false, false, { 0, 5, 0, 0 }, 3, { 5, 3, 0 } },	/* cut short */
-		{ false, false, { 3, 5, 3, 0 }, 6, { 6, 6, 0 } },
-		{ true, false, { 6, 6, 6, 0 }, 8, { 8, 6, 0 } },
-		{ false, true, { 0, 8, 6, 0 }, 8, { 8, 8, 8 } },
-		{ false, true, { 8, 8, 8, 8 }, 9, { 9, 9, 9 } },
+		{ true, false, { 0, PASS_LEFT_OUT, PASS_LEFT_OUT }, 0, 5, { 5, 0, 0 } },
+		/* cut short */
+		{ false, false, { 5, 0, PASS_LEFT_OUT }, 0, 3, { 5, 3, 0 } },
+		{ false, false, { 5, 3, PASS_LEFT_OUT }, 3, 6, { 6, 6, 0 } },
+		{ true, false, { 6, PASS_LEFT_OUT, PASS_LEFT_OUT }, 6, 8, { 8, 6, 0 } },
+		{ false, true, { 8, 6, 0 }, 0, 8, { 8, 8, 8 } },
+		{ false, true, { 8, 8, 8 }, 8, 9, { 9, 9, 9 } },
 	};
 	struct pass_starts at[ARRAY_SIZE(run)];
 	struct dbfile_config mem[ARRAY_SIZE(run)], stored[ARRAY_SIZE(run)], old,
@@ -137,9 +140,7 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 		struct options o = { .only_whole_files = run[i].whole,
 				     .do_block_hash = run[i].blocks };
 
-		at[i] = pass_starts(&dd.config, &o);
-		dd.extent_pass = !run[i].whole;
-		dd.block_pass = run[i].blocks;
+		dd.start = at[i] = pass_starts(&dd.config, &o);
 		dedupe_advance_seq(&dd, run[i].hi);
 		mem[i] = dd.config;
 		if (dbfile_get_config(db, &stored[i]))
@@ -147,7 +148,7 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	}
 	/* A pass that catches up and fails takes no other pass back. */
 	dd.config.extent_seq = 2;
-	dd.block_pass = false;
+	dd.start.blocks = PASS_LEFT_OUT;
 	load_failed(&dd, 5);
 	dedupe_advance_seq(&dd, 9);
 	failed = dd.config;
@@ -163,6 +164,7 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 
 	for (size_t i = 0; i < ARRAY_SIZE(run); i++) {
 		mu_check(!memcmp(&run[i].at, &at[i], sizeof(at[i])));
+		mu_assert_int_eq((int)run[i].first, (int)first_start(&at[i]));
 		mu_assert_int_eq((int)run[i].seq[0], (int)mem[i].dedupe_seq);
 		mu_assert_int_eq((int)run[i].seq[1], (int)mem[i].extent_seq);
 		mu_assert_int_eq((int)run[i].seq[2], (int)mem[i].block_seq);
@@ -177,16 +179,46 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	mu_assert_int_eq(9, (int)old.block_seq);
 }
 
-/* Each pass gets the part of a window above its own watermark, if any. */
+/*
+ * A pass gets only what is above its own start: with its table broken, a load
+ * it need not do is one that does not fail.
+ */
 MU_TEST(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left) {
-	unsigned int lo[4] = { 10, 10, 10, 10 };
+	static const char *const tables[] = { "files", "extents", "blocks" };
+	static const struct pass_starts done = { 1, 1, 1 };
 
-	mu_check(pass_is_due(0, &lo[0], 20));
-	mu_assert_int_eq(10, (int)lo[0]);
-	mu_check(pass_is_due(15, &lo[1], 20));
-	mu_assert_int_eq(15, (int)lo[1]);
-	mu_check(!pass_is_due(20, &lo[2], 20));
-	mu_check(!pass_is_due(30, &lo[3], 20));
+	for (unsigned int i = 0; i < ARRAY_SIZE(tables); i++) {
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+		g_autofree char *sql = g_strdup_printf(
+			"alter table %s rename to kept;"
+			"create table %s (x integer)", tables[i], tables[i]);
+		struct options cfg = {0};
+		struct dedupe_driver dd = { .start = done, .write_db = db };
+		struct dedupe_sink_hashfile hs;
+		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
+		struct dedupe_phase phase = {0};
+		struct dedupe_batch *batch;
+		char *out, *err;
+		struct capture c;
+		int ret;
+
+		dd.sink = &hs;
+		exec(db, sql);
+		capture_start(&c);
+		ret = report_duplicates(&cfg, db, 0, 1, &done);
+		dedupe_phase_begin(&phase, dedupe_advance_seq, &dd,
+				   &dedupe_io_sys, &sink, 1);
+		batch = dedupe_begin_batch(&phase, 0);
+		stream_load_batch(&dd, db, false, &phase, batch, 0, 1);
+		dedupe_seal_batch(&phase, batch);
+		dedupe_phase_end(&phase);
+		capture_stop(&c, &out, &err);
+		dedupe_sink_hashfile_end(&hs);
+		mu_assert_int_eq(0, ret);
+		mu_check(!dd.load_failed_any);
+		g_free(out);
+		g_free(err);
+	}
 }
 
 /* One above the whole-file watermark, which no oans writes, counts as it. */
@@ -1032,6 +1064,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 	struct options cfg = { .do_block_hash = true };
+	const struct pass_starts at = pass_starts(&new_config, &cfg);
 	const struct search_params sp = {
 		.nthreads = 1,
 		.hashfile = "/nonexistent/h.db",
@@ -1082,7 +1115,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	free_all_filerecs();
 	quiet = 0;
 	capture_start(&c);
-	reported = report_duplicates(&cfg, db, 0, 1, &from_0);
+	reported = report_duplicates(&cfg, db, 0, 1, &at);
 	capture_stop(&c, &rep_out, &rep_err);
 	quiet = saved_q;
 	extents_search_free();
@@ -1311,6 +1344,7 @@ MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
 					 !strcmp(cases[i].table, "blocks"),
 			.only_whole_files = cases[i].only_whole_files,
 		};
+		const struct pass_starts at = pass_starts(&new_config, &cfg);
 		char *out, *err;
 		struct capture c;
 		int ret;
@@ -1324,7 +1358,7 @@ MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
 			exec(db, sql);
 		}
 		capture_start(&c);
-		ret = report_duplicates(&cfg, db, 0, 1, &from_0);
+		ret = report_duplicates(&cfg, db, 0, 1, &at);
 		capture_stop(&c, &out, &err);
 		mu_assert_int_eq(cases[i].table ? -1 : 0, ret);
 		mu_check(!strstr(err, "the list is incomplete") ==

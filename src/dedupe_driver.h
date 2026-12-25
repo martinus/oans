@@ -15,6 +15,7 @@
 #ifndef	OANS_DEDUPE_DRIVER_H
 #define	OANS_DEDUPE_DRIVER_H
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -23,6 +24,18 @@
 #include "opt.h"
 #include "prune.h"
 #include "run_dedupe.h"
+
+/*
+ * Where each dedupe pass of this run starts: above its own watermark. A run
+ * that leaves a pass out (another --dedupe-options) leaves that pass's
+ * watermark behind. With one for all of them, the files it went past were
+ * never compared by their extents or blocks, though the hashfile had the
+ * hashes.
+ */
+#define PASS_LEFT_OUT	UINT_MAX	/* above every generation: never due */
+struct pass_starts {
+	unsigned int	files, extents, blocks;
+};
 
 /*
  * What the run's two phases keep between them, owned by main(): the hashfile's
@@ -37,10 +50,8 @@ struct dedupe_driver {
 	 * those two passes) as batches finish.
 	 */
 	struct dbfile_config	config;
-	/* The passes this run's dedupe phase does beside the whole-file one:
-	 * dedupe_advance_seq() leaves the watermark of another where it is. */
-	bool			extent_pass;
-	bool			block_pass;
+	/* Taken from the config before the dedupe phase, which moves that. */
+	struct pass_starts	start;
 	/*
 	 * The run's handle, which the watermark is written to. The streaming
 	 * dedupe producer loads on a separate read connection, so its per-batch
