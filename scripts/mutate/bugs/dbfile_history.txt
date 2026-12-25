@@ -25,6 +25,34 @@
 ===
 >>>
 
+# ---------------------------------------------------------------- watermarks
+
+# a hashfile without the watermarks per pass starts them at 0
+# Not a shipped bug: written with them. The first run after an upgrade would
+# then go over every generation again. Caught by
+# test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
+<<<
+	cfg->extent_seq = cfg->block_seq = cfg->dedupe_seq;
+===
+	cfg->extent_seq = cfg->block_seq = 0;
+>>>
+
+# an extent watermark above the whole-file one is believed
+# Not a shipped bug: no oans writes one. The extent pass would skip every file
+# scanned from then on. Caught by
+# test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one.
+<<<
+	cfg->extent_seq = MIN(cfg->extent_seq, cfg->dedupe_seq);
+===
+>>>
+
+# a block watermark above the whole-file one is believed
+# As above, for the block search.
+<<<
+	cfg->block_seq = MIN(cfg->block_seq, cfg->dedupe_seq);
+===
+>>>
+
 # ---------------------------------------------------------------- history
 
 # the error buckets report a lifetime total rather than the last run

@@ -36,8 +36,8 @@
 # generation after it. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_window.
 <<<
-	if (seq_hi <= dd->config.dedupe_seq)
-		return;
+	if (to <= *seq)
+		return false;
 ===
 >>>
 
