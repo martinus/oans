@@ -35,10 +35,10 @@ block size), which is what a user gets.
 
 Examples (docs/benchmarks.md, "oans vs duperemove 0.15.2 on a real home directory")
   # A 5.4M-file home snapshot: one fresh run and 3 reruns each (~1.5 h).
-  scripts/bench-upstream.py --tree /home/.oans-bench/p/martinus --fresh 1 --rerun 3
+  scripts/bench-upstream.py --tree SNAPSHOT/martinus --fresh 1 --rerun 3
 
   # More reruns from the hashfiles that run left, without a fresh run.
-  scripts/bench-upstream.py --tree /home/.oans-bench/p/martinus --fresh 0 --rerun 2 \
+  scripts/bench-upstream.py --tree SNAPSHOT/martinus --fresh 0 --rerun 2 \
       --seed oans=OUT/oans.hash --seed duperemove=OUT/duperemove.hash --out OUT2
 
   # A smaller real tree.

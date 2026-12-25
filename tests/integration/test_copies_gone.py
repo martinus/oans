@@ -478,7 +478,7 @@ class OlderReleaseTest(DedupedPairTest):
         self.assertDmOk()
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from sqlite_master "
-            "where name = 'idx_files_digest_size'"))
+            "where name = 'idx_files_groups'"))
         before = self.rows()
         self.forget_kinds()
         self.dm("-qr", self.path("t"))

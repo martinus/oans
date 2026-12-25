@@ -87,7 +87,7 @@ struct dbhandle {
  * (dbfile_count_dupe_work) must exclude them (EXTENTS_LEFT_OUT, below). Defined
  * once so the loader and the progress total can't silently drift.
  *
- * Deliberately a correlated exists probe (via idx_files_digest_size), NOT a
+ * Deliberately a correlated exists probe (via idx_files_groups), NOT a
  * materialized membership set: a "select ... group by digest, size" CTE is a
  * full-table group-by that a 3.5M-file hashfile pays ~6 s to materialize on
  * EVERY per-batch extent load, serializing the streaming producer while the
@@ -126,12 +126,38 @@ _Static_assert(FILE_EXTENTS_KEPT == 2048,
  * changes while a dedupe phase runs. Defined once because the loader and the
  * work estimate must elect the same file, or the progress total is wrong.
  *
+ * The indexes of FILES_ELECTED (below) are in this order. A hashfile keeps the
+ * index it has: another order needs another index name, or each election there
+ * sorts its whole group.
+ *
  * F prefixes the columns: "" or an alias with its dot, as a string literal.
  */
 _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
 	       "FILES_TARGET_ORDER spells the flags as numbers");
 #define FILES_TARGET_ORDER(F)						\
 "(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+
+/*
+ * Column COL (not null) of the target of the group that row G is in; an inlined
+ * file is no member. For the loader (GET_DUPLICATE_FILES) and the estimate.
+ *
+ * Two lookups in the order of FILES_TARGET_ORDER, each the first row of an index
+ * (dbfile_maint.c): the read-only files and those with a hole, few or none, in
+ * idx_files_first, and without one of them the rest in idx_files_groups. One
+ * index for both would hold the flags, and a dedupe changes those of every file
+ * it handles: 8M random page writes on 15M files.
+ */
+#define FILES_ELECTED(COL, G)						\
+"coalesce((select m." COL " from files m "				\
+"	where m.digest = " G ".digest and m.size = " G ".size "		\
+"	and m.flags & 1026 and not (m.flags & 1) "			\
+"	order by " FILES_TARGET_ORDER("m.") " limit 1), "		\
+"(select m." COL " from files m "					\
+"	where m.digest = " G ".digest and m.size = " G ".size "		\
+"	and not (m.flags & 1) order by m.nr_extents, m.id limit 1))"
+
+/* The index of whole-file groups, now and in a hashfile up to 1.16.1. */
+#define FILES_GROUP_INDEXES "'idx_files_groups', 'idx_files_digest_size'"
 
 /*
  * The extent rows that can be the older member of the group of extent W: same
@@ -177,12 +203,12 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * (dbfile_describe_file()) took 4 mallocs per file, the report's and the
  * dedupe loader's queries and the search pool's lookups likewise. Sized by
  * measurement: 128 slots still missed every other lookup, from 192 on only a
- * fixed few hundred at set-up, and 256 timed the same as 512. The read-only
+ * fixed few at set-up, and 256 timed the same as 512. The read-only
  * report handles keep SQLite's default: they prepare few statements (-L and
  * --stats measured: no misses).
  */
 #define LOOKASIDE_SLOT_SIZE		1200
-#define SCAN_WRITER_LOOKASIDE_SLOTS	512
+#define SCAN_WRITER_LOOKASIDE_SLOTS	768
 #define HANDLE_LOOKASIDE_SLOTS		256
 struct dbhandle *dbfile_open_scan_writer(char *filename);
 
