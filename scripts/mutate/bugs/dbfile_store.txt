@@ -246,3 +246,41 @@ files[i].has_hole || files[i].fileid ?
 ===
 	return run_with_numbers(stmt, (uint64_t[]){ fileid, c.set, 0 }, 3);
 >>>
+
+# ------------------------------------------------- the path hash is the file's
+#
+# Not shipped: written with format 5.1, whose path hash is another one.
+
+# a new row gets the newest hash, whatever the hashfile has
+# In a 5.0 file the old row of a path is then not replaced. Caught by
+# test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	ret = sqlite3_bind_int64(stmt, 4, path_hash(db, dbfile->filename));
+===
+	ret = sqlite3_bind_int64(stmt, 4, csum_path_clustered(dbfile->filename));
+>>>
+
+# a new row gets the old hash
+# As before 5.1: every row of a first scan goes to a random page. Caught by the
+# same test.
+<<<
+	ret = sqlite3_bind_int64(stmt, 4, path_hash(db, dbfile->filename));
+===
+	ret = sqlite3_bind_int64(stmt, 4, csum_path(dbfile->filename));
+>>>
+
+# -R looks for the newest hash in every hashfile
+# It finds nothing in a 5.0 one. Caught by the same test.
+<<<
+	ret = sqlite3_bind_int64(stmt, 1, path_hash(db, filename));
+===
+	ret = sqlite3_bind_int64(stmt, 1, csum_path_clustered(filename));
+>>>
+
+# -R looks for the old hash in every hashfile
+# Caught by the same test.
+<<<
+	ret = sqlite3_bind_int64(stmt, 1, path_hash(db, filename));
+===
+	ret = sqlite3_bind_int64(stmt, 1, csum_path(filename));
+>>>

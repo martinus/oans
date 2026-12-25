@@ -32,7 +32,7 @@ extent_sequence	0
 fs_uuid	*
 hash_type	'XXHASH3 '
 version_major	5
-version_minor	0
+version_minor	1
 
 [schema: added by dbfile_create_search_indexes()]
 index	idx_blocks_digest	blocks	CREATE INDEX idx_blocks_digest on blocks(digest)

@@ -129,11 +129,11 @@ class HashfileOpenTest(DuperemoveTest):
                   "--exclude", "f7")
         self.assertDmOk()
         self.assertEqual(7, self.hf_count("files"))
-        self.set_config("version_minor", 1)
+        self.set_config("version_minor", 2)
         self.dm()
         self.assertDmOk()
         self.assertIn("Recreating", self.out)
-        self.assertEqual(0, self.hf_config("version_minor"))
+        self.assertEqual(1, self.hf_config("version_minor"))
         self.assertEqual(8192, self.hf_config("block_size"))
         self.assertEqual(7, self.hf_count("files"))
         self.assertEqual([(self.tree,)],
@@ -144,7 +144,7 @@ class HashfileOpenTest(DuperemoveTest):
         self.assertNotIn("Recreating", self.out)
         self.assertEqual(7, self.hf_count("files"))
 
-        self.set_config("version_minor", 1)
+        self.set_config("version_minor", 2)
         self.dm("-b", "16K")
         self.assertDmOk("a rebuild with -b")
         self.assertEqual(16384, self.hf_config("block_size"))
@@ -206,7 +206,7 @@ class HashfileOpenTest(DuperemoveTest):
                 ("update files set dedupe_seq = -1 where id = 3", True),
                 ("update config set keyval = 0 "
                  "where keyname = 'block_size'", True),
-                ("update config set keyval = 1 "
+                ("update config set keyval = 2 "
                  "where keyname = 'version_minor'", False),
                 ("pragma application_id = 0", False)):
             with self.subTest(sql=sql):

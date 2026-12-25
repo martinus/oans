@@ -130,3 +130,24 @@
 		return -1;
 	if (dbfile_exec(db->db, "delete from blocks") ||
 >>>
+
+# ----------------------------------------------------- the end-of-run VACUUM
+
+# a first run's hashfile is compacted
+# Shipped up to 1.16.1, by a flag the creation set; put back as "nothing is
+# free". It rewrote the whole file at the end of the longest run there is, for a
+# tenth of its size. Caught by
+# test_dbfile_a_vacuum_needs_a_quarter_of_the_file_free.
+<<<
+	if (total == 0 || freelist * 100 < total * VACUUM_FREE_PCT)
+===
+	if (total == 0 || (freelist && freelist * 100 < total * VACUUM_FREE_PCT))
+>>>
+
+# a hashfile that is mostly free is never compacted
+# Not shipped. Caught by the same test.
+<<<
+	if (total == 0 || freelist * 100 < total * VACUUM_FREE_PCT)
+===
+	if (total == 0 || freelist * 100 < total * 100)
+>>>

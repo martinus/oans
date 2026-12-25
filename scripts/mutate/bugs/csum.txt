@@ -116,3 +116,42 @@
 ===
 	if (false && !state_is_sound(&saved, state)) {
 >>>
+
+# ------------------------------------------------- the two path hashes
+#
+# Not shipped: written with the clustered hash of format 5.1.
+
+# the directory's bits come from the file's own directory
+# The first design. It sorts one directory's files together but not those of its
+# siblings, and files of a 5.1 hashfile would get a second row per path. Caught
+# by test_csum_path_clustered_takes_12_bits_from_the_directory_above.
+<<<
+	for (unsigned int up = 0; up < 2 && dir; )
+===
+	for (unsigned int up = 0; up < 1 && dir; )
+>>>
+
+# the directory takes 16 bits
+# A collision within a directory is 16 times as likely. Caught by the same test.
+<<<
+#define PATH_DIR_BITS	12
+===
+#define PATH_DIR_BITS	16
+>>>
+
+# the path's own bits run into the directory's
+# Neighbours are then spread over the index again. Caught by the same test.
+<<<
+	       XXH3_64bits(path, len) >> PATH_DIR_BITS;
+===
+	       XXH3_64bits(path, len);
+>>>
+
+# the hash of a 5.0 hashfile changes with the new one
+# An upgrade then keeps two rows for each path it writes again. Caught by
+# test_csum_path_values_are_the_format.
+<<<
+	return XXH3_64bits(path, strlen(path));
+===
+	return csum_path_clustered(path);
+>>>

@@ -66,6 +66,11 @@ struct dbhandle {
 	 * has no WAL, so its users take dbfile_lock() themselves. Set at open.
 	 */
 	bool inmem;
+	/*
+	 * files.path_hash is csum_path_clustered(), not csum_path(): the file's
+	 * format is 5.1. Set at open; whatever binds a path hash asks it.
+	 */
+	bool clustered_paths;
 };
 
 #if (SQLITE_VERSION_NUMBER < 3007015)
@@ -184,9 +189,14 @@ int load_string_rows(sqlite3 *db, const char *sql,
  * store in the caller's transaction (dbfile_history.c). */
 int read_scan_config(sqlite3 *db, struct scan_config *sc);
 int write_scan_config(sqlite3 *db, const struct scan_config *sc);
-/* Set when this run built the hashfile from scratch (dbfile_schema.c). */
-extern bool hashfile_rebuilt;
 
+/*
+ * What the rows are: the version and the hashes. Only for the open that made or
+ * checked them, in its transaction: a run that wrote it back later could name
+ * the rows of another oans, which rebuilt the file meanwhile.
+ */
+int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg);
+/* The rest of the configuration, what a run changes. */
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
 
 /*

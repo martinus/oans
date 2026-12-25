@@ -70,8 +70,7 @@ class SignalFlushTest(DuperemoveTest):
         The interrupt check used to live only inside the dedupe *batch loop*,
         so an interrupted scan still ran everything before it: the deleted-file
         prune, the find-dupes index build, and the group analysis - seconds to
-        minutes each on a large hashfile - and then a VACUUM on the way out,
-        which rewrites the whole file and cannot itself be interrupted.
+        minutes each on a large hashfile. (Its VACUUM: test_vacuum.py.)
 
         None of it produced any dedupe (the loop broke at once), so the only
         visible result was a run that ignored the Ctrl-C for a long time and
@@ -93,8 +92,6 @@ class SignalFlushTest(DuperemoveTest):
                          "the dedupe phase ran after an interrupted scan")
         self.assertNotIn("net change in shared extents", self.out,
                          "the dedupe phase ran after an interrupted scan")
-        self.assertNotIn("Compacting", self.out,
-                         "an interrupted run vacuumed the hashfile")
 
         # Durability is unchanged: stopping earlier must not drop the batch.
         self.assertGreater(

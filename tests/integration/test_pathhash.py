@@ -1,5 +1,9 @@
 """Path-identity semantics that the files-table uniqueness constraint enforces.
 
+path_hash is one of two hashes, by the hashfile's version (csum_path() and
+csum_path_clustered(), src/csum.h). These run on a new hashfile, so on the
+clustered one; test_hashfile_compat.py asks the same of 5.0 files.
+
 These pin the behavior that UNIQUE(path_hash) must preserve versus the old
 UNIQUE(filename): one row per path, path reuse evicts the stale row, and
 removal-by-path still works. They are written against behavior (not schema), so
@@ -11,6 +15,21 @@ from harness import DuperemoveTest
 
 
 class PathIdentityTest(DuperemoveTest):
+    def test_new_rows_are_neighbours_in_the_index(self):
+        """What the clustered hash is for: the files below one directory and
+        its subdirectories share the top 12 bits, so their rows go to index
+        pages next to each other, and no two have the same hash."""
+        for d in ("a", "b", "c"):
+            for f in ("1", "2", "3"):
+                self.mkrand(f"tree/{d}/{f}", 4096)
+        self.scan(self.path("tree"))
+        self.assertDmOk()
+        self.assertEqual(1, self.hf_scalar(
+            "select keyval from config where keyname = 'version_minor'"))
+        hashes = [r[0] for r in self.hf_query("select path_hash from files")]
+        self.assertEqual(9, len(set(hashes)))
+        self.assertEqual(1, len({h >> 52 for h in hashes}), hashes)
+
     def test_path_reuse_by_new_inode_evicts_stale_row(self):
         # A file at path P is scanned, then deleted and recreated at the same
         # path with a different inode. The upsert conflicts on the path and must
