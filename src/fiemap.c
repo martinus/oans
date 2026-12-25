@@ -538,41 +538,51 @@ void fiemap_data(const struct fiemap *fm, uint64_t off, uint64_t len,
 }
 
 /*
- * Flags that make a record's physical address meaningless or unstable - or,
- * for ENCODED, not enough to name the bytes (#287): a compressed extent's
- * address is the extent's, so two files that reference different offsets of
- * it at the same logical offset report identical records.
+ * Flags that make a record's physical address meaningless or unstable. And
+ * records no extent row is stored for (FIEMAP_SKIP_FLAGS): a donor with one
+ * always fails the check against its rows (dbfile_layout_matches()).
  */
-#define LAYOUT_REJECT_FLAGS	(FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | \
-				 FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_ENCRYPTED | \
-				 FIEMAP_EXTENT_ENCODED)
+#define LAYOUT_REJECT_FLAGS	(FIEMAP_SKIP_FLAGS | FIEMAP_EXTENT_UNKNOWN | \
+				 FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_DATA_ENCRYPTED)
 /* Flags that say nothing about content. */
 #define LAYOUT_IGNORE_FLAGS	(FIEMAP_EXTENT_SHARED | FIEMAP_EXTENT_LAST)
 
 /* Extents whose records fit here are keyed without touching the heap; a real
  * file has one. The fragmented case falls back to a single allocation. */
 #define LAYOUT_KEY_STACK_EXTENTS	32
+/* The words of a struct file_version, after the records. */
+#define LAYOUT_KEY_VERSION_WORDS	3
+
+bool fiemap_all_shared(const struct fiemap *fm)
+{
+	for (unsigned int i = 0; i < fm->fm_mapped_extents; i++)
+		if (!(fm->fm_extents[i].fe_flags & FIEMAP_EXTENT_SHARED))
+			return false;
+	return fm->fm_mapped_extents > 0;
+}
 
 bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
-		       unsigned char *key)
+		       const struct file_version *version, unsigned char *key)
 {
-	uint64_t stack_rec[2 + 4 * LAYOUT_KEY_STACK_EXTENTS];
+	uint64_t stack_rec[2 + 4 * LAYOUT_KEY_STACK_EXTENTS +
+			   LAYOUT_KEY_VERSION_WORDS];
 	_cleanup_(freep) uint64_t *heap_rec = NULL;
 	uint64_t *rec = stack_rec;
 	size_t words, bytes;
+	bool encoded = false;
 	unsigned int i;
 
 	if (!fm || fm->fm_mapped_extents == 0)
 		return false;
 
 	words = 2 + 4 * (size_t)fm->fm_mapped_extents;
-	bytes = words * sizeof(*rec);
+	bytes = (words + LAYOUT_KEY_VERSION_WORDS) * sizeof(*rec);
 	/* checksum_block() takes an int length. Nothing real gets here, and a
 	 * miss costs only a redundant hash. */
 	if (bytes > INT_MAX)
 		return false;
 
-	if (words > ARRAY_SIZE(stack_rec)) {
+	if (bytes > sizeof(stack_rec)) {
 		heap_rec = malloc(bytes);
 		if (!heap_rec)
 			return false;
@@ -593,6 +603,8 @@ bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 
 		if (e->fe_flags & LAYOUT_REJECT_FLAGS)
 			return false;
+		if (e->fe_flags & FIEMAP_EXTENT_ENCODED)
+			encoded = true;
 
 		r[0] = e->fe_logical;
 		r[1] = e->fe_physical;
@@ -600,10 +612,22 @@ bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
 		r[3] = e->fe_flags & ~(uint64_t)LAYOUT_IGNORE_FLAGS;
 	}
 
+	/*
+	 * Such an address does not name the bytes: struct file_version. The
+	 * flag is in the records, so no key without these words is the same.
+	 */
+	if (encoded) {
+		if (!version->btime)
+			return false;
+		rec[words++] = version->ino;
+		rec[words++] = version->btime;
+		rec[words++] = version->ctime;
+	}
+
 	/* One shot rather than the streaming API: this runs per file, and
 	 * running_checksum_init() would mean a 576-byte clear and reset of an
 	 * XXH3 state to hash the 48 bytes a one-extent file has. */
-	checksum_block((char *)rec, (int)bytes, key);
+	checksum_block((char *)rec, (int)(words * sizeof(*rec)), key);
 	return true;
 }
 

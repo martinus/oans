@@ -518,3 +518,13 @@
 ===
 		if (row.flags & FILE_EXTENTS_KEPT) {
 >>>
+
+# a run that stores no extent hashes looks for donors
+# It has no rows to check one by, so each copy was declined under the write lock
+# and hashed after all. Caught by test_the_layout_copy_needs_extent_hashes.
+<<<
+	layout_copy_init(&fs->layout, fs->params.layout_copy &&
+				      fs->params.hash.extent_hashes);
+===
+	layout_copy_init(&fs->layout, fs->params.layout_copy);
+>>>

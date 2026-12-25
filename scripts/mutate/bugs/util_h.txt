@@ -1,0 +1,24 @@
+# file: src/util.h
+#
+# File times (time_ns()), each broken on purpose, and what notices.
+
+# a queued file's mtime loses its nanoseconds
+# It no longer matches the mtime its row stored, so every rerun hashes every
+# file again. Caught by test_walk_hands_over_a_path_longer_than_path_max.
+<<<
+	return (uint64_t)sec * 1000000000 + nsec;
+===
+	return (uint64_t)sec * 1000000000;
+>>>
+
+# a far mtime is clamped to what a signed 64-bit count holds (not shipped)
+# What shipped was a signed product, which only UBSan sees (gates.sh's asan leg
+# runs the same test). Clamped, every file dated past 2262 has one mtime: a
+# changed one of the same size looks up to date and keeps its old digest.
+# Caught by test_walk_a_far_mtime_is_kept_apart.
+<<<
+	return (uint64_t)sec * 1000000000 + nsec;
+===
+	return sec > INT64_MAX / 1000000000 ? INT64_MAX :
+	       (int64_t)((uint64_t)sec * 1000000000 + nsec);
+>>>

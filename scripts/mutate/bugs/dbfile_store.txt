@@ -41,7 +41,7 @@
 # The file then reads as scanned and dedupes against nothing at the block level,
 # which only shows up as --dedupe-options=partial quietly finding less.
 <<<
-	if (!ret)
+	if (!ret && flags & FILE_BLOCK_HASHES)
 		ret = run_by_fileid_arg(blk, dst, donor);
 ===
 >>>

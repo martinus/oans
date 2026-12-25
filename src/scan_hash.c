@@ -831,9 +831,9 @@ static bool adopt_resume(struct scan_writer *w, struct hash_core *hc,
 }
 
 /*
- * A hashed file's final write: its digest, and every hash still staged. It
- * waits in its worker's batch (struct done_batch) until that is written, so it
- * owns what it writes.
+ * A file's final write: its digest and every hash still staged, or the copy of
+ * those of a file on the same extents (#206). It waits in its worker's batch
+ * (struct done_batch) until that is written, so it owns what it writes.
  */
 struct file_done_unit {
 	struct scan_writer *writer;	/* for its fault point */
@@ -847,23 +847,36 @@ struct file_done_unit {
 	bool retire_checkpoint;
 	bool kept;			/* out: the work wrote all of it */
 
+	/*
+	 * A copy: the file to take the hashes from, else 0. The map to check it
+	 * by and the request, with which the worker hashes the file if the
+	 * check fails, are the unit's. No rows, digest or key then.
+	 */
+	int64_t donor;
+	struct fiemap *fiemap;
+	struct file_to_scan *file;
+
 	/* For after the write. */
 	unsigned char layout_key[DIGEST_LEN];
 	bool has_layout_key;
-	uint64_t size;			/* the file's, for HASH_BATCH_BYTES */
+	uint64_t size;			/* the file's */
 	uint64_t bytes_read;		/* by this run: the ETA calibration's */
 	uint64_t overhead_ns;		/* setup and finish, so far */
 	uint64_t hash_ns;		/* the read+hash loop */
 };
 
+/*
+ * Declines a copy whose donor's rows are not, or no longer, those of the file's
+ * extents. Asked on the writer's connection and in its open batch, so a donor
+ * hashed seconds ago is seen, and under the lock the copy is made under.
+ */
 static int file_done_locked(struct dbhandle *wdb, void *arg)
 {
 	struct file_done_unit *u = arg;
 
-	(void)wdb;
 	if (u->tprogress)
 		u->tprogress->status = thread_committing;
-	return 0;
+	return u->donor && dbfile_layout_matches(wdb, u->donor, u->fiemap) <= 0;
 }
 
 static int file_done_work(struct dbhandle *wdb, void *arg)
@@ -871,6 +884,14 @@ static int file_done_work(struct dbhandle *wdb, void *arg)
 	struct file_done_unit *u = arg;
 	int64_t fileid = u->fileid;
 	int ret;
+
+	if (u->donor) {
+		ret = dbfile_copy_scanned_file(wdb, fileid, u->donor, u->flags);
+		if (!ret)
+			ret = scanw_fault_point(u->writer);
+		u->kept = !ret;
+		return ret;
+	}
 
 	/*
 	 * Do not store the blocks if the file is inlined.
@@ -920,10 +941,10 @@ static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
 
 /*
  * A csum worker's finished files whose final units are not written yet: up to
- * HASH_BATCH_MAX, or HASH_BATCH_BYTES of files, written under one take of the
- * write lock (scanw_units()), each still its own unit, so one that fails loses
- * only its own file (#274). One take per small file queued 32 workers behind
- * the lock (.claude/rules/dead-ends.md). Worker thread only.
+ * HASH_BATCH_MAX, or HASH_BATCH_BYTES of hashed files, written under one take
+ * of the write lock (scanw_units()), each still its own unit, so one that fails
+ * loses only its own file (#274). One take per small file queued 32 workers
+ * behind the lock (.claude/rules/dead-ends.md). Worker thread only.
  *
  * When it is written, and why nothing misses the files it holds:
  * .claude/rules/scan-walk.md. A build may pick other caps
@@ -942,7 +963,7 @@ static const struct scanw_ops file_done_ops = { .locked = file_done_locked,
 struct done_batch {
 	struct file_done_unit	units[HASH_BATCH_MAX];
 	unsigned int		n;
-	uint64_t		bytes;	/* the files' sizes, summed */
+	uint64_t		bytes;	/* the hashed files' sizes, summed */
 };
 
 /* One csum worker: its batch, its read buffer, its progress slot. */
@@ -970,6 +991,11 @@ struct csum_worker {
 	/* DUPEREMOVE_SCAN_STATS: this worker's phases, or NULL. */
 	struct csum_phases	*ph;
 	struct hash_batch_stats	batches;
+	/*
+	 * Copies declined at the write, to be hashed. Before anything from the
+	 * queue: nobody else knows of them (worker_next()).
+	 */
+	struct file_to_scan	*declined;
 };
 
 /*
@@ -987,6 +1013,32 @@ static bool file_goes_alone(const struct scan_hash *sh,
 }
 
 /*
+ * What follows the write of a copy: true when the file is done with. A donor
+ * whose rows are gone, or a write that failed, puts it on the worker's list to
+ * be hashed, uncounted. If the batch is @lost the scan stops, so it is dropped.
+ *
+ * Its bytes are counted here and not when it joined the batch, or one that is
+ * hashed after all would count them twice.
+ */
+static bool copy_written(struct csum_worker *wk, struct file_done_unit *u,
+			 bool lost)
+{
+	free(u->fiemap);
+	if (!u->kept && !lost) {
+		u->file->next = wk->declined;
+		wk->declined = u->file;
+		return false;
+	}
+	free_file_to_scan(&u->file);
+	if (!lost) {
+		layout_copy_count(wk->sh->cfg.layout, u->size);
+		if (wk->slot)
+			wk->slot->total_scanned_bytes += u->size;
+	}
+	return true;
+}
+
+/*
  * Write the worker's batch under one take of the write lock, then what follows
  * each kept unit's write. A donor is offered only now, so a layout-copy hit
  * finds rows to verify against; if the batch is later lost the donor's rows go
@@ -1001,7 +1053,7 @@ static void done_batch_flush(struct csum_worker *wk, enum hash_flush why)
 {
 	struct done_batch *b = &wk->batch;
 	const struct scan_hash_cfg *cfg = &wk->sh->cfg;
-	unsigned int kept = 0;
+	unsigned int kept = 0, done = 0;
 	uint64_t t0, share;
 	bool lost;
 
@@ -1020,19 +1072,23 @@ static void done_batch_flush(struct csum_worker *wk, enum hash_flush why)
 	for (unsigned int i = 0; i < b->n; i++) {
 		struct file_done_unit *u = &b->units[i];
 
-		if (u->kept && !lost) {
+		if (u->donor) {
+			if (!copy_written(wk, u, lost))
+				continue;
+		} else if (u->kept && !lost) {
 			if (u->has_layout_key)
 				layout_copy_add(cfg->layout, u->layout_key,
 						u->fileid);
 			scan_stats_add_hashed(cfg->stats,
 					      u->overhead_ns + share,
 					      u->hash_ns, u->bytes_read);
-			kept++;
 		}
 		hash_rows_free(&u->rows);
+		done++;
+		kept += u->kept && !lost;
 	}
-	pscan_files_done(wk->slot, b->n);
-	wk->batches.files += b->n;
+	pscan_files_done(wk->slot, done);
+	wk->batches.files += done;
 	wk->batches.flushes[why]++;
 	b->n = 0;
 	b->bytes = 0;
@@ -1050,7 +1106,8 @@ static void done_batch_add(struct csum_worker *wk,
 	struct done_batch *b = &wk->batch;
 
 	b->units[b->n++] = *u;
-	b->bytes += u->size;
+	if (!u->donor)		/* read nothing, so nothing much to lose */
+		b->bytes += u->size;
 	if (b->n == HASH_BATCH_MAX || b->bytes >= HASH_BATCH_BYTES)
 		done_batch_flush(wk, HASH_FLUSH_FULL);
 }
@@ -1078,39 +1135,119 @@ static void free_job_fiemap(struct hash_core *hc)
  * from the coarse clock, so a write in the tick of the first fstat() would not
  * show: that file is no donor. Nor is a resumed one whose head an earlier run
  * hashed at another mtime.
+ *
+ * Its first look also tells a compressed file's version for the layout key
+ * (struct file_version), of the donor and of the file that takes the copy. That
+ * one needs no second look: if it was still what the donor was at that look,
+ * the digest is of bytes it held then, as if it had been read then and changed
+ * after.
  */
 struct donor_watch {
-	struct stat	st;
-	bool		ok;
+	uint64_t		size;
+	uint64_t		mtime;
+	struct file_version	version;
+	bool			ok;	/* without it, no key and no copy */
 };
 
-/* As the walk stores an mtime (walk_stat_of()). */
-static uint64_t timespec_ns(const struct timespec *ts)
+/* The time file changes are stamped with, now; 0 if it cannot be told. */
+static uint64_t change_clock_ns(void)
 {
-	return ts->tv_sec * 1000000000 + ts->tv_nsec;
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_REALTIME_COARSE, &now))
+		return 0;
+	return time_ns(now.tv_sec, now.tv_nsec);
+}
+
+/* What a watch compares, as it is now. */
+static bool donor_look(struct donor_watch *w, int fd)
+{
+	const unsigned int need = STATX_INO | STATX_SIZE | STATX_MTIME |
+				  STATX_CTIME;
+	struct statx st;
+
+	if (statx(fd, "", AT_EMPTY_PATH, need | STATX_BTIME, &st) ||
+	    (st.stx_mask & need) != need)
+		return false;
+	w->size = st.stx_size;
+	w->mtime = time_ns(st.stx_mtime.tv_sec, st.stx_mtime.tv_nsec);
+	w->version = (struct file_version){
+		.ino = st.stx_ino,
+		.btime = st.stx_mask & STATX_BTIME ?
+			 time_ns(st.stx_btime.tv_sec, st.stx_btime.tv_nsec) : 0,
+		.ctime = time_ns(st.stx_ctime.tv_sec, st.stx_ctime.tv_nsec),
+	};
+	return true;
 }
 
 static void donor_watch_begin(struct donor_watch *w, int fd,
 			      const struct file_to_scan *file)
 {
-	struct timespec now;
+	uint64_t now = change_clock_ns();
 
-	w->ok = !clock_gettime(CLOCK_REALTIME_COARSE, &now) &&
-		!fstat(fd, &w->st) &&
-		timespec_ns(&w->st.st_ctim) < timespec_ns(&now) &&
-		(!file->resume || timespec_ns(&w->st.st_mtim) == file->mtime);
+	w->ok = donor_look(w, fd) && w->version.ctime < now &&
+		(!file->resume || w->mtime == file->mtime);
 }
 
 static bool donor_unchanged(const struct donor_watch *w, int fd)
 {
-	struct stat st;
+	struct donor_watch now;
 
-	return w->ok && !fstat(fd, &st) && st.st_size == w->st.st_size &&
-	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim) &&
-	       timespec_ns(&st.st_ctim) == timespec_ns(&w->st.st_ctim);
+	return donor_look(&now, fd) && now.size == w->size &&
+	       now.mtime == w->mtime &&
+	       now.version.ctime == w->version.ctime;
 }
 
-static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
+/*
+ * Whether the file the watch is on may take over a donor's hashes: only one
+ * last changed before this scan hashed anything. It has held its extents since,
+ * so they were not rewritten in place, nor freed and used again, between the
+ * donor's reads and this file's map, and equal records are the same bytes. (What
+ * moves a file without a new ctime, a dedupe or a defrag, can still get around
+ * this.) A snapshot's copy has its original's ctime, however new the snapshot.
+ */
+static bool may_take_copy(const struct scan_hash *sh,
+			  const struct donor_watch *w)
+{
+	return w->version.ctime < sh->change_clock_start;
+}
+
+/*
+ * Put the file in the batch as a copy, if one with the same @key was hashed.
+ * Then the unit owns @file and the map. Everything it needs is in hand (the map
+ * is there because the core hashes per extent), so a miss costs the key and one
+ * lookup.
+ */
+static bool copy_queued(struct csum_worker *wk, struct file_to_scan *file,
+			struct hash_core *hc, int fd, const unsigned char *key)
+{
+	const struct scan_hash_cfg *cfg = &wk->sh->cfg;
+	struct file_done_unit u = {
+		.writer = cfg->writer,
+		.tprogress = wk->slot,
+		.fileid = file->fileid,
+		.donor = layout_copy_find(cfg->layout, key),
+		.fiemap = hc->fiemap,
+		.file = file,
+		.size = file->filesize,
+	};
+
+	if (!u.donor || u.donor == file->fileid)
+		return false;
+
+	/* The donor's too, being of the same run and the same layout, but for
+	 * where the file lives. */
+	u.flags = hash_core_row_flags(&hc->p, hc->fiemap, hc->filesize) |
+		  (cfg->readonly_subvol(cfg->readonly_subvol_ctx, fd) ?
+		   FILE_RO_SUBVOL : 0);
+	hc->fiemap = NULL;
+	done_batch_add(wk, &u);
+	return true;
+}
+
+/* @may_copy: false for a file whose copy was declined at the write. */
+static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file,
+			    bool may_copy)
 {
 	struct scan_hash *sh = wk->sh;
 	const struct scan_hash_cfg *cfg = &sh->cfg;
@@ -1225,7 +1362,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	posix_fadvise(job.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 	phase_add(ph, CSUM_READ, t0);
 
-	if (layout_copy_wanted(cfg->layout, hc.filesize))
+	if (layout_copy_on(cfg->layout))
 		donor_watch_begin(&watch, job.fd, file);
 
 	t0 = phase_now(ph);
@@ -1259,22 +1396,17 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 	 * rows to reconcile, and the case this exists for - a fresh snapshot -
 	 * never has either.
 	 */
-	has_layout_key = layout_copy_wanted(cfg->layout, hc.filesize) &&
-			 fiemap_layout_key(hc.fiemap, hc.filesize, layout_key);
-	if (has_layout_key && !file->resume &&
-	    layout_copy_try(cfg->layout, &(struct layout_copy_file){
-				.writer = cfg->writer,
-				.fiemap = hc.fiemap,
-				.filesize = hc.filesize,
-				.fileid = file->fileid,
-				.fd = job.fd,
-				.flags = hash_core_row_flags(&hc.p, hc.fiemap,
-							     hc.filesize),
-				.readonly_subvol = cfg->readonly_subvol,
-				.readonly_subvol_ctx = cfg->readonly_subvol_ctx,
-				.tprogress = tprogress,
-			    }, layout_key))
+	has_layout_key = watch.ok &&
+			 layout_copy_key(cfg->layout, hc.fiemap, hc.filesize,
+					 &watch.version, layout_key);
+	if (has_layout_key && may_copy && !file->resume &&
+	    may_take_copy(sh, &watch) &&
+	    copy_queued(wk, file, &hc, job.fd, layout_key)) {
+		/* The batch has the file, and counts it once it is written. */
+		clean_file = NULL;
+		finish = NULL;
 		return;
+	}
 
 	if (!hash_core_alloc_rows(&hc)) {
 		eprintf("allocate_hashes failed\n");
@@ -1415,28 +1547,47 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file)
 }
 
 /*
- * The next file for the worker to hash, or NULL once the queue is drained.
+ * The next file for the worker to hash, or NULL once the queue is drained and
+ * the worker's batch written. A copy declined at the write comes first, with
+ * *@may_copy false: also when it was a write in here that declined it, or it
+ * would wait for the queue, or never be hashed.
+ *
  * A worker holding finished files waits only sh->batch_wait_us on an empty
  * queue and keeps them if work comes: a starved pop that wrote at once left
  * batches of about 2 files where 16 fit, and their extra takes of the lock
  * slowed the consumer that would have fed it.
  */
-static struct file_to_scan *worker_next(struct csum_worker *wk)
+static struct file_to_scan *worker_next(struct csum_worker *wk, bool *may_copy)
 {
 	struct scan_hash *sh = wk->sh;
 	struct file_to_scan *file;
-	uint64_t t0 = phase_now(wk->ph);
+	bool starved = false, popped;
+	uint64_t t0;
 
-	if (!workq_pop(&sh->q, wk->slot,
-		       wk->batch.n ? sh->batch_wait_us : WORKQ_FOREVER, false,
-		       &file)) {
-		phase_add(wk->ph, CSUM_QUEUE, t0);
-		done_batch_flush(wk, HASH_FLUSH_WAIT);
+	for (;;) {
+		if (wk->declined) {
+			file = wk->declined;
+			wk->declined = file->next;
+			*may_copy = false;
+			return file;
+		}
+
 		t0 = phase_now(wk->ph);
-		workq_pop(&sh->q, wk->slot, WORKQ_FOREVER, true, &file);
+		popped = workq_pop(&sh->q, wk->slot,
+				   wk->batch.n ? sh->batch_wait_us :
+						 WORKQ_FOREVER,
+				   starved, &file);
+		phase_add(wk->ph, CSUM_QUEUE, t0);
+		if (popped && file) {
+			*may_copy = true;
+			return file;
+		}
+		if (popped && !wk->batch.n)
+			return NULL;
+		/* No work in time, or none any more. */
+		done_batch_flush(wk, popped ? HASH_FLUSH_END : HASH_FLUSH_WAIT);
+		starved = true;
 	}
-	phase_add(wk->ph, CSUM_QUEUE, t0);
-	return file;
 }
 
 /* A csum worker's loop: hash files until the queue is drained. */
@@ -1444,9 +1595,9 @@ static void worker_run(struct csum_worker *wk)
 {
 	struct scan_hash *sh = wk->sh;
 	struct file_to_scan *file;
-	bool alone;
+	bool alone, may_copy;
 
-	while ((file = worker_next(wk))) {
+	while ((file = worker_next(wk, &may_copy))) {
 		/*
 		 * Stopping: what is done goes into the batch now, for the
 		 * scan's close to commit (interrupt.md), and the rest of the
@@ -1462,11 +1613,10 @@ static void worker_run(struct csum_worker *wk)
 			done_batch_flush(wk, HASH_FLUSH_ALONE);
 		if (!wk->slot)
 			wk->slot = pscan_claim_slot(gettid(), thread_scanning);
-		csum_whole_file(wk, file);
+		csum_whole_file(wk, file, may_copy);
 		if (alone)
 			done_batch_flush(wk, HASH_FLUSH_ALONE);
 	}
-	done_batch_flush(wk, HASH_FLUSH_END);
 }
 
 static gpointer scan_worker(gpointer arg)
@@ -1576,6 +1726,7 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 		.cfg = *c,
 		.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES,
 		.batch_wait_us = HASH_BATCH_WAIT_US,
+		.change_clock_start = change_clock_ns(),
 	};
 	g_mutex_init(&sh->q.lock);
 	g_cond_init(&sh->q.cond);

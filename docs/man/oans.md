@@ -609,13 +609,16 @@ A scan over a tree containing snapshots also prints:
   Same layout    18432 files matched an already-hashed layout (1.4 TiB not read)
 ```
 
-Those files were not read. Their content was proved identical to a file already
-hashed in the same run — every extent at the same physical address, over the
-same file size — so their hashes were taken over rather than recomputed. The
-digests are exactly what reading them would have produced; a layout that differs
+Those files were not read. They have the storage of a file already hashed in
+the same run — every extent at the same physical address, over the
+same file size — so their hashes were taken over rather than recomputed. For a
+compressed file the addresses do not say enough, so it must also be the same
+unchanged file in another snapshot, by inode number, creation and change time: a
+reflinked copy of one is read. A layout that differs
 in any way, including the same storage described with different extent
 boundaries, is simply hashed normally. So is a file that shares its layout with
-one that was written to while it was being hashed.
+one that was written to while it was being hashed, and one that was itself
+changed or made after the scan began.
 
 **Files scanned** counts every regular file the scan examined, with their
 total size, a file with several hard links once; **Files hashed** the ones it

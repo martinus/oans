@@ -92,7 +92,8 @@ struct file {
  * dbfile_copy_scanned_file() copies the donor's extent rows, block rows and
  * content digest onto `dst`, which is everything hashing it would have
  * produced. `flags` is the destination's own - FILE_RO_SUBVOL describes where
- * a file lives, not what it holds.
+ * a file lives, not what it holds; without FILE_BLOCK_HASHES no block rows are
+ * copied.
  *
  * Both must run on the connection that wrote the donor's rows - the scan's
  * shared writer - so a donor hashed moments ago in the still-open batch is

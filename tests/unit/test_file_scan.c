@@ -537,6 +537,46 @@ MU_TEST(test_a_walk_that_never_ran_is_freed_with_the_scan) {
 	filescan_release(&fs);
 }
 
+/* A scan notes the clock before it hashes, or it copies no file's hashes. */
+MU_TEST(test_the_scan_knows_when_it_began) {
+	struct filescan_params params = { .hash_threads = 1, .walk_threads = 1 };
+	uint64_t before = change_clock_ns(), began;
+	struct filescan fs;
+
+	filescan_init(&fs, &params, 0);
+	began = fs.hash.change_clock_start;
+	filescan_free(&fs);
+	filescan_release(&fs);
+	mu_check(before > 0);
+	mu_check(began >= before && began <= change_clock_ns());
+}
+
+/*
+ * The layout copy is off without extent hashes, by whose rows a donor is
+ * checked: every copy would be declined at the write and the file opened twice.
+ */
+MU_TEST(test_the_layout_copy_needs_extent_hashes) {
+	bool on[2][2];
+
+	for (unsigned int wanted = 0; wanted < 2; wanted++) {
+		for (unsigned int extents = 0; extents < 2; extents++) {
+			struct filescan_params params = {
+				.hash_threads = 1, .walk_threads = 1,
+				.layout_copy = wanted,
+				.hash.extent_hashes = extents,
+			};
+			struct filescan fs;
+
+			filescan_init(&fs, &params, 0);
+			on[wanted][extents] = layout_copy_on(&fs.layout);
+			filescan_free(&fs);
+			filescan_release(&fs);
+		}
+	}
+	mu_check(!on[0][0] && !on[0][1] && !on[1][0]);
+	mu_check(on[1][1]);
+}
+
 /*
  * The listing read transaction is refreshed once COMMIT_INTERVAL_SEC is up,
  * but the consumer looks at the clock for it only every READ_TICK_FILES

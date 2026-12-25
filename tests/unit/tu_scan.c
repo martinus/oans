@@ -18,20 +18,23 @@
 
 /*
  * Seams for test_scan_hash.c: scan_hash.c's calls of these name the test's
- * stand-ins, which watch a csum worker's batch at that moment, or write to the
- * file it hashes, and otherwise call the real ones (file_scan.c above keeps the
- * real names).
+ * stand-ins, which watch a csum worker's batch at that moment, write to the
+ * file it hashes or hold the clock still, and otherwise call the real ones
+ * (file_scan.c above keeps the real names).
  */
 bool scan_hash_test_interrupted(void);
 int scan_hash_test_open(const char *path, bool *not_regular);
 struct fiemap *scan_hash_test_fiemap(int fd);
+int scan_hash_test_clock(clockid_t clock, struct timespec *now);
 #define interrupted scan_hash_test_interrupted
 #define open_listed_file scan_hash_test_open
 #define do_fiemap scan_hash_test_fiemap
+#define clock_gettime scan_hash_test_clock
 #include "scan_hash.c"
 #undef interrupted
 #undef open_listed_file
 #undef do_fiemap
+#undef clock_gettime
 #include "progress.c"
 #include "progress_tty.c"
 #include "progress_json.c"

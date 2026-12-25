@@ -1640,7 +1640,8 @@ MU_TEST(test_dbfile_copying_a_donor_brings_all_three) {
 	 * has been hashed. */
 	dst = put_unscanned_file(db, "/snap/b", 2, 1);
 
-	mu_check(dbfile_copy_scanned_file(db, dst, donor, 0) == 0);
+	mu_check(dbfile_copy_scanned_file(db, dst, donor,
+					  FILE_BLOCK_HASHES) == 0);
 
 	mu_check(stats_of(db).num_b_hashes == 4);	/* two each */
 	mu_check(stats_of(db).num_e_hashes == 2);
