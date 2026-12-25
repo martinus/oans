@@ -501,7 +501,8 @@ therefore changes only when an older binary could misread the new format.
 the file's own, so that the rows of a first scan go to index pages near each
 other. A 5.0 hashfile is not converted: it stays 5.0 and goes on with its own
 hash, which every handle knows from the open. An oans that knows only 5.0
-rebuilds a 5.1 hashfile when it scans.
+rebuilds a 5.1 hashfile when it scans; 1.16.1 and older do so for `-R` and
+`--prune-block-hashes` as well, and forget the stored scan configuration.
 
 Additive changes (a new table, a new `config` key, a new column with a default)
 do not bump the version: a scan applies them when it opens the hashfile. A

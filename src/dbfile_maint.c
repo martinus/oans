@@ -51,9 +51,9 @@ int dbfile_create_search_indexes(struct dbhandle *db)
  * removed from the hashfile), which is exactly when the rewrite pays off. So
  * VACUUM only when a meaningful fraction of the file is actually free.
  *
- * Not after a first run either, which has no free page: compacting its 86-90%
- * full ones saves a tenth of the file, for about 50 s and 9 GB of writes at the
- * end of a scan of 15M files.
+ * A first run gets no special treatment: its scan leaves no free page, and
+ * compacting the 86-90% full ones saves a tenth of the file, for about 50 s and
+ * 9 GB of writes at the end of a scan of 15M files.
  */
 #define VACUUM_FREE_PCT		25
 

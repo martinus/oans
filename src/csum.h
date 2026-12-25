@@ -76,10 +76,12 @@ void checksum_block(char *buf, int len, unsigned char *digest);
  * the index outgrows SQLite's cache nearly every row costs a page write
  * (.claude/rules/hashfile-sqlite.md).
  *
- * The price is that two files below one such directory differ by 52 bits only,
- * and that a collision lets one file's row replace the other's: about 1e-4 for
- * a million files in one directory, against 3e-8 with all 64 bits. Every bit
- * more for the directory doubles that.
+ * The price is that two files below one such directory (two levels up, so all
+ * of /data/<id>/file is one group) differ by 52 bits only, and on a collision
+ * the two rows replace each other: one of the files is hashed again in every
+ * run and not deduped. For a million files in one group the odds of a single
+ * such pair are 1e-4, for 17 million 3%; with all 64 bits 3e-8 and 8e-6. Every
+ * bit more for the directory doubles that.
  */
 uint64_t csum_path(const char *path);
 uint64_t csum_path_clustered(const char *path);

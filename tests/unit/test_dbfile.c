@@ -952,8 +952,12 @@ MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 		mu_check(rows(db, "files") == 1);
 		mu_check(rows(db, "files where ino = 2") == 1);
 
-		/* The end of a run writes the config back. */
+		/*
+		 * The end of a run writes the config back, but not what it
+		 * read of the version: the file may be another one's by then.
+		 */
 		cfg.dedupe_seq = 9;
+		cfg.minor = !cases[i].minor;
 		mu_check(dbfile_sync_config(db, &cfg) == 0);
 		mu_assert_int_eq(cases[i].minor,
 				 (int)config_u64(db, "version_minor"));

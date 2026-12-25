@@ -20,10 +20,10 @@ paths:
 - `docs/architecture.md` ("The hashfile") describes the tables, generations and format stability for contributors: update it in the same PR when they change.
 - Version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in `dbfile.h` (5.1); every hashfile gets `PRAGMA application_id = OANS_APP_ID` ("oans").
 - The minor says which hash `files.path_hash` holds: 5.0 `csum_path()`, 5.1 `csum_path_clustered()` (`csum.h`; why: `hashfile-sqlite.md`, "The path hash"). A new or rebuilt file is 5.1.
-  - A 5.0 file stays 5.0: rows and hash kept, no migration, no rebuild (its reruns insert few rows, so it would gain little). `dbfile_check()` takes minor 0 to `DB_FILE_MINOR`, the config written back carries the file's own.
+  - A 5.0 file stays 5.0: rows and hash kept, no migration, no rebuild (its reruns insert few rows, so it would gain little). `dbfile_check()` takes minor 0 to `DB_FILE_MINOR`, a config write never changes the minor a file has (`__dbfile_sync_config()` inserts it only where there is none): an older oans may have rebuilt the file since the run read it.
   - All rows of a file must have one hash, or a path that gets a new inode keeps its old row and `-R` finds nothing. So whatever binds a path hash goes through `path_hash()` (`dbfile_store.c`), which asks the handle (`clustered_paths`, set at every open, `:memory:` too). Do not call either `csum_path*()` elsewhere.
   - No `version_minor` row reads as 0: a creation by 1.16.1 or older that died between two config rows.
-  - An older oans refuses a 5.1 file for its minor and, on a scan, rebuilds it as 5.0 with a full rescan. Accepted: that is what the minor is for, and it would otherwise mix the hashes. Back on the newer oans the file stays 5.0.
+  - An older oans refuses a 5.1 file for its minor in a report and otherwise rebuilds it as 5.0 with a full rescan. Up to 1.16.1 any writing open does, `-R` and `--prune-block-hashes` too, and the stored scan configuration goes with it (a replay then stops with nothing to replay); later ones only in a scan, keeping it. Accepted: that is what the minor is for, and it would otherwise mix the hashes. Back on the newer oans the file stays 5.0.
   - Reports read both and print the file's own version (`--stats` `format`, `--json` `"format"`); `-R` works on both.
   - Pinned by `test_dbfile_a_hashfile_keeps_its_path_hash`, `test_csum_path_values_are_the_format`, `test_hashfile_compat.py`.
 - `dbfile_identify()` runs before anything writes (#275), because every open step writes and a mistyped `--hashfile` may name another program's database:

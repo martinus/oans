@@ -62,7 +62,7 @@ paths:
 
 - `UNIQUE(path_hash)` is the one index a first scan fills at random: with XXH3 of the whole path each row goes to any page, and once the index outgrows the 64 MB cache nearly every row costs a page. Only the file rows of a 15.1M-file scan, inserted in id order: 408 s, 72.8 GB written; without the index 52 s, 7.1 GB.
 - `csum_path_clustered()`: top 12 bits from the directory above the file's own, 52 from the whole path, so files of neighbouring directories share pages. 6M rows: 66 -> 30 s, 15.3 -> 4.8 GB written (16 bits of the file's own directory 33 s; no index 17 s). In the real scan of `/home` (15.3M files; also with clone copies, so not the hash alone) 10.4M -> 2.9M cache pages written.
-- 12 bits and no more: two paths below one directory differ by the other 52 only, and a collision lets one file's row replace the other's (1M files in one directory: 1e-4; 3e-8 with 64 bits).
+- 12 bits and no more: two paths with the same directory two levels up (all of `/data/<id>/file`) differ by the other 52 only, and on a collision the two rows evict each other in every run, so one file is never deduped, with exit status 0 (one such pair among 1M files of one group: 1e-4, among 17M 3%; 3e-8 and 8e-6 with 64 bits). The spread over many groups keeps a normal tree at the 64-bit odds.
 - Which hashfile has which hash: `hashfile-schema.md`. A larger cache instead: `dead-ends.md`.
 
 # Long readers block WAL checkpoints (#261)

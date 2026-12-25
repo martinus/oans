@@ -185,3 +185,13 @@ out:
 	cfg->minor = 0;
 ===
 >>>
+
+# the end of a run writes back the version it read at the start
+# Not shipped: another oans may have rebuilt the file as its own version
+# meanwhile, whose rows hold the other path hash. Caught by
+# test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	ret = sqlite3_prepare_v2(db, "insert or ignore into config "
+===
+	ret = sqlite3_prepare_v2(db, "insert or replace into config "
+>>>

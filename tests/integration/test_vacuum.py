@@ -1,7 +1,7 @@
 """Gated VACUUM: the hashfile is only vacuumed when a prune has left it mostly
 free. Ordinary runs must not rewrite it - SQLite reuses freed pages, so the
 freelist stays near empty and a full VACUUM would reclaim nothing. Nor the first
-one, whose hashfile has no free page (it did up to 1.16.1).
+scan, which leaves no free page (it did up to 1.16.1).
 """
 
 import os
