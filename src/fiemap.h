@@ -152,16 +152,18 @@ void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len);
  * A snapshot's copy of a file keeps all three. Whatever changes what a file
  * holds moves its ctime (write, truncate, a cloned range), and no call sets
  * one; FIDEDUPERANGE and a defrag leave ctime alone, and the bytes as well. So
- * two files that agree in all three hold what the inode held at that ctime,
- * before a snapshot parted them.
+ * two files that agree in all three hold what one inode held at that ctime,
+ * before a snapshot parted them - as good as always, since the times come from
+ * a clock with ticks of 1 to 10 ms and every subvolume numbers its inodes alike:
  *
- * Except when both were changed after they parted, or one was and the file had
- * been changed just before, all within one tick of the clock ctime is taken
- * from: equal ctimes then name two contents. The key still holds the records,
- * so this needs a range clone of another part of the same compressed extents
- * into the same place within the tick a snapshot was taken in. Nothing here
- * sees that. (A snapshot took 2 ms or more where it was tried, with a tick of
- * 1 ms; the tick is up to 10 ms on other kernels.)
+ *   - two files made within one tick in two subvolumes can agree without ever
+ *     having been one inode,
+ *   - so can one inode's copies, changed again within the tick of their ctime.
+ *
+ * The key holds the records as well, so either needs two range clones of
+ * different parts of the same compressed extents, to the same place and of the
+ * same lengths, within that tick. Such a file gets the other's digest. That
+ * costs a missed or a futile dedupe: the kernel compares the bytes.
  */
 struct file_version {
 	uint64_t	ino;
@@ -197,7 +199,8 @@ struct file_version {
  * extents report identical records, hold different bytes, and the second was
  * stored with the first's digest. The offset is only visible to root
  * (BTRFS_IOC_TREE_SEARCH). So with any such record the key takes in `version`
- * too, which only copies of one inode by a snapshot have in common.
+ * too, which copies of one inode by a snapshot have in common, and other files
+ * only by the coincidence described there.
  *
  * SHARED and LAST are masked out of the key: the first is a refcount property
  * that changes when an unrelated file is deduped, the second is positional.
