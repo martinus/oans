@@ -25,10 +25,12 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mutate  # noqa: E402
 import mutate_core  # noqa: E402
+import replay  # noqa: E402
 
 GREEN = "....\n337 tests, 1353748 assertions, 0 failures\n"
 RED = "F\ntest_x failed:\n  at x.c:1\n337 tests, 1 assertions, 1 failures\n"
@@ -263,6 +265,45 @@ class LaneMakeArgs(unittest.TestCase):
     def test_a_caller_werror_comes_later_and_wins(self):
         self.assertEqual(self.werror(["--make-arg=WERROR=1"]),
                          ["WERROR=", "WERROR=1"])
+
+
+class NamedTestsFirst(unittest.TestCase):
+    """replay.py: the tests a block names, then the suite if they pass."""
+
+    BUGS = ("# file: src/x.c\n\n"
+            "# one\n# Caught by test_a and test_b.\n<<<\nold\n===\n>>>\n\n"
+            "# two\n# Caught by the same test.\n<<<\n# test_c\n===\nnew\n>>>\n\n"
+            "# three\n<<< additive\nold\n===\nold test_d\n>>>\n")
+
+    def test_the_names_come_from_the_comment_of_the_block(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+            f.write(self.BUGS)
+            f.flush()
+            self.assertEqual(replay.named_tests(f.name),
+                             [["test_a", "test_b"], ["test_a", "test_b"], []])
+            self.assertEqual(len(mutate_core.parse_bug_file(f.name)), 3)
+
+    def runs(self, first, results):
+        """The arguments of each run of ./test, and what the lane answers."""
+        lane = replay.Lane.__new__(replay.Lane)
+        lane.first, asked, results = first, [], list(results)
+
+        def run(self, timeout):
+            asked.append(self.test_args)
+            return results.pop(0)
+        with mock.patch.object(mutate_core.Lane, "run_tests", run):
+            return asked, lane.run_tests(20)
+
+    def test_the_suite_is_asked_only_when_they_pass(self):
+        green, red = proc(GREEN), proc(RED)
+        self.assertEqual(self.runs(("test_a",), [red]),
+                         ([["--stop", "test_a"]], red))
+        self.assertEqual(self.runs(("test_a",), [None]),
+                         ([["--stop", "test_a"]], None))
+        for last in (green, red):
+            self.assertEqual(self.runs(("test_a",), [green, last]),
+                             ([["--stop", "test_a"], ["--stop"]], last))
+        self.assertEqual(self.runs((), [green]), ([["--stop"]], green))
 
 
 class CrashReports(unittest.TestCase):

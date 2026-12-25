@@ -28,18 +28,28 @@ computes (a walk that never ends waits out its test's alarm, a lock never
 released waits out the tool's timeout), and a sleeping lane leaves its core
 idle. On 4 cores, 50 blocks: 4 lanes 24 s, 8 lanes 19 s, 12 and 16 no better.
 
+A block's comment names the test that caught it, and that test runs first, alone:
+when it fails the block is caught, and only when it does not the whole suite is
+asked, up to its first failure. The verdict is the whole suite's either way; the
+suite is two thirds of a mutant's CPU time (2.2 of ~3.2 s), and 7 of 10 blocks
+name a test. A named test that is not green alone in the unmutated tree is not
+used. The -fsyntax-only pre-filter is off: every block compiles, or fails the
+run. `caught_by` therefore lists what noticed first, not all that would.
+
 `--shard I/N` deals the blocks, sorted by file and position, round robin: a
 shard number alone reproduces a failure, and a new bug file needs no CI edit.
 
-Measured on 4 pinned cores, the 301 blocks of 32 bug files: `mutate.py --bugs`
-per file took ~5 min for a fifth of them; this takes 96 s for all of them.
+Measured on 4 pinned cores without ccache: 120 blocks in 117 s with the whole
+suite for each, 52 s with the named tests first.
 """
 
 import argparse
 import concurrent.futures
 import copy
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -63,8 +73,74 @@ def spec(value):
     return i, n
 
 
+TEST_NAME = re.compile(r"\btest_\w+")
+
+
+def named_tests(path):
+    """For each block of a bug file the tests its comment names; "the same test"
+    are those of the block before. Names may be of the integration suite."""
+    out, comment, inside = [], [], False
+    with open(path, encoding="utf-8") as f:
+        for line in map(str.strip, f):
+            if inside:
+                inside = line != ">>>"
+                comment = []
+            elif line.startswith("#"):
+                comment.append(line.lstrip("# "))
+            elif line.startswith("<<<"):
+                text = " ".join(comment)
+                names = TEST_NAME.findall(text)
+                if not names and out and re.search(r"\bsame test", text):
+                    names = out[-1]
+                out.append(names)
+                inside = True
+            else:
+                comment = []
+    return out
+
+
+class Lane(mutate_core.Lane):
+    """A lane that asks the tests in `first` before the whole suite."""
+    first = ()
+
+    def run_tests(self, timeout):
+        if self.first:
+            proc = self.run_named(self.first, timeout)
+            if proc is None or proc.returncode:
+                return proc
+        self.test_args = ["--stop"]
+        return super().run_tests(timeout)
+
+    def run_named(self, names, timeout):
+        self.test_args = ["--stop", *names]
+        return super().run_tests(timeout)
+
+
+def usable_names(lane, wanted, timeout, workers):
+    """{names: those of them to run first}, for tests of this suite which are
+    green without the others."""
+    lane.test_args = ["--list"]
+    known = set(mutate_core.Lane.run_tests(lane, timeout).stdout.split())
+    picks = {w: tuple(sorted(known.intersection(w))) for w in wanted}
+
+    def green(names):
+        proc = subprocess.run([os.path.join(lane.build, "test"), *names],
+                              cwd=lane.project.test_cwd(lane), env=lane.env,
+                              timeout=timeout, capture_output=True)
+        return proc.returncode == 0
+
+    sets = sorted({p for p in picks.values() if p})
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        bad = {s for s, ok in zip(sets, pool.map(green, sets)) if not ok}
+    for s in sorted(bad):
+        print("replay: not green without the others, so not run first: %s"
+              % " ".join(s), flush=True)
+    return {w: () if p in bad else p for w, p in picks.items()}
+
+
 def load_jobs(project, files, shard):
-    """[(bug file, target, original, mutant)] for this shard, in a fixed order."""
+    """[(bug file, target, original, mutant)] for this shard, in a fixed order.
+    mutant["first"] has the tests its block names."""
     jobs = []
     for path in sorted(files):
         target = mutate.bug_file_target(path)
@@ -73,7 +149,9 @@ def load_jobs(project, files, shard):
         with open(os.path.join(project.repo, target), encoding="utf-8") as f:
             original = f.read()
         bugs = mutate_core.parse_bug_file(path)
-        for mutant in mutate_core.bug_mutants(bugs, original):
+        mutants = mutate_core.bug_mutants(bugs, original)
+        for mutant, names in zip(mutants, named_tests(path), strict=True):
+            mutant["first"] = tuple(names)
             jobs.append((path, target, original, mutant))
     if shard:
         i, n = shard
@@ -154,7 +232,8 @@ def main(argv=None):
     # here builds and tests exactly as one of `mutate.py --bugs` does.
     project = mutate.Oans()
     args = mutate_core.build_parser(project, "").parse_args(
-        ["--baseline-runs", "1", "--lanes", str(opts.lanes)] + make_argv)
+        ["--baseline-runs", "1", "--no-quick-reject",
+         "--lanes", str(opts.lanes)] + make_argv)
     jobs = load_jobs(project, files, opts.shard)
     if not jobs:
         print("replay: no blocks in this shard")
@@ -180,7 +259,7 @@ def main(argv=None):
                  ", shard %d/%d" % opts.shard if opts.shard else ""),
               flush=True)
 
-        lanes = [mutate_core.Lane(workdir, i, args, project)
+        lanes = [Lane(workdir, i, args, project)
                  for i in range(args.lanes)]
         with concurrent.futures.ThreadPoolExecutor(len(lanes)) as pool:
             list(pool.map(lambda lane: lane.setup(), lanes))
@@ -191,6 +270,8 @@ def main(argv=None):
         # Once, for the whole run. It also probes targets[0].
         green = mutate.baseline(lanes[0], args, print)
         args.test_timeout = max(20, int(6 * green))
+        first = usable_names(lanes[0], {j[3]["first"] for j in jobs},
+                             args.test_timeout, args.lanes)
         print("replay: baseline green in %.1fs, test timeout %ds, %.0fs so far"
               % (green, args.test_timeout, time.time() - started), flush=True)
 
@@ -234,6 +315,7 @@ def main(argv=None):
                     continue
                 k, path, original = where
                 began = time.time()
+                lane.first = first[mutant["first"]]
                 try:
                     verdict, caught_by = mutate.evaluate(lane, mutant,
                                                          args, original)

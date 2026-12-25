@@ -724,7 +724,53 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_config_can_replay_asks_before_the_open);
 }
 
+/*
+ *     ./test [--list | [--stop] [NAME...]]
+ *
+ * All tests, or the named ones, in the suite's order; --stop ends with the
+ * first one that fails. --list prints the names. For scripts/mutate/replay.py,
+ * which runs the test a bug's block names before the rest.
+ */
+static struct {
+	bool	list, stop;
+	char	**names;		/* NULL: all */
+	unsigned int found;
+} selection;
+
+bool mu_selected(const char *test)
+{
+	if (selection.list) {
+		puts(test);
+		return false;
+	}
+	if (selection.names) {
+		if (!g_strv_contains((const char *const *)selection.names, test))
+			return false;
+		selection.found++;
+	}
+	return !(selection.stop && minunit_fail);
+}
+
+static bool select_tests(char **arg)
+{
+	if (*arg && !strcmp(*arg, "--list")) {
+		selection.list = true;
+		return !arg[1];
+	}
+	if (*arg && !strcmp(*arg, "--stop")) {
+		selection.stop = true;
+		arg++;
+	}
+	if (*arg)
+		selection.names = arg;
+	return !*arg || **arg != '-';
+}
+
 int main(int argc [[maybe_unused]], char *argv[]) {
+	if (!select_tests(argv + 1)) {
+		fprintf(stderr, "usage: test [--list | [--stop] [NAME...]]\n");
+		return 2;
+	}
 	exec_path = argv[0];
 	test_hooks_load();	/* as oans's main() does, before any thread */
 	init_filerec();		/* this thread owns the filerec registry */
@@ -737,6 +783,14 @@ int main(int argc [[maybe_unused]], char *argv[]) {
 	g_thread_pool_set_max_unused_threads(0);
 	oans_tsan_init();
 	MU_RUN_SUITE(test_suite);
+	if (selection.list)
+		return 0;
+	/* Green without having run what was asked for would say nothing. */
+	if (selection.names && selection.found != g_strv_length(selection.names)) {
+		fprintf(stderr, "test: %u of the %u named tests exist\n",
+			selection.found, g_strv_length(selection.names));
+		return 2;
+	}
 	MU_REPORT();
 	/*
 	 * Flushed here, not by exit(): LeakSanitizer checks in an atexit
