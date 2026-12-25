@@ -1,7 +1,7 @@
 """Gated VACUUM: the hashfile is only vacuumed when a prune has left it mostly
 free. Ordinary runs must not rewrite it - SQLite reuses freed pages, so the
 freelist stays near empty and a full VACUUM would reclaim nothing. Nor the first
-scan, which leaves no free page (it did up to 1.16.1).
+scan, which leaves one free page at most (it did up to 1.16.1).
 """
 
 import os
@@ -34,9 +34,12 @@ class VacuumTest(DuperemoveTest):
     def test_no_vacuum_on_ordinary_rescan(self):
         self._populate()
         size = os.path.getsize(self.hf)
+        # Mostly 0: about one first run in 100 leaves a page free by the order
+        # its rows came in (seen under TSAN).
+        free = self.hf_scalar("PRAGMA freelist_count")
         self.scan(self.path("tree"))          # unchanged -> nothing freed
         self.assertDmOk()
-        self.assertEqual(0, self.hf_scalar("PRAGMA freelist_count"))
+        self.assertEqual(free, self.hf_scalar("PRAGMA freelist_count"))
         self.assertEqual(size, os.path.getsize(self.hf), "no-op rescan must not rewrite")
 
     def test_no_vacuum_after_a_first_run(self):
