@@ -209,9 +209,18 @@
 # Loaded as the new target alone - a group of one - nothing moves them, and no
 # later run loads the group again.
 <<<
-"	and o.dedupe_seq <= ?3 and not (o.flags & 1)) r "		\
+"	and o.dedupe_seq <= ?3 and not (o.flags & 1) "			\
 ===
-"	and 0) r "							\
+"	and 0 "								\
+>>>
+
+# the older copies of a new target include the window's own members
+# Not shipped, and no caller passes such a window: each member loaded twice.
+# Caught by test_a_new_whole_file_target_takes_the_older_copies_with_it.
+<<<
+"	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
+===
+"	) r "								\
 >>>
 
 # later windows anchor an extent group on the older copy with the lowest rowid

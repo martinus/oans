@@ -180,7 +180,7 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * (dbfile_describe_file()) took 4 mallocs per file, the report's and the
  * dedupe loader's queries and the search pool's lookups likewise. Sized by
  * measurement: 128 slots still missed every other lookup, from 192 on only a
- * fixed few hundred at set-up, and 256 timed the same as 512. The read-only
+ * fixed few at set-up, and 256 timed the same as 512. The read-only
  * report handles keep SQLite's default: they prepare few statements (-L and
  * --stats measured: no misses).
  */

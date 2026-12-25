@@ -594,6 +594,8 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 
 		t272_put(db, f, 3);
 		mu_assert_string_eq("c,a,b", t272_load(db, 610, 611, 610));
+		/* Each member once, also when "older" reaches into the window. */
+		mu_assert_string_eq("c,a,b", t272_load(db, 609, 611, 611));
 		mu_check(t272_work(db, 610) == 2);
 		/* The next run has nothing new, and nothing is left behind. */
 		mu_assert_string_eq("", t272_load(db, 611, 612, 611));

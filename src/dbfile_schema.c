@@ -1217,8 +1217,8 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * re-fiemap-checked, only to be skipped). A pass only needs the copies new in
  * its generation range (?1, ?2] plus ONE already-deduped copy to act as the
  * dedupe target; the new copies converge on it, and the old copies - already
- * mutually shared from their own pass - never need reloading. `grp` is the set
- * of qualifying groups (a member in range, and >1 member overall).
+ * mutually shared from their own pass - never need reloading. A group qualifies
+ * with a member in range and more than one member overall.
  */
 /*
  * A generation window's whole-file duplicates: the members new this pass, plus
@@ -1305,7 +1305,8 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "	select o.id, 0 from tgt t cross join files o "			\
 "	on o.digest = t.digest and o.size = t.size "			\
 "	where t.seq > ?1 and t.seq <= ?2 "				\
-"	and o.dedupe_seq <= ?3 and not (o.flags & 1)) r "		\
+"	and o.dedupe_seq <= ?3 and not (o.flags & 1) "			\
+"	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
 "cross join files f on f.id = r.id "					\
 "order by r.is_target desc, f.id;"
 	dbfile_prepare_stmt(get_duplicate_files, GET_DUPLICATE_FILES);
