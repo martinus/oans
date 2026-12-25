@@ -92,3 +92,48 @@
 ===
 "(" FILEDUP_MEMBER(F) ") "
 >>>
+
+# an inlined file is elected as a target
+<<<
+"	and not (m.flags & 1) order by m.nr_extents, m.id limit 1))"
+===
+"	order by m.nr_extents, m.id limit 1))"
+>>>
+
+# an inlined file with a hole is elected as a target
+<<<
+"	and m.flags & 1026 and not (m.flags & 1) "			\
+===
+"	and m.flags & 1026 "						\
+>>>
+
+# a whole-file group elects among the members up to the window's end
+# The target is elected over every member, so it can sit in a later window. A
+# member alone in an earlier window then saw a group of one and was skipped,
+# and the target's window did not load it either: never deduped, even on a
+# first scan.
+<<<
+"	and not (m.flags & 1) order by m.nr_extents, m.id limit 1))"
+===
+"	and not (m.flags & 1) and m.dedupe_seq <= ?2 "			\
+"	order by m.nr_extents, m.id limit 1))"
+>>>
+
+# a window sorts each of its groups to find the target
+# Shipped up to 1.16.1 as a rank over all members of the window's groups: a
+# group was read again by every window with a member of it, most of the 10
+# minutes of a report on 15M files. Caught by
+# test_dbfile_a_window_does_not_read_all_of_a_group.
+<<<
+"	and not (m.flags & 1) order by m.nr_extents, m.id limit 1))"
+===
+"	and not (m.flags & 1) order by +m.nr_extents, m.id limit 1))"
+>>>
+
+# so it does for the read-only ones
+# Not shipped. Caught by the same test.
+<<<
+"	order by " FILES_TARGET_ORDER("m.") " limit 1), "		\
+===
+"	order by " FILES_TARGET_ORDER("+m.") " limit 1), "		\
+>>>

@@ -289,15 +289,10 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "	and o.dedupe_seq <= ?1 and not (o.flags & 1))"
 
 /*
- * Whether the group's elected target (GET_DUPLICATE_FILES's ranking) is new
- * this run. If so, its window also moves the o older copies onto it (#272),
- * so the group is c - 1 + o copies instead of c.
+ * Whether the group's target is new this run. If so, its window also moves the
+ * o older copies onto it (#272), so the group is c - 1 + o copies instead of c.
  */
-#define FILES_TARGET_IS_NEW						\
-"(select t.dedupe_seq > ?1 from files t "				\
-"	where t.digest = g.digest and t.size = g.size "			\
-"	and not (t.flags & 1) "						\
-"	order by " FILES_TARGET_ORDER("t.") " limit 1)"
+#define FILES_TARGET_IS_NEW	FILES_ELECTED("dedupe_seq > ?1", "g")
 
 #define EXTENTS_OLD_MEMBER						\
 "exists (select 1 " EXTENTS_OLDER_COPY("e") ")"

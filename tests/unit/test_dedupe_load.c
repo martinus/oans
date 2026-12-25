@@ -241,6 +241,9 @@ MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
 	 */
 	put_dupe(db, "/tree/solo", 4, 9, 4096, 1, 0, 1);
 	put_dupe(db, "/tree/solo-inl", 5, 9, 4096, 1, FILE_INLINED, 0);
+	/* One that would be the target for its hole. */
+	put_dupe(db, "/tree/solo-hole", 6, 9, 4096, 1,
+		 FILE_INLINED | FILE_HAS_HOLE, 0);
 
 	mu_check(dedupe_load_same_files(db, &res, 0, 1, 0) == 0);
 

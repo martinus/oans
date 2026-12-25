@@ -73,8 +73,8 @@ Examples
 
   # Warm reruns of a huge tree from a hashfile already built for it: every run
   # starts from a reflink copy in the workdir; the original is never written.
-  scripts/bench.py --tree /home/.oans-bench/p --rerun --warm -r 3 \
-      --hashfile /var/tmp/oans-bench/413/p413.hash --stats=consumer
+  scripts/bench.py --tree SNAPSHOT --rerun --warm -r 3 \
+      --hashfile SNAPSHOT.hash --stats=consumer
 
   # Extra oans options for every run. -d only on a generated tree or a --tree
   # inside ~/.itest-scratch, and for one timed run (bench-dedupe.py times dedupe).

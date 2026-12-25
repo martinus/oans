@@ -137,6 +137,9 @@ commands and comparison binary are documented in the
   checksum states reused per file: a warm re-run makes 1.6 allocations per file
   (was 6.5). Memory freed after the scan goes back to the system, so a `-r`
   report no longer runs at the scan's peak (~280 → ~130 MB).
+- **One lookup per duplicate group:** each window of a report or dedupe reads the
+  files it loads, not every member of their groups. With two other changes a
+  `-r` report over 15.3M files went from 586 s to 203 s.
 - **The dedupe phase commits every 256 groups or 100 ms**, not after each
   group, and a `-q` scan without `-d` skips the duplicate report it would
   discard.

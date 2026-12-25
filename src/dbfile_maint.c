@@ -32,15 +32,29 @@
  */
 int dbfile_create_search_indexes(struct dbhandle *db)
 {
+/*
+ * idx_files_groups and idx_files_first hold a whole-file group in the order of
+ * its election, for FILES_ELECTED (dbfile_int.h; also on why there are two).
+ * Neither may hold a column a dedupe changes in most rows, which is `flags`:
+ * the second is partial, so an update skips it for a row that is in neither
+ * state. They replace idx_files_digest_size, which an older oans on the same
+ * hashfile makes again for itself.
+ */
 #define CREATE_SEARCH_INDEXES						\
 "create index if not exists idx_blocks_digest on blocks(digest);"	\
 "create index if not exists idx_extents_digest_len on extents(digest, len);" \
-"create index if not exists idx_files_digest_size on files(digest, size);"
+"drop index if exists idx_files_digest_size;"				\
+"create index if not exists idx_files_groups on files("			\
+"digest, size, nr_extents, id, dedupe_seq);"				\
+"create index if not exists idx_files_first on files("			\
+"digest, size, " FILES_TARGET_ORDER("") ") where flags & 1026;"
 /* Their names once more, for a bulk change that would rather re-sort. */
 #define DROP_SEARCH_INDEXES						\
 "drop index if exists idx_blocks_digest;"				\
 "drop index if exists idx_extents_digest_len;"				\
-"drop index if exists idx_files_digest_size;"
+"drop index if exists idx_files_digest_size;"				\
+"drop index if exists idx_files_groups;"				\
+"drop index if exists idx_files_first;"
 	return dbfile_exec(db->db, CREATE_SEARCH_INDEXES);
 }
 
@@ -318,7 +332,7 @@ static bool has_search_indexes(struct dbhandle *db)
 	return dbfile_query_u64(db->db,
 		"select count(*) from sqlite_master where type = 'index' and "
 		"name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		"'idx_files_digest_size')") > 0;
+		FILES_GROUP_INDEXES ")") > 0;
 }
 
 int64_t dbfile_remove_file_ids(struct dbhandle *db, const int64_t *ids,

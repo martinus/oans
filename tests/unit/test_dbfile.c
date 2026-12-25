@@ -2195,7 +2195,7 @@ MU_TEST(test_dbfile_removing_most_files_keeps_the_survivor_whole) {
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from sqlite_master where type = 'index' and "
 		 "name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		 "'idx_files_digest_size')") == 3);
+		 "'idx_files_groups')") == 3);
 }
 
 /*
@@ -2208,10 +2208,7 @@ MU_TEST(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked) {
 	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
 	int64_t gone[2], keep;
 
-	mu_check(dbfile_exec(db->db,
-		 "drop index if exists idx_blocks_digest;"
-		 "drop index if exists idx_extents_digest_len;"
-		 "drop index if exists idx_files_digest_size;") == 0);
+	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 	gone[0] = put_file(db, "/tree/absent-1", 1, 1);
 	keep = put_file(db, "/tree/present", 2, 1);
 	gone[1] = put_file(db, "/tree/absent-2", 3, 1);
@@ -2226,7 +2223,7 @@ MU_TEST(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked) {
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from sqlite_master where type = 'index' and "
 		 "name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		 "'idx_files_digest_size')") == 0);
+		 "'idx_files_groups')") == 0);
 }
 
 /*
@@ -2595,6 +2592,12 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 		 (long long)c, (long long)a, (long long)b);
 	mu_assert_string_eq(want, log.buf);
 
+	/* Each row once, also when "older" reaches into the window. */
+	memset(&log, 0, sizeof(log));
+	mu_check(dbfile_each_dupe_file(db, 3300, 3301, 3301, log_file_row,
+				       &log) == 0);
+	mu_assert_string_eq(want, log.buf);
+
 	memset(&log, 0, sizeof(log));
 	log.stop_at = 1;
 	log.stop_ret = 79;
@@ -2615,6 +2618,58 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 	mu_check(log.n == 1);
 
 	exec(db, "delete from files where filename like '/rows/%'");
+}
+
+/*
+ * SQLite's steps for the window that holds one member of a group of @members,
+ * all with @flags; 0 if it did not load that one and the target.
+ */
+static int steps_of_a_window(struct dbhandle *db, unsigned int group,
+			     unsigned int members, unsigned int flags)
+{
+	struct row_log log = {0};
+	char name[64];
+
+	for (unsigned int i = 0; i < members; i++) {
+		snprintf(name, sizeof(name), "/steps/%u/%u", group, i);
+		/* The last one stored is the target, the first one is new. */
+		put_dupe(db, name, 100000 + group * 10000 + i, group, 12288,
+			 i ? 3400 : group, flags, i + 1 == members ? 1 : 2);
+	}
+	sqlite3_stmt_status(db->stmts.get_duplicate_files,
+			    SQLITE_STMTSTATUS_VM_STEP, 1);
+	if (dbfile_each_dupe_file(db, group - 1, group, 0, log_file_row,
+				  &log) || log.n != 2)
+		return 0;
+	return sqlite3_stmt_status(db->stmts.get_duplicate_files,
+				   SQLITE_STMTSTATUS_VM_STEP, 1);
+}
+
+/*
+ * A window costs what it loads, not what its groups hold: a group is read again
+ * by every window with a member of it, so reading all of it each time made the
+ * report of a large tree quadratic in its groups. Read-only members are elected
+ * through an index of their own.
+ */
+MU_TEST(test_dbfile_a_window_does_not_read_all_of_a_group) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	static const unsigned int flags[] = { 0, FILE_RO_SUBVOL };
+
+	mu_check(dbfile_create_search_indexes(db) == 0);
+	for (unsigned int i = 0; i < ARRAY_SIZE(flags); i++) {
+		int small = steps_of_a_window(db, 3401 + 2 * i, 10, flags[i]);
+		int large = steps_of_a_window(db, 3402 + 2 * i, 1000, flags[i]);
+
+		mu_check(small > 0);
+		mu_check(large > 0);
+		if (large > small + 100)
+			printf("a window's steps: %d of 10 members, %d of "
+			       "1000, flags %u\n", small, large, flags[i]);
+		mu_check(large <= small + 100);
+	}
+
+	exec(db, "delete from files where filename like '/steps/%'");
+	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 }
 
 /*
