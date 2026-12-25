@@ -31,3 +31,4 @@ Snapshot-aware scan (#206): files with the same fiemap records (`fe_logical`, `f
   - Not covered: what moves a file onto reused extents without a new ctime (`FIDEDUPERANGE`, defrag, balance) during the scan.
 - Not gated on `--hashfile` (the in-memory database works the same). A hit needs a finished donor; tests use `--io-threads=1`.
 - `DUPEREMOVE_NO_LAYOUT_COPY=1` is the kill switch. The test gate is byte-identical output against a run with it set (`test_layout_copy.py`), not a counter.
+- /home, 15.3M files with one snapshot of it, cold first scan: 3.28M files copied, 935 -> 691 GB read; 1195 -> 571 s together with the clustered path hash and without the final VACUUM. Digests of 15.08M unchanged files equal those a build without the change had read.

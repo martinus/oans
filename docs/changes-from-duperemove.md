@@ -37,7 +37,7 @@ commands and comparison binary are documented in the
 |---|---|
 | All of it, vs duperemove 0.15.2 on a real home directory (5.4M files, 722 GiB, cold) | First run **35 min → 6.2 min** (5.8×), re-run **11 min → 92 s** (7.3×); peak RSS **2.2–2.6 GiB → 1.5 GiB** and **430 → 160 MiB**; 3.4× less written to disk. duperemove left 2,809 files ending in a hole unhashed — [details](benchmarks.md#oans-vs-duperemove-0152-on-a-real-home-directory) |
 | Skip already-shared files up front | Warm re-run **~11 min → ~92 s** vs upstream (best case; cold first runs gain less) |
-| Copy hashes when a file's physical layout is one already hashed | Snapshot tree scan **2.36 s → 0.65 s (3.6×)** on 4 snapshots of 7.5 GiB, cold; the ceiling is the number of copies. Flat on trees without snapshots |
+| Copy hashes when a file's physical layout is one already hashed | Snapshot tree scan **2.36 s → 0.65 s (3.6×)** on 4 snapshots of 7.5 GiB, cold; a home directory of 15.3M files with one snapshot reads 691 GB instead of 935 GB. The ceiling is the number of copies. Flat on trees without snapshots |
 | Streaming dedupe pipeline + page-cache prefetch | Larger-than-RAM dedupe **179.7 s → 13.8 s (~13×)** at **~2× lower peak RSS**, doing byte-for-byte identical work — [details](benchmarks.md#larger-than-ram-dedupe) |
 | No cross-generation reprocessing of duplicate groups | Dedupe phase **~294 s → ~188 s (~36 %)**, kernel dedupe traffic halved, accurate accounting |
 | Batched SQLite transactions (~10 s cadence) | **~24 % faster rescans**; hundreds of thousands of file-lock syscalls collapsed to a few hundred |
