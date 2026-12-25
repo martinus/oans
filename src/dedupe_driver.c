@@ -368,9 +368,9 @@ static bool raise_seq(unsigned int *seq, unsigned int to)
 /*
  * Reaped-batch callback (producer thread): advance the durable watermarks, of
  * the passes this run does, once a batch and all earlier generations are done,
- * never past a window whose load failed. Serialized against worker writes on the shared write handle via
- * dbfile_lock(). The reap committed the batch's rows just before (the sink's
- * flush); a worker of a later batch may have opened the sink's transaction
+ * never past a window whose load failed. Serialized against worker writes on
+ * the shared write handle via dbfile_lock(). The reap committed the batch's
+ * rows just before (the sink's flush); a worker of a later batch may have opened the sink's transaction
  * again since, and then this write commits with that transaction: later, never
  * before the rows it covers.
  *

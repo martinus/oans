@@ -2469,7 +2469,7 @@ static void work_cleanup(struct dbhandle *db)
 
 MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	uint64_t groups, bytes;
+	uint64_t groups, bytes, both;
 
 	work_put(db);
 
@@ -2481,6 +2481,15 @@ MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
 	mu_check(groups == 3);				/* the larger of 3 and 3 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000	/* whole files */
 			  + 4096 + 8192 + 2 * 131072);	/* E1, E2, E5 */
+
+	/* Each kind from its own mark: nothing is newer than 91. */
+	dbfile_count_dupe_work(db, 90, 91, false, &groups, &bytes);
+	mu_check(bytes == 1000 + 20000 + 2 * 4000000);
+	dbfile_count_dupe_work(db, 91, 90, false, &groups, &bytes);
+	mu_check(bytes == 4096 + 8192 + 2 * 131072);
+	dbfile_count_dupe_work(db, 0, 91, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, 0, 91, false, &groups, &both);
+	mu_check(bytes > 0 && both == bytes);
 
 	work_cleanup(db);
 }

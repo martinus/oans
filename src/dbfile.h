@@ -394,8 +394,9 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 			    void *priv);
 /*
  * The whole-file groups with a member in generations (seq_lo, seq_hi], each
- * group's elected target first. The dedupe phase started at phase_lo: a group
- * whose target is new this run also brings its members from before it (#272).
+ * group's elected target first. The whole-file pass of this run started at
+ * phase_lo: a group whose target is newer also brings its members up to it
+ * (#272).
  */
 int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
 			  unsigned int seq_hi, unsigned int phase_lo,

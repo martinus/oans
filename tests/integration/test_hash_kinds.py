@@ -135,6 +135,14 @@ class HashKindsTest(DuperemoveTest):
         self.tree()
         self.check_left_out((PARTIAL,), ())
 
+    def test_a_report_lists_the_blocks_an_ordinary_dedupe_left(self):
+        self.tree()
+        self.run_scan(PARTIAL)
+        self.run_scan("-d")
+        self.run_scan(PARTIAL, quiet=False)
+        self.assertIn("t/a", self.out)
+        self.assertIn("t/b", self.out)
+
     def test_only_a_file_the_ordinary_run_hashed_is_rehashed(self):
         self.tree()
         self.run_scan(PARTIAL)

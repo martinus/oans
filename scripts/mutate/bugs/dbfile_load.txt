@@ -164,3 +164,21 @@
 ===
 "  where not " FILEDUP_MEMBER("f") WINDOW				\
 >>>
+
+# the extents are counted from the whole-file pass's mark
+# Not a shipped bug: only the progress total is wrong, in a run whose extent
+# pass catches up. Caught by
+# test_the_work_estimate_counts_only_groups_with_a_new_member.
+<<<
+			extents_lo, &egroups, &ebytes);
+===
+			files_lo, &egroups, &ebytes);
+>>>
+
+# the form of the extent count follows the whole-file pass's mark
+# Caught by the same test: the form for a first scan has no window.
+<<<
+		dbfile_query_2u64_arg(db->db, extents_lo ?
+===
+		dbfile_query_2u64_arg(db->db, files_lo ?
+>>>
