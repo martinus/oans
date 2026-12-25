@@ -2038,10 +2038,7 @@ MU_TEST(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked) {
 	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
 	int64_t gone[2], keep;
 
-	mu_check(dbfile_exec(db->db,
-		 "drop index if exists idx_blocks_digest;"
-		 "drop index if exists idx_extents_digest_len;"
-		 "drop index if exists idx_files_groups;") == 0);
+	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 	gone[0] = put_file(db, "/tree/absent-1", 1, 1);
 	keep = put_file(db, "/tree/present", 2, 1);
 	gone[1] = put_file(db, "/tree/absent-2", 3, 1);
@@ -2454,11 +2451,11 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 }
 
 /*
- * SQLite's steps for the window that holds one member of a group of @members;
- * 0 if it did not load that one and the target.
+ * SQLite's steps for the window that holds one member of a group of @members,
+ * all with @flags; 0 if it did not load that one and the target.
  */
 static int steps_of_a_window(struct dbhandle *db, unsigned int group,
-			     unsigned int members)
+			     unsigned int members, unsigned int flags)
 {
 	struct row_log log = {0};
 	char name[64];
@@ -2467,7 +2464,7 @@ static int steps_of_a_window(struct dbhandle *db, unsigned int group,
 		snprintf(name, sizeof(name), "/steps/%u/%u", group, i);
 		/* The last one stored is the target, the first one is new. */
 		put_dupe(db, name, 100000 + group * 10000 + i, group, 12288,
-			 i ? 3400 : group, 0, i + 1 == members ? 1 : 2);
+			 i ? 3400 : group, flags, i + 1 == members ? 1 : 2);
 	}
 	sqlite3_stmt_status(db->stmts.get_duplicate_files,
 			    SQLITE_STMTSTATUS_VM_STEP, 1);
@@ -2481,21 +2478,25 @@ static int steps_of_a_window(struct dbhandle *db, unsigned int group,
 /*
  * A window costs what it loads, not what its groups hold: a group is read again
  * by every window with a member of it, so reading all of it each time made the
- * report of a large tree quadratic in its groups.
+ * report of a large tree quadratic in its groups. Read-only members are elected
+ * through an index of their own.
  */
 MU_TEST(test_dbfile_a_window_does_not_read_all_of_a_group) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	int small, large;
+	static const unsigned int flags[] = { 0, FILE_RO_SUBVOL };
 
 	mu_check(dbfile_create_search_indexes(db) == 0);
-	small = steps_of_a_window(db, 3401, 10);
-	large = steps_of_a_window(db, 3402, 1000);
-	mu_check(small > 0);
-	mu_check(large > 0);
-	if (large > small + 100)
-		printf("a window's steps: %d of 10 members, %d of 1000\n",
-		       small, large);
-	mu_check(large <= small + 100);
+	for (unsigned int i = 0; i < ARRAY_SIZE(flags); i++) {
+		int small = steps_of_a_window(db, 3401 + 2 * i, 10, flags[i]);
+		int large = steps_of_a_window(db, 3402 + 2 * i, 1000, flags[i]);
+
+		mu_check(small > 0);
+		mu_check(large > 0);
+		if (large > small + 100)
+			printf("a window's steps: %d of 10 members, %d of "
+			       "1000, flags %u\n", small, large, flags[i]);
+		mu_check(large <= small + 100);
+	}
 
 	exec(db, "delete from files where filename like '/steps/%'");
 	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);

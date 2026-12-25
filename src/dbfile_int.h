@@ -126,8 +126,9 @@ _Static_assert(FILE_EXTENTS_KEPT == 2048,
  * changes while a dedupe phase runs. Defined once because the loader and the
  * work estimate must elect the same file, or the progress total is wrong.
  *
- * idx_files_groups (dbfile_maint.c) spells the same order: an election is then
- * one lookup, and a sort of the whole group if the two differ.
+ * The indexes of FILES_ELECTED (below) are in this order. A hashfile keeps the
+ * index it has: another order needs another index name, or each election there
+ * sorts its whole group.
  *
  * F prefixes the columns: "" or an alias with its dot, as a string literal.
  */
@@ -135,6 +136,28 @@ _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
 	       "FILES_TARGET_ORDER spells the flags as numbers");
 #define FILES_TARGET_ORDER(F)						\
 "(" F "flags & 2) desc, (" F "flags & 1024) desc, " F "nr_extents, " F "id"
+
+/*
+ * Column COL (not null) of the target of the group that row G is in; an inlined
+ * file is no member. For the loader (GET_DUPLICATE_FILES) and the estimate.
+ *
+ * Two lookups in the order of FILES_TARGET_ORDER, each the first row of an index
+ * (dbfile_maint.c): the read-only files and those with a hole, few or none, in
+ * idx_files_first, and without one of them the rest in idx_files_groups. One
+ * index for both would hold the flags, and a dedupe changes those of every file
+ * it handles: 8M random page writes on 15M files.
+ */
+#define FILES_ELECTED(COL, G)						\
+"coalesce((select m." COL " from files m "				\
+"	where m.digest = " G ".digest and m.size = " G ".size "		\
+"	and m.flags & 1026 and not (m.flags & 1) "			\
+"	order by " FILES_TARGET_ORDER("m.") " limit 1), "		\
+"(select m." COL " from files m "					\
+"	where m.digest = " G ".digest and m.size = " G ".size "		\
+"	and not (m.flags & 1) order by m.nr_extents, m.id limit 1))"
+
+/* The index of whole-file groups, now and in a hashfile up to 1.16.1. */
+#define FILES_GROUP_INDEXES "'idx_files_groups', 'idx_files_digest_size'"
 
 /*
  * The extent rows that can be the older member of the group of extent W: same

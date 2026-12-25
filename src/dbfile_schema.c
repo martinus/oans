@@ -1271,19 +1271,14 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * target among them if it is one; a target outside the window; the older copies
  * that a target new this run takes with it (#272).
  */
-#define FILES_ELECTED(COL)						\
-"	(select m." COL " from files m "				\
-"	where m.digest = w.digest and m.size = w.size "			\
-"	and not (m.flags & 1) "						\
-"	order by " FILES_TARGET_ORDER("m.") " limit 1)"
 #define GET_DUPLICATE_FILES							\
 "with win(digest, size) as ( "						\
 "	select distinct digest, size from files "			\
 "	where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
 "	and digest is not null and not (flags & 1)), "			\
 "e(digest, size, fileid, seq) as ( "					\
-"	select w.digest, w.size, " FILES_ELECTED("id") ", "		\
-	FILES_ELECTED("dedupe_seq") " from win w limit -1), "		\
+"	select w.digest, w.size, " FILES_ELECTED("id", "w") ", "	\
+	FILES_ELECTED("dedupe_seq", "w") " from win w limit -1), "	\
 "tgt(digest, size, fileid, seq) as ( "					\
 "	select digest, size, fileid, seq from e where exists ( "	\
 "		select 1 from files m "					\
@@ -1403,8 +1398,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	 */
 #define MAY_HAVE_COPY						\
 "select case when exists (select 1 from sqlite_master "			\
-"		where name in ('idx_files_groups', "		\
-"			'idx_files_digest_size')) "			\
+"		where name in (" FILES_GROUP_INDEXES ")) "		\
 "	then " FILEDUP_MEMBER("f") "or exists (select 1 from files u "	\
 "		where u.digest is null and u.size = f.size) else 0 end "	\
 "from files f where f.id = ?1 and f.digest is not null;"
