@@ -201,8 +201,9 @@ class Tree:
     def check_rows(self):
         sets = collections.Counter()
         for name, flags, digest, size, rows in self.query(
-                "select filename, flags, digest, size, exists (select 1 from "
-                "extents where fileid = files.id) from files"):
+                # A stopped scan leaves rows it has not hashed, flags NULL.
+                "select filename, coalesce(flags, 0), digest, size, exists "
+                "(select 1 from extents where fileid = files.id) from files"):
             if rows and not flags & EXTENT_HASHES:
                 raise Bad(f"{name} has extent rows it does not claim")
             if flags & KEPT:
