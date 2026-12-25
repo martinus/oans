@@ -230,18 +230,17 @@
 # a failed load of the identical files is not reported
 # Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
 <<<
-	failed = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
+		failed = dedupe_load_same_files(db, &res, lo, seq_hi,
 ===
-	dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
-	failed = false;
+		dedupe_load_same_files(db, &res, lo, seq_hi,
 >>>
 
 # a failed load of the extents is not reported
 # Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
 <<<
-		failed |= dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+			failed |= dedupe_load_extent_hashes(db, &res, lo,
 ===
-		dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+			dedupe_load_extent_hashes(db, &res, lo,
 >>>
 
 # a failed block search is not reported without -d
