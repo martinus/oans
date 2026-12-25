@@ -191,7 +191,9 @@ out:
 # meanwhile, whose rows hold the other path hash. Caught by
 # test_dbfile_a_hashfile_keeps_its_path_hash.
 <<<
-	ret = sqlite3_prepare_v2(db, "insert or ignore into config "
+	return __dbfile_sync_config(db->db, cfg);
 ===
-	ret = sqlite3_prepare_v2(db, "insert or replace into config "
+	int ret = dbfile_store_format(db->db, cfg);
+
+	return ret ? ret : __dbfile_sync_config(db->db, cfg);
 >>>

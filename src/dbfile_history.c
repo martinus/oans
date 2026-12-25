@@ -66,24 +66,42 @@ out:
 	return ret;
 }
 
+static int prepare_config_store(sqlite3 *db, sqlite3_stmt **stmt)
+{
+	int ret = sqlite3_prepare_v2(db, "insert or replace into config "
+				     "VALUES (?1, ?2)", -1, stmt, NULL);
+
+	if (ret)
+		perror_sqlite(ret, "preparing statement");
+	return ret;
+}
+
+int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int ret = prepare_config_store(db, &stmt);
+
+	if (ret)
+		return ret;
+	ret = sync_config_text(stmt, "hash_type", cfg->hash_type, 8);
+	if (!ret)
+		ret = sync_config_int(stmt, "version_minor", cfg->minor);
+	if (!ret)
+		ret = sync_config_int(stmt, "version_major", cfg->major);
+	if (ret)
+		perror_sqlite(ret, "binding");
+	return ret;
+}
+
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 {
 	int ret = 0;
 	char uuid[37]; /* 36-bytes uuid + \0 */
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *minor_stmt = NULL;
 
-	ret = sqlite3_prepare_v2(db,
-				 "insert or replace into config VALUES (?1, ?2)", -1,
-				 &stmt, NULL);
-	if (ret) {
-		perror_sqlite(ret, "preparing statement");
-		return ret;
-	}
-
-	ret = sync_config_text(stmt, "hash_type", cfg->hash_type, 8);
+	ret = prepare_config_store(db, &stmt);
 	if (ret)
-		goto out;
+		return ret;
 
 	ret = sync_config_int(stmt, "block_size", cfg->blocksize);
 	if (ret)
@@ -101,41 +119,11 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
-	/*
-	 * Only where there is none, which is a file just created or rebuilt: the
-	 * minor says which path hash the rows hold, and another oans may have
-	 * rebuilt the file as its own version since this run read it.
-	 */
-	ret = sqlite3_prepare_v2(db, "insert or ignore into config "
-				 "VALUES ('version_minor', ?1)", -1,
-				 &minor_stmt, NULL);
-	if (!ret)
-		ret = sqlite3_bind_int(minor_stmt, 1, cfg->minor);
-	if (!ret && sqlite3_step(minor_stmt) != SQLITE_DONE)
-		ret = sqlite3_errcode(db);
-	if (ret) {
-		perror_sqlite(ret, "storing the hashfile's version");
-		goto out;
-	}
-
 	uuid_unparse(cfg->fs_uuid, uuid);
 	ret = sync_config_text(stmt, "fs_uuid", uuid, 36);
-	if (ret)
-		goto out;
-
-	/*
-	 * Always write version_major last so we have an easy check
-	 * whether the config table was fully written.
-	 */
-	ret = sync_config_int(stmt, "version_major", cfg->major);
-	if (ret)
-		goto out;
-
 out:
-	if (ret) {
+	if (ret)
 		perror_sqlite(ret, "binding");
-	}
-
 	return ret;
 }
 

@@ -164,6 +164,13 @@ int load_string_rows(sqlite3 *db, const char *sql,
 int read_scan_config(sqlite3 *db, struct scan_config *sc);
 int write_scan_config(sqlite3 *db, const struct scan_config *sc);
 
+/*
+ * What the rows are: the version and the hashes. Only for the open that made or
+ * checked them, in its transaction: a run that wrote it back later could name
+ * the rows of another oans, which rebuilt the file meanwhile.
+ */
+int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg);
+/* The rest of the configuration, what a run changes. */
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
 
 /*

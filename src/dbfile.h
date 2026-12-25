@@ -227,6 +227,7 @@ struct dbfile_config {
 	uuid_t		fs_uuid;
 };
 int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
+/* Not the version and the hash type: the open stores those (dbfile_int.h). */
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg);
 
 /*

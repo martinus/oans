@@ -958,7 +958,10 @@ MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 		 */
 		cfg.dedupe_seq = 9;
 		cfg.minor = !cases[i].minor;
+		cfg.major = DB_FILE_MAJOR + 1;
 		mu_check(dbfile_sync_config(db, &cfg) == 0);
+		mu_check(config_u64(db, "dedupe_sequence") == 9);
+		mu_check(config_u64(db, "version_major") == DB_FILE_MAJOR);
 		mu_assert_int_eq(cases[i].minor,
 				 (int)config_u64(db, "version_minor"));
 	}

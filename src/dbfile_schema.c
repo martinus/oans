@@ -782,7 +782,8 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
 	/* May store the default config, if fields were missing
 	 * or if the database did not exist
 	 */
-	return __dbfile_sync_config(db, &cfg);
+	ret = dbfile_store_format(db, &cfg);
+	return ret ? ret : __dbfile_sync_config(db, &cfg);
 }
 
 /*
