@@ -256,6 +256,29 @@ class HashKindsTest(DuperemoveTest):
         self.assertEqual(0, self.hf_count("extents"))
         self.assertEqual(0, self.hf_count("blocks"))
 
+    def test_a_resume_that_is_interrupted_too_claims_no_dropped_hashes(self):
+        """The second file is still queued when the run ends: its hashes are
+        dropped by then, and its row has to say so, or the last run carries on
+        without them."""
+        for name in ("t/a", "t/b"):
+            self.head_and_tail(name, os.urandom(2 * MiB), os.urandom(4 * MiB))
+        self.sync()
+        one = "--io-threads=1"
+        for full, less in ((PARTIAL, WHOLE), (PARTIAL, one), (one, WHOLE)):
+            with self.subTest(full=full, less=less):
+                for f in os.listdir(os.path.dirname(self.hf)):
+                    if f.startswith(os.path.basename(self.hf)):
+                        os.unlink(os.path.join(os.path.dirname(self.hf), f))
+                self.run_scan(full, one, env=dict(
+                    STOP, DUPEREMOVE_CHECKPOINT_STOP="3"))
+                self.assertEqual(2, self.hf_count("scan_checkpoints"))
+                self.dm("-r", self.path("t"), less, one,
+                        env={"DUPEREMOVE_INTERRUPT_AFTER": "1"})
+                self.assertEqual(130, self.rc)
+                self.assertEqual(1, self.hf_count("scan_checkpoints"))
+                self.run_scan(full, one)
+                self.assertLikeAFreshScan("-r", self.path("t"), full, one)
+
     def test_a_checkpoint_says_what_its_own_run_computed(self):
         """A partial run's checkpoint, carried on by an ordinary run that
         stopped too: the part in between has no block hashes."""

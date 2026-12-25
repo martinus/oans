@@ -206,23 +206,34 @@ void scan_resume_drop(struct scan_resume *resume)
 struct resume_unit {
 	int64_t fileid;
 	bool usable;
+	unsigned int kinds;			/* this run's, hash_core_kinds() */
 	uint64_t blocks_from, extents_from;	/* rows to drop, if usable */
 	bool ran;		/* out: the unit opened */
 };
 
-/* Keep the rows a usable checkpoint covers, or drop it. Errors don't matter:
- * the file is hashed either way. */
+/*
+ * Keep the rows a usable checkpoint covers, or drop it. Errors don't matter:
+ * the file is hashed either way.
+ *
+ * The flags go with the rows, in this unit: the run can be interrupted before it
+ * gets to the file, and a row still claiming a kind that was dropped would have
+ * the next run resume without it.
+ */
 static int resume_work(struct dbhandle *wdb, void *arg)
 {
 	struct resume_unit *u = arg;
+	int ret;
 
 	u->ran = true;
-	if (u->usable)
-		dbfile_remove_hashes_from(wdb, u->fileid, u->blocks_from,
-					  u->extents_from);
-	else
+	if (!u->usable) {
 		dbfile_remove_checkpoint(wdb, u->fileid);
-	return 0;
+		return 0;
+	}
+	ret = dbfile_set_file_flags(wdb, u->fileid, u->kinds);
+	if (!ret)
+		ret = dbfile_remove_hashes_from(wdb, u->fileid, u->blocks_from,
+						u->extents_from);
+	return ret;
 }
 
 /*
@@ -280,6 +291,7 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 
 	const struct hash_params *p = &sh->cfg.hash;
 	struct resume_unit u = { .fileid = fileid, .usable = usable,
+				 .kinds = hash_core_kinds(p),
 				 .blocks_from = p->block_hashes ? cp.loff : 0,
 				 .extents_from = p->extent_hashes ? cp.loff : 0 };
 

@@ -15,8 +15,8 @@ Before each of seven runs up to four times something is written, replaced by
 rename(), renamed (or two files swapped, or three rotated), reflinked or deleted.
 Batch and window sizes are random, so groups span both. A third of the runs are
 unlike the others: without -d, with other --dedupe-options, with a file excluded
-or below the minimum size, or stopped in the scan or the dedupe (needs a build
-with test hooks). Three ordinary runs settle the tree; a fourth must free nothing
+or below the minimum size, stopped in the scan or the dedupe, or both (needs a
+build with test hooks). Three ordinary runs settle the tree; a fourth must free nothing
 and leave the rows alone, and then the fresh hashfile must have nothing to free
 either. After each run no content may have more than two sets of kept extent rows,
 and no file extent rows it does not claim.
@@ -84,6 +84,7 @@ class Tree:
         os.makedirs(self.dir)
         self.pool = [self.rng.randbytes(64 * KIB) for _ in range(6)]
         self.files, self.log = {}, []
+        self.stopped = self.freed = 0       # runs
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -145,24 +146,24 @@ class Tree:
         self.log.append("rename " + " ".join(f"{a}>{b}" for a, b in move))
 
     def one_off(self):
-        """A run unlike the others: options and environment of one that stores
-        less, sees less, or is stopped halfway."""
+        """A run unlike the others: options of one that stores less or sees less,
+        or one that is stopped halfway, or both."""
         rng = self.rng
         # Under --partial a run without it is the odd one.
         less = "ordinary" if self.args.partial else "whole files"
-        what = rng.choice(("scan only", "partial", less, "exclude",
-                           "min size", "stopped scan", "stopped scan",
-                           "stopped dedupe", "stopped dedupe"))
-        n = str(rng.randint(1, 3))
+        what = rng.choice(("scan only", "partial", less, "exclude", "min size",
+                           "run", "run", "run"))
+        env = {}
+        if what == "run" or rng.random() < 0.4:
+            env = {rng.choice(("DUPEREMOVE_INTERRUPT_AFTER",
+                               "DUPEREMOVE_INTERRUPT_AFTER_BATCHES")):
+                   str(rng.randint(1, 3))}
         return what, {
             "partial": ["--dedupe-options=partial"],
             "whole files": ["--dedupe-options=only_whole_files"],
             "exclude": ["--exclude", rng.choice(sorted(self.files) or ["0"])],
             "min size": ["-m", "100K"],
-        }.get(what, []), {
-            "stopped scan": {"DUPEREMOVE_INTERRUPT_AFTER": n},
-            "stopped dedupe": {"DUPEREMOVE_INTERRUPT_AFTER_BATCHES": n},
-        }.get(what, {})
+        }.get(what, []), env
 
     def run(self, hashfile=None, odd=False):
         """Dedupe; the bytes it freed, as the summary prints them."""
@@ -182,13 +183,17 @@ class Tree:
         # A run with less to do than its hook counts to ends as any other.
         if p.returncode and not (env and p.returncode == 130):
             raise Bad(f"{what} exited {p.returncode}: {p.stdout[-300:]}")
-        self.log.append(" ".join([what, *more, *env.values()]) +
-                        (f" = {p.returncode}" if env else ""))
+        self.stopped += p.returncode == 130
+        self.log.append(" ".join([what, *more, *(
+            f"{k.replace('DUPEREMOVE_', '')}={v}"
+            for k, v in env.items())]) + (f" = {p.returncode}" if env else ""))
         if odd:
             return None
         for line in p.stdout.splitlines():
             if line.split()[:1] == ["Reclaimed"]:
-                return " ".join(line.split()[1:3])
+                freed = " ".join(line.split()[1:3])
+                self.freed += freed != "0 B"
+                return freed
         raise Bad("no 'Reclaimed' line")
 
     def query(self, sql):
@@ -235,27 +240,27 @@ class Tree:
 
 
 def outcome(args, oans, work, seed, tag):
-    """What is wrong with tree `seed` under `oans`, a Bad or None; its log."""
+    """What is wrong with tree `seed` under `oans`, a Bad or None; the Tree."""
     top = tempfile.mkdtemp(prefix=f"{seed}-{tag}-", dir=work)
     tree = Tree(args, oans, top, seed)
     try:
         tree.check()
-        return None, tree.log
+        return None, tree
     except Bad as e:
-        return e, tree.log
+        return e, tree
     finally:
         shutil.rmtree(top)
 
 
 def one_tree(args, work, seed):
-    """What is wrong with it, and whether the base has it too."""
-    bad, log = outcome(args, args.oans, work, seed, "new")
+    """What is wrong with it, whether the base has it too, and the Tree."""
+    bad, tree = outcome(args, args.oans, work, seed, "new")
     if not bad:
-        return None, False
+        return None, False, tree
     base = args.base and outcome(args, args.base, work, seed, "base")[0]
     print(f"{seed}: {bad}{f' (base: {base or "ok"})' if args.base else ''}\n"
-          f"    {'; '.join(log)}", flush=True)
-    return bad, bool(base)
+          f"    {'; '.join(tree.log)}", flush=True)
+    return bad, bool(base), tree
 
 
 def main():
@@ -289,11 +294,18 @@ def main():
     finally:
         pool.shutdown(cancel_futures=True)
         shutil.rmtree(work, ignore_errors=True)
-    bad, both = [b for b, _ in got if b], sum(b for _, b in got)
+    bad, both = [g[0] for g in got if g[0]], sum(g[1] for g in got)
+    stopped = sum(g[2].stopped for g in got)
+    freed = sum(g[2].freed for g in got)
     lost = sum(isinstance(b, Lost) for b in bad)
     print(f"{len(bad)} of {len(trees)} trees bad" +
           (f", {both} of them with the base too" if args.base else "") +
           (f"; {args.lost_ok:g}% may lose something" if args.lost_ok else ""))
+    print(f"{freed} runs freed something, {stopped} were interrupted")
+    if not args.tree and not (freed and stopped):
+        print("nothing deduped or nothing interrupted: this checked nothing "
+              "(a build without test hooks?)")
+        return 1
     return int(len(bad) > lost or lost * 100 > args.lost_ok * len(trees))
 
 
