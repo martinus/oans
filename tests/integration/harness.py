@@ -265,8 +265,9 @@ def _is_wrapper_script(path):
 
 # Under make integration-valgrind, DUPEREMOVE is a shell wrapper: a signal sent
 # to the child reaches the script, not oans. For tests that signal oans.
+UNDER_WRAPPER = _is_wrapper_script(DUPEREMOVE)
 requires_real_binary = unittest.skipIf(
-    _is_wrapper_script(DUPEREMOVE),
+    UNDER_WRAPPER,
     "DUPEREMOVE is a wrapper script, not the binary")
 
 

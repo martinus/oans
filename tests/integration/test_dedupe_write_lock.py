@@ -14,7 +14,10 @@ DUPEREMOVE_DEDUPE_DELAY_MS makes each group wait before its dedupe, which is
 the long FIDEDUPERANGE: with one dedupe thread, each group's rows are written
 and the next group is minutes, here seconds, away. Three groups, so the gap
 after the timer's first commit is measured too: a timer that missed the news
-of the next transaction (a lost wakeup) bounded only the first.
+of the next transaction (a lost wakeup) bounded only the first. The files of a
+group share one extent and are not equal: the rows of whole-file groups are only
+collected, and written at the batch's end, so with those no transaction was open
+and the test passed without the timer.
 Another connection probes the write lock the whole run (BEGIN IMMEDIATE with
 no busy timeout) and the longest stretch it found taken must stay far below
 the delay.
@@ -25,17 +28,17 @@ import sqlite3
 import subprocess
 import time
 
-from harness import (DUPEREMOVE, DuperemoveTest, files_share,
+from harness import (DUPEREMOVE, DuperemoveTest, UNDER_WRAPPER,
                      requires_reflink, skip_without_hooks)
 
 KiB = 1024
-DELAY_MS = 2000
+# Each second is 3 s of the suite's parallel phase, which this test sets. Under
+# valgrind a short transaction can take 1.5 s on a loaded CI runner.
+DELAY_MS = 5000 if UNDER_WRAPPER else 2000
 # The probe's verdict: the old code held the lock for at least DELAY_MS at a
-# stretch (no timer 4.0 s, a timer with the lost wakeup 2.0 s); the timer
-# commits after 100 ms (up to 0.2 s measured, under valgrind too). 1 s tells them
-# apart on a loaded box. Each second of DELAY_MS is 3 s of the suite's
-# parallel phase, which this test sets.
-LONGEST_OK = 1.0
+# stretch (no timer twice that, a timer with the lost wakeup once); the timer
+# commits after 100 ms.
+LONGEST_OK = 0.75 * DELAY_MS / 1000
 GROUPS = ("g1", "g2", "g3")
 
 
@@ -58,9 +61,10 @@ def _write_lock_taken(path):
 class DedupeWriteLockTest(DuperemoveTest):
     def test_the_write_lock_is_free_while_no_group_is_written(self):
         for group in GROUPS:
-            data = os.urandom(256 * KiB)
-            self.write(f"tree/{group}-a", data)
-            self.write(f"tree/{group}-b", data)
+            tail = os.urandom(256 * KiB)
+            for f in "ab":
+                self.head_and_tail(f"tree/{group}-{f}",
+                                   os.urandom(64 * KiB), tail)
         self.sync()
         env = {"DUPEREMOVE_DEDUPE_DELAY_MS": str(DELAY_MS)}
         skip_without_hooks(env)
@@ -98,8 +102,8 @@ class DedupeWriteLockTest(DuperemoveTest):
         self.assertEqual(0, proc.returncode, out)
         # Every group was deduped, so the delay ran each time.
         for group in GROUPS:
-            self.assertTrue(files_share(self.path(f"tree/{group}-a"),
-                                        self.path(f"tree/{group}-b")),
-                            f"{group} was not deduped:\n{out}")
+            self.assertShared(self.path(f"tree/{group}-a"),
+                              self.path(f"tree/{group}-b"),
+                              f"{group} was not deduped:\n{out}")
         self.assertLess(longest, LONGEST_OK,
                         f"the write lock was held {longest:.1f}s on end")
