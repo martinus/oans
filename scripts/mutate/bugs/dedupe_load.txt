@@ -600,8 +600,7 @@ static void sink_flush(void *arg)
 # It goes before the live file does, whose rows are then deleted. Caught by
 # test_a_loaded_file_says_whether_its_hashes_are_worth_keeping.
 <<<
-	(*file)->may_keep = !(row->flags & FILE_RO_SUBVOL) &&
-			    (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
+	(*file)->may_keep = row_may_keep_extents(row->flags);
 ===
-	(*file)->may_keep = (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
+	(*file)->may_keep = row_may_keep_extents(row->flags & ~FILE_RO_SUBVOL);
 >>>

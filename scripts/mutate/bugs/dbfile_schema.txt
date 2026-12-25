@@ -690,9 +690,9 @@ name = 'config') or "
 # every member the kernel took has its row written, marked or not
 # Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
+"where id = ?1 and (flags & ?2 <> ?2 or flags & ?3);"
 ===
-"update files set flags = flags & ~?2 where id = ?1;"
+"where id = ?1;"
 >>>
 
 # ------------------------------------------------- an older row's hashes
@@ -841,4 +841,13 @@ name = 'config') or "
 "	and exists (select 1 from extents where fileid = c.id));"
 ===
 "	and c.flags & 2048 and not (c.flags & 1));"
+>>>
+
+# an event clears no bit that is set
+# Not shipped. Caught by
+# test_dbfile_a_row_event_changes_the_row_as_the_rules_say.
+<<<
+"where id = ?1 and (flags & ?2 <> ?2 or flags & ?3);"
+===
+"where id = ?1 and flags & ?2 <> ?2;"
 >>>

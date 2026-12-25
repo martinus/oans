@@ -1413,9 +1413,11 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "from files f where f.id = ?1;"
 	dbfile_prepare_stmt(stored_hash_kinds, STORED_HASH_KINDS);
 
-#define CLEAR_FILE_FLAGS						\
-"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
-	dbfile_prepare_stmt(clear_file_flags, CLEAR_FILE_FLAGS);
+	/* Set ?2 and clear ?3 (row_change()), writing no row that has it so. */
+#define CHANGE_FILE_FLAGS						\
+"update files set flags = (flags | ?2) & ~?3 "				\
+"where id = ?1 and (flags & ?2 <> ?2 or flags & ?3);"
+	dbfile_prepare_stmt(change_file_flags, CHANGE_FILE_FLAGS);
 
 	/* Snapshot-aware scan (#206). The donor's stored extent rows are the
 	 * record array its fiemap reported, so they double as the exact

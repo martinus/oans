@@ -360,6 +360,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_may_have_copy_asks_for_a_copy);
 	MU_RUN(test_dbfile_removing_extent_hashes_clears_their_flag);
 	MU_RUN(test_dbfile_dropping_block_hashes_clears_their_flag);
+	MU_RUN(test_dbfile_a_row_event_changes_the_row_as_the_rules_say);
+	MU_RUN(test_dbfile_the_sql_reads_the_flags_as_the_rules_do);
 	MU_RUN(test_dbfile_a_lookup_runs_in_the_handles_lookaside);
 	MU_RUN(test_a_refused_write_is_reported_rather_than_swallowed);
 	MU_RUN(test_reads_still_answer_while_writes_are_refused);
@@ -423,6 +425,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_stats_a_slow_hold_says_what_held_the_lock);
 	/* The scan's helpers: the 128-bit key set behind the seen-inode set
 	 * and the donor table, the --exclude set, the skip counters. */
+	MU_RUN(test_row_state_each_event_changes_these_bits);
+	MU_RUN(test_row_state_events_leave_the_scans_findings);
+	MU_RUN(test_row_state_no_event_keeps_rows_the_file_has_not);
+	MU_RUN(test_row_state_a_deduped_file_waits_for_its_copies_to_go);
+	MU_RUN(test_row_state_a_file_is_hashed_for_a_kind_it_lacks);
+	MU_RUN(test_row_state_a_refusal_or_a_hole_costs_no_hashing);
+	MU_RUN(test_row_state_a_snapshot_keeps_no_extent_rows);
 	MU_RUN(test_range_set_counts_each_position_once);
 	MU_RUN(test_prop_range_set_is_a_set_of_positions);
 	MU_RUN(test_range_set_fills_its_leaves);

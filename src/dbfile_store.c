@@ -13,7 +13,7 @@
 #include "csum.h"
 #include "debug.h"
 #include "fiemap.h"
-#include "file_flags.h"
+#include "row_state.h"
 #include "term.h"
 #include "util.h"
 #include "dbfile.h"
@@ -143,8 +143,7 @@ int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid)
 
 	if (ret)
 		return ret;
-	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
-						   FILE_EXTENTS_KEPT);
+	return dbfile_row_event(db, fileid, ROW_EXTENTS_DROPPED);
 }
 
 int dbfile_remove_block_hashes(struct dbhandle *db, int64_t fileid)
@@ -159,8 +158,7 @@ int dbfile_remove_block_hashes(struct dbhandle *db, int64_t fileid)
 
 int dbfile_keep_extent_hashes(struct dbhandle *db, int64_t fileid)
 {
-	return dbfile_add_file_flags(db, fileid, FILE_EXTENT_HASHES |
-						 FILE_EXTENTS_KEPT);
+	return dbfile_row_event(db, fileid, ROW_EXTENTS_KEPT);
 }
 
 int dbfile_copy_keeps_extents(struct dbhandle *db, int64_t fileid,
@@ -505,7 +503,7 @@ static int requeue_file(struct dbhandle *db, const struct dbfile_requeue *file,
 
 	if (!ret)
 		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
-					 FILE_DEDUPE_REFUSED : 0);
+					 row_change(ROW_REFUSED).set : 0);
 	if (ret) {
 		perror_sqlite(ret, "binding values");
 		return ret;
@@ -557,11 +555,8 @@ int dbfile_set_has_hole(struct dbhandle *db, const struct dbfile_has_hole *files
 	if (ret)
 		return ret;
 	for (unsigned int i = 0; !ret && i < n; i++)
-		ret = files[i].has_hole ?
-			dbfile_add_file_flags(db, files[i].fileid,
-					      FILE_HAS_HOLE) :
-			dbfile_clear_file_flags(db, files[i].fileid,
-						FILE_HAS_HOLE);
+		ret = dbfile_row_event(db, files[i].fileid, files[i].has_hole ?
+				       ROW_GOT_HOLE : ROW_LOST_HOLES);
 	return end_trans(db, ret);
 }
 
@@ -617,11 +612,12 @@ bool dbfile_may_have_copy(struct dbhandle *db, int64_t fileid)
 	return sqlite3_column_int(stmt, 0);
 }
 
-int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
-			    unsigned int flags)
+int dbfile_row_event(struct dbhandle *db, int64_t fileid, enum row_event event)
 {
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.clear_file_flags;
-	return run_by_fileid_arg(stmt, fileid, flags);
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.change_file_flags;
+	struct row_change c = row_change(event);
+
+	return run_with_numbers(stmt, (uint64_t[]){ fileid, c.set, c.clear }, 3);
 }
 
 int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,

@@ -102,18 +102,18 @@
 # every file for up to date and finds nothing. Caught by
 # test_dbfile_dropping_block_hashes_clears_their_flag.
 <<<
-"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
+		 "update files set flags = flags & ~%u where flags & %u",
 ===
-"update files set flags = flags | " G_STRINGIFY(FILE_BLOCK_HASHES)	\
+		 "update files set flags = flags | %u where flags & %u",
 >>>
 
 # dropping the block hashes clears every other flag too
 # Not a shipped bug: every file is rechecked and rehashed on the next run, and a
 # read-only member is no longer preferred as the source. Caught by the same test.
 <<<
-"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
+		 "update files set flags = flags & ~%u where flags & %u",
 ===
-"update files set flags = 0 & " G_STRINGIFY(FILE_BLOCK_HASHES)		\
+		 "update files set flags = 0 & %u where flags & %u",
 >>>
 
 # with no block hash stored the rows go on claiming them

@@ -141,7 +141,7 @@
 <<<
 	if (!ret)
 		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
-					 FILE_DEDUPE_REFUSED : 0);
+					 row_change(ROW_REFUSED).set : 0);
 ===
 	if (!ret)
 		ret = sqlite3_bind_int64(stmt, 4, 0);
@@ -180,8 +180,7 @@
 # without a row for the extent pass to find it by. Caught by
 # test_dbfile_removing_extent_hashes_clears_their_flag.
 <<<
-	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
-						   FILE_EXTENTS_KEPT);
+	return dbfile_row_event(db, fileid, ROW_EXTENTS_DROPPED);
 ===
 	return 0;
 >>>
@@ -201,12 +200,12 @@
 	return sqlite3_column_int(stmt, 0);
 }
 
-int dbfile_clear_file_flags(
+int dbfile_row_event(
 ===
 	return !sqlite3_column_int(stmt, 0);
 }
 
-int dbfile_clear_file_flags(
+int dbfile_row_event(
 >>>
 
 # ---------------------------------------------------------------- #475
@@ -216,9 +215,9 @@ int dbfile_clear_file_flags(
 # a file that lost its holes gets the flag as well
 # Caught by test_dedupe_sink_hashfile_writes_the_holes_at_the_end.
 <<<
-		ret = files[i].has_hole ?
+files[i].has_hole ?
 ===
-		ret = files[i].has_hole || files[i].fileid ?
+files[i].has_hole || files[i].fileid ?
 >>>
 
 # a row the range covers in part keeps its address
@@ -237,8 +236,16 @@ int dbfile_clear_file_flags(
 # rows that were deleted are said to be kept
 # Caught by test_dedupe_sink_hashfile_keeps_two_sets_of_rows_per_group.
 <<<
-	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES |
-						   FILE_EXTENTS_KEPT);
+	return dbfile_row_event(db, fileid, ROW_EXTENTS_DROPPED);
 ===
-	return dbfile_clear_file_flags(db, fileid, FILE_EXTENT_HASHES);
+	return dbfile_row_event(db, fileid, ROW_EXTENTS_KEPT);
+>>>
+
+# an event sets its bits and clears none
+# Not shipped. Caught by
+# test_dbfile_a_row_event_changes_the_row_as_the_rules_say.
+<<<
+	return run_with_numbers(stmt, (uint64_t[]){ fileid, c.set, c.clear }, 3);
+===
+	return run_with_numbers(stmt, (uint64_t[]){ fileid, c.set, 0 }, 3);
 >>>

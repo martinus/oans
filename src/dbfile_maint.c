@@ -15,7 +15,7 @@
 
 #include "util.h"
 #include "debug.h"
-#include "file_flags.h"
+#include "row_state.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
 
@@ -68,13 +68,16 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 	 * Also with no block hash stored: a binary that did not know the flag
 	 * may have dropped them.
 	 */
-#define CLEAR_BLOCK_HASHES_FLAG						\
-"update files set flags = flags & ~" G_STRINGIFY(FILE_BLOCK_HASHES)	\
-" where flags & " G_STRINGIFY(FILE_BLOCK_HASHES)
+	unsigned int gone = row_change(ROW_BLOCKS_DROPPED).clear;
+	char clear_flag[80];
+
+	snprintf(clear_flag, sizeof(clear_flag),
+		 "update files set flags = flags & ~%u where flags & %u",
+		 gone, gone);
 	if (dbfile_begin_trans(db->db))
 		return -1;
 	if (dbfile_exec(db->db, "delete from blocks") ||
-	    dbfile_exec(db->db, CLEAR_BLOCK_HASHES_FLAG) ||
+	    dbfile_exec(db->db, clear_flag) ||
 	    dbfile_commit_trans(db->db)) {
 		dbfile_abort_trans(db->db);
 		return -1;
