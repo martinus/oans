@@ -28,13 +28,13 @@ import sqlite3
 import subprocess
 import time
 
-from harness import (DUPEREMOVE, DuperemoveTest, _is_wrapper_script,
+from harness import (DUPEREMOVE, DuperemoveTest, UNDER_WRAPPER,
                      requires_reflink, skip_without_hooks)
 
 KiB = 1024
 # Each second is 3 s of the suite's parallel phase, which this test sets. Under
 # valgrind a short transaction can take 1.5 s on a loaded CI runner.
-DELAY_MS = 5000 if _is_wrapper_script(DUPEREMOVE) else 2000
+DELAY_MS = 5000 if UNDER_WRAPPER else 2000
 # The probe's verdict: the old code held the lock for at least DELAY_MS at a
 # stretch (no timer twice that, a timer with the lost wakeup once); the timer
 # commits after 100 ms.

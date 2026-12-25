@@ -27,7 +27,7 @@ at a time once the pool has drained.
 A test past --timeout is hung: faulthandler dumps its Python stack, the runner
 SIGKILLs its worker and every process below it (a hung oans too), reports a
 FAIL naming the test with that stack, starts a fresh worker and runs on. The
-slowest test takes ~6 s, ~15 s under CI's valgrind leg, so 120 s is a hang
+slowest test takes ~6 s, ~25 s under CI's valgrind leg, so 120 s is a hang
 on any leg. The hung test's scratch dir stays: its tearDown never ran. A
 process that left the tree before the kill (double-forked, re-parented to init
 or a subreaper) escapes it. A worker that dies (a test's os._exit, a segfault)
