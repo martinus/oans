@@ -194,6 +194,11 @@ struct scan_hash {
 	struct scan_workq	q;
 	/* Bytes of one file hashed between checkpoints (#159). */
 	uint64_t		checkpoint_interval;
+	/*
+	 * The clock files' ctimes are taken from, before the first file is
+	 * hashed: one changed since takes no copy (may_take_copy()).
+	 */
+	uint64_t		change_clock_start;
 	/* Test hooks: DUPEREMOVE_CHECKPOINT_STOP and _PAUSE (scan_hash.c). */
 	unsigned int		checkpoint_stop_after;
 	unsigned int		checkpoint_pause_at;

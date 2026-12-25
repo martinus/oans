@@ -274,6 +274,32 @@
 	*may_copy = true;
 >>>
 
+# A clone made during the scan takes a copy
+# Its donor may have been rewritten in place, or its extents freed and used
+# again, after the donor was read; documented as not covered since #206.
+# Caught by test_a_file_changed_since_the_scan_began_takes_no_copy.
+<<<
+	return w->ok && w->version.ctime < sh->change_clock_start;
+===
+	return true;
+>>>
+
+# One changed in the tick the scan began in takes a copy
+# Caught by the same test.
+<<<
+	return w->ok && w->version.ctime < sh->change_clock_start;
+===
+	return w->ok && w->version.ctime <= sh->change_clock_start;
+>>>
+
+# The scan's clock is never read
+# Not a wrong digest: no file is ever copied. Caught by
+# test_the_scan_knows_when_it_began.
+<<<
+		.change_clock_start = change_clock_ns(),
+===
+>>>
+
 # A file changed in the current clock tick has a version
 # Another change in the tick leaves the same one. Caught by
 # test_donor_watch_needs_a_settled_file.

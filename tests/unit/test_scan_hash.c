@@ -596,6 +596,7 @@ static void hf_init_n(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
 	fs->hash.cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
 	fs->hash.cfg.hash.zero_max = HASH_ZERO_MAX;
 	fs->hash.cfg.hash.extent_hashes = true;
+	fs->hash.change_clock_start = change_clock_ns();
 }
 
 static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
@@ -1315,6 +1316,53 @@ MU_TEST(test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once) {
 		return;
 	}
 	mu_check(took >= 0);
+}
+
+/*
+ * A clone that was made, or whose storage was written, after the scan began is
+ * hashed: a file hashed earlier in the run may have held those extents with
+ * other bytes, rewritten in place (nodatacow) or freed and used again since. One
+ * unchanged since before the scan takes the copy.
+ */
+MU_TEST(test_a_file_changed_since_the_scan_began_takes_no_copy) {
+	const size_t size = 64 * 1024;
+	char dir[PATH_MAX], path[PATH_MAX];
+	uint64_t copied[2] = {0};
+	bool mapped = true;
+
+	scratch_make(dir, "since");
+	hf_shared = true;
+	for (unsigned int i = 0; i < 2; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		_cleanup_(freep) struct fiemap *fm =
+			hf_noise_file(dir, "f", size, path);
+		struct pscan_thread slot = {0};
+		struct csum_worker wk;
+		struct stat st;
+		int64_t ids[2];
+
+		hf_init_n(&fs, &wk, ids, 2, 933600 + 10 * i, &slot);
+		if (stat(path, &st))
+			abort();
+		/* In the same tick of the clock is not before it. */
+		fs.hash.change_clock_start = time_ns(st.st_ctim.tv_sec,
+						     st.st_ctim.tv_nsec) + i;
+		/* The donor is the file itself, hashed under another id. */
+		hf_hash(&wk, ids[0], path, size);
+		mapped = mapped && fm && fs.layout.donors.count == 1;
+		hf_hash(&wk, ids[1], path, size);
+		copied[i] = layout_copy_get_stats(&fs.layout).files;
+		layout_copy_free(&fs.layout);
+	}
+	hf_shared = false;
+	scratch_remove(dir);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	mu_assert_int_eq(0, copied[0]);
+	mu_assert_int_eq(1, copied[1]);
 }
 
 /*

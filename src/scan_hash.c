@@ -1207,6 +1207,20 @@ static bool donor_unchanged(const struct donor_watch *w, int fd)
 }
 
 /*
+ * Whether the file the watch is on may take over a donor's hashes: only one
+ * last changed before this scan hashed anything. It has held its extents since,
+ * so they were not rewritten in place, nor freed and used again, between the
+ * donor's reads and this file's map, and equal records are the same bytes. (What
+ * moves a file without a new ctime, a dedupe or a defrag, can still get around
+ * this.) A snapshot's copy has its original's ctime, however new the snapshot.
+ */
+static bool may_take_copy(const struct scan_hash *sh,
+			  const struct donor_watch *w)
+{
+	return w->ok && w->version.ctime < sh->change_clock_start;
+}
+
+/*
  * Put the file in the batch as a copy, if one with the same @key was hashed.
  * Then the unit owns @file and the map. Everything it needs is in hand (the map
  * is there because the core hashes per extent), so a miss costs the key and one
@@ -1393,6 +1407,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file,
 	has_layout_key = layout_copy_key(cfg->layout, hc.fiemap, hc.filesize,
 					 &watch.version, layout_key);
 	if (has_layout_key && may_copy && !file->resume &&
+	    may_take_copy(sh, &watch) &&
 	    copy_queued(wk, file, &hc, job.fd, layout_key)) {
 		/* The batch has the file, and counts it once it is written. */
 		clean_file = NULL;
@@ -1722,6 +1737,7 @@ void scan_hash_start(struct scan_hash *sh, const struct scan_hash_cfg *c)
 		.cfg = *c,
 		.checkpoint_interval = CHECKPOINT_INTERVAL_BYTES,
 		.batch_wait_us = HASH_BATCH_WAIT_US,
+		.change_clock_start = change_clock_ns(),
 	};
 	g_mutex_init(&sh->q.lock);
 	g_cond_init(&sh->q.cond);

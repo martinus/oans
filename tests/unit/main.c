@@ -113,6 +113,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
 	MU_RUN(test_a_walk_that_never_ran_is_freed_with_the_scan);
 	MU_RUN(test_the_layout_copy_needs_extent_hashes);
+	MU_RUN(test_the_scan_knows_when_it_began);
 	MU_RUN(test_batched_rows_are_written_under_one_lock_and_queued_in_order);
 	MU_RUN(test_a_full_row_batch_is_written_at_once);
 	MU_RUN(test_a_batch_holding_a_big_file_is_written_at_once);
@@ -214,6 +215,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_an_interrupted_worker_writes_the_copies_it_holds);
 	MU_RUN(test_a_file_whose_donor_is_gone_is_hashed_and_counted_once);
 	MU_RUN(test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once);
+	MU_RUN(test_a_file_changed_since_the_scan_began_takes_no_copy);
 	MU_RUN(test_a_small_file_is_keyed_only_if_all_its_extents_are_shared);
 	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);
