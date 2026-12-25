@@ -115,6 +115,13 @@ jobs:
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 
+      # Random trees that change between runs (#469): the bugs no single
+      # scenario above was written for.
+      - name: Many runs against a fresh hashfile
+        run: make fresh-sweep
+        env:
+          DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
+
   # Same build + suites, but under valgrind's memcheck. Kept as its own job so
   # the fast legs above still give quick feedback; this one is ~7x slower but
   # catches use-after-free / leaks the plain suite reads straight past (it found

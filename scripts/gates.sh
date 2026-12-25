@@ -27,6 +27,8 @@
 #   tsan      SANITIZE=thread CC=clang unit tests, fails on any TSAN report
 #   valgrind  unit suite under memcheck, the CI command
 #   mutation  bug files whose `# file:` target (or the bug file) changed vs base
+#   sweep     make fresh-sweep: many runs over changing trees lose nothing that
+#             one run with a fresh hashfile finds
 #   verify    scripts/verify.sh; retried once, a pass on retry is reported
 #   ab        only with --ab: scripts/ab-compare.py against --base (refactors)
 #   perf      only with --perf: bench.py realistic,many warm against --base
@@ -56,7 +58,7 @@ cd "$top" || exit 2
 # shellcheck source=/dev/null
 [ -f scripts/devenv.sh ] && . scripts/devenv.sh
 
-ALL_LEGS="gcc clang pie debug asan tsan valgrind mutation verify"
+ALL_LEGS="gcc clang pie debug asan tsan valgrind mutation sweep verify"
 legs=$ALL_LEGS
 base=""
 full_mutation=0
@@ -188,6 +190,7 @@ leg_cmd() {
 	mutation)
 		if [ "$mut_count" = 0 ]; then echo "echo 'no bug file targets a changed source'"; return; fi
 		echo "python3 scripts/mutate/replay.py --lanes $J $mut_files" ;;
+	sweep) echo "$MK oans && make fresh-sweep" ;;
 	verify) echo "scripts/verify.sh || { echo '=== verify failed, retrying once ==='; echo RETRIED > \"\$LOG.retry\"; scripts/verify.sh; }" ;;
 	ab) echo "$MK oans && python3 scripts/ab-compare.py --base $basebin --new ./oans" ;;
 	perf) echo "make -j$J oans && python3 scripts/bench.py -p realistic,many --warm -r 5 --bin base=$basebin --bin new=./oans" ;;
@@ -281,7 +284,7 @@ for l in $legs; do
 		continue
 	fi
 	echo; echo "--- $l: last matching lines of $root/$l.log"
-	grep -nE '(error|warning):|Error|FAIL|failed|SURVIVED|^DIFF|^  (exit|stdout|stderr|dump):|WARNING: ThreadSanitizer|ERROR SUMMARY: [1-9]|definitely lost: [1-9]|Assertion|not self-contained|lint-arch:|do not apply|not a commit' \
+	grep -nE '(error|warning):|Error|FAIL|failed|SURVIVED|^DIFF|^  (exit|stdout|stderr|dump):|WARNING: ThreadSanitizer|ERROR SUMMARY: [1-9]|definitely lost: [1-9]|Assertion|not self-contained|lint-arch:|do not apply|not a commit|trees bad|^[0-9]+: ' \
 		"$root/$l.log" | grep -vE '^[0-9]+:(cc|gcc|clang)( |$)' | tail -25
 done
 echo

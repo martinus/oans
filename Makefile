@@ -272,6 +272,14 @@ TEST_RUN_ARGS = -j $(TEST_JOBS) $(if $(TEST_DURATIONS),--durations=$(TEST_DURATI
 integration: oans
 	$(SANITIZE_RUN) DUPEREMOVE=./oans python3 tests/run.py $(TEST_RUN_ARGS)
 
+# Many runs over random changing trees against one with a fresh hashfile. The
+# block search has known limits that cost it 1.5% of the trees (find-dupes.md),
+# so the partial half allows some; before #469 it was 9%.
+.PHONY: fresh-sweep
+fresh-sweep: oans
+	python3 scripts/fresh-sweep.py -n 400
+	python3 scripts/fresh-sweep.py -n 400 --partial --lost-ok 5
+
 # Same end-to-end suite, but every oans invocation runs under valgrind memcheck
 # (via tests/valgrind-wrap.sh). Findings go to per-pid logs; a non-empty log
 # means a real error/leak, so we fail if any survived. ~7x slower than plain
@@ -379,8 +387,8 @@ check-all:
 	@command -v $(SAN_CC) >/dev/null 2>&1 || \
 		{ echo "check-all needs $(SAN_CC) for the sanitizer legs (override with SAN_CC=)"; exit 1; }
 	@command -v valgrind >/dev/null 2>&1 || { echo "check-all needs valgrind"; exit 1; }
-	@echo "=== [1/5] build + lint + unit + integration ==="
-	$(MAKE) clean && $(MAKE) check
+	@echo "=== [1/5] build + lint + unit + integration + sweep ==="
+	$(MAKE) clean && $(MAKE) check && $(MAKE) fresh-sweep
 	@echo "=== [2/5] AddressSanitizer ==="
 	$(MAKE) clean && $(MAKE) integration SANITIZE=address CC=$(SAN_CC)
 	@echo "=== [3/5] UndefinedBehaviorSanitizer ==="
