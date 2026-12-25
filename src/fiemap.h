@@ -147,7 +147,7 @@ void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len);
 
 /*
  * One version of one inode's content, for fiemap_layout_key(). Times are in
- * nanoseconds, compared for equality only.
+ * nanoseconds (time_ns()), and the key compares them for equality only.
  *
  * A snapshot's copy of a file keeps all three. Whatever changes what a file
  * holds moves its ctime (write, truncate, a cloned range), and no call sets
