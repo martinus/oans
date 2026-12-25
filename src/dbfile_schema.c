@@ -257,7 +257,9 @@ out:
 /* Whether this binary reads the format of one of our hashfiles; says why not. */
 static bool dbfile_check(const char *filename, const struct dbfile_config *cfg)
 {
-	if (cfg->major != DB_FILE_MAJOR || cfg->minor != DB_FILE_MINOR) {
+	/* A lower minor is read and written as what it is (DB_FILE_MINOR). */
+	if (cfg->major != DB_FILE_MAJOR || cfg->minor < 0 ||
+	    cfg->minor > DB_FILE_MINOR) {
 		eprintf("Hash db version mismatch (mine: %d.%d, file: %d.%d)\n",
 			DB_FILE_MAJOR, DB_FILE_MINOR, cfg->major, cfg->minor);
 		return false;
@@ -341,10 +343,11 @@ static int create_tables(sqlite3 *db)
 		goto out;
 
 /*
- * path_hash is csum_path(filename): a compact 64-bit stand-in for the full
- * path in the uniqueness index. The path text is still stored (files must be
- * opened by name to dedupe), but UNIQUE is enforced on the hash so its
- * automatic index costs 8 bytes/row instead of a second copy of every path.
+ * path_hash is csum_path_clustered(filename), or csum_path(filename) in a 5.0
+ * hashfile (DB_FILE_MINOR): a compact 64-bit stand-in for the full path in the
+ * uniqueness index. The path text is still stored (files must be opened by name
+ * to dedupe), but UNIQUE is enforced on the hash so its automatic index costs 8
+ * bytes/row instead of a second copy of every path.
  */
 #define	CREATE_TABLE_FILES						\
 "CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY NOT NULL, "	\
@@ -603,13 +606,6 @@ static int dbfile_set_modes(sqlite3 *db, bool readonly)
 }
 
 /*
- * Set when this run built the hashfile from scratch - a brand-new file or one
- * recreated after a failed check. Such a file is written at insert density with
- * no freelist, so dbfile_maybe_vacuum() forces a one-off compaction for it.
- */
-bool hashfile_rebuilt;
-
-/*
  * Drop every table and view, and the indexes with them. `files` goes last: once
  * no table references it, SQLite drops it without deleting its rows one by one.
  */
@@ -720,11 +716,11 @@ static int needs_rebuild(sqlite3 *db, const char *filename, enum open_mode mode,
  *
  * A rebuild keeps what a scheduled job replays: the scan configuration - one
  * that cannot be read stops it - and the block size, unless this run was given
- * one.
+ * one. It does not keep the format's minor: the new file has the newest.
  */
 static int prepare_in_trans(sqlite3 *db, const char *filename,
 			    const struct open_spec *spec,
-			    enum hashfile_kind kind)
+			    enum hashfile_kind kind, int *minor)
 {
 	bool fresh = kind == HASHFILE_NEW, rebuild = kind == HASHFILE_OLD;
 	struct dbfile_config cfg;
@@ -773,7 +769,6 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
 	scan_config_free(&sc);
 	if (ret)
 		return ret;
-	hashfile_rebuilt |= fresh;
 
 	if (cfg.blocksize != blocksize) {
 		vprintf("Using blocksize %uK from hashfile (%uK "
@@ -782,10 +777,13 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
 		blocksize = cfg.blocksize;
 	}
 
+	*minor = cfg.minor;
+
 	/* May store the default config, if fields were missing
 	 * or if the database did not exist
 	 */
-	return __dbfile_sync_config(db, &cfg);
+	ret = dbfile_store_format(db, &cfg);
+	return ret ? ret : __dbfile_sync_config(db, &cfg);
 }
 
 /*
@@ -801,10 +799,11 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
  * before it: another oans may have created or rebuilt it while this one waited
  * for the lock, and rebuilding it again would drop that run's rows.
  *
- * Returns 0, an SQLite error, or -1 when it has said why.
+ * Returns 0 and the format's minor version in *minor, an SQLite error, or -1
+ * when it has said why.
  */
 static int dbfile_prepare(sqlite3 *db, const char *filename,
-			  const struct open_spec *spec)
+			  const struct open_spec *spec, int *minor)
 {
 	enum hashfile_kind kind;
 	int64_t app_id;
@@ -820,8 +819,10 @@ static int dbfile_prepare(sqlite3 *db, const char *filename,
 	if (spec->mode == OPEN_REPORT) {
 		struct dbfile_config cfg;
 
-		return read_config(db, &cfg) || !dbfile_check(filename, &cfg) ?
-			-1 : 0;
+		if (read_config(db, &cfg) || !dbfile_check(filename, &cfg))
+			return -1;
+		*minor = cfg.minor;
+		return 0;
 	}
 
 	/* The write lock at once: taken after a read, it could not be waited
@@ -833,7 +834,7 @@ static int dbfile_prepare(sqlite3 *db, const char *filename,
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind);
+		ret = prepare_in_trans(db, filename, spec, kind, minor);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 	/* SQLite may have rolled back by itself, on a full disk say. */
@@ -918,7 +919,7 @@ void dbfile_sqlite_config(void)
 }
 
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
-				     const struct open_spec *spec)
+				     const struct open_spec *spec, int *minor)
 {
 	bool readonly = spec->mode == OPEN_REPORT;
 	int ret;
@@ -943,7 +944,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	if (ret == SQLITE_CANTOPEN && !force_create && !readonly) {
 		vprintf("Cannot open an existing hashfile, retrying in create mode\n");
 		sqlite3_close(db);
-		return __dbfile_open_handle(filename, true, spec);
+		return __dbfile_open_handle(filename, true, spec, minor);
 	}
 
 	if (ret) {
@@ -994,7 +995,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 
 	ret = dbfile_set_modes(db, readonly);
 	if (!ret)
-		ret = dbfile_prepare(db, filename, spec);
+		ret = dbfile_prepare(db, filename, spec, minor);
 	if (ret) {
 		if (!readonly && ret > 0)
 			/* escape-ok: oans's own --hashfile argument. */
@@ -1018,11 +1019,14 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 static struct dbhandle *open_handle(char *filename, const struct open_spec *spec)
 {
 	struct dbhandle *result = calloc(1, sizeof(struct dbhandle));
+	int minor = 0;
+
 	result->inmem = !filename;
-	result->db = __dbfile_open_handle(filename, false, spec);
+	result->db = __dbfile_open_handle(filename, false, spec, &minor);
 
 	if (!result->db)
 		goto err;
+	result->clustered_paths = minor >= 1;
 
 #define COUNT_B_HASHES "select COUNT(*) from blocks;"
 	dbfile_prepare_stmt(count_b_hashes, COUNT_B_HASHES);
@@ -1217,8 +1221,8 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * re-fiemap-checked, only to be skipped). A pass only needs the copies new in
  * its generation range (?1, ?2] plus ONE already-deduped copy to act as the
  * dedupe target; the new copies converge on it, and the old copies - already
- * mutually shared from their own pass - never need reloading. `grp` is the set
- * of qualifying groups (a member in range, and >1 member overall).
+ * mutually shared from their own pass - never need reloading. A group qualifies
+ * with a member in range and more than one member overall.
  */
 /*
  * A generation window's whole-file duplicates: the members new this pass, plus
@@ -1235,7 +1239,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * window reaches the same answer, and since the target is never a destination it
  * never moves underneath anyone.
  *
- * `grp` counts every member too, not only those up to ?2. The target can sit
+ * A group counts every member too, not only those up to ?2. The target can sit
  * in a later window, and a member alone in an earlier one used to see a group
  * of one there; the target's window did not load it either, so it was never
  * deduped - 27% of the duplicate bytes of a first scan of a synthetic 600k-file
@@ -1255,40 +1259,56 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * alone in its generation: 69,395 of them on bench-queries.py's `manyfiles`,
  * each printed as a skipped group. `tgt` keeps a group whose target is in the
  * window only if another member would load with it (in the window, or at or
- * below ?3), one index probe per such group; when the target is outside the
- * window, grp's member in the window is not the target. A group of one can do
- * nothing (dext_work() is 0, and COUNT_FILES_WORK never counted it), and the
- * election still ranks every member, so no other group or row changes.
+ * below ?3); when the target is outside the window, any other member will do.
+ * A group of one can do nothing (dext_work() is 0, and COUNT_FILES_WORK never
+ * counted it), and the election still ranks every member, so no other group or
+ * row changes.
+ *
+ * A window must not read all members of its groups, or a group is read again in
+ * every window that holds one of its members: on 15M files, 1.8M groups of up
+ * to 1,034, that was most of a report's 10 minutes. A group's target is the
+ * first row of its idx_files_first or, if that has none, of its
+ * idx_files_groups (FILES_ELECTED()), and the rest is read from the window's
+ * files. Two things keep SQLite to that: `limit -1`, which stops it from merging
+ * `e` and `tgt` into the outer query and electing once per member and use, and
+ * the cross joins, which keep it from looking a window's files up by group. The
+ * three parts of `r`: the window's members, the target among them if it is one;
+ * a target outside the window; the older copies that a target new this run takes
+ * with it (#272).
  */
 #define GET_DUPLICATE_FILES							\
-"with grp(digest, size) as ( "							\
-"	select digest, size from files "				\
-"	where not (flags & 1) and (digest, size) in ( "			\
-"		select digest, size from files "				\
-"		where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
-"		and not (flags & 1)) "						\
-"	group by digest, size having count(*) > 1), "			\
-"tgt(digest, size, fileid, seq) as ( "				\
-"	select digest, size, id, dedupe_seq from ( "			\
-"		select digest, size, id, dedupe_seq, row_number() over ( "	\
-"			partition by digest, size "			\
-"			order by " FILES_TARGET_ORDER("") ") rn "	\
-"		from files where not (flags & 1) "			\
-"		and (digest, size) in (select digest, size from grp)) t "	\
-"	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\
-"	or exists ( "						\
+"with win(digest, size) as ( "						\
+"	select distinct digest, size from files "			\
+"	where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
+"	and digest is not null and not (flags & 1)), "			\
+"e(digest, size, fileid, seq) as ( "					\
+"	select w.digest, w.size, " FILES_ELECTED("id", "w") ", "	\
+	FILES_ELECTED("dedupe_seq", "w") " from win w limit -1), "	\
+"tgt(digest, size, fileid, seq) as ( "					\
+"	select digest, size, fileid, seq from e where exists ( "	\
 "		select 1 from files m "					\
-"		where m.digest = t.digest and m.size = t.size "		\
-"		and m.id <> t.id and not (m.flags & 1) "		\
-"		and (m.dedupe_seq <= ?3 "				\
-"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
+"		where m.digest = e.digest and m.size = e.size "		\
+"		and m.id <> e.fileid and not (m.flags & 1) "		\
+"		and (e.seq <= ?1 or e.seq > ?2 or m.dedupe_seq <= ?3 "	\
+"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))) "	\
+"	limit -1) "							\
 "select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
-"       (f.id = t.fileid) as is_target, f.ino, f.flags "		\
-"from files f join tgt t on t.digest = f.digest and t.size = f.size "	\
-"where not (f.flags & 1) and ( "					\
-"	(f.dedupe_seq > ?1 and f.dedupe_seq <= ?2) or f.id = t.fileid "	\
-"	or (t.seq > ?1 and t.seq <= ?2 and f.dedupe_seq <= ?3)) "	\
-"order by is_target desc, f.id;"
+"       r.is_target, f.ino, f.flags from ( "				\
+"	select w.id as id, w.id = t.fileid as is_target "		\
+"	from files w cross join tgt t "					\
+"	on t.digest = w.digest and t.size = w.size "			\
+"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
+"	and not (w.flags & 1) "						\
+"	union all "							\
+"	select fileid, 1 from tgt where seq <= ?1 or seq > ?2 "	\
+"	union all "							\
+"	select o.id, 0 from tgt t cross join files o "			\
+"	on o.digest = t.digest and o.size = t.size "			\
+"	where t.seq > ?1 and t.seq <= ?2 "				\
+"	and o.dedupe_seq <= ?3 and not (o.flags & 1) "			\
+"	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
+"cross join files f on f.id = r.id "					\
+"order by r.is_target desc, f.id;"
 	dbfile_prepare_stmt(get_duplicate_files, GET_DUPLICATE_FILES);
 
 /*
@@ -1383,7 +1403,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	 */
 #define MAY_HAVE_COPY						\
 "select case when exists (select 1 from sqlite_master "			\
-"		where name = 'idx_files_digest_size') "			\
+"		where name in (" FILES_GROUP_INDEXES ")) "		\
 "	then " FILEDUP_MEMBER("f") "or exists (select 1 from files u "	\
 "		where u.digest is null and u.size = f.size) else 0 end "	\
 "from files f where f.id = ?1 and f.digest is not null;"

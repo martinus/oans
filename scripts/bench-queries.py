@@ -39,6 +39,7 @@ links; the tool prints its version.
 import argparse
 import ast
 import collections
+import hashlib
 import os
 import random
 import re
@@ -52,7 +53,11 @@ REPO = Path(__file__).resolve().parent.parent
 # Where the SQL macros live. A version has some of these: src/dbfile.c held
 # them all until it was split by subject; a missing one is skipped.
 SOURCES = ("src/dbfile.c", "src/dbfile_int.h", "src/dbfile_schema.c",
-           "src/dbfile_load.c", "src/dbfile_maint.c")
+           "src/dbfile_load.c", "src/dbfile_maint.c", "src/progress.h")
+# What the SQL uses from headers this tool does not read: GLib's G_STRINGIFY.
+PRELUDE = """#define STRINGIFY_ARG(x) #x
+#define G_STRINGIFY(x) STRINGIFY_ARG(x)
+"""
 
 # process_duplicates(): DEDUPE_FILES_PER_PASS / the default --batchsize.
 GENERATION = 1024
@@ -96,7 +101,7 @@ def expand(source, exprs):
     """Expand C string macros with the preprocessor.
 
     Takes the file's string macros (a #define whose body holds a string
-    literal, continuation lines included), appends `const char *Q = <expr>;`,
+    literal, continuation lines included) and its plain numbers, appends `const char *Q = <expr>;`,
     and reads the concatenated string literals back out of `cc -E`, once per
     expression. Only those #defines are kept, so no header or code is
     needed; the other macros are left out because some of them use `#` in a
@@ -105,8 +110,9 @@ def expand(source, exprs):
     """
     defs = [d for d in re.findall(r"^[ \t]*(#define(?:[^\n]*\\\n)*[^\n]*)",
                                   source, re.M)
-            if '"' in d and "#" not in d[len("#define"):]]
-    body = "\n".join(defs)
+            if ('"' in d and "#" not in d[len("#define"):]) or
+            re.fullmatch(r"#define\s+\w+\s+\d+", d)]
+    body = PRELUDE + "\n".join(defs)
     cc = os.environ.get("CC", "cc")
     res = {}
     # One expression per run: an expression written for another version can
@@ -308,6 +314,24 @@ def build(path, profile, scale, schema):
 # --------------------------------------------------------------------------- #
 # Measuring.
 # --------------------------------------------------------------------------- #
+def hashfile(workdir, profile, scale, schema):
+    """The cached hashfile of a profile with this version's search indexes."""
+    tag = hashlib.sha1(schema["CREATE_SEARCH_INDEXES"].encode()).hexdigest()[:8]
+    path = workdir / f"{profile}-x{scale:g}-v{GEN_VERSION}-{tag}.db"
+    if not path.exists():
+        print(f"# building {path.name} ...", flush=True)
+        t0 = time.time()
+        build(path, profile, scale, schema)
+        print(f"# built in {time.time() - t0:.0f} s, "
+              f"{path.stat().st_size >> 20} MiB", flush=True)
+    # Read the file once, so the side that runs first does not pay for a
+    # cold page cache: that alone once made one query 20.8 s against 0.3 s.
+    with open(path, "rb") as f:
+        while f.read(1 << 24):
+            pass
+    return path
+
+
 def written():
     with open("/proc/self/io") as f:
         for line in f:
@@ -426,20 +450,14 @@ def main():
     hdr = (f"{'profile':11} {'query':14} {'case':6} "
            f"{'base s':>8} {'temp MiB':>9} {'new s':>8} {'temp MiB':>9}  result")
     for profile in args.profile or list(PROFILES):
-        path = workdir / f"{profile}-x{args.scale:g}-v{GEN_VERSION}.db"
-        if not path.exists():
-            print(f"# building {path.name} ...", flush=True)
-            t0 = time.time()
-            build(path, profile, args.scale, new_sql)
-            print(f"# built in {time.time() - t0:.0f} s, "
-                  f"{path.stat().st_size >> 20} MiB", flush=True)
-        # Read the file once, so the side that runs first does not pay for a
-        # cold page cache: that alone once made one query 20.8 s against 0.3 s.
-        with open(path, "rb") as f:
-            while f.read(1 << 24):
-                pass
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        db.execute("pragma cache_size = -65536")   # as dbfile_set_modes()
+        # Each side reads a hashfile with its own version's indexes, one file
+        # for both when they are the same.
+        paths, dbs = {}, {}
+        for side, schema in (("base", base_sql), ("new", new_sql)):
+            path = paths[side] = hashfile(workdir, profile, args.scale, schema)
+            dbs[side] = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            dbs[side].execute("pragma cache_size = -65536")  # dbfile_set_modes()
+        path, db = paths["new"], dbs["new"]
         last = db.execute("select max(dedupe_seq) from files").fetchone()[0]
         start = dict(zip(CASES, (0, last // 2, last - 1)))
         print(f"\n{hdr}")
@@ -450,17 +468,18 @@ def main():
                 continue
             # The same SQL on both sides is timed once: a loader nobody
             # changed would otherwise cost a full second run for "same".
-            sides = (("new", n),) if b in (n, None) else \
+            sides = (("new", n),) if b is None or \
+                (b == n and paths["base"] == paths["new"]) else \
                 (("base", b), ("new", n))
             for case in ["each"] if q in UPDATES else cases:
                 best = {}
                 for _ in range(args.rounds):
                     for side, s in sides:
                         r = measure_update(path, q, s) if q in UPDATES \
-                            else measure(db, q, s, start[case], last)
+                            else measure(dbs[side], q, s, start[case], last)
                         if side not in best or r[0] < best[side][0]:
                             best[side] = r
-                if b == n:
+                if len(sides) == 1 and b:
                     base, verdict = "        =          =", "SQL unchanged"
                 elif not b:
                     base, verdict = "        -          -", "not in the base"

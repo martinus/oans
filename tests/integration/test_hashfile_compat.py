@@ -10,7 +10,7 @@ current binary to are in .claude/rules/hashfile-schema.md:
   oans) one, and refuses another program's - always leaving it byte for byte;
 - a scan upgrades a branded file additively: every row stays, the schema
   becomes the golden one (tests/unit/golden/hashfile-schema.txt), and a second
-  run changes nothing;
+  run changes nothing. It stays the 5.0 file it is, with 5.0's path hashes;
 - a scan rebuilds an unbranded file from scratch and refuses a foreign one.
 
 The unit test test_dbfile_the_format_matches_the_golden_file pins the format a
@@ -111,9 +111,15 @@ class CompatChecks:
         # subvolume and the filesystem the fixture has to be patched to, and
         # the expected result of a rebuild.
         self.reference = os.path.join(self.work, "reference.db")
+        self.sql = fx.read_fixture(self.fixture)
+        if fx.is_5_0(self.sql):
+            empty = os.path.join(self.work, "empty")
+            os.mkdir(empty)
+            self.dm("-r", "--hashfile", self.reference, empty, hashfile=False)
+            self.assertDmOk("creating a 5.0 reference")
+            fx.make_5_0(self.reference)
         self.dm("-r", "--hashfile", self.reference, self.root, hashfile=False)
         self.assertDmOk("reference scan")
-        self.sql = fx.read_fixture(self.fixture)
         fx.materialise(self.sql, self.hf, self.root, self.reference)
 
     # -- reading the hashfile ------------------------------------------------
@@ -193,6 +199,9 @@ class CompatChecks:
             runs = self.hf_count("run_history")
         if flag == "--json":
             self.assertEqual(runs, json.loads(out)["runs"])
+            self.assertEqual("5.0", json.loads(out)["format"])
+        if flag == "--stats":
+            self.assertRegex(out, r"format\s+5\.0  \(oans\)")
         if flag == "-L":
             for name in fx.TREE:
                 self.assertIn(os.path.join(self.root, name), out)
@@ -304,6 +313,7 @@ class UpgradeChecks(CompatChecks):
         content tell."""
         unique = os.path.join(self.root, "unique")
         old = dict(self.hf_query("select filename, digest from files"))
+        hashes = self.path_hashes()
         with open(unique, "r+b") as f:
             f.write(fx.content("changed", 4096))
         st = os.stat(unique)
@@ -314,6 +324,33 @@ class UpgradeChecks(CompatChecks):
         self.assertEqual(set(old), set(new))
         self.assertNotEqual(old.pop(unique), new.pop(unique), "not rehashed")
         self.assertEqual(old, new, "an unchanged file's digest changed")
+        self.assertEqual(hashes, self.path_hashes(),
+                         "the new row has another version's path hash")
+
+    def path_hashes(self):
+        return dict(self.hf_query("select filename, path_hash from files"))
+
+    def test_a_file_replaced_by_another_inode_keeps_one_row(self):
+        """The new row replaces the old one because their path hashes are equal:
+        with another version's hash the path would have two."""
+        unique = os.path.join(self.root, "unique")
+        hashes = self.path_hashes()
+        other = os.path.join(self.root, "other")
+        with open(other, "wb") as f:
+            f.write(os.urandom(24576))
+        os.rename(other, unique)
+        self.read_write_run()
+        self.assertDmOk()
+        self.assertEqual(len(fx.TREE), self.hf_count("files"))
+        self.assertEqual(hashes, self.path_hashes())
+        self.assertEqual(os.stat(unique).st_ino, self.hf_scalar(
+            "select ino from files where filename like '%/unique'"))
+
+    def test_a_row_is_removed_by_its_path(self):
+        self.dm("-R", os.path.join(self.root, "unique"))
+        self.assertDmOk()
+        self.assertEqual(["dup-a", "dup-b"], sorted(
+            os.path.basename(n) for n in self.path_hashes()))
 
 
 class DedupedPairChecks(UpgradeChecks):
@@ -390,6 +427,12 @@ class Oans190Test(DedupedPairChecks, DuperemoveTest):
 class Oans1100Test(DedupedPairChecks, DuperemoveTest):
     """scan_checkpoints, but no files.nr_extents."""
     fixture = "oans-1.10.0"
+
+
+class Oans1161Test(DedupedPairChecks, DuperemoveTest):
+    """files.nr_extents. The last format before 5.1: only the path hash and the
+    version tell its files table from a new one's."""
+    fixture = "oans-1.16.1"
 
 
 class ForeignBrandTest(CompatChecks, DuperemoveTest):

@@ -66,23 +66,42 @@ out:
 	return ret;
 }
 
+static int prepare_config_store(sqlite3 *db, sqlite3_stmt **stmt)
+{
+	int ret = sqlite3_prepare_v2(db, "insert or replace into config "
+				     "VALUES (?1, ?2)", -1, stmt, NULL);
+
+	if (ret)
+		perror_sqlite(ret, "preparing statement");
+	return ret;
+}
+
+int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg)
+{
+	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
+	int ret = prepare_config_store(db, &stmt);
+
+	if (ret)
+		return ret;
+	ret = sync_config_text(stmt, "hash_type", cfg->hash_type, 8);
+	if (!ret)
+		ret = sync_config_int(stmt, "version_minor", cfg->minor);
+	if (!ret)
+		ret = sync_config_int(stmt, "version_major", cfg->major);
+	if (ret)
+		perror_sqlite(ret, "binding");
+	return ret;
+}
+
 int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 {
 	int ret = 0;
 	char uuid[37]; /* 36-bytes uuid + \0 */
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
 
-	ret = sqlite3_prepare_v2(db,
-				 "insert or replace into config VALUES (?1, ?2)", -1,
-				 &stmt, NULL);
-	if (ret) {
-		perror_sqlite(ret, "preparing statement");
-		return ret;
-	}
-
-	ret = sync_config_text(stmt, "hash_type", cfg->hash_type, 8);
+	ret = prepare_config_store(db, &stmt);
 	if (ret)
-		goto out;
+		return ret;
 
 	ret = sync_config_int(stmt, "block_size", cfg->blocksize);
 	if (ret)
@@ -100,28 +119,11 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
-	ret = sync_config_int(stmt, "version_minor", cfg->minor);
-	if (ret)
-		goto out;
-
 	uuid_unparse(cfg->fs_uuid, uuid);
 	ret = sync_config_text(stmt, "fs_uuid", uuid, 36);
-	if (ret)
-		goto out;
-
-	/*
-	 * Always write version_major last so we have an easy check
-	 * whether the config table was fully written.
-	 */
-	ret = sync_config_int(stmt, "version_major", cfg->major);
-	if (ret)
-		goto out;
-
 out:
-	if (ret) {
+	if (ret)
 		perror_sqlite(ret, "binding");
-	}
-
 	return ret;
 }
 
@@ -576,6 +578,9 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
+	/* No row: a creation that died half-way, by a version that stored its
+	 * config row by row. Those wrote 5.0. */
+	cfg->minor = 0;
 	ret = get_config_int(stmt, "version_minor", &cfg->minor);
 	if (ret)
 		goto out;

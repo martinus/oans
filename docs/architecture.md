@@ -495,12 +495,21 @@ rebuilds (`dbfile_open_scan_handle()`); every other one refuses the file
 instead.
 
 The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
-[`dbfile.h`](../src/dbfile.h), 5.0 today. A hashfile with another version is
-rebuilt, so the next scan hashes everything again. The version therefore
-changes only when an older binary could misread the new format. Additive
-changes (a new table, a new `config` key, a new column with a default) do not
-bump it: a scan applies them when it opens the hashfile. A report (`-L`,
-`--stats`, `--history`, `--json`) writes nothing, not even those; where an old
+[`dbfile.h`](../src/dbfile.h), 5.1 today. A hashfile with a version this oans
+does not know is rebuilt, so the next scan hashes everything again. The version
+therefore changes only when an older binary could misread the new format.
+
+5.0 and 5.1 differ in one thing, the hash in `files.path_hash`
+([`csum.h`](../src/csum.h)). In 5.1 its top bits come from the directory above
+the file's own, so that the rows of a first scan go to index pages near each
+other. A 5.0 hashfile is not converted: it stays 5.0 and goes on with its own
+hash, which every handle knows from the open. An oans that knows only 5.0
+rebuilds a 5.1 hashfile when it scans; 1.16.1 and older do so for `-R` and
+`--prune-block-hashes` as well, and forget the stored scan configuration.
+
+Additive changes (a new table, a new `config` key, a new column with a default)
+do not bump the version: a scan applies them when it opens the hashfile. A
+report (`-L`, `--stats`, `--history`, `--json`) writes nothing, not even those; where an old
 hashfile lacks the `run_history` table, it reads a temporary view in its place
 (`shadow_run_history()`). Two tests pin the format: the unit test
 `test_dbfile_the_format_matches_the_golden_file` compares a fresh hashfile

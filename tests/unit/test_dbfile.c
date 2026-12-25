@@ -256,8 +256,9 @@ static int deny_nth(void *arg, int action, const char *a, const char *b,
 static int prepare_for_a_scan(sqlite3 *db)
 {
 	const struct open_spec spec = { .mode = OPEN_SCAN };
+	int minor;
 
-	return dbfile_prepare(db, "h.db", &spec);
+	return dbfile_prepare(db, "h.db", &spec, &minor);
 }
 
 /* What stepping a failure through dbfile_prepare() found. */
@@ -276,7 +277,6 @@ static struct deny_result deny_each_step(const char *sql)
 {
 	struct deny_result r = {0};
 	sqlite3 *db = raw_db(":memory:", sql);
-	bool saved_rebuilt = hashfile_rebuilt;
 	unsigned int saved_bs = blocksize;
 	struct capture c;
 	char *out, *err;
@@ -316,7 +316,6 @@ static struct deny_result deny_each_step(const char *sql)
 	capture_stop(&c, &out, &err);
 	g_free(out);
 	g_free(err);
-	hashfile_rebuilt = saved_rebuilt;
 	blocksize = saved_bs;
 	return r;
 }
@@ -412,7 +411,6 @@ MU_TEST(test_dbfile_a_damage_check_that_fails_fails_the_open) {
 struct open_fixture {
 	char		dir[PATH_MAX];
 	char		*path, *out, *err;
-	bool		saved_rebuilt;
 	unsigned int	saved_blocksize;
 };
 
@@ -421,14 +419,11 @@ static void of_begin(struct open_fixture *f)
 	scratch_make(f->dir, "open");
 	f->path = g_strdup_printf("%s/h.db", f->dir);
 	f->out = f->err = NULL;
-	f->saved_rebuilt = hashfile_rebuilt;
 	f->saved_blocksize = blocksize;
-	hashfile_rebuilt = false;
 }
 
 static void of_end(struct open_fixture *f)
 {
-	hashfile_rebuilt = f->saved_rebuilt;
 	blocksize = f->saved_blocksize;
 	scratch_remove(f->dir);
 	g_free(f->path);
@@ -531,8 +526,11 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 		{ "update files set dedupe_seq = 2147483648", fseq },
 		{ "update files set dedupe_seq = -1", fseq },
 		/* Not damage, but rebuilt the same way. */
-		{ SET_CONFIG("version_minor", "1"),
-		  "Hash db version mismatch (mine: 5.0, file: 5.1)" },
+		{ SET_CONFIG("version_minor", "2"),
+		  "Hash db version mismatch (mine: 5.1, file: 5.2)" },
+		{ SET_CONFIG("version_minor", "-1"),
+		  "Hash db version mismatch (mine: 5.1, file: 5.-1)" },
+		{ SET_CONFIG("version_minor", "0"), NULL },
 		{ SET_CONFIG("block_size", "4096"), NULL },
 		{ SET_CONFIG("block_size", "5000"), NULL },
 		{ SET_CONFIG("block_size", "1048576"), NULL },
@@ -548,11 +546,9 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 
 		of_begin(&f);
 		damage_make(f.path, sql);
-		hashfile_rebuilt = false;
 		db = of_open(&f, OPEN_SCAN, false);
 		mu_assert(db != NULL, sql);
 		mu_assert(rows(db, "files") == !why, sql);
-		mu_assert(hashfile_rebuilt == (why != NULL), sql);
 		mu_assert(why ? strstr(f.err, why) != NULL : !*f.err, sql);
 		mu_assert(config_u64(db, "opt_min_filesize") == 777, sql);
 		mu_assert(rows(db, "scan_roots where path = '/tree'") == 1, sql);
@@ -573,7 +569,8 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		{ SET_CONFIG("dedupe_sequence", "2147483648"), NULL },
 		{ "update files set dedupe_seq = -1", NULL },
 		{ "update files set dedupe_seq = 2147483648", NULL },
-		{ SET_CONFIG("version_minor", "1"),
+		{ SET_CONFIG("version_minor", "0"), NULL },
+		{ SET_CONFIG("version_minor", "2"),
 		  "is left as it is; a scan rebuilds it\n" },
 		{ "PRAGMA application_id = 0",
 		  "was written by duperemove or an older oans; a scan "
@@ -616,8 +613,8 @@ MU_TEST(test_dbfile_a_rebuild_keeps_the_block_size_and_the_mode) {
 		bool given;
 		unsigned int want;
 	} cases[] = {
-		{ SET_CONFIG("version_minor", "1"), false, 8192 },
-		{ SET_CONFIG("version_minor", "1"), true, 65536 },
+		{ SET_CONFIG("version_minor", "2"), false, 8192 },
+		{ SET_CONFIG("version_minor", "2"), true, 65536 },
 		{ "PRAGMA application_id = 0", false, 8192 },
 		{ "update files set dedupe_seq = -1", false, 8192 },
 		{ "update files set dedupe_seq = -1", true, 65536 },
@@ -879,6 +876,179 @@ MU_TEST(test_dbfile_freed_pages_are_not_overwritten) {
 						  "PRAGMA secure_delete"));
 }
 
+static uint64_t stored_path_hash(struct dbhandle *db, const char *path)
+{
+	_cleanup_(freep) char *sql = g_strdup_printf(
+		"select path_hash from files where filename = '%s'", path);
+
+	return dbfile_query_u64(db->db, sql);
+}
+
+/*
+ * A 5.0 hashfile holds csum_path() of every path, a 5.1 one the clustered hash.
+ * Each stays what it is, and whatever writes or looks up a path hash uses the
+ * file's own: with the other one, a path that gets a new inode keeps its old
+ * row beside the new one, and -R finds nothing. The first row is there before
+ * the open, as an earlier run left it.
+ */
+MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
+	static const char old[] = "/tree/d/old", new[] = "/tree/d/new";
+	static const struct {
+		const char *sql;	/* what makes it one of that minor */
+		uint64_t (*hash)(const char *path);
+		int minor;
+	} cases[] = {
+		{ "update config set keyval = 0 where keyname = "
+		  "'version_minor'", csum_path, 0 },
+		/* A creation that died half-way, before 5.1. */
+		{ "delete from config where keyname = 'version_minor'",
+		  csum_path, 0 },
+		{ "select 1", csum_path_clustered, 1 },
+	};
+
+	mu_check(csum_path(old) != csum_path_clustered(old));
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *writer = NULL;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *report = NULL;
+		_cleanup_(freep) char *row = NULL;
+		struct dbfile_config cfg;
+
+		of_begin(&f);
+		dbfile_close_handle(of_open(&f, OPEN_SCAN, false));
+		row = g_strdup_printf("%s; insert into files(ino, subvol, "
+			"filename, path_hash, dedupe_seq) values "
+			"(1, 1, '%s', %" PRId64 ", 1);", cases[i].sql, old,
+			(int64_t)cases[i].hash(old));
+		sqlite3_close(raw_db(f.path, row));
+
+		report = of_open(&f, OPEN_REPORT, false);
+		mu_check(report != NULL);
+		mu_check(report->clustered_paths == (cases[i].minor == 1));
+		dbfile_close_handle(report);
+		report = NULL;
+
+		db = of_open(&f, OPEN_SCAN, false);
+		mu_check(db != NULL);
+		mu_check(!*f.err);
+		mu_check(dbfile_get_config(db, &cfg) == 0);
+		mu_assert_int_eq(DB_FILE_MAJOR, cfg.major);
+		mu_assert_int_eq(cases[i].minor, cfg.minor);
+		mu_assert_int_eq(cases[i].minor,
+				 (int)config_u64(db, "version_minor"));
+
+		put_row(db, new, 2, 1, 4096, 1);
+		mu_check(stored_path_hash(db, new) == cases[i].hash(new));
+		/* Another inode at the old row's path, by the scan's writer. */
+		writer = dbfile_open_scan_writer(f.path);
+		mu_check(writer != NULL);
+		put_row(writer, old, 3, 1, 4096, 1);
+		mu_check(rows(db, "files") == 2);
+		mu_check(rows(db, "files where ino = 1") == 0);
+		mu_check(stored_path_hash(db, old) == cases[i].hash(old));
+
+		mu_check(dbfile_remove_file(db, old) == 0);
+		mu_check(rows(db, "files") == 1);
+		mu_check(rows(db, "files where ino = 2") == 1);
+
+		/*
+		 * The end of a run writes the config back, but not what it
+		 * read of the version: the file may be another one's by then.
+		 */
+		cfg.dedupe_seq = 9;
+		cfg.minor = !cases[i].minor;
+		cfg.major = DB_FILE_MAJOR + 1;
+		memset(cfg.hash_type, 'x', sizeof(cfg.hash_type));
+		mu_check(dbfile_sync_config(db, &cfg) == 0);
+		mu_check(config_u64(db, "dedupe_sequence") == 9);
+		mu_check(config_u64(db, "version_major") == DB_FILE_MAJOR);
+		mu_assert_int_eq(cases[i].minor,
+				 (int)config_u64(db, "version_minor"));
+		mu_check(dbfile_get_config(db, &cfg) == 0);
+		mu_check(!memcmp(cfg.hash_type, HASH_TYPE, sizeof(cfg.hash_type)));
+	}
+}
+
+/* Rebuilt, a 5.0 hashfile is a new one: its version and its hashes are. */
+MU_TEST(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+
+	of_begin(&f);
+	damage_make(f.path, "update config set keyval = 0 where keyname in "
+			    "('version_minor', 'block_size')");
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	mu_check(rows(db, "files") == 0);
+	mu_assert_int_eq(DB_FILE_MINOR, (int)config_u64(db, "version_minor"));
+	put_row(db, "/tree/d/a", 1, 1, 4096, 1);
+	mu_check(stored_path_hash(db, "/tree/d/a") ==
+		 csum_path_clustered("/tree/d/a"));
+}
+
+/* A VACUUM moves the schema version, which nothing else here does. */
+static uint64_t schema_version(struct dbhandle *db)
+{
+	return dbfile_query_u64(db->db, "PRAGMA schema_version");
+}
+
+/*
+ * The end of a run compacts the hashfile once a quarter of it is free, and not
+ * before: not the file a first run wrote, which it did up to 1.16.1. Each row
+ * of `filler` has a page of its own.
+ */
+MU_TEST(test_dbfile_a_vacuum_needs_a_quarter_of_the_file_free) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	_cleanup_(freep) char *want = NULL;
+	uint64_t total, at_first, version, freed;
+	int saved_verbose = verbose;
+	struct capture c;
+
+	of_begin(&f);
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	exec(db, "create table filler(x)");
+	do {
+		exec(db, "insert into filler values(zeroblob(4000))");
+		total = dbfile_query_u64(db->db, "PRAGMA page_count");
+	} while (total < 512 || total % 4);	/* 1% is a few pages */
+	at_first = dbfile_query_u64(db->db, "PRAGMA freelist_count");
+	version = schema_version(db);
+	mu_assert_int_eq(0, (int)at_first);
+
+	for (freed = 0; freed < total / 4; ) {
+		dbfile_maybe_vacuum(db);
+		mu_check(schema_version(db) == version);
+		exec(db, "delete from filler where rowid = "
+			 "(select max(rowid) from filler)");
+		freed = dbfile_query_u64(db->db, "PRAGMA freelist_count");
+	}
+	mu_check(freed * 4 == total);
+
+	g_free(f.out);
+	g_free(f.err);
+	capture_start(&c);
+	verbose = 1;
+	exec(db, "begin");		/* SQLite refuses it in a transaction */
+	dbfile_maybe_vacuum(db);
+	exec(db, "commit");
+	dbfile_maybe_vacuum(db);
+	verbose = saved_verbose;
+	capture_stop(&c, &f.out, &f.err);
+	want = g_strdup_printf("Vacuuming hashfile: %1$" PRIu64 " of %2$" PRIu64
+			       " pages free ... \n"
+			       "Vacuuming hashfile: %1$" PRIu64 " of %2$" PRIu64
+			       " pages free ... done\n", freed, total);
+	mu_assert_string_eq(want, f.out);
+	mu_check(strstr(f.err, "vacuuming hashfile") != NULL);
+	mu_check(schema_version(db) != version);
+	mu_assert_int_eq(0, (int)dbfile_query_u64(db->db,
+						  "PRAGMA freelist_count"));
+	mu_check(dbfile_query_u64(db->db, "PRAGMA page_count") < total);
+}
+
 /* A number past what the key's type holds is not read as its low 32 bits. */
 MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
 	_cleanup_(of_end) struct open_fixture f;
@@ -889,8 +1059,8 @@ MU_TEST(test_dbfile_a_version_past_32_bits_is_another_version) {
 			    "keyname = 'version_major'");
 	db = of_open(&f, OPEN_REPORT, false);
 	mu_check(!db);
-	mu_check(strstr(f.err, "Hash db version mismatch (mine: 5.0, file: "
-			       "2147483647.0)\n") != NULL);
+	mu_check(strstr(f.err, "Hash db version mismatch (mine: 5.1, file: "
+			       "2147483647.1)\n") != NULL);
 }
 
 /* The highest generation, 0 without a file, and an error when the query fails,
@@ -2026,7 +2196,7 @@ MU_TEST(test_dbfile_removing_most_files_keeps_the_survivor_whole) {
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from sqlite_master where type = 'index' and "
 		 "name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		 "'idx_files_digest_size')") == 3);
+		 "'idx_files_groups')") == 3);
 }
 
 /*
@@ -2039,10 +2209,7 @@ MU_TEST(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked) {
 	struct extent_csum ext = { .loff = 0, .poff = 8192, .len = 8192 };
 	int64_t gone[2], keep;
 
-	mu_check(dbfile_exec(db->db,
-		 "drop index if exists idx_blocks_digest;"
-		 "drop index if exists idx_extents_digest_len;"
-		 "drop index if exists idx_files_digest_size;") == 0);
+	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 	gone[0] = put_file(db, "/tree/absent-1", 1, 1);
 	keep = put_file(db, "/tree/present", 2, 1);
 	gone[1] = put_file(db, "/tree/absent-2", 3, 1);
@@ -2057,7 +2224,7 @@ MU_TEST(test_dbfile_a_rebuild_builds_no_index_the_hashfile_lacked) {
 	mu_check(dbfile_query_u64(db->db,
 		 "select count(*) from sqlite_master where type = 'index' and "
 		 "name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		 "'idx_files_digest_size')") == 0);
+		 "'idx_files_groups')") == 0);
 }
 
 /*
@@ -2426,6 +2593,12 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 		 (long long)c, (long long)a, (long long)b);
 	mu_assert_string_eq(want, log.buf);
 
+	/* Each row once, also when "older" reaches into the window. */
+	memset(&log, 0, sizeof(log));
+	mu_check(dbfile_each_dupe_file(db, 3300, 3301, 3301, log_file_row,
+				       &log) == 0);
+	mu_assert_string_eq(want, log.buf);
+
 	memset(&log, 0, sizeof(log));
 	log.stop_at = 1;
 	log.stop_ret = 79;
@@ -2446,6 +2619,58 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 	mu_check(log.n == 1);
 
 	exec(db, "delete from files where filename like '/rows/%'");
+}
+
+/*
+ * SQLite's steps for the window that holds one member of a group of @members,
+ * all with @flags; 0 if it did not load that one and the target.
+ */
+static int steps_of_a_window(struct dbhandle *db, unsigned int group,
+			     unsigned int members, unsigned int flags)
+{
+	struct row_log log = {0};
+	char name[64];
+
+	for (unsigned int i = 0; i < members; i++) {
+		snprintf(name, sizeof(name), "/steps/%u/%u", group, i);
+		/* The last one stored is the target, the first one is new. */
+		put_dupe(db, name, 100000 + group * 10000 + i, group, 12288,
+			 i ? 3400 : group, flags, i + 1 == members ? 1 : 2);
+	}
+	sqlite3_stmt_status(db->stmts.get_duplicate_files,
+			    SQLITE_STMTSTATUS_VM_STEP, 1);
+	if (dbfile_each_dupe_file(db, group - 1, group, 0, log_file_row,
+				  &log) || log.n != 2)
+		return 0;
+	return sqlite3_stmt_status(db->stmts.get_duplicate_files,
+				   SQLITE_STMTSTATUS_VM_STEP, 1);
+}
+
+/*
+ * A window costs what it loads, not what its groups hold: a group is read again
+ * by every window with a member of it, so reading all of it each time made the
+ * report of a large tree quadratic in its groups. Read-only members are elected
+ * through an index of their own.
+ */
+MU_TEST(test_dbfile_a_window_does_not_read_all_of_a_group) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	static const unsigned int flags[] = { 0, FILE_RO_SUBVOL };
+
+	mu_check(dbfile_create_search_indexes(db) == 0);
+	for (unsigned int i = 0; i < ARRAY_SIZE(flags); i++) {
+		int small = steps_of_a_window(db, 3401 + 2 * i, 10, flags[i]);
+		int large = steps_of_a_window(db, 3402 + 2 * i, 1000, flags[i]);
+
+		mu_check(small > 0);
+		mu_check(large > 0);
+		if (large > small + 100)
+			printf("a window's steps: %d of 10 members, %d of "
+			       "1000, flags %u\n", small, large, flags[i]);
+		mu_check(large <= small + 100);
+	}
+
+	exec(db, "delete from files where filename like '/steps/%'");
+	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 }
 
 /*

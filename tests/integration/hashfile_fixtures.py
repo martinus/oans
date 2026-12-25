@@ -137,14 +137,35 @@ def columns(con, table):
     return [r[1] for r in con.execute(f"pragma table_info({table})")]
 
 
+def is_5_0(sql):
+    """Whether fixture `sql` is of format 5.0, whose files.path_hash is another
+    hash than a new hashfile's (DB_FILE_MINOR, src/dbfile.h)."""
+    return all(re.search(rf"'version_{part}',{n}\)", sql)
+               for part, n in (("major", 5), ("minor", 0)))
+
+
+def make_5_0(hashfile):
+    """Turn a hashfile without files into a 5.0 one: what a scan then stores
+    in it has 5.0's path hashes."""
+    con = sqlite3.connect(hashfile)
+    try:
+        if con.execute("select count(*) from files").fetchone()[0]:
+            raise ValueError("its rows have the other path hash")
+        con.execute("update config set keyval = 0 "
+                    "where keyname = 'version_minor'")
+        con.commit()
+    finally:
+        con.close()
+
+
 def materialise(sql, hashfile, root, reference):
     """Turn fixture `sql` into `hashfile`, describing the files under `root`.
 
     `root` must already hold TREE. `reference` is a hashfile the current oans
     wrote by scanning `root`: it knows each file's inode and subvolume on this
-    machine, the path hash of its new name (the hash function is the same in
-    every version that has the column) and the filesystem's UUID. The fixture's mtimes go onto the
-    files, so an unchanged file reads as unchanged.
+    machine, the path hash of its new name (so it has to be a 5.0 file for a
+    5.0 fixture: make_5_0()) and the filesystem's UUID. The fixture's mtimes go
+    onto the files, so an unchanged file reads as unchanged.
     """
     ref = sqlite3.connect(reference)
     try:
@@ -152,8 +173,12 @@ def materialise(sql, hashfile, root, reference):
                  ref.execute("select filename, ino, subvol, path_hash from files")}
         uuid = ref.execute("select keyval from config "
                            "where keyname = 'fs_uuid'").fetchone()[0]
+        minor = ref.execute("select keyval from config "
+                            "where keyname = 'version_minor'").fetchone()[0]
     finally:
         ref.close()
+    if is_5_0(sql) != (minor == 0):
+        raise ValueError("the reference has another path hash than the fixture")
 
     con = sqlite3.connect(hashfile, isolation_level=None)
     try:

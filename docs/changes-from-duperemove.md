@@ -109,7 +109,9 @@ commands and comparison binary are documented in the
   rerun with an up-to-date hashfile is bound by the walk, and cold reruns of
   real trees take 10–38 % less time than with 8 (up to 54 % against the old
   default of 4 on a 4-core machine).
-- **Compact 64-bit path-hash index** instead of the full-path index.
+- **Compact 64-bit path-hash index** instead of the full-path index. The files of
+  neighbouring directories are neighbours in it, so a first scan of many
+  millions of files no longer writes a random index page per file.
 - **Largest-files-first (LPT) hashing** to shorten the idle tail.
 - **fiemap streamlining:** ranged queries in the dedupe phase, one shared core,
   a single ioctl for the rescan extent, and a resume cursor that kills an
@@ -135,6 +137,9 @@ commands and comparison binary are documented in the
   checksum states reused per file: a warm re-run makes 1.6 allocations per file
   (was 6.5). Memory freed after the scan goes back to the system, so a `-r`
   report no longer runs at the scan's peak (~280 → ~130 MB).
+- **One lookup per duplicate group:** each window of a report or dedupe reads the
+  files it loads, not every member of their groups. With two other changes a
+  `-r` report over 15.3M files went from 586 s to 203 s.
 - **The dedupe phase commits every 256 groups or 100 ms**, not after each
   group, and a `-q` scan without `-d` skips the duplicate report it would
   discard.
@@ -194,8 +199,8 @@ commands and comparison binary are documented in the
 - **`--min-filesize`**, the per-pool thread options, **`--no-color`** and **`-q`** added;
   the legacy `--fdupes` mode and other dead/testing options removed.
 - **Automatic housekeeping:** prune deleted files from the hashfile after a scan
-  (stat-based), then VACUUM when a build or prune left it worth it.
-- **Branded hashfile** (SQLite `application_id`, format 5.0) so oans and
+  (stat-based), then VACUUM when that left a quarter of it free.
+- **Branded hashfile** (SQLite `application_id`, format 5.1) so oans and
   duperemove never misread each other's caches.
 - **Drop-in compatibility:** a close superset of duperemove's CLI, and the
   stable `net change in shared extents` output line.
