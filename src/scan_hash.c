@@ -1146,14 +1146,8 @@ struct donor_watch {
 	uint64_t		size;
 	uint64_t		mtime;
 	struct file_version	version;
-	bool			ok;
+	bool			ok;	/* without it, no key and no copy */
 };
-
-/* Nanoseconds, as the walk stores an mtime (mtime_ns(), scan_walk.c). */
-static uint64_t time_ns(int64_t sec, uint32_t nsec)
-{
-	return (uint64_t)sec * 1000000000 + nsec;
-}
 
 /* The time file changes are stamped with, now; 0 if it cannot be told. */
 static uint64_t change_clock_ns(void)
@@ -1193,15 +1187,13 @@ static void donor_watch_begin(struct donor_watch *w, int fd,
 
 	w->ok = donor_look(w, fd) && w->version.ctime < now &&
 		(!file->resume || w->mtime == file->mtime);
-	if (!w->ok)
-		w->version.btime = 0;	/* a version of its own, to no key */
 }
 
 static bool donor_unchanged(const struct donor_watch *w, int fd)
 {
 	struct donor_watch now;
 
-	return w->ok && donor_look(&now, fd) && now.size == w->size &&
+	return donor_look(&now, fd) && now.size == w->size &&
 	       now.mtime == w->mtime &&
 	       now.version.ctime == w->version.ctime;
 }
@@ -1217,7 +1209,7 @@ static bool donor_unchanged(const struct donor_watch *w, int fd)
 static bool may_take_copy(const struct scan_hash *sh,
 			  const struct donor_watch *w)
 {
-	return w->ok && w->version.ctime < sh->change_clock_start;
+	return w->version.ctime < sh->change_clock_start;
 }
 
 /*
@@ -1404,7 +1396,8 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file,
 	 * rows to reconcile, and the case this exists for - a fresh snapshot -
 	 * never has either.
 	 */
-	has_layout_key = layout_copy_key(cfg->layout, hc.fiemap, hc.filesize,
+	has_layout_key = watch.ok &&
+			 layout_copy_key(cfg->layout, hc.fiemap, hc.filesize,
 					 &watch.version, layout_key);
 	if (has_layout_key && may_copy && !file->resume &&
 	    may_take_copy(sh, &watch) &&
@@ -1554,9 +1547,10 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file,
 }
 
 /*
- * The next file for the worker to hash, or NULL once the queue is drained.
- * A copy declined at the write comes first, with *@may_copy false: also when it
- * was the write below that declined it, or it would wait for the queue.
+ * The next file for the worker to hash, or NULL once the queue is drained and
+ * the worker's batch written. A copy declined at the write comes first, with
+ * *@may_copy false: also when it was a write in here that declined it, or it
+ * would wait for the queue, or never be hashed.
  *
  * A worker holding finished files waits only sh->batch_wait_us on an empty
  * queue and keeps them if work comes: a starved pop that wrote at once left
@@ -1567,11 +1561,16 @@ static struct file_to_scan *worker_next(struct csum_worker *wk, bool *may_copy)
 {
 	struct scan_hash *sh = wk->sh;
 	struct file_to_scan *file;
-	bool starved = false;
+	bool starved = false, popped;
 	uint64_t t0;
 
-	while (!wk->declined) {
-		bool popped;
+	for (;;) {
+		if (wk->declined) {
+			file = wk->declined;
+			wk->declined = file->next;
+			*may_copy = false;
+			return file;
+		}
 
 		t0 = phase_now(wk->ph);
 		popped = workq_pop(&sh->q, wk->slot,
@@ -1579,18 +1578,16 @@ static struct file_to_scan *worker_next(struct csum_worker *wk, bool *may_copy)
 						 WORKQ_FOREVER,
 				   starved, &file);
 		phase_add(wk->ph, CSUM_QUEUE, t0);
-		if (popped) {
+		if (popped && file) {
 			*may_copy = true;
 			return file;
 		}
-		done_batch_flush(wk, HASH_FLUSH_WAIT);
+		if (popped && !wk->batch.n)
+			return NULL;
+		/* No work in time, or none any more. */
+		done_batch_flush(wk, popped ? HASH_FLUSH_END : HASH_FLUSH_WAIT);
 		starved = true;
 	}
-
-	file = wk->declined;
-	wk->declined = file->next;
-	*may_copy = false;
-	return file;
 }
 
 /* A csum worker's loop: hash files until the queue is drained. */
@@ -1600,15 +1597,7 @@ static void worker_run(struct csum_worker *wk)
 	struct file_to_scan *file;
 	bool alone, may_copy;
 
-	for (;;) {
-		file = worker_next(wk, &may_copy);
-		if (!file) {
-			/* The last write can hand back a declined copy. */
-			done_batch_flush(wk, HASH_FLUSH_END);
-			if (!wk->declined)
-				return;
-			continue;
-		}
+	while ((file = worker_next(wk, &may_copy))) {
 		/*
 		 * Stopping: what is done goes into the batch now, for the
 		 * scan's close to commit (interrupt.md), and the rest of the

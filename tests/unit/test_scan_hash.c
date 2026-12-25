@@ -706,6 +706,34 @@ MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
 }
 
 /*
+ * A write later in the tick of a file's last change leaves the same ctime, so
+ * such a file is no donor however it was hashed. A tick can end before a file is
+ * looked at, but not for each of these.
+ */
+MU_TEST(test_a_file_changed_in_this_tick_is_no_donor) {
+	enum { FILES = 20 };
+	char dir[PATH_MAX], path[PATH_MAX];
+	unsigned int donors = 0;
+
+	scratch_make(dir, "tick");
+	for (unsigned int i = 0; i < FILES; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		struct pscan_thread slot = {0};
+		struct csum_worker wk;
+		int64_t ids[1];
+
+		hf_init(&fs, &wk, ids, 931100 + i, &slot);
+		scratch_file(dir, "f", 2 * READ_BUF_LEN, 'x', path);
+		hf_hash(&wk, ids[0], path, 2 * READ_BUF_LEN);
+		donors += fs.layout.donors.count;
+		layout_copy_free(&fs.layout);
+		unlink(path);
+	}
+	scratch_remove(dir);
+	mu_check(donors < FILES);
+}
+
+/*
  * What the watch itself asks: a file whose last change is in the current clock
  * tick is refused, since a write right after would leave the same ctime; so is
  * a resumed one whose mtime is not the listing's, and one that cannot be
@@ -717,7 +745,6 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 	struct file_to_scan fresh = {0}, resumed = { .resume = &resume };
 	struct donor_watch w;
 	unsigned int refused = 0, same_tick = 0, same_tick_ok = 0;
-	unsigned int unsettled = 0;
 	bool settled, same, other, bad, version;
 	char path[PATH_MAX];
 	struct statx sx;
@@ -755,7 +782,6 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 			abort();
 		donor_watch_begin(&w, fd, &fresh);
 		refused += !w.ok;
-		unsettled += !w.ok && w.version.btime;
 	}
 	g_usleep(20000);
 	donor_watch_begin(&w, fd, &fresh);
@@ -783,8 +809,6 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 		printf("[scan_hash] skipping the same-tick case: none seen\n");
 	mu_assert_int_eq(0, same_tick_ok);
 	mu_check(refused > 0);
-	/* No version of a file that can still change without a new ctime. */
-	mu_assert_int_eq(0, unsettled);
 	mu_check(version);
 	mu_check(settled);
 	mu_check(same);

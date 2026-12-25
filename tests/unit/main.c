@@ -201,6 +201,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_the_batch_is_written_before_a_file_that_goes_alone);
 	MU_RUN(test_a_failed_unit_in_a_hash_batch_keeps_the_others);
 	MU_RUN(test_a_file_changed_while_hashed_is_no_donor);
+	MU_RUN(test_a_file_changed_in_this_tick_is_no_donor);
 	MU_RUN(test_donor_watch_needs_a_settled_file);
 	MU_RUN(test_a_file_that_cannot_be_mapped_is_named_and_counted);
 	MU_RUN(test_a_row_says_that_its_file_has_a_hole);

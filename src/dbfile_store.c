@@ -450,7 +450,8 @@ int dbfile_copy_scanned_file(struct dbhandle *db, int64_t dst, int64_t donor,
 
 	/* ?1 = destination, ?2 = donor - run_by_fileid_arg()'s shape exactly. */
 	ret = run_by_fileid_arg(ext, dst, donor);
-	if (!ret)
+	/* Under the write lock, once per small file: not for no rows. */
+	if (!ret && flags & FILE_BLOCK_HASHES)
 		ret = run_by_fileid_arg(blk, dst, donor);
 	if (!ret)
 		ret = sqlite3_bind_int64(row, 3, flags);

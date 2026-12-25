@@ -57,8 +57,10 @@
 # unwritten and uncounted until the scan drains. Caught by
 # test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
 <<<
-		done_batch_flush(wk, HASH_FLUSH_WAIT);
+				   wk->batch.n ? sh->batch_wait_us :
+						 WORKQ_FOREVER,
 ===
+				   WORKQ_FOREVER,
 >>>
 
 # A starved pop writes the batch at once
@@ -89,9 +91,9 @@
 # exits; the files are written, but counted under the wrong reason. Caught by
 # test_a_drain_during_the_wait_writes_the_batch_at_once.
 <<<
-		if (popped) {
+		done_batch_flush(wk, popped ? HASH_FLUSH_END : HASH_FLUSH_WAIT);
 ===
-		if (popped && (file || !wk->batch.n)) {
+		done_batch_flush(wk, HASH_FLUSH_WAIT);
 >>>
 
 # A push wakes no waiting worker
@@ -117,10 +119,9 @@
 # Not a shipped bug: the files a worker finished after its last wait lose
 # their digests. Caught by test_a_worker_writes_its_batch_when_it_exits.
 <<<
-			done_batch_flush(wk, HASH_FLUSH_END);
-			if (!wk->declined)
+		if (popped && !wk->batch.n)
 ===
-			if (!wk->declined)
+		if (popped)
 >>>
 
 # An interrupted worker drops the queue with its batch unwritten
@@ -249,29 +250,31 @@
 # The file is never hashed, and its request leaks. Caught by
 # test_a_file_whose_donor_is_gone_is_hashed_and_counted_once.
 <<<
-			if (!wk->declined)
-				return;
-			continue;
+		done_batch_flush(wk, popped ? HASH_FLUSH_END : HASH_FLUSH_WAIT);
+		starved = true;
 ===
-			return;
+		done_batch_flush(wk, popped ? HASH_FLUSH_END : HASH_FLUSH_WAIT);
+		if (popped)
+			return NULL;
+		starved = true;
 >>>
 
 # A copy declined on an empty queue waits for the next file
 # The prototype's: on a quiet queue it is hashed when the scan drains. Caught by
 # test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once.
 <<<
-	while (!wk->declined) {
+		if (wk->declined) {
 ===
-	while (!wk->declined || starved) {
+		if (wk->declined && !starved) {
 >>>
 
 # A declined copy is looked up again
 # It finds the donor whose rows are gone and is declined, for ever. Caught by
 # test_a_file_whose_donor_is_gone_is_hashed_and_counted_once (its alarm).
 <<<
-	*may_copy = false;
+			*may_copy = false;
 ===
-	*may_copy = true;
+			*may_copy = true;
 >>>
 
 # A copy's row has no flags
@@ -298,7 +301,7 @@
 # again, after the donor was read; documented as not covered since #206.
 # Caught by test_a_file_changed_since_the_scan_began_takes_no_copy.
 <<<
-	return w->ok && w->version.ctime < sh->change_clock_start;
+	return w->version.ctime < sh->change_clock_start;
 ===
 	return true;
 >>>
@@ -306,9 +309,9 @@
 # One changed in the tick the scan began in takes a copy
 # Caught by the same test.
 <<<
-	return w->ok && w->version.ctime < sh->change_clock_start;
+	return w->version.ctime < sh->change_clock_start;
 ===
-	return w->ok && w->version.ctime <= sh->change_clock_start;
+	return w->version.ctime <= sh->change_clock_start;
 >>>
 
 # The scan's clock is never read
@@ -319,13 +322,15 @@
 ===
 >>>
 
-# A file changed in the current clock tick has a version
-# Another change in the tick leaves the same one. Caught by
-# test_donor_watch_needs_a_settled_file.
+# A file changed in the current clock tick is keyed
+# Another change in the tick leaves the same ctime. Caught by
+# test_a_file_changed_in_this_tick_is_no_donor.
 <<<
-	if (!w->ok)
-		w->version.btime = 0;	/* a version of its own, to no key */
+	has_layout_key = watch.ok &&
+			 layout_copy_key(
 ===
+	has_layout_key =
+			 layout_copy_key(
 >>>
 
 # ---------------------------------------------------------------- shipped bugs

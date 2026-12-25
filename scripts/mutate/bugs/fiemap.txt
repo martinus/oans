@@ -369,10 +369,9 @@
 # Not a wrong digest: such a donor never passes the check by its rows, so each
 # of its clones was looked up and declined. Caught by test_fiemap_layout_key.
 <<<
-				 FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_ENCRYPTED | \
-				 FIEMAP_EXTENT_UNWRITTEN)
+#define LAYOUT_REJECT_FLAGS	(FIEMAP_SKIP_FLAGS | FIEMAP_EXTENT_UNKNOWN | \
 ===
-				 FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_ENCRYPTED)
+#define LAYOUT_REJECT_FLAGS	(FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_UNKNOWN | \
 >>>
 
 # A file without a record shares all its extents

@@ -26,6 +26,17 @@
 #include <unistd.h>
 #include <uuid/uuid.h>
 
+/*
+ * A file's time in nanoseconds, as the hashfile stores an mtime. Computed
+ * unsigned and may wrap: a time past 2262 or before 1677 does not fit a signed
+ * 64-bit count, and clamping would give every such file one mtime and hide its
+ * changes. So a stored one is compared for equality only.
+ */
+static inline uint64_t time_ns(int64_t sec, uint32_t nsec)
+{
+	return (uint64_t)sec * 1000000000 + nsec;
+}
+
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 
 /*

@@ -539,12 +539,11 @@ void fiemap_data(const struct fiemap *fm, uint64_t off, uint64_t len,
 
 /*
  * Flags that make a record's physical address meaningless or unstable. And
- * UNWRITTEN: no extent row is stored for such a record, so a donor with one
+ * records no extent row is stored for (FIEMAP_SKIP_FLAGS): a donor with one
  * always fails the check against its rows (dbfile_layout_matches()).
  */
-#define LAYOUT_REJECT_FLAGS	(FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | \
-				 FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_ENCRYPTED | \
-				 FIEMAP_EXTENT_UNWRITTEN)
+#define LAYOUT_REJECT_FLAGS	(FIEMAP_SKIP_FLAGS | FIEMAP_EXTENT_UNKNOWN | \
+				 FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_DATA_ENCRYPTED)
 /* Flags that say nothing about content. */
 #define LAYOUT_IGNORE_FLAGS	(FIEMAP_EXTENT_SHARED | FIEMAP_EXTENT_LAST)
 
