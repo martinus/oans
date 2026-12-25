@@ -682,9 +682,9 @@ name = 'config') or "
 # Not a shipped bug. Caught by
 # test_dedupe_driver_files_to_retry_move_above_the_watermark.
 <<<
-"dedupe_seq = case when dedupe_seq <= ?3 then ?2 else dedupe_seq end "	\
+"update files set dedupe_seq = ?2 where id = ?1 and dedupe_seq <= ?3;"
 ===
-"dedupe_seq = case when ?3 >= 0 then ?2 else dedupe_seq end "	\
+"update files set dedupe_seq = ?2 where id = ?1 and ?3 >= 0;"
 >>>
 
 # every member the kernel took has its row written, marked or not
@@ -762,9 +762,9 @@ name = 'config') or "
 # the next run reads all of it before it is refused again. Caught by
 # test_an_older_row_is_asked_for_its_hashes_once.
 <<<
-"update files set flags = flags | ?2 where id = ?1 and flags & ?2 <> ?2;"
+"update files set flags = (flags | ?2) & ~?3 "				\
 ===
-"update files set flags = ?2 where id = ?1 and flags & ?2 <> ?2;"
+"update files set flags = ?2 & ~?3 "					\
 >>>
 
 # ---------------------------------------------------------------- a part of an extent

@@ -68,16 +68,17 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db)
 	 * Also with no block hash stored: a binary that did not know the flag
 	 * may have dropped them.
 	 */
-	unsigned int gone = row_change(ROW_BLOCKS_DROPPED).clear;
-	char clear_flag[80];
+	struct row_change c = row_change(ROW_BLOCKS_DROPPED);
+	char change_flags[128];
 
-	snprintf(clear_flag, sizeof(clear_flag),
-		 "update files set flags = flags & ~%u where flags & %u",
-		 gone, gone);
+	snprintf(change_flags, sizeof(change_flags),
+		 "update files set flags = (flags | %u) & ~%u "
+		 "where flags & %u <> %u or flags & %u",
+		 c.set, c.clear, c.set, c.set, c.clear);
 	if (dbfile_begin_trans(db->db))
 		return -1;
 	if (dbfile_exec(db->db, "delete from blocks") ||
-	    dbfile_exec(db->db, clear_flag) ||
+	    dbfile_exec(db->db, change_flags) ||
 	    dbfile_commit_trans(db->db)) {
 		dbfile_abort_trans(db->db);
 		return -1;

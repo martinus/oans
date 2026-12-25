@@ -18,7 +18,8 @@ enum row_event {
 	ROW_EXTENTS_KEPT,
 	/* That day: the next extent pass is to look at the kept rows. */
 	ROW_COPIES_GONE,
-	/* Every block row is deleted (--prune-block-hashes). */
+	/* The file's block rows are deleted (--prune-block-hashes, or a resume
+	 * by a run without them). */
 	ROW_BLOCKS_DROPPED,
 	/* The kernel would not dedupe into the file, or did after all. */
 	ROW_REFUSED,
@@ -37,9 +38,10 @@ struct row_change {
 struct row_change row_change(enum row_event event);
 
 /*
- * The questions below take the flags of a row that says which hashes the file
- * has (FILE_HASH_KINDS_KNOWN); `digest` is whether it has a file digest, `need`
- * the kinds a run computes (hash_core_kinds()).
+ * In the questions below `digest` is whether the row has a file digest, `need`
+ * the kinds of hash a run computes (hash_core_kinds()). The first two want flags
+ * that say which hashes the file has (FILE_HASH_KINDS_KNOWN; row_kinds() asks
+ * for those of an older binary's row), the others take the row's as stored.
  */
 
 /*

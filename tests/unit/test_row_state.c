@@ -143,10 +143,6 @@ MU_TEST(test_row_state_a_refusal_or_a_hole_costs_no_hashing) {
 		}
 	}
 	mu_check(bad == 0);
-	mu_assert_int_eq(FILE_DEDUPE_REFUSED, after(0, ROW_REFUSED));
-	mu_assert_int_eq(0, after(FILE_DEDUPE_REFUSED, ROW_ACCEPTED));
-	mu_assert_int_eq(FILE_HAS_HOLE, after(0, ROW_GOT_HOLE));
-	mu_assert_int_eq(0, after(FILE_HAS_HOLE, ROW_LOST_HOLES));
 }
 
 MU_TEST(test_row_state_a_snapshot_keeps_no_extent_rows) {

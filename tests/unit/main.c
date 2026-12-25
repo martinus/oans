@@ -423,8 +423,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scanw_stats_autocheckpoint_is_timed_inside_the_commit);
 	MU_RUN(test_scanw_stats_autocheckpoint_from_the_threshold_on);
 	MU_RUN(test_scanw_stats_a_slow_hold_says_what_held_the_lock);
-	/* The scan's helpers: the 128-bit key set behind the seen-inode set
-	 * and the donor table, the --exclude set, the skip counters. */
+	/* The rules for the flags of a file's row. */
 	MU_RUN(test_row_state_each_event_changes_these_bits);
 	MU_RUN(test_row_state_events_leave_the_scans_findings);
 	MU_RUN(test_row_state_no_event_keeps_rows_the_file_has_not);
@@ -432,6 +431,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_row_state_a_file_is_hashed_for_a_kind_it_lacks);
 	MU_RUN(test_row_state_a_refusal_or_a_hole_costs_no_hashing);
 	MU_RUN(test_row_state_a_snapshot_keeps_no_extent_rows);
+	/* The scan's helpers: the 128-bit key set behind the seen-inode set
+	 * and the donor table, the --exclude set, the skip counters. */
 	MU_RUN(test_range_set_counts_each_position_once);
 	MU_RUN(test_prop_range_set_is_a_set_of_positions);
 	MU_RUN(test_range_set_fills_its_leaves);

@@ -153,7 +153,7 @@ int dbfile_remove_block_hashes(struct dbhandle *db, int64_t fileid)
 
 	if (ret)
 		return ret;
-	return dbfile_clear_file_flags(db, fileid, FILE_BLOCK_HASHES);
+	return dbfile_row_event(db, fileid, ROW_BLOCKS_DROPPED);
 }
 
 int dbfile_keep_extent_hashes(struct dbhandle *db, int64_t fileid)
@@ -499,16 +499,12 @@ static int requeue_file(struct dbhandle *db, const struct dbfile_requeue *file,
 			uint64_t seq, uint64_t watermark)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.requeue_file;
-	int ret = sqlite3_bind_int64(stmt, 3, watermark);
+	int ret = run_with_numbers(stmt, (uint64_t[]){ file->fileid, seq,
+						       watermark }, 3);
 
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
-					 row_change(ROW_REFUSED).set : 0);
-	if (ret) {
-		perror_sqlite(ret, "binding values");
+	if (ret || !file->refused)
 		return ret;
-	}
-	return run_by_fileid_arg(stmt, file->fileid, seq);
+	return dbfile_row_event(db, file->fileid, ROW_REFUSED);
 }
 
 /* Commit the open transaction, or roll it back if a step of it failed with
@@ -560,11 +556,24 @@ int dbfile_set_has_hole(struct dbhandle *db, const struct dbfile_has_hole *files
 	return end_trans(db, ret);
 }
 
+/* Set and clear these bits of a row, leaving the others as they are. */
+static int change_file_flags(struct dbhandle *db, int64_t fileid,
+			     struct row_change c)
+{
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.change_file_flags;
+
+	return run_with_numbers(stmt, (uint64_t[]){ fileid, c.set, c.clear }, 3);
+}
+
+int dbfile_row_event(struct dbhandle *db, int64_t fileid, enum row_event event)
+{
+	return change_file_flags(db, fileid, row_change(event));
+}
+
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags)
 {
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.add_file_flags;
-	return run_by_fileid_arg(stmt, fileid, flags);
+	return change_file_flags(db, fileid, (struct row_change){ .set = flags });
 }
 
 int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
@@ -610,14 +619,6 @@ bool dbfile_may_have_copy(struct dbhandle *db, int64_t fileid)
 		return false;
 	}
 	return sqlite3_column_int(stmt, 0);
-}
-
-int dbfile_row_event(struct dbhandle *db, int64_t fileid, enum row_event event)
-{
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.change_file_flags;
-	struct row_change c = row_change(event);
-
-	return run_with_numbers(stmt, (uint64_t[]){ fileid, c.set, c.clear }, 3);
 }
 
 int dbfile_store_extent_hashes(struct dbhandle *db, int64_t fileid,

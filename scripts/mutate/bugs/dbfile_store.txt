@@ -139,12 +139,9 @@
 # The next run reads the file before the kernel refuses it again. Caught by
 # test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 4, file->refused ?
-					 row_change(ROW_REFUSED).set : 0);
+	return dbfile_row_event(db, file->fileid, ROW_REFUSED);
 ===
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 4, 0);
+	return 0;
 >>>
 
 # a file to try again stays at the watermark
@@ -200,12 +197,12 @@
 	return sqlite3_column_int(stmt, 0);
 }
 
-int dbfile_row_event(
+int dbfile_store_extent_hashes(
 ===
 	return !sqlite3_column_int(stmt, 0);
 }
 
-int dbfile_row_event(
+int dbfile_store_extent_hashes(
 >>>
 
 # ---------------------------------------------------------------- #475
