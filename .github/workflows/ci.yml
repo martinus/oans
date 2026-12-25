@@ -12,6 +12,14 @@ on:
       - main
   pull_request:
 
+# A new push to a PR ends the run of the old one: GitHub runs about 20 jobs at
+# a time for the whole account, and with four runs open the last one waited over
+# 7 minutes for a runner. On main a run in progress finishes, and of those
+# waiting behind it only the newest runs.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Read-only by default; no job here needs to write back to the repo.
 permissions:
   contents: read
@@ -128,22 +136,20 @@ jobs:
   # catches use-after-free / leaks the plain suite reads straight past (it found
   # the dbfile recreate-path UAF fixed in #105). One filesystem is enough -
   # memory behaviour is fs-independent - so it runs on btrfs only.
-  # Split across runners: the integration step is ~90% of this job's wall time
-  # (268s of 295s measured), and the setup it duplicates per shard is ~27s, so
-  # sharding trades a little runner time for a much shorter critical path.
-  # Measured on 4 cores, whole suite 104s vs per shard 27.0/28.1/24.4/28.7s.
-  # Returns are flattening here - the fixed setup is a growing share of each
-  # shard - so going beyond four mostly buys duplicated work. tests/run.py deals
-  # tests round-robin over a sorted id list, and shards the serial group
-  # separately: it runs one-at-a-time, so a shard holding all of it would still
-  # pay the full sequential floor and cap the split.
+  # Split across runners. The unit suite is a part of its own: in every shard it
+  # was run again, 75-106 s each time. The rest is ~19 min on one runner, in six
+  # shards ~3.5 min each, about what a mutation shard takes; more would mostly
+  # buy setup (~35 s each). tests/run.py deals tests round-robin over a sorted
+  # id list, and shards the serial group separately: it runs one-at-a-time, so
+  # a shard holding all of it would still pay the full sequential floor and cap
+  # the split.
   valgrind:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        part: [unit, "1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
     steps:
       - uses: actions/checkout@v4
 
@@ -164,6 +170,7 @@ jobs:
       # error in the process - the check that caught the missing memset in
       # start_running_checksum(). The suite prints which properties it skipped.
       - name: Unit tests under valgrind
+        if: matrix.part == 'unit'
         run: |
           make test   # builds ./test (and runs it natively - fast)
           OANS_PROPTEST_NO_JIT=1 valgrind -q --leak-check=full --error-exitcode=42 \
@@ -180,7 +187,8 @@ jobs:
           sudo chmod 1777 /mnt/oans-scratch
 
       - name: Integration tests under valgrind
-        run: make integration-valgrind TEST_SHARD=${{ matrix.shard }} TEST_DURATIONS=15
+        if: matrix.part != 'unit'
+        run: make integration-valgrind TEST_SHARD=${{ matrix.part }} TEST_DURATIONS=15
         env:
           DUPEREMOVE_TEST_DIR: /mnt/oans-scratch
 
@@ -249,15 +257,14 @@ jobs:
   # deleted looks exactly the same from here.
   #
   # Cheap enough to gate on, unlike the same idea in the other two repositories
-  # that share this tool: a mutant is one compile of tests/unit/main.c and one run of
-  # a suite that takes a third of a second. One scratch btrfs is enough, which
-  # is why it is one job and not a matrix: the short-count block needs a
-  # filesystem that clones and counts short, and on the runner's ext4 root its
-  # test skips and the block survives.
+  # that share this tool: a mutant is one compile of a tests/unit/tu_*.c and one
+  # run of the test its block names, or of the suite when that does not notice.
+  # The scratch btrfs is for the short-count block: it needs a filesystem that
+  # clones and counts short, and on the runner's ext4 root its test skips and
+  # the block survives.
   # scripts/mutate/replay.py: every block of every bug file in one queue over
-  # one set of lanes copied from one built tree. One `mutate.py --bugs` per
-  # file in a row took ~21 min here; all of it is ~1.5 min on 4 local cores.
-  # Two shards keep it under valgrind's ~4 min with room for more bug files.
+  # one set of lanes copied from one built tree. Two shards keep it at about
+  # what a valgrind shard takes.
   # Each shard lints too: seconds, and no shard can then pass on a core or
   # adapter the lint refuses.
   mutation:

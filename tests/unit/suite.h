@@ -95,7 +95,14 @@
  * out of it is only an implicit-declaration *warning*, so a default build still
  * succeeded and the suite still reported green.
  */
-#define MU_RUN(test) do { void test(void); MU_RUN_TEST(test); } while (0)
+#define MU_RUN(test) do {						\
+	void test(void);						\
+	if (mu_selected(#test))						\
+		MU_RUN_TEST(test);					\
+} while (0)
+
+/* Whether main()'s arguments ask for this test. */
+bool mu_selected(const char *test);
 
 /* Set by main() from argv[0]; test_dbfile.c looks for its fixtures there. */
 extern char *exec_path;

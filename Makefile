@@ -287,7 +287,9 @@ fresh-sweep: oans
 VGLOGDIR = $(CURDIR)/.vglogs
 .PHONY: integration-valgrind
 # TEST_SHARD=I/N runs only that slice, so CI can spread this leg (~90% of the
-# job's wall time) over parallel runners. Unset runs everything.
+# job's wall time) over parallel runners. Unset runs everything. A test took up
+# to 65 s on a CI runner, so one counts as hung later than in a plain run.
+integration-valgrind: export OANS_TEST_TIMEOUT ?= 300
 integration-valgrind: oans
 	@command -v valgrind >/dev/null 2>&1 || { echo "valgrind not installed"; exit 1; }
 	rm -rf $(VGLOGDIR) && mkdir -p $(VGLOGDIR)
