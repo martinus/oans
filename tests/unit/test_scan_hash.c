@@ -578,6 +578,13 @@ static void hf_hash(struct csum_worker *wk, int64_t id, const char *path,
 	wk->buffer.buf = NULL;
 }
 
+static bool hf_in_ro_subvol(const void *ctx, int fd)
+{
+	(void)ctx;
+	(void)fd;
+	return true;
+}
+
 static bool hf_no_ro_subvol(const void *ctx, int fd)
 {
 	(void)ctx;
@@ -1366,6 +1373,76 @@ MU_TEST(test_a_file_changed_since_the_scan_began_takes_no_copy) {
 }
 
 /*
+ * A copy's row has the flags its donor's got, or the next run hashes the file
+ * after all, and says for itself whether a read-only subvolume holds it.
+ */
+MU_TEST(test_a_copys_row_has_the_flags_of_a_hashed_one) {
+	static const struct scanw_ops flags = { .work = hf_flags_work };
+	const size_t size = 64 * 1024;
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	struct csum_worker wk;
+	char dir[PATH_MAX], path[PATH_MAX];
+	_cleanup_(freep) struct fiemap *fm = NULL;
+	struct hf_flags row[3] = {0};
+	uint64_t copied;
+	int64_t ids[3];
+	int failed = 0;
+
+	scratch_make(dir, "flags");
+	hf_shared = true;
+	fm = hf_noise_file(dir, "f", size, path);
+	hf_init_n(&fs, &wk, ids, 3, 933700, &slot);
+	hf_hash(&wk, ids[0], path, size);
+	hf_hash(&wk, ids[1], path, size);
+	fs.hash.cfg.readonly_subvol = hf_in_ro_subvol;
+	hf_hash(&wk, ids[2], path, size);
+	hf_shared = false;
+	scratch_remove(dir);
+	for (unsigned int i = 0; i < 3; i++) {
+		row[i].id = ids[i];
+		failed += scanw_unit(fs.writer, &flags, &row[i]) != 0;
+	}
+	copied = layout_copy_get_stats(&fs.layout).files;
+	layout_copy_free(&fs.layout);
+	if (!fm) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	mu_assert_int_eq(0, failed);
+	mu_assert_int_eq(2, copied);
+	mu_check(row[0].flags & FILE_EXTENT_HASHES);
+	mu_check(!(row[0].flags & FILE_RO_SUBVOL));
+	mu_assert_int_eq(row[0].flags, row[1].flags);
+	mu_assert_int_eq(row[0].flags | FILE_RO_SUBVOL, row[2].flags);
+}
+
+/*
+ * The worker takes a declined copy before what is queued, and only that one may
+ * not be copied: the next file may.
+ */
+MU_TEST(test_only_the_declined_file_is_kept_from_a_copy) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct file_to_scan *first, *second;
+	struct file_to_scan declined = {0};
+	bool may_first = true, may_second;
+	struct csum_worker wk;
+	int64_t ids[1];
+
+	hf_init(&fs, &wk, ids, 933800, NULL);
+	hb_queue(&fs, "/hb/queued", 1);
+	wk.declined = &declined;
+	first = worker_next(&wk, &may_first);
+	may_second = may_first;
+	second = worker_next(&wk, &may_second);
+	layout_copy_free(&fs.layout);
+	mu_check(first == &declined && !may_first);
+	mu_check(second && second != first && may_second);
+	free_file_to_scan(&second);
+}
+
+/*
  * Which files are keyed: below LAYOUT_COPY_UNSHARED_MIN only one that shares
  * all its extents, since no other has a twin; from there on any. None with the
  * copy off.
@@ -1376,19 +1453,23 @@ MU_TEST(test_a_small_file_is_keyed_only_if_all_its_extents_are_shared) {
 				       { 4096, 2 << 20, 4096, 0 } };
 	const struct fm_rec part[] = { { 0, 1 << 20, 4096, SH },
 				       { 4096, 2 << 20, 4096, 0 } };
+	const struct fm_rec tail[] = { { 0, 1 << 20, 4096, 0 },
+				       { 4096, 2 << 20, 4096, SH } };
 	const struct fm_rec all[] = { { 0, 1 << 20, 4096, SH },
 				      { 4096, 2 << 20, 4096, SH } };
 	const struct {
 		const struct fm_rec *recs;
+		unsigned int n;
 		uint64_t size;
 		bool keyed;
 	} cases[] = {
-		{ none, READ_BUF_LEN - 1, false },
-		{ part, READ_BUF_LEN - 1, false },
-		{ all, READ_BUF_LEN - 1, true },
-		{ all, 1, true },
-		{ none, READ_BUF_LEN, true },
-		{ all, READ_BUF_LEN, true },
+		{ none, 2, READ_BUF_LEN - 1, false },
+		{ part, 2, READ_BUF_LEN - 1, false },
+		{ tail, 2, READ_BUF_LEN - 1, false },
+		{ all, 2, READ_BUF_LEN - 1, true },
+		{ all, 1, 1, true },
+		{ none, 2, READ_BUF_LEN, true },
+		{ all, 2, READ_BUF_LEN, true },
 	};
 	const struct file_version v = {0};
 	struct layout_copy on, off;
@@ -1397,7 +1478,8 @@ MU_TEST(test_a_small_file_is_keyed_only_if_all_its_extents_are_shared) {
 	layout_copy_init(&on, true);
 	layout_copy_init(&off, false);
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
-		_cleanup_(freep) struct fiemap *fm = mkmap(cases[i].recs, 2);
+		_cleanup_(freep) struct fiemap *fm = mkmap(cases[i].recs,
+							   cases[i].n);
 		unsigned char key[DIGEST_LEN];
 
 		right += layout_copy_key(&on, fm, cases[i].size, &v, key) ==

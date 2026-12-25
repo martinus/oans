@@ -216,6 +216,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_file_whose_donor_is_gone_is_hashed_and_counted_once);
 	MU_RUN(test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once);
 	MU_RUN(test_a_file_changed_since_the_scan_began_takes_no_copy);
+	MU_RUN(test_a_copys_row_has_the_flags_of_a_hashed_one);
+	MU_RUN(test_only_the_declined_file_is_kept_from_a_copy);
 	MU_RUN(test_a_small_file_is_keyed_only_if_all_its_extents_are_shared);
 	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);

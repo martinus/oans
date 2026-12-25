@@ -17,7 +17,7 @@
 >>>
 
 # a large file needs shared extents too
-# Its clone made during the scan then finds no donor. Caught by the same test.
+# A snapshot taken during the scan then finds no donor. Caught by the same test.
 <<<
 	       (size >= LAYOUT_COPY_UNSHARED_MIN || fiemap_all_shared(fm)) &&
 ===
