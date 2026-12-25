@@ -509,8 +509,10 @@ static inline void dbfile_close_cleanup(struct dbhandle **db)
 void dbfile_memory_usage(uint64_t *used, uint64_t *highwater);
 
 int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid);
-/* Drop a file's block and extent hashes at or past `loff` (resume, #159). */
-int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff);
+/* Drop a file's block hashes at or past `blocks_from` and its extent hashes at or
+ * past `extents_from` (resume, #159). */
+int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid,
+			      uint64_t blocks_from, uint64_t extents_from);
 
 /*
  * How far hashing of one file got, and enough state to carry on from there

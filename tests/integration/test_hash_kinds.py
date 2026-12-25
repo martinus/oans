@@ -241,6 +241,21 @@ class HashKindsTest(DuperemoveTest):
         self.run_scan(PARTIAL)
         self.assertLikeAFreshScan("-r", self.path("t"), PARTIAL)
 
+    def test_a_resume_drops_the_hashes_it_will_not_complete(self):
+        """The row claims only what the run that finished it computed. Extent
+        rows of the part before the checkpoint stayed, claimed by nobody."""
+        self.head_and_tail("t/big", os.urandom(2 * MiB), os.urandom(4 * MiB))
+        self.sync()
+        self.interrupted(PARTIAL)
+        self.interrupted(PARTIAL)
+        self.interrupted(PARTIAL)
+        self.assertGreater(self.hf_count("extents"), 0)
+        self.assertGreater(self.hf_count("blocks"), 0)
+        self.run_scan(WHOLE)
+        self.assertEqual(0, self.hf_count("scan_checkpoints"))
+        self.assertEqual(0, self.hf_count("extents"))
+        self.assertEqual(0, self.hf_count("blocks"))
+
     def test_a_checkpoint_says_what_its_own_run_computed(self):
         """A partial run's checkpoint, carried on by an ordinary run that
         stopped too: the part in between has no block hashes."""

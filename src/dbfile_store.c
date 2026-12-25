@@ -195,21 +195,22 @@ int dbfile_rows_match_layout(struct dbhandle *db, int64_t fileid,
 	return !memcmp(digest, layout, DIGEST_LEN);
 }
 
-int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid, uint64_t loff)
+int dbfile_remove_hashes_from(struct dbhandle *db, int64_t fileid,
+			      uint64_t blocks_from, uint64_t extents_from)
 {
 	int ret;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *b = db->stmts.remove_block_hashes;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *e = db->stmts.remove_extent_hashes;
 
-	ret = run_by_fileid_arg(b, fileid, loff);
+	ret = run_by_fileid_arg(b, fileid, blocks_from);
 	if (ret)
 		return ret;
-	return run_by_fileid_arg(e, fileid, loff);
+	return run_by_fileid_arg(e, fileid, extents_from);
 }
 
 int dbfile_remove_hashes(struct dbhandle *db, int64_t fileid)
 {
-	return dbfile_remove_hashes_from(db, fileid, 0);
+	return dbfile_remove_hashes_from(db, fileid, 0, 0);
 }
 
 int dbfile_store_block_hashes(struct dbhandle *db, int64_t fileid,

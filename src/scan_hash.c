@@ -206,7 +206,7 @@ void scan_resume_drop(struct scan_resume *resume)
 struct resume_unit {
 	int64_t fileid;
 	bool usable;
-	uint64_t loff;
+	uint64_t blocks_from, extents_from;	/* rows to drop, if usable */
 	bool ran;		/* out: the unit opened */
 };
 
@@ -218,7 +218,8 @@ static int resume_work(struct dbhandle *wdb, void *arg)
 
 	u->ran = true;
 	if (u->usable)
-		dbfile_remove_hashes_from(wdb, u->fileid, u->loff);
+		dbfile_remove_hashes_from(wdb, u->fileid, u->blocks_from,
+					  u->extents_from);
 	else
 		dbfile_remove_checkpoint(wdb, u->fileid);
 	return 0;
@@ -240,6 +241,9 @@ static int resume_work(struct dbhandle *wdb, void *arg)
  * are only ever written by a checkpoint - but block rows flush on their own
  * batch cadence (#161), so a run killed between two checkpoints can leave
  * blocks beyond the last one.
+ *
+ * Of a kind this run does not compute it drops all: the file ends without that
+ * kind, so its row will not claim the ones from before the offset.
  */
 bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 		      int64_t fileid, uint64_t size,
@@ -274,8 +278,10 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 			scan_resume_drop(resume);
 	}
 
+	const struct hash_params *p = &sh->cfg.hash;
 	struct resume_unit u = { .fileid = fileid, .usable = usable,
-				 .loff = cp.loff };
+				 .blocks_from = p->block_hashes ? cp.loff : 0,
+				 .extents_from = p->extent_hashes ? cp.loff : 0 };
 
 	scanw_unit(sh->cfg.writer, &ops, &u);
 	if (!u.ran) {
