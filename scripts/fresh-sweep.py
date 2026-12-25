@@ -3,25 +3,34 @@
 one, and list the trees where that still frees something: what the many runs
 lost, a single one finds (#469).
 
-    scripts/fresh-sweep.py                        # 200 trees, about 10 s
+    scripts/fresh-sweep.py                        # 200 trees, a few seconds
+    make fresh-sweep                              # as the gates and CI run it
     scripts/fresh-sweep.py --base BIN             # is a loss new? asks BIN too
-    scripts/fresh-sweep.py --partial --seed 7     # block search, other trees
+    scripts/fresh-sweep.py --seed 7 -n 5000       # other trees
+    scripts/fresh-sweep.py --tree 46900012        # one tree again
 
 A tree is up to eight small files. Each has one to three extents, out of six
 kinds, with holes between them, so files share single extents, or everything.
-Before each of seven runs up to four of them are written, replaced by rename(),
-reflinked from each other or deleted. Batch and window sizes are random, so
-groups span both. Three more runs settle the tree; a fourth must free nothing and
-leave the rows alone, and then the fresh hashfile must have nothing to free
-either. After each run no content may have more than two sets of kept extent rows,
+Before each of seven runs up to four times something is written, replaced by
+rename(), renamed (or two files swapped, or three rotated), reflinked or deleted.
+Batch and window sizes are random, so groups span both. A third of the runs are
+unlike the others: without -d, with other --dedupe-options, with a file excluded
+or below the minimum size, stopped in the scan or the dedupe, or both (needs a
+build with test hooks). Three ordinary runs settle the tree; a fourth must free
+nothing and leave the rows alone, and then the fresh hashfile must have nothing
+to free either. After each run no content may have more than two sets of kept extent rows,
 and no file extent rows it does not claim.
 
 With --base another binary gets each bad tree with the same changes, and what it
-makes of it is printed too: an older bug, or a new one. (oans up to 1.16.1 loses
-something in 13% of the trees.) Partial mode loses something in about 1.5%, limits
-of the block search (find-dupes.md): compare it with a base. Needs a filesystem with
-reflinks (--dir, default a new directory below $DUPEREMOVE_TEST_DIR or
-~/.itest-scratch, removed afterwards). Exits 1 if a tree is bad.
+makes of it is printed too: an older bug, or a new one.
+
+With --partial the block search runs too, and its limits (find-dupes.md) lose
+something in about 1.5% of the trees, not the same ones each time. --lost-ok PCT
+is for that: so many trees may lose something, but none may fail in another way.
+
+Needs a filesystem with reflinks (--dir, default a new directory below
+$DUPEREMOVE_TEST_DIR or ~/.itest-scratch, removed afterwards). Exits 1 if a tree
+is bad.
 """
 
 import argparse
@@ -29,6 +38,7 @@ import collections
 import os
 import random
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -42,6 +52,10 @@ EXTENT_HASHES, KEPT = 0x40, 0x800
 
 
 class Bad(Exception):
+    pass
+
+
+class Lost(Bad):
     pass
 
 
@@ -70,6 +84,7 @@ class Tree:
         os.makedirs(self.dir)
         self.pool = [self.rng.randbytes(64 * KIB) for _ in range(6)]
         self.files, self.log = {}, []
+        self.stopped = self.freed = 0       # runs
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -93,9 +108,11 @@ class Tree:
     def change(self):
         rng = self.rng
         name, what = str(rng.randrange(8)), rng.random()
-        if what < 0.45 or not self.files:
+        if what < 0.4 or not self.files:
             self.put(name)
-        elif what < 0.8:
+        elif what < 0.55:
+            self.rename()
+        elif what < 0.85:
             name = rng.choice(sorted(self.files))
             os.unlink(self.path(name))
             del self.files[name]
@@ -108,23 +125,75 @@ class Tree:
                 self.files[name] = self.files[src]
                 self.log.append(f"clone {src} {name}")
 
-    def run(self, hashfile=None):
+    def rename(self):
+        """One file to a new name, two files swapped, or a log rotated."""
+        rng = self.rng
+        names = rng.sample(sorted(self.files), min(len(self.files),
+                                                   rng.randint(1, 3)))
+        if len(names) == 1 or rng.random() < 0.4:
+            # The last one goes to a name that may be somebody's.
+            names.append(rng.choice([n for n in map(str, range(8))
+                                     if n not in names]))
+        else:
+            names.append(names[0])
+        move = list(zip(names, names[1:]))
+        for old, _ in move:
+            os.rename(self.path(old), self.path(old + ".old"))
+        for old, new in move:
+            os.rename(self.path(old + ".old"), self.path(new))
+        kinds = [self.files.pop(old) for old, _ in move]
+        self.files.update(zip((new for _, new in move), kinds))
+        self.log.append("rename " + " ".join(f"{a}>{b}" for a, b in move))
+
+    def one_off(self):
+        """A run unlike the others: options of one that stores less or sees less,
+        or one that is stopped halfway, or both."""
+        rng = self.rng
+        # Under --partial a run without it is the odd one.
+        less = "ordinary" if self.args.partial else "whole files"
+        what = rng.choice(("scan only", "partial", less, "exclude", "min size",
+                           "run", "run", "run"))
+        env = {}
+        if what == "run" or rng.random() < 0.4:
+            env = {rng.choice(("DUPEREMOVE_INTERRUPT_AFTER",
+                               "DUPEREMOVE_INTERRUPT_AFTER_BATCHES")):
+                   str(rng.randint(1, 3))}
+        return what, {
+            "partial": ["--dedupe-options=partial"],
+            "whole files": ["--dedupe-options=only_whole_files"],
+            "exclude": ["--exclude", rng.choice(sorted(self.files) or ["0"])],
+            "min size": ["-m", "100K"],
+        }.get(what, []), env
+
+    def run(self, hashfile=None, odd=False):
         """Dedupe; the bytes it freed, as the summary prints them."""
         batch = self.rng.choice((1, 2, 1024))
         window = self.rng.choice((1, 3, 65536))
-        opts = ["--dedupe-options=partial", "-b", "16K"] \
-            if self.args.partial else []
+        # The block size belongs to the hashfile, so it is the same in all runs.
+        opts = ["-b", "16K"]
+        what, more, env = self.one_off() if odd else ("run", [], {})
+        if self.args.partial and what not in ("partial", "ordinary"):
+            opts.append("--dedupe-options=partial")
         p = subprocess.run(
-            [self.oans, "-dr", "--hashfile", hashfile or self.hashfile,
-             "-B", str(batch), "--dedupe-threads=2", *opts, self.dir],
-            env=dict(os.environ, DUPEREMOVE_FILES_PER_PASS=str(window)),
+            [self.oans, "-r" if what == "scan only" else "-dr",
+             "--hashfile", hashfile or self.hashfile,
+             "-B", str(batch), "--dedupe-threads=2", *opts, *more, self.dir],
+            env=dict(os.environ, DUPEREMOVE_FILES_PER_PASS=str(window), **env),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if p.returncode:
-            raise Bad(f"oans exited {p.returncode}: {p.stdout[-300:]}")
-        self.log.append("run")
+        # A run with less to do than its hook counts to ends as any other.
+        if p.returncode and not (env and p.returncode == 130):
+            raise Bad(f"{what} exited {p.returncode}: {p.stdout[-300:]}")
+        self.stopped += p.returncode == 130
+        self.log.append(" ".join([what, *more, *(
+            f"{k.replace('DUPEREMOVE_', '')}={v}"
+            for k, v in env.items())]) + (f" = {p.returncode}" if env else ""))
+        if odd:
+            return None
         for line in p.stdout.splitlines():
             if line.split()[:1] == ["Reclaimed"]:
-                return " ".join(line.split()[1:3])
+                freed = " ".join(line.split()[1:3])
+                self.freed += freed != "0 B"
+                return freed
         raise Bad("no 'Reclaimed' line")
 
     def query(self, sql):
@@ -137,8 +206,9 @@ class Tree:
     def check_rows(self):
         sets = collections.Counter()
         for name, flags, digest, size, rows in self.query(
-                "select filename, flags, digest, size, exists (select 1 from "
-                "extents where fileid = files.id) from files"):
+                # A stopped scan leaves rows it has not hashed, flags NULL.
+                "select filename, coalesce(flags, 0), digest, size, exists "
+                "(select 1 from extents where fileid = files.id) from files"):
             if rows and not flags & EXTENT_HASHES:
                 raise Bad(f"{name} has extent rows it does not claim")
             if flags & KEPT:
@@ -154,7 +224,7 @@ class Tree:
                 self.change()
             if not self.files:
                 self.put("0")
-            self.run()
+            self.run(odd=self.rng.random() < 0.35)
             self.check_rows()
         for _ in range(SETTLE):
             self.run()
@@ -166,30 +236,32 @@ class Tree:
         self.check_rows()
         freed = self.run(os.path.join(self.top, "fresh.db"))
         if freed != "0 B":
-            raise Bad(f"LOST: a fresh hashfile frees {freed}")
+            raise Lost(f"LOST: a fresh hashfile frees {freed}")
 
 
 def outcome(args, oans, work, seed, tag):
-    """What is wrong with tree `seed` under `oans`, None if nothing; its log."""
-    top = os.path.join(work, f"{seed}-{tag}")
+    """What is wrong with tree `seed` under `oans`, a Bad or None; the Tree."""
+    top = tempfile.mkdtemp(prefix=f"{seed}-{tag}-", dir=work)
     tree = Tree(args, oans, top, seed)
     try:
         tree.check()
-        return None, tree.log
+        return None, tree
     except Bad as e:
-        return str(e), tree.log
+        return e, tree
     finally:
         shutil.rmtree(top)
 
 
 def one_tree(args, work, seed):
-    bad, log = outcome(args, args.oans, work, seed, "new")
+    """What is wrong with it, whether the base has it too, and how many runs
+    freed something and were stopped. Not the Tree: it holds its contents."""
+    bad, tree = outcome(args, args.oans, work, seed, "new")
     if not bad:
-        return False, False
+        return None, False, tree.freed, tree.stopped
     base = args.base and outcome(args, args.base, work, seed, "base")[0]
     print(f"{seed}: {bad}{f' (base: {base or "ok"})' if args.base else ''}\n"
-          f"    {'; '.join(log)}", flush=True)
-    return True, bool(base)
+          f"    {'; '.join(tree.log)}", flush=True)
+    return bad, bool(base), tree.freed, tree.stopped
 
 
 def main():
@@ -199,26 +271,43 @@ def main():
                     help="another binary, asked about each bad tree")
     ap.add_argument("-n", type=int, default=200, help="trees (default 200)")
     ap.add_argument("--seed", type=int, default=469)
+    ap.add_argument("--tree", type=int, metavar="T", action="append",
+                    help="only this tree, by the number a bad one is listed "
+                    "with; may be repeated")
     ap.add_argument("-j", "--jobs", type=int, default=8)
     ap.add_argument("--partial", action="store_true",
                     help="with --dedupe-options=partial")
+    ap.add_argument("--lost-ok", type=float, default=0, metavar="PCT",
+                    help="exit 0 when no more than this share of the trees "
+                    "lost something and nothing else is wrong (--partial)")
     ap.add_argument("--dir", help="where to put the trees")
     args = ap.parse_args()
+    trees = args.tree or range(args.seed * 100000, args.seed * 100000 + args.n)
 
     top = args.dir or os.environ.get("DUPEREMOVE_TEST_DIR") or \
         os.path.expanduser("~/.itest-scratch")
     work = tempfile.mkdtemp(prefix="fresh-", dir=top)
+    # A gate that runs out of time ends this with TERM: leave no trees behind.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    pool = ThreadPoolExecutor(args.jobs)
     try:
-        with ThreadPoolExecutor(args.jobs) as pool:
-            got = list(pool.map(
-                lambda i: one_tree(args, work, args.seed * 100000 + i),
-                range(args.n)))
+        got = list(pool.map(lambda seed: one_tree(args, work, seed), trees))
     finally:
+        pool.shutdown(cancel_futures=True)
         shutil.rmtree(work, ignore_errors=True)
-    bad, both = sum(b for b, _ in got), sum(b for _, b in got)
-    print(f"{bad} of {args.n} trees bad" +
-          (f", {both} of them with the base too" if args.base else ""))
-    return 1 if bad else 0
+    bad, both = [g[0] for g in got if g[0]], sum(g[1] for g in got)
+    freed, stopped = sum(g[2] for g in got), sum(g[3] for g in got)
+    lost = sum(isinstance(b, Lost) for b in bad)
+    print(f"{len(bad)} of {len(trees)} trees bad" +
+          (f", {both} of them with the base too" if args.base else "") +
+          (f"; {args.lost_ok:g}% may lose something" if args.lost_ok else ""))
+    print(f"{freed} runs freed something, {stopped} were interrupted")
+    # A few trees can do without either.
+    if len(trees) >= 50 and not (freed and stopped):
+        print("nothing deduped or nothing interrupted: this checked nothing "
+              "(a build without test hooks?)")
+        return 1
+    return int(len(bad) > lost or lost * 100 > args.lost_ok * len(trees))
 
 
 if __name__ == "__main__":

@@ -207,21 +207,30 @@ struct resume_unit {
 	int64_t fileid;
 	bool usable;
 	uint64_t loff;
-	bool ran;		/* out: the unit opened */
+	const struct hash_params *params;	/* what this run computes */
 };
 
-/* Keep the rows a usable checkpoint covers, or drop it. Errors don't matter:
- * the file is hashed either way. */
+/*
+ * Keep the rows a usable checkpoint covers, or drop it.
+ *
+ * Of a kind this run does not compute all rows go, and the row's claim to them
+ * in the same unit: the run can be interrupted before it gets to the file, and
+ * the next one would resume on a claim whose rows are gone.
+ */
 static int resume_work(struct dbhandle *wdb, void *arg)
 {
 	struct resume_unit *u = arg;
+	int ret = 0;
 
-	u->ran = true;
-	if (u->usable)
-		dbfile_remove_hashes_from(wdb, u->fileid, u->loff);
-	else
-		dbfile_remove_checkpoint(wdb, u->fileid);
-	return 0;
+	if (!u->usable)
+		return dbfile_remove_checkpoint(wdb, u->fileid);
+	if (!u->params->block_hashes)
+		ret = dbfile_remove_block_hashes(wdb, u->fileid);
+	if (!ret && !u->params->extent_hashes)
+		ret = dbfile_remove_extent_hashes(wdb, u->fileid);
+	if (!ret)
+		ret = dbfile_remove_hashes_from(wdb, u->fileid, u->loff);
+	return ret;
 }
 
 /*
@@ -240,6 +249,9 @@ static int resume_work(struct dbhandle *wdb, void *arg)
  * are only ever written by a checkpoint - but block rows flush on their own
  * batch cadence (#161), so a run killed between two checkpoints can leave
  * blocks beyond the last one.
+ *
+ * Of a kind this run does not compute it drops all: the file ends without that
+ * kind, so its row will not claim the ones from before the offset.
  */
 bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 		      int64_t fileid, uint64_t size,
@@ -274,11 +286,11 @@ bool scan_hash_resume(struct scan_hash *sh, struct dbhandle *db,
 			scan_resume_drop(resume);
 	}
 
-	struct resume_unit u = { .fileid = fileid, .usable = usable,
-				 .loff = cp.loff };
-
-	scanw_unit(sh->cfg.writer, &ops, &u);
-	if (!u.ran) {
+	/* If this fails, the caller's new row takes the old rows with it. */
+	if (scanw_unit(sh->cfg.writer, &ops,
+		       &(struct resume_unit){ .fileid = fileid, .usable = usable,
+					      .loff = cp.loff,
+					      .params = &sh->cfg.hash })) {
 		scan_resume_drop(resume);
 		return false;
 	}

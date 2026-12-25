@@ -205,6 +205,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_scan_hash_kinds_follow_the_parameters);
 	MU_RUN(test_a_checkpoint_says_which_hashes_its_run_computed);
 	MU_RUN(test_a_resume_needs_the_extents_before_it);
+	MU_RUN(test_a_resume_drops_what_its_run_does_not_compute_or_is_none);
 	MU_RUN(test_a_copied_layout_credits_the_files_bytes);
 	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);

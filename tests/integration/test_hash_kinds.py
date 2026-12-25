@@ -241,6 +241,42 @@ class HashKindsTest(DuperemoveTest):
         self.run_scan(PARTIAL)
         self.assertLikeAFreshScan("-r", self.path("t"), PARTIAL)
 
+    def test_a_resume_drops_the_hashes_it_will_not_complete(self):
+        """The row claims only what the run that finished it computed. Extent
+        rows of the part before the checkpoint stayed, claimed by nobody."""
+        self.head_and_tail("t/big", os.urandom(2 * MiB), os.urandom(4 * MiB))
+        self.sync()
+        self.interrupted(PARTIAL)
+        self.interrupted(PARTIAL)
+        self.interrupted(PARTIAL)
+        self.assertGreater(self.hf_count("extents"), 0)
+        self.assertGreater(self.hf_count("blocks"), 0)
+        self.run_scan(WHOLE)
+        self.assertEqual(0, self.hf_count("scan_checkpoints"))
+        self.assertEqual(0, self.hf_count("extents"))
+        self.assertEqual(0, self.hf_count("blocks"))
+
+    def test_a_resume_that_is_interrupted_too_claims_no_dropped_hashes(self):
+        """The second file is still queued when the run ends: its hashes are
+        dropped by then, and its row has to say so, or the last run carries on
+        without them."""
+        for name in ("t/a", "t/b"):
+            self.head_and_tail(name, os.urandom(2 * MiB), os.urandom(4 * MiB))
+        self.sync()
+        one = "--io-threads=1"
+        for full, less in ((PARTIAL, WHOLE), (PARTIAL, one), (one, WHOLE)):
+            with self.subTest(full=full, less=less):
+                self.drop_hashfile()
+                self.run_scan(full, one, env=dict(
+                    STOP, DUPEREMOVE_CHECKPOINT_STOP="3"))
+                self.assertEqual(2, self.hf_count("scan_checkpoints"))
+                self.dm("-r", self.path("t"), less, one,
+                        env={"DUPEREMOVE_INTERRUPT_AFTER": "1"})
+                self.assertEqual(130, self.rc)
+                self.assertEqual(1, self.hf_count("scan_checkpoints"))
+                self.run_scan(full, one)
+                self.assertLikeAFreshScan("-r", self.path("t"), full, one)
+
     def test_a_checkpoint_says_what_its_own_run_computed(self):
         """A partial run's checkpoint, carried on by an ordinary run that
         stopped too: the part in between has no block hashes."""

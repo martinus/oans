@@ -481,6 +481,8 @@ int dbfile_iter_files(struct dbhandle *db, iter_files_func func);
 /* Delete a file's extent rows, and FILE_EXTENT_HASHES and FILE_EXTENTS_KEPT with
  * them: the row says what it has. Two statements, in the caller's transaction. */
 int dbfile_remove_extent_hashes(struct dbhandle *db, int64_t fileid);
+/* The same for its block rows and FILE_BLOCK_HASHES. */
+int dbfile_remove_block_hashes(struct dbhandle *db, int64_t fileid);
 /*
  * The other choice for a member of a deduped whole-file group: its extent rows
  * stay (FILE_EXTENTS_KEPT), if they are the extents the file had during the
