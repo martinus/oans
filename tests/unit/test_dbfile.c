@@ -2425,6 +2425,12 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 		 (long long)c, (long long)a, (long long)b);
 	mu_assert_string_eq(want, log.buf);
 
+	/* Each row once, also when "older" reaches into the window. */
+	memset(&log, 0, sizeof(log));
+	mu_check(dbfile_each_dupe_file(db, 3300, 3301, 3301, log_file_row,
+				       &log) == 0);
+	mu_assert_string_eq(want, log.buf);
+
 	memset(&log, 0, sizeof(log));
 	log.stop_at = 1;
 	log.stop_ret = 79;

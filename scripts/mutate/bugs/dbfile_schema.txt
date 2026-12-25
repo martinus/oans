@@ -215,8 +215,8 @@
 >>>
 
 # the older copies of a new target include the window's own members
-# Not shipped, and no caller passes such a window: each member loaded twice.
-# Caught by test_a_new_whole_file_target_takes_the_older_copies_with_it.
+# Not shipped, and no caller passes such a window: each member's row
+# comes twice. Caught by test_dbfile_file_rows_come_target_first_then_by_id.
 <<<
 "	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
 ===

@@ -165,9 +165,11 @@ class HashKindsTest(DuperemoveTest):
         self.sync()
         opts = ("-d", PARTIAL, "--skip-zeroes", "--io-threads=1")
         self.run_scan(*opts)
-        self.assertEqual(0, self.hf_scalar(
-            "select count(*) from extents e join files f on f.id = e.fileid "
-            "where f.filename like '%/copy2'"), "dedupe kept the extent rows")
+        # Of either: writeback can split copy1, and copy2 is the target then.
+        self.assertEqual(1, self.hf_scalar(
+            "select count(distinct e.fileid) from extents e "
+            "join files f on f.id = e.fileid "
+            "where f.filename like '%/copy_'"), "dedupe kept the extent rows")
         self.assertEqual(0, self.hf_scalar(
             "select count(*) from blocks b join files f on f.id = b.fileid "
             "where f.filename like '%/zeroes'"))
