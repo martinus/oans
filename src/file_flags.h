@@ -7,6 +7,7 @@
 /*
  * The following flags may be used in the hashfile.
  * Do not change the values recklessly.
+ * What changes them after the scan, and what they mean together: row_state.h.
  */
 /* File is inlined. We store no extents nor hashes for it.
  * We should not try to deduplicate this file, won't work anyway.

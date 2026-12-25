@@ -1368,17 +1368,10 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	dbfile_prepare_stmt(update_dedupe_seq, UPDATE_DEDUPE_SEQ);
 
 	/* A file the dedupe failed on, from at or below the watermark ?3 to
-	 * generation ?2 above it, with the flags ?4 added. */
+	 * generation ?2 above it. */
 #define REQUEUE_FILE							\
-"update files set flags = flags | ?4, "					\
-"dedupe_seq = case when dedupe_seq <= ?3 then ?2 else dedupe_seq end "	\
-"where id = ?1;"
+"update files set dedupe_seq = ?2 where id = ?1 and dedupe_seq <= ?3;"
 	dbfile_prepare_stmt(requeue_file, REQUEUE_FILE);
-
-	/* Mark an up-to-date row as rechecked (#273). */
-#define ADD_FILE_FLAGS							\
-"update files set flags = flags | ?2 where id = ?1 and flags & ?2 <> ?2;"
-	dbfile_prepare_stmt(add_file_flags, ADD_FILE_FLAGS);
 
 #define SET_FILE_FLAGS "update files set flags = ?2 where id = ?1;"
 	dbfile_prepare_stmt(set_file_flags, SET_FILE_FLAGS);
@@ -1413,9 +1406,11 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "from files f where f.id = ?1;"
 	dbfile_prepare_stmt(stored_hash_kinds, STORED_HASH_KINDS);
 
-#define CLEAR_FILE_FLAGS						\
-"update files set flags = flags & ~?2 where id = ?1 and flags & ?2;"
-	dbfile_prepare_stmt(clear_file_flags, CLEAR_FILE_FLAGS);
+	/* Set ?2 and clear ?3 (row_change()), writing no row that has it so. */
+#define CHANGE_FILE_FLAGS						\
+"update files set flags = (flags | ?2) & ~?3 "				\
+"where id = ?1 and (flags & ?2 <> ?2 or flags & ?3);"
+	dbfile_prepare_stmt(change_file_flags, CHANGE_FILE_FLAGS);
 
 	/* Snapshot-aware scan (#206). The donor's stored extent rows are the
 	 * record array its fiemap reported, so they double as the exact

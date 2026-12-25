@@ -55,7 +55,7 @@ flowchart TD
     L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_roots, scan_seen,<br/>scan_stats, scan_walk, subvol_cache"]
     L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_history,<br/>dbfile_int, dbfile_load, dbfile_maint,<br/>dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
     L_model["<b>model</b><br/>filerec, hash-tree, results-tree"]
-    L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>range_set, rbtree, rbtree_augmented,<br/>storage, threads, u128set"]
+    L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>range_set, rbtree, rbtree_augmented,<br/>row_state, storage, threads, u128set"]
     L_base["<b>base</b><br/>debug, log, memstats, ownership,<br/>progress, progress_int, progress_json,<br/>progress_printer, progress_tty, term,<br/>test_hooks, tsan, util"]
     L_front --> L_engines
     L_front --> L_hashfile
@@ -457,6 +457,13 @@ storage already, usually the live file beside its snapshots
 of a file is gone, the scan puts a file that kept its rows into a new generation,
 where the extent groups see it from then on, and hashes any other one again
 (`rehash_lone_files()`, [`file_scan.c`](../src/file_scan.c)).
+
+What a row's flags say together, and which bits change when something happens to
+the file after the scan (its extent rows were deleted, or kept, or its last copy
+went), is in one place: [`row_state.c`](../src/row_state.c). It reads no file and
+no hashfile, so its tests go over all 4096 combinations. After the scan has
+written a row, no other code picks bits to change: callers name the event
+(`dbfile_row_event()`).
 
 A file the dedupe failed on (it would not open, or the kernel refused it) must
 not be passed like that. At the end of the phase such files get generations just

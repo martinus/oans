@@ -17,7 +17,7 @@
 #include "prune.h"
 #include "results-tree.h"
 #include "dbfile.h"
-#include "file_flags.h"
+#include "row_state.h"
 #include "dedupe_sink.h"
 #include "dedupe_load.h"
 #include "util.h"
@@ -32,9 +32,7 @@ static int new_filerec_row(const struct dbfile_file_row *row, void *priv)
 	(*file)->ino = row->ino;
 	(*file)->refused = row->flags & FILE_DEDUPE_REFUSED;
 	(*file)->has_hole = row->flags & FILE_HAS_HOLE;
-	(*file)->may_keep = !(row->flags & FILE_RO_SUBVOL) &&
-			    (!(row->flags & FILE_HASH_KINDS_KNOWN) ||
-			     row->flags & FILE_EXTENT_HASHES);
+	(*file)->may_keep = row_may_keep_extents(row->flags);
 	return 0;
 }
 
@@ -328,8 +326,7 @@ static int sink_settle_member(struct dbhandle *db, const struct sink_member *m)
 	ret = ret ? dbfile_keep_extent_hashes(db, m->fileid) :
 		    dbfile_remove_extent_hashes(db, m->fileid);
 	if (!ret && m->accepted)
-		ret = dbfile_clear_file_flags(db, m->fileid,
-					      FILE_DEDUPE_REFUSED);
+		ret = dbfile_row_event(db, m->fileid, ROW_ACCEPTED);
 	return ret;
 }
 
@@ -434,8 +431,7 @@ static void sink_commit_group(void *arg, const struct dedupe_sink_group *g)
 						    g->len, r->poff);
 
 		if (r->accepted && !ret)
-			ret = dbfile_clear_file_flags(db, r->fileid,
-						      FILE_DEDUPE_REFUSED);
+			ret = dbfile_row_event(db, r->fileid, ROW_ACCEPTED);
 		if (ret)
 			s->failed = true;
 	}

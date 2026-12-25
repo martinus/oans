@@ -2,6 +2,7 @@
 paths:
   - "src/dbfile.h"
   - "src/dbfile_{schema,history,maint,report}.c"
+  - "src/row_state.{c,h}"
   - "tests/integration/test_appid.py"
   - "tests/integration/test_hashfile_mode.py"
   - "tests/integration/test_hashfile_open.py"
@@ -39,6 +40,8 @@ paths:
 
 # Which hashes a row has
 
+- The rules are in `src/row_state.c`, pure: what an event after the scan sets and clears (`row_change()`), and what the flags mean together (`row_was_deduped()`, `row_has_hashes()`, `row_can_resume()`, `row_may_keep_extents()`). A new case is a new `enum row_event` or a question there, not a bit picked at the call site: #469 was one site forgetting a bit. `test_row_state.c` goes over all 4096 flags, `test_dbfile_the_sql_reads_the_flags_as_the_rules_do` over the numbers in `EXTENTS_LEFT_OUT` and `FILES_TARGET_ORDER`.
+  - Only the scan writes flags otherwise: the hashing result and a checkpoint replace them, a recheck adds what it found (`dbfile_add_file_flags()`).
 - `files.flags` says which kinds the hashing run computed: `FILE_EXTENT_HASHES`, `FILE_BLOCK_HASHES`, and `FILE_HASH_KINDS_KNOWN` that the two are meaningful. A row lacking a kind the run needs (`hash_core_kinds()`) is rehashed (`row_is_current()`, `file_scan.c`) unless the file cannot be opened (then it keeps the hashes it has); one with more is left alone. Before, a partial run after an ordinary one or after `--prune-block-hashes` found nothing, exit 0.
 - Never judge a current row by its `extents`/`blocks` rows: zeroes under `--skip-zeroes` (no block row), preallocated-only files (no extent row) and inlined files (neither) would be rehashed every run.
 - The dedupe of a whole-file group deletes the extent rows of the members it moved and clears their `FILE_EXTENT_HASHES` in one transaction (`dbfile_remove_extent_hashes()`). Up to 1.16.1 the bit stayed, so a member whose copies went was current for ever without an extent row, and what its extents share was never found (#469).

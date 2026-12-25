@@ -1633,6 +1633,72 @@ MU_TEST(test_dbfile_removing_extent_hashes_clears_their_flag) {
 	mu_check(other.flags == (rest | FILE_EXTENT_HASHES));
 }
 
+/* One update per event, each bit alone, among all others, and missing. */
+MU_TEST(test_dbfile_a_row_event_changes_the_row_as_the_rules_say) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	int64_t id = put_file(db, "/ev/a", 1, 1);
+	int64_t other = put_file(db, "/ev/b", 2, 1);
+	const unsigned int all = 2 * FILE_EXTENTS_KEPT - 1;
+	unsigned int bad = 0;
+
+	mu_check(!dbfile_set_file_flags(db, other, FILE_BLOCK_HASHES));
+	for (unsigned int ev = 0; ev < ROW_EVENTS; ev++) {
+		struct row_change c = row_change(ev);
+
+		for (unsigned int bit = 1; bit <= all + 1; bit <<= 1) {
+			const unsigned int flags[] = { bit & all, all & ~bit };
+
+			for (unsigned int i = 0; i < 2; i++) {
+				unsigned int want = (flags[i] | c.set) & ~c.clear;
+				int before;
+				uint64_t got;
+
+				bad += !!dbfile_set_file_flags(db, id, flags[i]);
+				before = sqlite3_total_changes(db->db);
+				bad += !!dbfile_row_event(db, id, ev);
+				/* A row that is so already is not written. */
+				bad += sqlite3_total_changes(db->db) - before !=
+				       (want != flags[i]);
+				got = dbfile_query_u64(db->db, "select flags "
+					"from files where filename = '/ev/a'");
+				bad += got != want;
+			}
+		}
+	}
+	mu_check(bad == 0);
+	mu_check(dbfile_query_u64(db->db, "select flags from files "
+		 "where filename = '/ev/b'") == FILE_BLOCK_HASHES);
+}
+
+/*
+ * The queries spell the flags as numbers. A file with no copy, whatever its
+ * flags: the extent pass leaves out exactly those with kept rows, and of two
+ * files the target is the one in a read-only subvolume, then the one with a hole.
+ */
+MU_TEST(test_dbfile_the_sql_reads_the_flags_as_the_rules_do) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	char sql[1024];
+
+#define ALL_FLAGS							\
+"with recursive f(flags, id, digest, size, nr_extents) as "		\
+"(select 0, 1, null, 4096, 1 union all "				\
+" select flags + 1, id + 1, null, 4096, 1 from f where flags < 4095) "
+	mu_check(dbfile_query_u64(db->db, ALL_FLAGS "select count(*) from f") ==
+		 2 * FILE_EXTENTS_KEPT);
+	snprintf(sql, sizeof(sql), ALL_FLAGS "select count(*) from f "
+		 "where (" EXTENTS_LEFT_OUT("f") ") <> (flags & %u <> 0)",
+		 FILE_EXTENTS_KEPT);
+	mu_check(dbfile_query_u64(db->db, sql) == 0);
+	mu_check(dbfile_query_u64(db->db, ALL_FLAGS "select flags from f order by "
+		 FILES_TARGET_ORDER("") " limit 1") ==
+		 (FILE_RO_SUBVOL | FILE_HAS_HOLE));
+	snprintf(sql, sizeof(sql), ALL_FLAGS "select flags from f where "
+		 "not flags & %u order by " FILES_TARGET_ORDER("") " limit 1",
+		 FILE_HAS_HOLE);
+	mu_check(dbfile_query_u64(db->db, sql) == FILE_RO_SUBVOL);
+#undef ALL_FLAGS
+}
+
 /* Dropping the block hashes leaves no row claiming them, and only that. */
 MU_TEST(test_dbfile_dropping_block_hashes_clears_their_flag) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();

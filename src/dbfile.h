@@ -12,6 +12,7 @@
 #include "util.h"
 #include "csum.h"
 #include "threads.h"
+#include "row_state.h"
 
 struct dbfile_config;
 
@@ -590,10 +591,12 @@ struct dbfile_has_hole {
  * order given. One transaction, as dbfile_requeue_files()'s. */
 int dbfile_set_has_hole(struct dbhandle *db, const struct dbfile_has_hole *files,
 			unsigned int n);
-/* Set or clear FILE_* bits on a row, leaving the others as they are. */
+/* Something happened to a file: its row's flags follow (row_state.h). */
+int dbfile_row_event(struct dbhandle *db, int64_t fileid, enum row_event event);
+/* Add what a recheck of the file found out about its row (hash_core_map_flags()). */
 int dbfile_add_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
-/* The same, replacing whatever the row had (NULL on one not hashed yet). */
+/* Replace whatever the row had (NULL on one not hashed yet). */
 int dbfile_set_file_flags(struct dbhandle *db, int64_t fileid,
 			  unsigned int flags);
 
@@ -615,9 +618,6 @@ unsigned int dbfile_stored_hash_kinds(struct dbhandle *db, int64_t fileid);
  * file again.
  */
 bool dbfile_may_have_copy(struct dbhandle *db, int64_t fileid);
-
-int dbfile_clear_file_flags(struct dbhandle *db, int64_t fileid,
-			    unsigned int flags);
 
 /*
  * The highest generation of any file into *max, 0 when there is no file. An

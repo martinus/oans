@@ -328,18 +328,9 @@
 # block-level duplicate, and an ordinary run after an only_whole_files one no
 # extent. Caught by test_a_row_lacking_a_needed_kind_is_not_up_to_date.
 <<<
-	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
+	if (!row_has_hashes(has, row->digest_valid,
 ===
-	if (lacks && 0) {
->>>
-
-# a run that needs fewer hashes than the row has hashes the file again
-# Not a shipped bug: an ordinary run after a partial one reads the whole tree
-# and drops its block hashes. Caught by the same test.
-<<<
-	unsigned int lacks = hash_core_kinds(&fs->params.hash) & ~has;
-===
-	unsigned int lacks = hash_core_kinds(&fs->params.hash) ^ has;
+	if (0 && !row_has_hashes(has, row->digest_valid,
 >>>
 
 # a file that cannot be opened loses the hashes it has
@@ -437,10 +428,10 @@
 # Not shipped, as are the rest: on every run, since its next dedupe deletes the
 # extent rows again. Caught by the same test.
 <<<
-		    !row_was_deduped(&row, row_kinds(db, &row)) ||
+		    !row_was_deduped(row_kinds(db, &row), row.digest_valid) ||
 		    dbfile_may_have_copy(db, row.id))
 ===
-		    !row_was_deduped(&row, row_kinds(db, &row)))
+		    !row_was_deduped(row_kinds(db, &row), row.digest_valid))
 >>>
 
 # a file left alone that cannot be opened is reported by every run
@@ -456,9 +447,9 @@
 # A pair of which one file is touched before every run had the other hashed on
 # every run too. Caught by the same test.
 <<<
-	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
+	if (fs->params.hash.extent_hashes && row_was_deduped(has, dbfile.digest_valid))
 ===
-	if (current && fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
+	if (current && fs->params.hash.extent_hashes && row_was_deduped(has, dbfile.digest_valid))
 >>>
 
 # a file left alone keeps its generation
@@ -472,18 +463,9 @@
 # On every run, since it stores no extent hashes. Caught by
 # test_an_only_whole_files_run_leaves_a_deduped_file_alone.
 <<<
-	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
+	if (fs->params.hash.extent_hashes && row_was_deduped(has, dbfile.digest_valid))
 ===
-	if (row_was_deduped(&dbfile, has))
->>>
-
-# a deduped file is hashed again with its copies still there
-# Every rerun hashed every duplicate. Caught by
-# test_a_deduped_file_left_alone_is_hashed_again.
-<<<
-	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
-===
-	if (lacks) {
+	if (row_was_deduped(has, dbfile.digest_valid))
 >>>
 
 # an older binary's row is not looked at in the run that marks it
@@ -491,10 +473,10 @@
 # ones: the file left alone is hashed again a run late. Caught by
 # test_an_older_row_is_looked_at_in_the_run_that_marks_it.
 <<<
-		    !row_was_deduped(&row, row_kinds(db, &row)) ||
+		    !row_was_deduped(row_kinds(db, &row), row.digest_valid) ||
 ===
 		    !(row.flags & FILE_HASH_KINDS_KNOWN) ||
-		    !row_was_deduped(&row, row.flags) ||
+		    !row_was_deduped(row.flags, row.digest_valid) ||
 >>>
 
 # ------------------------------------------------- extent rows that stay
@@ -511,19 +493,11 @@
 		if (false) {
 >>>
 
-# ... is not looked at because it has them
-# What two such files share is never found. Caught by the same test.
-<<<
-	       (!(has & FILE_EXTENT_HASHES) || has & FILE_EXTENTS_KEPT);
-===
-	       !(has & FILE_EXTENT_HASHES);
->>>
-
 # ... goes into a new generation in every run
 # Caught by the same test.
 <<<
 	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0) ||
-	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
+	       dbfile_row_event(wdb, u->fileid, ROW_COPIES_GONE);
 ===
 	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0);
 >>>

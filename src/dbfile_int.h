@@ -47,12 +47,11 @@ struct stmts {
 	sqlite3_stmt *delete_checkpoint;
 	sqlite3_stmt *update_dedupe_seq;
 	sqlite3_stmt *requeue_file;
-	sqlite3_stmt *add_file_flags;
 	sqlite3_stmt *set_file_flags;
 	sqlite3_stmt *stored_hash_kinds;
 	sqlite3_stmt *may_have_copy;
 	sqlite3_stmt *copy_keeps_extents;
-	sqlite3_stmt *clear_file_flags;
+	sqlite3_stmt *change_file_flags;
 	sqlite3_stmt *select_layout;
 	sqlite3_stmt *copy_extent_hashes;
 	sqlite3_stmt *copy_block_hashes;

@@ -63,6 +63,7 @@
 #include "scan_hash.h"
 #include "hash_core.h"
 #include "layout_copy.h"
+#include "row_state.h"
 #include "prune.h"
 
 static int __scan_file(struct filescan *fs, const char *path,
@@ -701,18 +702,6 @@ static unsigned int row_kinds(struct dbhandle *db, const struct file *row)
 }
 
 /*
- * Whether the row, which has the kinds `has` (row_kinds()), is of a hashed file
- * as the dedupe leaves the members of a whole-file group: without extent hashes
- * (dbfile_remove_extent_hashes()), or with those it kept, which no extent pass
- * looks at. An only_whole_files run stores none either.
- */
-static bool row_was_deduped(const struct file *row, unsigned int has)
-{
-	return row->digest_valid && !(has & FILE_INLINED) &&
-	       (!(has & FILE_EXTENT_HASHES) || has & FILE_EXTENTS_KEPT);
-}
-
-/*
  * Whether the row of an unchanged file, hashed to its end, can stand. It needs
  * every kind of hash this run computes (`has` is its row_kinds()): the file is
  * not hashed again, so a run with other --dedupe-options than the one that
@@ -729,9 +718,9 @@ static bool row_is_current(struct filescan *fs, const char *path,
 			   const struct file *row, unsigned int has)
 {
 	unsigned int mark = has & ~row->flags;
-	unsigned int lacks = hash_core_kinds(&fs->params.hash) & ~has;
 
-	if (lacks && !(lacks == FILE_EXTENT_HASHES && row_was_deduped(row, has))) {
+	if (!row_has_hashes(has, row->digest_valid,
+			    hash_core_kinds(&fs->params.hash))) {
 		_cleanup_(closefd) int fd = open_or_skip(fs, path);
 
 		return fd == -1;
@@ -773,7 +762,7 @@ static int unkeep_work(struct dbhandle *wdb, void *arg)
 
 	return dbfile_update_dedupe_seq(wdb, u->fileid, u->seq) ||
 	       dbfile_update_extent_poff(wdb, u->fileid, 0, INT64_MAX, 0) ||
-	       dbfile_clear_file_flags(wdb, u->fileid, FILE_EXTENTS_KEPT);
+	       dbfile_row_event(wdb, u->fileid, ROW_COPIES_GONE);
 }
 static const struct scanw_ops unkeep_ops = { .work = unkeep_work,
 					     .name = "unkeep" };
@@ -881,7 +870,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 	has = dbfile.digest_valid ? row_kinds(db, &dbfile) : 0;
 	current = unchanged && dbfile.digest_valid && !file_renamed &&
 		  row_is_current(fs, path, &dbfile, has);
-	if (fs->params.hash.extent_hashes && row_was_deduped(&dbfile, has))
+	if (fs->params.hash.extent_hashes && row_was_deduped(has, dbfile.digest_valid))
 		scan_seen_deduped(&fs->seen, (unsigned char *)dbfile.digest,
 				  st->ino, dbfile.subvol, current);
 
@@ -921,7 +910,7 @@ static int __scan_file(struct filescan *fs, const char *path,
 	 * tell, since none may be complete yet: such a file starts over, once.
 	 */
 	if (dbfile.id && unchanged && !dbfile.digest_valid && !file_renamed &&
-	    !(hash_core_kinds(&fs->params.hash) & ~dbfile.flags))
+	    row_can_resume(dbfile.flags, hash_core_kinds(&fs->params.hash)))
 		resumed = scan_hash_resume(&fs->hash, db, dbfile.id,
 					   dbfile.size, dbfile.mtime,
 					   dbfile.filename, &resume);
@@ -1007,7 +996,7 @@ static void rehash_lone_files(struct filescan *fs, struct dbhandle *db)
 		 * binary's is asked again: its new bits may still be in the
 		 * writer's batch. */
 		if (dbfile_describe_file(db, ino, subvol, &row) || !row.id ||
-		    !row_was_deduped(&row, row_kinds(db, &row)) ||
+		    !row_was_deduped(row_kinds(db, &row), row.digest_valid) ||
 		    dbfile_may_have_copy(db, row.id))
 			continue;
 		/* An older binary deletes the rows and leaves the bit. */

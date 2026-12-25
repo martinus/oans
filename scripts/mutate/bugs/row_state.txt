@@ -1,0 +1,97 @@
+# file: src/row_state.c
+#
+# The rules for a file's row, broken on purpose, and what notices.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/row_state.txt
+#
+# A wrong rule reads no wrong data: it leaves duplicates that no later run finds,
+# or hashes the whole tree again. The tests (test_row_state.c) go over every
+# combination of flags.
+
+# a row whose extent rows were deleted still claims them
+# Shipped up to 1.16.1 (#469).
+<<<
+	[ROW_EXTENTS_DROPPED]	= { .clear = FILE_EXTENT_HASHES |
+					     FILE_EXTENTS_KEPT },
+===
+	[ROW_EXTENTS_DROPPED]	= { .clear = FILE_EXTENTS_KEPT },
+>>>
+
+# ... or says that they were kept
+<<<
+	[ROW_EXTENTS_DROPPED]	= { .clear = FILE_EXTENT_HASHES |
+					     FILE_EXTENTS_KEPT },
+===
+	[ROW_EXTENTS_DROPPED]	= { .clear = FILE_EXTENT_HASHES },
+>>>
+
+# a row that lost its extent rows once does not claim those that stay now
+<<<
+	[ROW_EXTENTS_KEPT]	= { .set = FILE_EXTENT_HASHES |
+					   FILE_EXTENTS_KEPT },
+===
+	[ROW_EXTENTS_KEPT]	= { .set = FILE_EXTENTS_KEPT },
+>>>
+
+# a target whose rows stay claims block hashes it never had
+# A later partial run skips it.
+<<<
+	[ROW_EXTENTS_KEPT]	= { .set = FILE_EXTENT_HASHES |
+===
+	[ROW_EXTENTS_KEPT]	= { .set = FILE_BLOCK_HASHES | FILE_EXTENT_HASHES |
+>>>
+
+# a file without copies stays out of the extent pass
+<<<
+	[ROW_COPIES_GONE]	= { .clear = FILE_EXTENTS_KEPT },
+===
+	[ROW_COPIES_GONE]	= { .clear = FILE_EXTENT_HASHES },
+>>>
+
+# a file with kept rows is not looked at when its copies go, as it has them
+# What two such files share is never found.
+<<<
+	       (!(flags & FILE_EXTENT_HASHES) || flags & FILE_EXTENTS_KEPT);
+===
+	       !(flags & FILE_EXTENT_HASHES);
+>>>
+
+# a deduped file is hashed again with its copies still there
+# Every rerun hashed every duplicate.
+<<<
+	return !lacks ||
+	       (lacks == FILE_EXTENT_HASHES && row_was_deduped(flags, digest));
+===
+	return !lacks;
+>>>
+
+# a deduped file lacks nothing, block hashes included
+<<<
+	       (lacks == FILE_EXTENT_HASHES && row_was_deduped(flags, digest));
+===
+	       row_was_deduped(flags, digest);
+>>>
+
+# a run that needs fewer hashes than the row has hashes the file again
+# An ordinary run after a partial one reads the whole tree and drops its block
+# hashes.
+<<<
+	unsigned int lacks = need & ~flags;
+===
+	unsigned int lacks = need ^ flags;
+>>>
+
+# a run carries on a file whose first part has no block hashes
+<<<
+	return !(need & ~flags);
+===
+	return true;
+>>>
+
+# a snapshot's copy is worth keeping
+<<<
+	return !(flags & FILE_RO_SUBVOL) &&
+	       (!(flags & FILE_HASH_KINDS_KNOWN) || flags & FILE_EXTENT_HASHES);
+===
+	return !(flags & FILE_HASH_KINDS_KNOWN) || flags & FILE_EXTENT_HASHES;
+>>>
