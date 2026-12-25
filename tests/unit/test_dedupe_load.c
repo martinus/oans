@@ -578,7 +578,7 @@ static uint64_t t272_work(struct dbhandle *db, unsigned int phase)
 {
 	uint64_t groups, bytes;
 
-	dbfile_count_dupe_work(db, phase, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, phase, phase, true, &groups, &bytes);
 	return bytes / 8192;			/* in copies */
 }
 
@@ -804,7 +804,7 @@ MU_TEST(test_a_file_with_kept_extents_is_in_no_extent_group) {
 	mu_assert_string_eq("", extent_target(db, 669, 671, dg));
 	mu_assert_string_eq("", extent_target(db, 670, 671, dg));
 	for (unsigned int lo = 669; lo <= 670; lo++) {
-		dbfile_count_dupe_work(db, lo, false, &groups, &bytes);
+		dbfile_count_dupe_work(db, lo, lo, false, &groups, &bytes);
 		mu_assert_int_eq(0, groups);
 	}
 	mu_check(!dbfile_load_nondupe_file_extents(db, o, 0, &got, &n));
@@ -817,7 +817,7 @@ MU_TEST(test_a_file_with_kept_extents_is_in_no_extent_group) {
 	mu_assert_string_eq("o", extent_target(db, 669, 672, dg));
 	exec(db, settle);
 	mu_assert_string_eq("o", extent_target(db, 671, 672, dg));
-	dbfile_count_dupe_work(db, 671, false, &groups, &bytes);
+	dbfile_count_dupe_work(db, 671, 671, false, &groups, &bytes);
 	mu_assert_int_eq(1, groups);
 	mu_assert_int_eq(2 * 4096, bytes);
 	exec(db, "delete from files where filename like '/t279/%'");

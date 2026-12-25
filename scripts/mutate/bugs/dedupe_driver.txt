@@ -36,8 +36,8 @@
 # generation after it. Caught by
 # test_dedupe_driver_the_watermark_stops_at_a_failed_window.
 <<<
-	if (seq_hi <= dd->config.dedupe_seq)
-		return;
+	if (to <= *seq)
+		return false;
 ===
 >>>
 
@@ -66,7 +66,40 @@
 ===
 >>>
 
+# one watermark for all passes
+# An only_whole_files dedupe over files an interrupted or scan-only run had
+# hashed with their extents went past them, and no later run compared the
+# extents; the same with block hashes and an ordinary run. Up to 1.16.1. Caught
+# by test_dedupe_driver_a_pass_left_out_keeps_its_watermark, and with a real
+# dedupe by test_an_only_whole_files_dedupe_leaves_the_extents_to_the_next and
+# test_an_ordinary_dedupe_leaves_the_blocks_to_the_next_partial_one.
+<<<
+	return MIN(s->files, MIN(s->extents, s->blocks));
+===
+	return s->files;
+>>>
+
 # ---------------------------------------------------------------- not shipped
+
+# a run without the extent pass counts it as done
+# Not a shipped bug by itself: written with the watermark per pass. Caught by
+# test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
+<<<
+	if (dd->start.extents != PASS_LEFT_OUT)
+		moves |= raise_seq(&moved.extent_seq, seq_hi);
+===
+	moves |= raise_seq(&moved.extent_seq, seq_hi);
+>>>
+
+# a run without the block search counts it as done
+# As above, for the blocks. Caught by
+# test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
+<<<
+	if (dd->start.blocks != PASS_LEFT_OUT)
+		moves |= raise_seq(&moved.block_seq, seq_hi);
+===
+	moves |= raise_seq(&moved.block_seq, seq_hi);
+>>>
 
 # -q -v loses the load lines
 # Not a shipped bug: written with the -q stop above, to show that -v keeps the
@@ -195,18 +228,17 @@
 # a failed load of the identical files is not reported
 # Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
 <<<
-	failed = dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
+		failed = dedupe_load_same_files(db, &res, files_lo, seq_hi,
 ===
-	dedupe_load_same_files(db, &res, seq_lo, seq_hi, first_seq);
-	failed = false;
+		dedupe_load_same_files(db, &res, files_lo, seq_hi,
 >>>
 
 # a failed load of the extents is not reported
 # Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
 <<<
-		failed |= dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+			failed |= dedupe_load_extent_hashes(db, &res,
 ===
-		dedupe_load_extent_hashes(db, &res, seq_lo, seq_hi);
+			dedupe_load_extent_hashes(db, &res,
 >>>
 
 # a failed block search is not reported without -d
@@ -235,10 +267,10 @@
 # test_dedupe_driver_the_watermark_stops_at_a_failed_write.
 <<<
 	if (!dd->sink->failed) {
-		struct dbfile_config moved
+		moved.blocksize
 ===
 	if (true) {
-		struct dbfile_config moved
+		moved.blocksize
 >>>
 
 # the watermark's own failed write is not a failure
@@ -379,4 +411,36 @@
 	return cut_short ? scan->hashed_files + copied->files : queued;
 ===
 	return cut_short ? scan->hashed_files : queued;
+>>>
+
+# a pass that catches up takes the others along
+# Not a shipped bug: the first version of the watermark per pass. A report
+# without -d listed whole-file groups that were deduped long ago, and a partial
+# run over one directory loaded every group of the hashfile. Caught by
+# test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left, and with a real
+# dedupe by test_the_pass_that_catches_up_leaves_the_done_ones_alone.
+<<<
+	unsigned int files_lo = MAX(seq_lo, start->files);
+	unsigned int extents_lo = MAX(seq_lo, start->extents);
+	unsigned int blocks_lo = MAX(seq_lo, start->blocks);
+===
+	unsigned int files_lo = seq_lo;
+	unsigned int extents_lo = seq_lo;
+	unsigned int blocks_lo = seq_lo;
+>>>
+
+# the dedupe phase loads the whole files that are done
+# Not shipped, see above, and caught by the same tests.
+<<<
+	unsigned int files_lo = MAX(seq_lo, dd->start.files);
+===
+	unsigned int files_lo = seq_lo;
+>>>
+
+# the dedupe phase loads the extents that are done
+# Not shipped, see above, and caught by the same tests.
+<<<
+	unsigned int extents_lo = MAX(seq_lo, dd->start.extents);
+===
+	unsigned int extents_lo = seq_lo;
 >>>

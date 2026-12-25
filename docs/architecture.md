@@ -423,8 +423,8 @@ erDiagram
 - **`scan_checkpoints`**: where hashing of a very large file stopped, so an
   interrupted run resumes instead of starting over.
 - **`config`**: key/value settings: format version, block size, hash type,
-  filesystem UUID, the dedupe watermark (`dedupe_sequence`), and the stored
-  scan options. **`scan_roots`** and **`scan_excludes`** hold the rest of the
+  filesystem UUID, the dedupe watermarks (`dedupe_sequence`,
+  `extent_sequence`, `block_sequence`), and the stored scan options. **`scan_roots`** and **`scan_excludes`** hold the rest of the
   stored scan configuration; **`run_history`** one row per completed run, for
   `--history` and `--json`.
 
@@ -443,6 +443,11 @@ group would end up as two separately shared clusters. As batches finish, in
 order, the watermark moves up. A second run over an unchanged tree therefore
 has nothing above the watermark and dedupes nothing, and a run stopped
 half-way resumes at the first unfinished generation.
+
+The extent pass and the block search have watermarks of their own
+(`extent_sequence`, `block_sequence`), because `--dedupe-options` can leave
+either out. A run moves those of the passes it does. It starts its windows above
+the lowest of them, and each pass skips what is below its own.
 
 Extent groups leave out every file that has a whole-file copy, so the dedupe
 deletes the extent rows of the members it moved: their addresses are out of

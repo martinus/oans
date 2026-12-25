@@ -92,6 +92,14 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
+	ret = sync_config_int(stmt, "extent_sequence", cfg->extent_seq);
+	if (ret)
+		goto out;
+
+	ret = sync_config_int(stmt, "block_sequence", cfg->block_seq);
+	if (ret)
+		goto out;
+
 	ret = sync_config_int(stmt, "version_minor", cfg->minor);
 	if (ret)
 		goto out;
@@ -575,6 +583,18 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 	ret = get_config_uint(stmt, "dedupe_sequence", &cfg->dedupe_seq);
 	if (ret)
 		goto out;
+
+	/* Absent: every version before them moved the one for all passes. */
+	cfg->extent_seq = cfg->block_seq = cfg->dedupe_seq;
+	ret = get_config_uint(stmt, "extent_sequence", &cfg->extent_seq);
+	if (ret)
+		goto out;
+
+	ret = get_config_uint(stmt, "block_sequence", &cfg->block_seq);
+	if (ret)
+		goto out;
+	cfg->extent_seq = MIN(cfg->extent_seq, cfg->dedupe_seq);
+	cfg->block_seq = MIN(cfg->block_seq, cfg->dedupe_seq);
 
 	ret = get_config_text(stmt, "fs_uuid", uuid, 36);
 	if (ret)

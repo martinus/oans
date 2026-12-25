@@ -1244,8 +1244,8 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * Every window of *one run*, that is. A copy that arrives in a later run can
  * outrank every older one, and the older copies were deduped onto the previous
  * target in an earlier run (#272). So the window holding a target that is new
- * this run (its generation in (?1, ?2], and so above ?3, where this dedupe phase
- * started) also loads every member at or below ?3, and they move onto it.
+ * this run (its generation in (?1, ?2], and so above ?3, where this run's
+ * whole-file pass started) also loads every member at or below ?3, and they move onto it.
  * Members of earlier windows of this run are not reloaded: every window of the
  * run elected the same target, so they are on it already.
  *

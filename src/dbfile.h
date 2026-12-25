@@ -209,7 +209,15 @@ struct dbfile_config {
 	int		major;
 	int		minor;
 	char		hash_type[8];
+	/* Generations at or below it had their whole-file pass. */
 	unsigned int	dedupe_seq;
+	/*
+	 * And those the extent pass and the block search did: never above
+	 * dedupe_seq, and below it after a run whose --dedupe-options left the
+	 * pass out. A hashfile without them (1.16.1 and older) has dedupe_seq.
+	 */
+	unsigned int	extent_seq;
+	unsigned int	block_seq;
 	uuid_t		fs_uuid;
 };
 int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
@@ -386,8 +394,9 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 			    void *priv);
 /*
  * The whole-file groups with a member in generations (seq_lo, seq_hi], each
- * group's elected target first. The dedupe phase started at phase_lo: a group
- * whose target is new this run also brings its members from before it (#272).
+ * group's elected target first. The whole-file pass of this run started at
+ * phase_lo: a group whose target is newer also brings its members up to it
+ * (#272).
  */
 int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
 			  unsigned int seq_hi, unsigned int phase_lo,
@@ -623,7 +632,8 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 
 /*
  * What the dedupe phase is about to do, for the progress bar and ETA, counting
- * only generations > seq_lo - the ones this run can touch. Both figures come
+ * only generations above where each pass starts (files_lo, extents_lo) - the
+ * ones this run can touch. Both figures come
  * from one query per pass, so they cannot drift.
  *
  * *groups is approximate (identical-file groups, and unless whole_file_only the
@@ -633,9 +643,9 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  * summed over every group, with the extent part excluding extents owned by
  * whole-file dup-group members (the whole-file pass sees to those files).
  */
-void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
-			    bool whole_file_only, uint64_t *groups,
-			    uint64_t *bytes);
+void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
+			    unsigned int extents_lo, bool whole_file_only,
+			    uint64_t *groups, uint64_t *bytes);
 int dbfile_prune_unscanned_files(struct dbhandle *db);
 
 /*

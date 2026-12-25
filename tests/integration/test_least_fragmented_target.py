@@ -60,10 +60,18 @@ class LeastFragmentedTargetTest(DuperemoveTest):
         onto each other in the earlier run, have to move onto it. They used to
         stay where they were: the new copy was loaded alone, a group of one,
         and no later run loaded the group again."""
+        self.check_older_ones_move()
+
+    def test_they_move_too_when_the_extents_have_to_catch_up(self):
+        """The first run leaves the extents out, so the second one starts
+        below the whole-file pass's mark: what is old counts from that mark."""
+        self.check_older_ones_move("--dedupe-options=only_whole_files")
+
+    def check_older_ones_move(self, *first):
         content = os.urandom(4 * MiB)
         frags = [self.fragment(f"tree/frag{i}", content) for i in range(2)]
         self.sync()
-        self.dedupe(self.path("tree"))
+        self.dm("-rd", self.path("tree"), *first)
         self.assertDmOk()
         self.assertShared(frags[0], frags[1], "setup: the first run deduped")
 

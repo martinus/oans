@@ -139,7 +139,7 @@ _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
  * (digest, len), from a generation at or below ?1, and not left out
  * (EXTENTS_LEFT_OUT). For the loader (GET_DUPLICATE_EXTENTS) ?1 is the start of the pass,
  * and it takes the first such row as the group's anchor. For the work estimate
- * (dbfile_count_dupe_work) ?1 is the start of the whole dedupe phase, and it
+ * (dbfile_count_dupe_work) ?1 is the start of this run's extent pass, and it
  * asks only whether one exists. Across the passes of one phase the two agree:
  * a group's first new member is the older member of every later pass. Defined
  * once for the same reason as FILEDUP_MEMBER: if the rule differs, the

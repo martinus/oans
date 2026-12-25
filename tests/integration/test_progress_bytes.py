@@ -102,6 +102,21 @@ class ProgressBytesTest(DuperemoveTest):
         self.assertEqual(dedupe[-1]["work_done_bytes"], expected)
 
     @requires_reflink
+    def test_the_total_counts_each_pass_from_its_own_mark(self):
+        """After a run without the extent pass, only the extents are due."""
+        tail = os.urandom(256 * 1024)
+        self.head_and_tail("tree/a", os.urandom(128 * 1024), tail)
+        self.head_and_tail("tree/b", os.urandom(64 * 1024), tail)
+        self.mkdup("tree/pair1", "tree/pair2", 1024 * 1024)
+        self.sync()
+        self._run("-rd", "--dedupe-options=only_whole_files",
+                  self.path("tree"))
+        _p, events = self._run("-rd", self.path("tree"))
+        self.assertEqual({len(tail)}, {e["work_total_bytes"]
+                                       for e in self._dedupe_evs(events)
+                                       if e["work_total_bytes"]})
+
+    @requires_reflink
     def test_incremental_noop_rerun_zero_work(self):
         for i in range(4):
             self.mkdup(f"tree/a{i}", f"tree/b{i}", 256 * 1024)

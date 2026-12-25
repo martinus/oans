@@ -31,7 +31,8 @@ struct dedupe_sink_ops;
  */
 
 /* Whole-file groups, members at poff 0. A group whose target is new this run
- * also brings its members from before phase_lo, where the phase began (#272). */
+ * also brings its members up to phase_lo, where this pass began: the watermark
+ * of the whole-file pass, which can be above the phase's first window (#272). */
 int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
 			   unsigned int seq_lo, unsigned int seq_hi,
 			   unsigned int phase_lo);

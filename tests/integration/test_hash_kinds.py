@@ -94,6 +94,55 @@ class HashKindsTest(DuperemoveTest):
             self.run_scan(*opts)
             self.assertEqual(before, self.rows(), opts)
 
+    def check_left_out(self, full, less):
+        """A run that leaves a pass out does not count it as done for the files
+        an earlier, wider scan hashed: the next one with the pass does it."""
+        self.run_scan(*full)
+        self.run_scan("-d", *less)
+        self.assertEqual(0, self.reclaimed_bytes())
+        self.run_scan("-d", *full)
+        self.assertGreater(self.reclaimed_bytes(), 512 * KiB)
+        before = self.rows()
+        self.run_scan("-d", *full)
+        self.assertReclaimedNothing()
+        self.assertEqual(before, self.rows())
+
+    def test_an_only_whole_files_dedupe_leaves_the_extents_to_the_next(self):
+        a = os.urandom(MiB)
+        self.head_and_tail("t/a", os.urandom(128 * KiB), a)
+        self.head_and_tail("t/b", os.urandom(64 * KiB), a)
+        self.sync()
+        self.check_left_out((), (WHOLE,))
+
+    def test_the_pass_that_catches_up_leaves_the_done_ones_alone(self):
+        """The extents of a and b are due again, the pair is not: a report
+        without -d lists only what is left to dedupe."""
+        a, pair = os.urandom(MiB), os.urandom(MiB)
+        self.head_and_tail("t/a", os.urandom(128 * KiB), a)
+        self.head_and_tail("t/b", os.urandom(64 * KiB), a)
+        for name in ("t/pair1", "t/pair2"):
+            self.contiguous(name, pair)
+        self.sync()
+        self.run_scan(quiet=False)
+        self.assertIn("pair1", self.out)
+        self.run_scan("-d", WHOLE)
+        self.assertReclaimed()
+        self.run_scan(quiet=False)
+        self.assertIn("t/a", self.out)
+        self.assertNotIn("pair1", self.out)
+
+    def test_an_ordinary_dedupe_leaves_the_blocks_to_the_next_partial_one(self):
+        self.tree()
+        self.check_left_out((PARTIAL,), ())
+
+    def test_a_report_lists_the_blocks_an_ordinary_dedupe_left(self):
+        self.tree()
+        self.run_scan(PARTIAL)
+        self.run_scan("-d")
+        self.run_scan(PARTIAL, quiet=False)
+        self.assertIn("t/a", self.out)
+        self.assertIn("t/b", self.out)
+
     def test_only_a_file_the_ordinary_run_hashed_is_rehashed(self):
         self.tree()
         self.run_scan(PARTIAL)
