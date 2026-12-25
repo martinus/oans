@@ -364,7 +364,7 @@ static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
 /*
  * How much the dedupe phase is about to do, for the progress bar: the number of
  * duplicate groups and the exact kernel byte-verify volume, both counting only
- * generations newer than seq_lo. Pure display - nothing here decides what gets
+ * generations above where each pass starts. Pure display - nothing here decides what gets
  * deduplicated.
  *
  * One query per pass yields both figures, rather than one per figure: they group
@@ -372,8 +372,8 @@ static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
  * twice (measured 5.10 s vs 10.00 s at 100% new) and left two copies of a
  * predicate that must not drift.
  */
-void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
-			    bool whole_file_only, uint64_t *groups,
+void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
+			    unsigned int extents_lo, bool whole_file_only, uint64_t *groups,
 			    uint64_t *bytes)
 {
 	uint64_t fgroups, fbytes, egroups = 0, ebytes = 0;
@@ -387,9 +387,9 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 	 * target is new this run counts its older members too, as the loader
 	 * moves them onto it (FILES_TARGET_IS_NEW, #272).
 	 */
-	dbfile_query_2u64_arg(db->db, seq_lo ?
+	dbfile_query_2u64_arg(db->db, files_lo ?
 		COUNT_FILES_WORK_SINCE : COUNT_FILES_WORK_ALL,
-		seq_lo, &fgroups, &fbytes);
+		files_lo, &fgroups, &fbytes);
 
 	/*
 	 * Extent work, excluding extents whose file is a whole-file dup-group
@@ -399,9 +399,9 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
 	 * over-count them (400k vs 200k groups on a 2M-extent hashfile).
 	 */
 	if (!whole_file_only)
-		dbfile_query_2u64_arg(db->db, seq_lo ?
+		dbfile_query_2u64_arg(db->db, extents_lo ?
 			COUNT_EXTENTS_WORK_SINCE : COUNT_EXTENTS_WORK_ALL,
-			seq_lo, &egroups, &ebytes);
+			extents_lo, &egroups, &ebytes);
 
 	/*
 	 * The whole-file and extent groups overlap heavily (a duplicate file is

@@ -693,6 +693,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
 	MU_RUN(test_dedupe_driver_a_pass_left_out_keeps_its_watermark);
+	MU_RUN(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left);
 	MU_RUN(test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
 	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);

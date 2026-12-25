@@ -9,6 +9,8 @@
  * watermark's callback and load_failed() are static.
  */
 
+static const struct pass_starts from_0 = {0};
+
 /* A hashfile in a fresh scratch directory, its config read as main() does. */
 static struct dbhandle *dd_hashfile(struct dedupe_driver *dd, char *dir,
 				    char **path)
@@ -109,19 +111,20 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	static const struct {
 		bool whole, blocks;	/* the run's options */
-		unsigned int first;	/* where it starts */
+		struct pass_starts at;	/* where it starts */
 		unsigned int hi;	/* how far it gets */
 		unsigned int seq[3];	/* whole-file, extent, block after it */
 	} run[] = {
-		{ true, false, 0, 5, { 5, 0, 0 } },
-		{ false, false, 0, 3, { 5, 3, 0 } },	/* cut short */
-		{ false, false, 3, 6, { 6, 6, 0 } },
-		{ true, false, 6, 8, { 8, 6, 0 } },
-		{ false, true, 0, 8, { 8, 8, 8 } },
-		{ false, true, 8, 9, { 9, 9, 9 } },
+		{ true, false, { 0, 0, 0, 0 }, 5, { 5, 0, 0 } },
+		{ false, false, { 0, 5, 0, 0 }, 3, { 5, 3, 0 } },	/* cut short */
+		{ false, false, { 3, 5, 3, 0 }, 6, { 6, 6, 0 } },
+		{ true, false, { 6, 6, 6, 0 }, 8, { 8, 6, 0 } },
+		{ false, true, { 0, 8, 6, 0 }, 8, { 8, 8, 8 } },
+		{ false, true, { 8, 8, 8, 8 }, 9, { 9, 9, 9 } },
 	};
-	unsigned int first[ARRAY_SIZE(run)];
-	struct dbfile_config mem[ARRAY_SIZE(run)], stored[ARRAY_SIZE(run)], old;
+	struct pass_starts at[ARRAY_SIZE(run)];
+	struct dbfile_config mem[ARRAY_SIZE(run)], stored[ARRAY_SIZE(run)], old,
+			     failed;
 	char dir[PATH_MAX], *path;
 	struct dedupe_driver dd;
 	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
@@ -134,7 +137,7 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 		struct options o = { .only_whole_files = run[i].whole,
 				     .do_block_hash = run[i].blocks };
 
-		first[i] = first_generation(&dd.config, &o);
+		at[i] = pass_starts(&dd.config, &o);
 		dd.extent_pass = !run[i].whole;
 		dd.block_pass = run[i].blocks;
 		dedupe_advance_seq(&dd, run[i].hi);
@@ -142,6 +145,12 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 		if (dbfile_get_config(db, &stored[i]))
 			abort();
 	}
+	/* A pass that catches up and fails takes no other pass back. */
+	dd.config.extent_seq = 2;
+	dd.block_pass = false;
+	load_failed(&dd, 5);
+	dedupe_advance_seq(&dd, 9);
+	failed = dd.config;
 	/* An older oans has moved its one watermark, and wrote no other. */
 	exec(db, "delete from config where keyname in ('extent_sequence', "
 		 "'block_sequence')");
@@ -153,7 +162,7 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	g_free(path);
 
 	for (size_t i = 0; i < ARRAY_SIZE(run); i++) {
-		mu_assert_int_eq((int)run[i].first, (int)first[i]);
+		mu_check(!memcmp(&run[i].at, &at[i], sizeof(at[i])));
 		mu_assert_int_eq((int)run[i].seq[0], (int)mem[i].dedupe_seq);
 		mu_assert_int_eq((int)run[i].seq[1], (int)mem[i].extent_seq);
 		mu_assert_int_eq((int)run[i].seq[2], (int)mem[i].block_seq);
@@ -161,8 +170,23 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 		mu_assert_int_eq((int)run[i].seq[1], (int)stored[i].extent_seq);
 		mu_assert_int_eq((int)run[i].seq[2], (int)stored[i].block_seq);
 	}
+	mu_assert_int_eq(9, (int)failed.dedupe_seq);
+	mu_assert_int_eq(5, (int)failed.extent_seq);
+	mu_assert_int_eq(9, (int)failed.block_seq);
 	mu_assert_int_eq(9, (int)old.extent_seq);
 	mu_assert_int_eq(9, (int)old.block_seq);
+}
+
+/* Each pass gets the part of a window above its own watermark, if any. */
+MU_TEST(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left) {
+	unsigned int lo[4] = { 10, 10, 10, 10 };
+
+	mu_check(pass_is_due(0, &lo[0], 20));
+	mu_assert_int_eq(10, (int)lo[0]);
+	mu_check(pass_is_due(15, &lo[1], 20));
+	mu_assert_int_eq(15, (int)lo[1]);
+	mu_check(!pass_is_due(20, &lo[2], 20));
+	mu_check(!pass_is_due(30, &lo[3], 20));
 }
 
 /* One above the whole-file watermark, which no oans writes, counts as it. */
@@ -314,7 +338,7 @@ MU_TEST(test_dedupe_driver_a_lost_window_fails_the_run) {
 
 		scratch_file(dir, "f", 8192, 'a', f);
 		put_row(db, f, 1, 0, 8192, 9);
-		dd.config.dedupe_seq = 4;
+		dd.config.dedupe_seq = dd.config.extent_seq = 4;
 		if (dbfile_sync_config(db, &dd.config))
 			abort();
 		quiet = 0;
@@ -1058,7 +1082,7 @@ MU_TEST(test_dedupe_driver_a_failed_search_is_a_failed_window) {
 	free_all_filerecs();
 	quiet = 0;
 	capture_start(&c);
-	reported = report_duplicates(&cfg, db, 0, 1, 0);
+	reported = report_duplicates(&cfg, db, 0, 1, &from_0);
 	capture_stop(&c, &rep_out, &rep_err);
 	quiet = saved_q;
 	extents_search_free();
@@ -1300,7 +1324,7 @@ MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
 			exec(db, sql);
 		}
 		capture_start(&c);
-		ret = report_duplicates(&cfg, db, 0, 1, 0);
+		ret = report_duplicates(&cfg, db, 0, 1, &from_0);
 		capture_stop(&c, &out, &err);
 		mu_assert_int_eq(cases[i].table ? -1 : 0, ret);
 		mu_check(!strstr(err, "the list is incomplete") ==

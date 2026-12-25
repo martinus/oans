@@ -75,9 +75,9 @@
 # test_an_ordinary_dedupe_leaves_the_blocks_to_the_next_partial_one.
 <<<
 	if (!cfg->only_whole_files)
-		seq = MIN(seq, c->extent_seq);
+		s.first = MIN(s.first, s.extents);
 	if (cfg->do_block_hash)
-		seq = MIN(seq, c->block_seq);
+		s.first = MIN(s.first, s.blocks);
 ===
 >>>
 
@@ -270,10 +270,10 @@
 # test_dedupe_driver_the_watermark_stops_at_a_failed_write.
 <<<
 	if (!dd->sink->failed) {
-		struct dbfile_config moved
+		moved.blocksize
 ===
 	if (true) {
-		struct dbfile_config moved
+		moved.blocksize
 >>>
 
 # the watermark's own failed write is not a failure
@@ -414,4 +414,15 @@
 	return cut_short ? scan->hashed_files + copied->files : queued;
 ===
 	return cut_short ? scan->hashed_files : queued;
+>>>
+
+# a pass that catches up takes the others along
+# Not a shipped bug: the first version of the watermark per pass. A report
+# without -d listed whole-file groups that were deduped long ago, and a partial
+# run over one directory loaded every group of the hashfile. Caught by
+# test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left, and with a real
+# dedupe by test_the_pass_that_catches_up_leaves_the_done_ones_alone.
+<<<
+	*lo = MAX(*lo, start);
+===
 >>>

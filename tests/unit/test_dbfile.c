@@ -2473,11 +2473,11 @@ MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
 
 	work_put(db);
 
-	dbfile_count_dupe_work(db, 90, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, 90, true, &groups, &bytes);
 	mu_check(groups == 3);				/* W1, W2, W4 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000);
 
-	dbfile_count_dupe_work(db, 90, false, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, 90, false, &groups, &bytes);
 	mu_check(groups == 3);				/* the larger of 3 and 3 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000	/* whole files */
 			  + 4096 + 8192 + 2 * 131072);	/* E1, E2, E5 */
@@ -2501,7 +2501,7 @@ MU_TEST(test_the_work_estimate_cuts_a_groups_work) {
 		put_dupe(db, name, 340 + i, i < 3 ? 341 : i < 7 ? 342 : 343,
 			 i < 3 ? 1ULL << 62 : i < 7 ? pib : 5000, 91, 0, 1);
 	}
-	dbfile_count_dupe_work(db, 90, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, 90, true, &groups, &bytes);
 	mu_check(groups == 3);
 	mu_check(bytes == 2 * pib + 5000);
 
@@ -2520,11 +2520,11 @@ MU_TEST(test_the_first_scan_work_estimate_counts_every_group) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t fg0, fb0, g0, b0, fg1, fb1, g1, b1;
 
-	dbfile_count_dupe_work(db, 0, true, &fg0, &fb0);
-	dbfile_count_dupe_work(db, 0, false, &g0, &b0);
+	dbfile_count_dupe_work(db, 0, 0, true, &fg0, &fb0);
+	dbfile_count_dupe_work(db, 0, 0, false, &g0, &b0);
 	work_put(db);
-	dbfile_count_dupe_work(db, 0, true, &fg1, &fb1);
-	dbfile_count_dupe_work(db, 0, false, &g1, &b1);
+	dbfile_count_dupe_work(db, 0, 0, true, &fg1, &fb1);
+	dbfile_count_dupe_work(db, 0, 0, false, &g1, &b1);
 	work_cleanup(db);
 
 	/* W1, W2, W3 and W4 (W5 is alone, W6 has one member that counts). */

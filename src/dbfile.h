@@ -631,7 +631,8 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 
 /*
  * What the dedupe phase is about to do, for the progress bar and ETA, counting
- * only generations > seq_lo - the ones this run can touch. Both figures come
+ * only generations above where each pass starts (files_lo, extents_lo) - the
+ * ones this run can touch. Both figures come
  * from one query per pass, so they cannot drift.
  *
  * *groups is approximate (identical-file groups, and unless whole_file_only the
@@ -641,9 +642,9 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  * summed over every group, with the extent part excluding extents owned by
  * whole-file dup-group members (the whole-file pass sees to those files).
  */
-void dbfile_count_dupe_work(struct dbhandle *db, unsigned int seq_lo,
-			    bool whole_file_only, uint64_t *groups,
-			    uint64_t *bytes);
+void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
+			    unsigned int extents_lo, bool whole_file_only,
+			    uint64_t *groups, uint64_t *bytes);
 int dbfile_prune_unscanned_files(struct dbhandle *db);
 
 /*
