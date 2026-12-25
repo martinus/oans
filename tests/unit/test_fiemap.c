@@ -117,10 +117,11 @@ MU_TEST(test_fiemap_layout_key) {
 	mu_check(memcmp(a, b, DIGEST_LEN) != 0);
 
 	/*
-	 * Compressed extents are refused (#287). This said they were fine
-	 * because the address is only compared - but it is the extent's
-	 * address, whatever offset of it the file references, so two files
-	 * with different bytes can report identical records.
+	 * Compressed extents are refused without the file's version (#287).
+	 * This said they were fine because the address is only compared - but
+	 * it is the extent's address, whatever offset of it the file
+	 * references, so two files with different bytes can report identical
+	 * records.
 	 */
 	struct fm_rec enc[] = {{0, 4096, 8192, ENC}};
 
@@ -178,11 +179,14 @@ MU_TEST(test_fiemap_layout_key) {
 	struct fm_rec delalloc[] = {{0, 0, 8192, FIEMAP_EXTENT_DELALLOC}};
 	struct fm_rec unknown[] = {{0, 0, 8192, FIEMAP_EXTENT_UNKNOWN}};
 	struct fm_rec crypt[] = {{0, 4096, 8192, FIEMAP_EXTENT_DATA_ENCRYPTED}};
+	/* No extent row is stored for this one, to check a donor by. */
+	struct fm_rec unwritten[] = {{0, 4096, 8192, FIEMAP_EXTENT_UNWRITTEN}};
 
 	mu_check(!key_of(inl, 1, 512, b));
 	mu_check(!key_of(delalloc, 1, 8192, b));
 	mu_check(!key_of(unknown, 1, 8192, b));
 	mu_check(!key_of(crypt, 1, 8192, b));
+	mu_check(!key_of(unwritten, 1, 8192, b));
 
 	/* One bad record poisons the whole file, not just itself. */
 	struct fm_rec mixed[] = {{0, 4096, 8192, 0},
@@ -193,8 +197,58 @@ MU_TEST(test_fiemap_layout_key) {
 	/* A file with no extents at all has no layout to speak of. */
 	struct fiemap *empty = mkmap(two, 0);
 
-	mu_check(!fiemap_layout_key(empty, 0, b));
+	mu_check(!fiemap_layout_key(empty, 0, &(struct file_version){
+				    .ino = 1, .btime = 1, .ctime = 1 }, b));
+	mu_check(!fiemap_all_shared(empty));
 	free(empty);
+}
+
+/*
+ * One compressed record, wherever it is, and the key is of this version of this
+ * inode: its records alone do not say which part of the extent it uses. A key
+ * without any is of the storage, whoever's it is.
+ */
+MU_TEST(test_fiemap_layout_key_of_a_compressed_file_is_of_its_version) {
+	const uint32_t ENC = FIEMAP_EXTENT_ENCODED;
+	const struct file_version v = { .ino = 257, .btime = 5, .ctime = 9 };
+	/* No two swapped fields give the same words. */
+	const struct file_version other[] = {
+		{ .ino = 258, .btime = 5, .ctime = 9 },
+		{ .ino = 257, .btime = 6, .ctime = 9 },
+		{ .ino = 257, .btime = 5, .ctime = 10 },
+	};
+	struct fm_rec recs[LAYOUT_KEY_STACK_EXTENTS + 8];
+	/* One record, the most that fit on the stack, and more. */
+	const unsigned int ns[] = { 1, LAYOUT_KEY_STACK_EXTENTS,
+				    ARRAY_SIZE(recs) };
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(recs); i++)
+		recs[i] = (struct fm_rec){ i * 8192ULL, (i + 100) * 4096ULL,
+					   4096, 0 };
+	/* The last record, and then the first: a plain one hides neither. */
+	for (unsigned int k = 0; k < 2 * ARRAY_SIZE(ns); k++) {
+		unsigned char a[DIGEST_LEN], b[DIGEST_LEN];
+		unsigned int n = ns[k / 2], enc = k % 2 ? 0 : n - 1;
+		const uint64_t size = 1 << 20;
+
+		mu_check(key_of_version(recs, n, size, v, a));
+		for (unsigned int i = 0; i < ARRAY_SIZE(other); i++) {
+			mu_check(key_of_version(recs, n, size, other[i], b));
+			mu_check(!memcmp(a, b, DIGEST_LEN));
+		}
+
+		recs[enc].flags = ENC;
+		mu_check(!key_of_version(recs, n, size, (struct file_version){
+					 .ino = v.ino, .ctime = v.ctime }, b));
+		mu_check(key_of_version(recs, n, size, v, a));
+		mu_check(key_of_version(recs, n, size, v, b));
+		mu_check(!memcmp(a, b, DIGEST_LEN));
+		for (unsigned int i = 0; i < ARRAY_SIZE(other); i++) {
+			mu_check(key_of_version(recs, n, size, other[i], b));
+			mu_check(memcmp(a, b, DIGEST_LEN) != 0);
+		}
+		recs[enc].flags = 0;
+	}
 }
 
 /*

@@ -146,6 +146,30 @@ bool fiemap_layout_digest(const struct fiemap *fm, unsigned char *digest);
 void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len);
 
 /*
+ * One version of one inode's content, for fiemap_layout_key(). Times are in
+ * nanoseconds, compared for equality only.
+ *
+ * A snapshot's copy of a file keeps all three. Whatever changes what a file
+ * holds moves its ctime (write, truncate, a cloned range), and no call sets
+ * one; FIDEDUPERANGE and a defrag leave ctime alone, and the bytes as well. So
+ * two files that agree in all three hold what the inode held at that ctime,
+ * before a snapshot parted them.
+ *
+ * Except when both were changed after they parted, or one was and the file had
+ * been changed just before, all within one tick of the clock ctime is taken
+ * from: equal ctimes then name two contents. The key still holds the records,
+ * so this needs a range clone of another part of the same compressed extents
+ * into the same place within the tick a snapshot was taken in. Nothing here
+ * sees that. (A snapshot took 2 ms or more where it was tried, with a tick of
+ * 1 ms; the tick is up to 10 ms on other kernels.)
+ */
+struct file_version {
+	uint64_t	ino;
+	uint64_t	btime;	/* 0: the filesystem does not say */
+	uint64_t	ctime;
+};
+
+/*
  * Identity of a file's physical layout, for the snapshot-aware scan (#206).
  *
  * Two files whose fiemaps describe the same records - same logical offset,
@@ -162,15 +186,18 @@ void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len);
  *   - no extents at all (a hole-only file has no layout to speak of),
  *   - any record the kernel says it cannot pin down: UNKNOWN, DELALLOC (still
  *     in page cache, no stable address), DATA_INLINE (lives in the metadata, so
- *     `fe_physical` names nothing), DATA_ENCRYPTED (equal ciphertext
- *     addresses need not mean equal plaintext), or ENCODED.
+ *     `fe_physical` names nothing), or DATA_ENCRYPTED (equal ciphertext
+ *     addresses need not mean equal plaintext), or that the hashfile keeps no
+ *     row of to check a hit by (UNWRITTEN),
+ *   - an ENCODED record of a file whose `version` is not known.
  *
- * ENCODED because on a compressed extent `fe_physical` names the extent as a
- * whole, not the offset a file references (#287). Measured on btrfs, kernel
- * 7.1: two files built by cloning the first and the second half of the same
- * compressed extents report identical records, hold different bytes, and the
- * second was stored with the first's digest. The offset is only visible to
- * root (BTRFS_IOC_TREE_SEARCH), so a compressed layout is a miss.
+ * On a compressed (ENCODED) extent `fe_physical` names the extent as a whole,
+ * not the offset a file references (#287). Measured on btrfs, kernel 7.1: two
+ * files built by cloning the first and the second half of the same compressed
+ * extents report identical records, hold different bytes, and the second was
+ * stored with the first's digest. The offset is only visible to root
+ * (BTRFS_IOC_TREE_SEARCH). So with any such record the key takes in `version`
+ * too, which only copies of one inode by a snapshot have in common.
  *
  * SHARED and LAST are masked out of the key: the first is a refcount property
  * that changes when an unrelated file is deduped, the second is positional.
@@ -182,7 +209,10 @@ void layout_digest_add(struct running_checksum *c, uint64_t loff, uint64_t len);
  * Returns false (and leaves `key` untouched) when no key can be formed.
  */
 bool fiemap_layout_key(const struct fiemap *fm, uint64_t size,
-		       unsigned char *key);
+		       const struct file_version *version, unsigned char *key);
+
+/* Whether other files use all of the file's storage; false without a record. */
+bool fiemap_all_shared(const struct fiemap *fm);
 
 /* Whether part of a file of `size` bytes is a hole: no record covers it. A
  * preallocated extent is none, its blocks are allocated. */

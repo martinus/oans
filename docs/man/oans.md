@@ -611,7 +611,9 @@ A scan over a tree containing snapshots also prints:
 
 Those files were not read. Their content was proved identical to a file already
 hashed in the same run — every extent at the same physical address, over the
-same file size — so their hashes were taken over rather than recomputed. The
+same file size — so their hashes were taken over rather than recomputed. For a
+compressed file the addresses do not say enough, so it must also be the same
+unchanged file in another snapshot: a reflinked copy of one is read. The
 digests are exactly what reading them would have produced; a layout that differs
 in any way, including the same storage described with different extent
 boundaries, is simply hashed normally. So is a file that shares its layout with

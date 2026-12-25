@@ -83,7 +83,7 @@
 >>>
 
 # ops->locked cannot decline
-# layout_copy_try() declines in it when the donor's layout no longer matches;
+# file_done_locked() declines a copy in it when the donor's layout no longer matches;
 # copying anyway gives the file another file's hashes.
 <<<
 	int ret = ops->locked ? ops->locked(w->db, arg) : 0;

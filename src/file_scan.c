@@ -1091,8 +1091,13 @@ int filescan_init(struct filescan *fs, const struct filescan_params *p,
 	 */
 	exclude_compile();
 
-	/* Off: DUPEREMOVE_NO_LAYOUT_COPY, the kill switch (layout_copy.c). */
-	layout_copy_init(&fs->layout, fs->params.layout_copy);
+	/*
+	 * Off: DUPEREMOVE_NO_LAYOUT_COPY, the kill switch (layout_copy.c), and
+	 * a run without extent hashes (only_whole_files): a donor is checked by
+	 * its extent rows, so every copy would be declined at the write.
+	 */
+	layout_copy_init(&fs->layout, fs->params.layout_copy &&
+				      fs->params.hash.extent_hashes);
 	scan_hash_start(&fs->hash, &(struct scan_hash_cfg){
 		.writer = fs->writer,
 		.layout = &fs->layout,

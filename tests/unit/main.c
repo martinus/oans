@@ -112,6 +112,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_file_that_became_a_directory_is_skipped);
 	MU_RUN(test_the_probe_skips_a_fifo_without_blocking);
 	MU_RUN(test_a_walk_that_never_ran_is_freed_with_the_scan);
+	MU_RUN(test_the_layout_copy_needs_extent_hashes);
 	MU_RUN(test_batched_rows_are_written_under_one_lock_and_queued_in_order);
 	MU_RUN(test_a_full_row_batch_is_written_at_once);
 	MU_RUN(test_a_batch_holding_a_big_file_is_written_at_once);
@@ -139,6 +140,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_get_extent);
 	MU_RUN(test_fiemap_has_hole);
 	MU_RUN(test_fiemap_layout_key);
+	MU_RUN(test_fiemap_layout_key_of_a_compressed_file_is_of_its_version);
 	MU_RUN(test_fiemap_layout_digest_is_of_the_stored_records);
 	MU_RUN(test_fiemap_maps_share);
 	MU_RUN(test_fiemap_maps_share_by_address);
@@ -206,7 +208,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_a_checkpoint_says_which_hashes_its_run_computed);
 	MU_RUN(test_a_resume_needs_the_extents_before_it);
 	MU_RUN(test_a_resume_drops_what_its_run_does_not_compute_or_is_none);
-	MU_RUN(test_a_copied_layout_credits_the_files_bytes);
+	MU_RUN(test_copies_are_written_with_the_batch_and_counted);
+	MU_RUN(test_a_declined_copy_goes_back_to_its_worker);
+	MU_RUN(test_copies_of_a_lost_batch_are_dropped);
+	MU_RUN(test_an_interrupted_worker_writes_the_copies_it_holds);
+	MU_RUN(test_a_file_whose_donor_is_gone_is_hashed_and_counted_once);
+	MU_RUN(test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once);
+	MU_RUN(test_a_small_file_is_keyed_only_if_all_its_extents_are_shared);
 	MU_RUN(test_a_file_stopped_midway_credits_only_what_was_read);
 	MU_RUN(test_starved_worker_line_reads_idle);
 	MU_RUN(test_claim_for_points_the_slot_at_its_work);

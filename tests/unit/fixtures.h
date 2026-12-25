@@ -54,14 +54,22 @@ struct fm_rec { uint64_t log, phys, len; uint32_t flags; };
  * to the kernel on every run (#186) - and "no" whenever it cannot prove it.
  */
 /* Same records, same size -> same key; anything that changes the bytes doesn't. */
-[[maybe_unused]] static bool key_of(const struct fm_rec *recs, unsigned int n, uint64_t size,
-		   unsigned char *out)
+[[maybe_unused]] static bool key_of_version(const struct fm_rec *recs, unsigned int n,
+		   uint64_t size, struct file_version v, unsigned char *out)
 {
 	struct fiemap *fm = mkmap(recs, n);
-	bool ok = fiemap_layout_key(fm, size, out);
+	bool ok = fiemap_layout_key(fm, size, &v, out);
 
 	free(fm);
 	return ok;
+}
+
+/* On a filesystem that knows no birth time, so of no known version. */
+[[maybe_unused]] static bool key_of(const struct fm_rec *recs, unsigned int n, uint64_t size,
+		   unsigned char *out)
+{
+	return key_of_version(recs, n, size, (struct file_version){
+			      .ino = 257, .ctime = 7 }, out);
 }
 
 [[maybe_unused]] static bool near(double got, double want, double eps)

@@ -176,6 +176,7 @@ static struct {
 	enum hf_when	when;
 	unsigned int	passes;		/* interrupted() calls since the map */
 } hf;
+static bool hf_shared;		/* every map says that its extents are shared */
 
 static void hf_touch(enum hf_when now)
 {
@@ -203,6 +204,8 @@ struct fiemap *scan_hash_test_fiemap(int fd)
 	hf_touch(HF_BEFORE_MAP);
 	fm = do_fiemap(fd);
 	err = errno;
+	for (unsigned int i = 0; hf_shared && fm && i < fm->fm_mapped_extents; i++)
+		fm->fm_extents[i].fe_flags |= FIEMAP_EXTENT_SHARED;
 	hf_touch(HF_AFTER_MAP);
 	hf.passes = 0;
 	errno = err;
@@ -569,7 +572,7 @@ static void hf_hash(struct csum_worker *wk, int64_t id, const char *path,
 		abort();
 	f->fileid = id;
 	f->filesize = size;
-	csum_whole_file(wk, f);
+	csum_whole_file(wk, f, true);
 	done_batch_flush(wk, HASH_FLUSH_END);
 	free(wk->buffer.buf);
 	wk->buffer.buf = NULL;
@@ -583,16 +586,65 @@ static bool hf_no_ro_subvol(const void *ctx, int fd)
 }
 
 /* hb_init() for real files: what csum_whole_file() reads of the scan. */
-static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
-		    uint64_t ino, struct pscan_thread *slot)
+static void hf_init_n(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
+		      unsigned int n, uint64_t ino, struct pscan_thread *slot)
 {
-	hb_init(fs, wk, ids, 1, ino, slot);
+	hb_init(fs, wk, ids, n, ino, slot);
 	layout_copy_init(&fs->layout, true);
 	fs->hash.cfg.layout = &fs->layout;
 	fs->hash.cfg.readonly_subvol = hf_no_ro_subvol;
 	fs->hash.cfg.hash.block_batch_max = BLOCK_BATCH_MAX;
 	fs->hash.cfg.hash.zero_max = HASH_ZERO_MAX;
 	fs->hash.cfg.hash.extent_hashes = true;
+}
+
+static void hf_init(struct filescan *fs, struct csum_worker *wk, int64_t *ids,
+		    uint64_t ino, struct pscan_thread *slot)
+{
+	hf_init_n(fs, wk, ids, 1, ino, slot);
+}
+
+/* @size bytes (a multiple of 4) no filesystem compresses. */
+static uint32_t *hf_noise(size_t size)
+{
+	uint32_t *data = malloc(size);
+
+	if (!data)
+		abort();
+	for (uint32_t i = 0, x = 1; i < size / sizeof(*data); i++) {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		data[i] = x;
+	}
+	return data;
+}
+
+/*
+ * Write a file of its own @size incompressible bytes; its map, or NULL where it
+ * makes no layout key. Its ctime is past the clock tick when this returns.
+ */
+static struct fiemap *hf_noise_file(const char *dir, const char *name,
+				    size_t size, char *path)
+{
+	_cleanup_(freep) uint32_t *data = hf_noise(size);
+	struct file_version none = {0};
+	unsigned char key[DIGEST_LEN];
+	struct fiemap *fm;
+	int fd;
+
+	scratch_file(dir, name, 0, 0, path);
+	fd = open(path, O_WRONLY);
+	if (fd < 0 || write(fd, data, size) != (ssize_t)size)
+		abort();
+	fm = do_fiemap(fd);
+	close(fd);
+	g_usleep(20000);
+	if (fm && !fiemap_layout_key(fm, size, &none, key)) {
+		free(fm);
+		fm = NULL;
+	}
+	return fm;
 }
 
 /*
@@ -610,35 +662,17 @@ MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
 	size_t donors[4];
 	bool touched[4], mapped = true;
 	uint64_t written[4];
-	uint32_t *data = malloc(size);
 
-	if (!data)
-		abort();
-	/* Incompressible: a compressed extent makes no layout key. */
-	for (uint32_t i = 0, x = 1; i < size / sizeof(*data); i++) {
-		x ^= x << 13;
-		x ^= x >> 17;
-		x ^= x << 5;
-		data[i] = x;
-	}
 	scratch_make(dir, "donor");
 	for (unsigned int i = 0; i < 4; i++) {
 		_cleanup_(rb_free) struct filescan fs;
 		struct pscan_thread slot = {0};
 		struct csum_worker wk;
 		int64_t ids[1];
-		_cleanup_(freep) struct fiemap *fm = NULL;
-		unsigned char key[DIGEST_LEN];
-		int fd;
+		_cleanup_(freep) struct fiemap *fm =
+			hf_noise_file(dir, "f", size, path);
 
-		scratch_file(dir, "f", 0, 0, path);
-		fd = open(path, O_WRONLY);
-		if (fd < 0 || write(fd, data, size) != (ssize_t)size)
-			abort();
-		fm = do_fiemap(fd);
-		close(fd);
-		mapped = mapped && fm && fiemap_layout_key(fm, size, key);
-		g_usleep(20000);	/* past the clock tick of the write */
+		mapped = mapped && fm;
 
 		hf_init(&fs, &wk, ids, 931000 + i, &slot);
 		hf.path = path;
@@ -651,7 +685,6 @@ MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
 		layout_copy_free(&fs.layout);
 	}
 	scratch_remove(dir);
-	free(data);
 	if (!mapped) {
 		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
 		       __func__);
@@ -676,8 +709,10 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 	struct file_to_scan fresh = {0}, resumed = { .resume = &resume };
 	struct donor_watch w;
 	unsigned int refused = 0, same_tick = 0, same_tick_ok = 0;
-	bool settled, same, other, bad;
+	unsigned int unsettled = 0;
+	bool settled, same, other, bad, version;
 	char path[PATH_MAX];
+	struct statx sx;
 	struct stat st;
 	int fd;
 
@@ -696,7 +731,7 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 			abort();
 		donor_watch_begin(&w, fd, &fresh);
 		clock_gettime(CLOCK_REALTIME_COARSE, &tick);
-		if (timespec_ns(&w.st.st_ctim) == timespec_ns(&tick)) {
+		if (w.version.ctime == time_ns(tick.tv_sec, tick.tv_nsec)) {
 			same_tick++;
 			same_tick_ok += w.ok;
 		}
@@ -712,12 +747,19 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 			abort();
 		donor_watch_begin(&w, fd, &fresh);
 		refused += !w.ok;
+		unsettled += !w.ok && w.version.btime;
 	}
 	g_usleep(20000);
 	donor_watch_begin(&w, fd, &fresh);
 	settled = w.ok && donor_unchanged(&w, fd);
-	if (fstat(fd, &st))
+	if (fstat(fd, &st) || statx(fd, "", AT_EMPTY_PATH, STATX_BTIME, &sx))
 		abort();
+	version = w.version.ino == st.st_ino &&
+		  w.version.ctime == time_ns(st.st_ctim.tv_sec,
+					     st.st_ctim.tv_nsec) &&
+		  w.version.btime == (sx.stx_mask & STATX_BTIME ?
+				      time_ns(sx.stx_btime.tv_sec,
+					      sx.stx_btime.tv_nsec) : 0);
 	resumed.mtime = st.st_mtim.tv_sec * 1000000000ULL + st.st_mtim.tv_nsec;
 	donor_watch_begin(&w, fd, &resumed);
 	same = w.ok;
@@ -733,6 +775,9 @@ MU_TEST(test_donor_watch_needs_a_settled_file) {
 		printf("[scan_hash] skipping the same-tick case: none seen\n");
 	mu_assert_int_eq(0, same_tick_ok);
 	mu_check(refused > 0);
+	/* No version of a file that can still change without a new ctime. */
+	mu_assert_int_eq(0, unsettled);
+	mu_check(version);
 	mu_check(settled);
 	mu_check(same);
 	mu_check(!other);
@@ -953,54 +998,368 @@ MU_TEST(test_a_failed_checkpoint_keeps_its_rows_staged) {
 			 FILE_HASH_KINDS_KNOWN, row.flags);
 }
 
-static bool lc_not_readonly(const void *ctx [[maybe_unused]],
-			    int fd [[maybe_unused]])
+/*
+ * Copies of a donor's hashes (#206) in a worker's batch. The donor's rows are
+ * made up, one record each; HC_SIZE is far past HASH_BATCH_BYTES.
+ */
+#define HC_SIZE	(4 * 1024 * 1024)
+
+static int hc_donor_work(struct dbhandle *wdb, void *arg)
 {
-	return false;
+	struct file_done_unit *u = arg;
+	struct extent_csum rows = { .loff = 0, .poff = 1 << 20,
+				    .len = HC_SIZE };
+
+	return dbfile_store_extent_hashes(wdb, u->fileid, 1, &rows) ||
+	       dbfile_update_scanned_file(wdb, u->fileid, u->digest, u->flags, 1);
+}
+
+/* Make @id a hashed file whose storage a copy unit of @phys == 1 MiB names. */
+static void hc_donor(struct filescan *fs, int64_t id)
+{
+	static const struct scanw_ops ops = { .work = hc_donor_work };
+	struct file_done_unit u = hb_unit(fs, id, HC_SIZE);
+
+	if (scanw_unit(fs->writer, &ops, &u))
+		abort();
+}
+
+/* Put file @id in the batch as a copy of @donor. */
+static void hc_add(struct filescan *fs, struct csum_worker *wk, int64_t id,
+		   int64_t donor, uint64_t phys)
+{
+	const struct fm_rec rec[] = { { 0, phys, HC_SIZE, 0 } };
+	struct file_to_scan *file = calloc(1, sizeof(*file));
+	struct file_done_unit u = {
+		.writer = fs->writer, .fileid = id, .donor = donor,
+		.fiemap = mkmap(rec, 1), .file = file, .size = HC_SIZE,
+	};
+
+	if (!file || !(file->path = strdup("/hb/copy")))
+		abort();
+	file->fileid = id;
+	file->filesize = HC_SIZE;
+	done_batch_add(wk, &u);
+}
+
+/* Frees the declined copies a test leaves with the worker; how many. */
+static unsigned int hc_drop_declined(struct csum_worker *wk)
+{
+	unsigned int n = 0;
+
+	while (wk->declined) {
+		struct file_to_scan *f = wk->declined;
+
+		wk->declined = f->next;
+		free_file_to_scan(&f);
+		n++;
+	}
+	return n;
 }
 
 /*
- * A file whose hashes are copied from a donor (#206) was counted in the run's
- * total bytes by the listing like any other, so its bytes are credited too
- * when it is finished: a tree of snapshots ended its scan far below 100%.
+ * Copies wait in the batch with the hashed files and are written under the same
+ * take of the lock: one take per copy made the lock the scan's bottleneck. They
+ * hold no hashes, so their size does not fill it. Each has its donor's digest
+ * then, and counts as a file and with its bytes, as the listing counted it: a
+ * tree of snapshots ended its scan far below 100%.
  */
-MU_TEST(test_a_copied_layout_credits_the_files_bytes) {
-	const uint64_t size = 4 * 1024 * 1024;
-	struct fm_rec rec[] = { { 0, 1 << 20, size, 0 } };
-	struct extent_csum stored = { .loff = 0, .poff = 1 << 20, .len = size };
+MU_TEST(test_copies_are_written_with_the_batch_and_counted) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	struct layout_copy_stats copied;
+	struct scan_totals totals;
+	struct csum_worker wk;
+	int64_t ids[4];
+	uint64_t takes;
+
+	hf_init_n(&fs, &wk, ids, 4, 933000, &slot);
+	hc_donor(&fs, ids[0]);
+	takes = rb_lock_takes();
+	hc_add(&fs, &wk, ids[1], ids[0], 1 << 20);
+	hb_add(&fs, &wk, ids[2], 4096);
+	hc_add(&fs, &wk, ids[3], ids[0], 1 << 20);
+	mu_assert_int_eq(0, rb_lock_takes() - takes);
+	mu_check(slot.total_scanned_bytes == 0);
+	done_batch_flush(&wk, HASH_FLUSH_END);
+	mu_assert_int_eq(1, rb_lock_takes() - takes);
+
+	copied = layout_copy_get_stats(&fs.layout);
+	filescan_get_totals(&fs.stats, &totals);
+	layout_copy_free(&fs.layout);
+	mu_check(hb_written(&fs, ids, 4) == 15);
+	mu_assert_int_eq(0, hc_drop_declined(&wk));
+	mu_assert_int_eq(2, copied.files);
+	mu_check(copied.bytes == 2 * HC_SIZE);
+	mu_assert_int_eq(3, slot.total_scanned_files);
+	mu_check(slot.total_scanned_bytes == 2 * HC_SIZE);
+	mu_assert_int_eq(3, wk.batches.files);
+	mu_assert_int_eq(1, totals.hashed_files);
+}
+
+/*
+ * A copy whose donor's rows are gone, or are of other storage by now, or whose
+ * write fails, goes back to the worker: no digest, and counted as nothing yet.
+ * The files around it are written.
+ */
+MU_TEST(test_a_declined_copy_goes_back_to_its_worker) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	struct csum_worker wk;
+	unsigned int declined;
+	uint64_t copied;
+	int64_t ids[6];
+
+	hf_init_n(&fs, &wk, ids, 6, 933100, &slot);
+	hc_donor(&fs, ids[0]);
+	hc_add(&fs, &wk, ids[1], ids[5], 1 << 20);	/* no rows */
+	hc_add(&fs, &wk, ids[2], ids[0], 2 << 20);	/* other storage */
+	hc_add(&fs, &wk, ids[3], ids[0], 1 << 20);	/* fails */
+	hc_add(&fs, &wk, ids[4], ids[0], 1 << 20);
+	scanw_set_fault(fs.writer, &(struct scanw_fault){
+				.step = SCANW_WRITE, .nth = 1 });
+	done_batch_flush(&wk, HASH_FLUSH_END);
+
+	copied = layout_copy_get_stats(&fs.layout).files;
+	layout_copy_free(&fs.layout);
+	declined = hc_drop_declined(&wk);
+	mu_check(!filescan_batch_lost(&fs));
+	mu_check(hb_written(&fs, ids, 6) == (1 | 1 << 4));
+	mu_assert_int_eq(3, declined);
+	mu_assert_int_eq(1, copied);
+	mu_assert_int_eq(1, slot.total_scanned_files);
+	mu_check(slot.total_scanned_bytes == HC_SIZE);
+	mu_assert_int_eq(1, wk.batches.files);
+}
+
+/*
+ * When the batch is lost the scan stops: its copies are dropped, neither
+ * hashed nor counted as copied.
+ */
+MU_TEST(test_copies_of_a_lost_batch_are_dropped) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	struct csum_worker wk;
+	uint64_t copied;
+	int64_t ids[3];
+
+	hf_init_n(&fs, &wk, ids, 3, 933200, &slot);
+	hc_donor(&fs, ids[0]);
+	hc_add(&fs, &wk, ids[1], ids[0], 1 << 20);
+	hc_add(&fs, &wk, ids[2], ids[0], 1 << 20);
+	scanw_set_fault(fs.writer, &(struct scanw_fault){
+				.step = SCANW_WRITE, .nth = 2,
+				.loses_batch = true });
+	done_batch_flush(&wk, HASH_FLUSH_END);
+
+	copied = layout_copy_get_stats(&fs.layout).files;
+	layout_copy_free(&fs.layout);
+	mu_check(filescan_batch_lost(&fs));
+	mu_assert_int_eq(0, hc_drop_declined(&wk));
+	mu_assert_int_eq(0, copied);
+	mu_check(slot.total_scanned_bytes == 0);
+}
+
+/*
+ * An interrupted worker writes the copies it holds like the hashed files, and
+ * one declined then is dropped with the queue, unhashed.
+ */
+MU_TEST(test_an_interrupted_worker_writes_the_copies_it_holds) {
+	_cleanup_(rb_free) struct filescan fs;
+	struct pscan_thread slot = {0};
+	struct csum_worker wk;
+	int64_t ids[3];
+	uint64_t pops;
+
+	hf_init_n(&fs, &wk, ids, 3, 933300, &slot);
+	pops = fs.hash.q.pops;
+	hc_donor(&fs, ids[0]);
+	hc_add(&fs, &wk, ids[1], ids[0], 1 << 20);
+	hc_add(&fs, &wk, ids[2], ids[0], 2 << 20);	/* declined */
+	hb_queue(&fs, "/hb/dropped", 4096);
+	hb_drain(&fs);
+	_cleanup_(hb_unwatch) struct csum_worker *watch = hb_watch(&wk, true);
+	worker_run(&wk);
+
+	layout_copy_free(&fs.layout);
+	mu_check(hb_written(&fs, ids, 3) == 3);
+	mu_check(wk.declined == NULL);
+	mu_assert_int_eq(2, hb_calls);	/* interrupted(): both dropped */
+	mu_assert_int_eq(1, fs.hash.q.pops - pops);
+	mu_assert_int_eq(1, slot.total_scanned_files);
+}
+
+/* Offers a file without rows as the donor of the file at @path. */
+static bool hc_offer_gone(struct filescan *fs, const struct fiemap *fm,
+			  const char *path, uint64_t size, int64_t gone)
+{
 	unsigned char key[DIGEST_LEN];
-	struct dbhandle *db = memdb();
-	struct scan_writer *w = scanw_open(NULL);
-	struct pscan_thread *slot = g_new0(struct pscan_thread, 1);
-	struct pscan_thread *fin = slot;
-	struct fiemap *fm = mkmap(rec, 1);
-	struct layout_copy lc = {0};
-	struct layout_copy_file f = {
-		.writer = w, .fiemap = fm, .filesize = size, .fd = -1,
-		.readonly_subvol = lc_not_readonly, .tprogress = slot,
-	};
-	int64_t donor = put_file(db, "/lc/donor", 940000, 1);
-	bool copied;
+	struct file_to_scan fresh = {0};
+	struct donor_watch w;
+	bool ok;
+	int fd = open(path, O_RDONLY);
 
-	f.fileid = put_file(db, "/lc/twin", 940001, 1);
-	if (!w || dbfile_store_extent_hashes(db, donor, 1, &stored))
+	if (fd < 0)
 		abort();
-	digest_of(key, 77);
-	layout_copy_init(&lc, true);
-	layout_copy_add(&lc, key, donor);
-	slot->file_total_bytes = size;
+	donor_watch_begin(&w, fd, &fresh);
+	close(fd);
+	ok = fiemap_layout_key(fm, size, &w.version, key);
+	if (ok)
+		layout_copy_add(&fs->layout, key, gone);
+	return ok;
+}
 
-	copied = layout_copy_try(&lc, &f, key);
-	pscan_finish_file(&fin);	/* as csum_whole_file()'s cleanup does */
+/*
+ * A file whose donor is gone when its copy is to be written is hashed by the
+ * same worker, though nothing else is queued any more, and counts once, with
+ * its bytes once, as hashed. Small, so it waits in the batch until the worker
+ * is about to exit, and large, so it is written at once.
+ */
+MU_TEST(test_a_file_whose_donor_is_gone_is_hashed_and_counted_once) {
+	const size_t sizes[] = { 64 * 1024, 2 * READ_BUF_LEN };
+	char dir[PATH_MAX], path[PATH_MAX];
+	bool mapped = true;
+	struct {
+		uint64_t written, bytes, files, hashed, copied;
+	} got[2];
 
-	scanw_close(w);
-	layout_copy_free(&lc);
-	free(fm);
-	dbfile_close_handle(db);
-	mu_check(copied);
-	mu_check(slot->total_scanned_bytes == size);
-	mu_check(slot->total_scanned_files == 1);
-	g_free(slot);
+	scratch_make(dir, "gone");
+	hf_shared = true;
+	for (unsigned int i = 0; i < 2; i++) {
+		_cleanup_(rb_free) struct filescan fs;
+		_cleanup_(freep) struct fiemap *fm =
+			hf_noise_file(dir, "f", sizes[i], path);
+		struct pscan_thread slot = {0};
+		struct scan_totals totals;
+		struct csum_worker wk;
+		struct file_to_scan *f = calloc(1, sizeof(*f));
+		int64_t ids[2];
+
+		hf_init_n(&fs, &wk, ids, 2, 933400 + 10 * i, &slot);
+		mapped = mapped && fm &&
+			 hc_offer_gone(&fs, fm, path, sizes[i], ids[1]);
+		if (!f || !(f->path = strdup(path)))
+			abort();
+		f->fileid = ids[0];
+		f->filesize = sizes[i];
+		scan_workq_push(&fs.hash.q, f);
+		hb_drain(&fs);
+		hang_guard(__func__);	/* a copy tried again is declined again */
+		worker_run(&wk);
+		hang_unguard();
+		free(wk.buffer.buf);
+
+		filescan_get_totals(&fs.stats, &totals);
+		got[i].written = hb_written(&fs, ids, 1);
+		got[i].bytes = slot.total_scanned_bytes;
+		got[i].files = slot.total_scanned_files;
+		got[i].hashed = totals.hashed_files;
+		got[i].copied = layout_copy_get_stats(&fs.layout).files;
+		layout_copy_free(&fs.layout);
+	}
+	hf_shared = false;
+	scratch_remove(dir);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		mu_assert_int_eq(1, got[i].written);
+		mu_check(got[i].bytes == sizes[i]);
+		mu_assert_int_eq(1, got[i].files);
+		mu_assert_int_eq(1, got[i].hashed);
+		mu_assert_int_eq(0, got[i].copied);
+	}
+}
+
+/*
+ * One declined by the write a worker does because no work comes is hashed then,
+ * not when the next file or the drain comes.
+ */
+MU_TEST(test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once) {
+	_cleanup_(rb_free) struct filescan fs;
+	_cleanup_(freep) struct fiemap *fm = NULL;
+	const size_t size = 64 * 1024;
+	char dir[PATH_MAX], path[PATH_MAX];
+	struct pscan_thread slot = {0};
+	struct csum_worker wk;
+	struct file_to_scan *f = calloc(1, sizeof(*f));
+	bool mapped;
+	int64_t ids[2];
+	gint64 took;
+	GThread *t;
+
+	scratch_make(dir, "gone");
+	fm = hf_noise_file(dir, "f", size, path);
+	hf_init_n(&fs, &wk, ids, 2, 933500, &slot);
+	fs.hash.q.draining = false;	/* the fixture's own drain */
+	mapped = fm && hc_offer_gone(&fs, fm, path, size, ids[1]);
+	if (!f || !(f->path = strdup(path)))
+		abort();
+	f->fileid = ids[0];
+	f->filesize = size;
+	hf_shared = true;
+	scan_workq_push(&fs.hash.q, f);
+	t = g_thread_new("hb-worker", hb_worker, &wk);
+	took = hb_written_after(&fs, ids, g_get_monotonic_time());
+	hb_drain(&fs);
+	g_thread_join(t);
+	hf_shared = false;
+	free(wk.buffer.buf);
+	layout_copy_free(&fs.layout);
+	scratch_remove(dir);
+	if (!mapped) {
+		printf("\n[scan_hash] skipping %s: no usable extent map here\n",
+		       __func__);
+		return;
+	}
+	mu_check(took >= 0);
+}
+
+/*
+ * Which files are keyed: below LAYOUT_COPY_UNSHARED_MIN only one that shares
+ * all its extents, since no other has a twin; from there on any. None with the
+ * copy off.
+ */
+MU_TEST(test_a_small_file_is_keyed_only_if_all_its_extents_are_shared) {
+	const uint32_t SH = FIEMAP_EXTENT_SHARED;
+	const struct fm_rec none[] = { { 0, 1 << 20, 4096, 0 },
+				       { 4096, 2 << 20, 4096, 0 } };
+	const struct fm_rec part[] = { { 0, 1 << 20, 4096, SH },
+				       { 4096, 2 << 20, 4096, 0 } };
+	const struct fm_rec all[] = { { 0, 1 << 20, 4096, SH },
+				      { 4096, 2 << 20, 4096, SH } };
+	const struct {
+		const struct fm_rec *recs;
+		uint64_t size;
+		bool keyed;
+	} cases[] = {
+		{ none, READ_BUF_LEN - 1, false },
+		{ part, READ_BUF_LEN - 1, false },
+		{ all, READ_BUF_LEN - 1, true },
+		{ all, 1, true },
+		{ none, READ_BUF_LEN, true },
+		{ all, READ_BUF_LEN, true },
+	};
+	const struct file_version v = {0};
+	struct layout_copy on, off;
+	unsigned int right = 0, keyed_off = 0;
+
+	layout_copy_init(&on, true);
+	layout_copy_init(&off, false);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		_cleanup_(freep) struct fiemap *fm = mkmap(cases[i].recs, 2);
+		unsigned char key[DIGEST_LEN];
+
+		right += layout_copy_key(&on, fm, cases[i].size, &v, key) ==
+			 cases[i].keyed;
+		keyed_off += layout_copy_key(&off, fm, cases[i].size, &v, key);
+	}
+	layout_copy_free(&on);
+	layout_copy_free(&off);
+	mu_assert_int_eq(ARRAY_SIZE(cases), right);
+	mu_assert_int_eq(0, keyed_off);
 }
 
 /*

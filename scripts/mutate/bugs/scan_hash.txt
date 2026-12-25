@@ -57,10 +57,8 @@
 # unwritten and uncounted until the scan drains. Caught by
 # test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
 <<<
-		phase_add(wk->ph, CSUM_QUEUE, t0);
 		done_batch_flush(wk, HASH_FLUSH_WAIT);
 ===
-		phase_add(wk->ph, CSUM_QUEUE, t0);
 >>>
 
 # A starved pop writes the batch at once
@@ -69,9 +67,9 @@
 # Caught by test_work_that_comes_within_the_wait_keeps_the_batch and
 # test_a_worker_writes_its_batch_when_no_work_comes_within_its_wait.
 <<<
-		       wk->batch.n ? sh->batch_wait_us : WORKQ_FOREVER, false,
+				   wk->batch.n ? sh->batch_wait_us :
 ===
-		       wk->batch.n ? 0 : WORKQ_FOREVER, false,
+				   wk->batch.n ? 0 :
 >>>
 
 # The wait for work has no deadline
@@ -91,9 +89,9 @@
 # exits; the files are written, but counted under the wrong reason. Caught by
 # test_a_drain_during_the_wait_writes_the_batch_at_once.
 <<<
-		       &file)) {
+		if (popped) {
 ===
-		       &file) || !file) {
+		if (popped && (file || !wk->batch.n)) {
 >>>
 
 # A push wakes no waiting worker
@@ -119,10 +117,10 @@
 # Not a shipped bug: the files a worker finished after its last wait lose
 # their digests. Caught by test_a_worker_writes_its_batch_when_it_exits.
 <<<
-	done_batch_flush(wk, HASH_FLUSH_END);
-}
+			done_batch_flush(wk, HASH_FLUSH_END);
+			if (!wk->declined)
 ===
-}
+			if (!wk->declined)
 >>>
 
 # An interrupted worker drops the queue with its batch unwritten
@@ -153,9 +151,9 @@
 # whose write failed is offered as a layout-copy donor and counted as hashed.
 # Caught by test_a_failed_unit_in_a_hash_batch_keeps_the_others.
 <<<
-		if (u->kept && !lost) {
+		} else if (u->kept && !lost) {
 ===
-		if (!lost) {
+		} else if (!lost) {
 >>>
 
 # A written batch's files are not counted
@@ -163,7 +161,125 @@
 # file that went through a batch. Caught by
 # test_the_batch_is_written_before_a_file_that_goes_alone.
 <<<
-	pscan_files_done(wk->slot, b->n);
+	pscan_files_done(wk->slot, done);
+===
+>>>
+
+# Copies of a donor's hashes in the batch (#206). None of these shipped but the
+# one that says so: they were written when the copies moved into the batch.
+
+# A copy fills the batch like a file that was read
+# Each larger one is then written alone, one take of the lock per copy.
+# Caught by test_copies_are_written_with_the_batch_and_counted.
+<<<
+	if (!u->donor)		/* read nothing, so nothing much to lose */
+===
+>>>
+
+# A copied file's bytes are credited to nothing
+# Shipped, in another spelling: the listing had counted the file in the total,
+# so the scan progress of a tree of snapshots stopped at the share of it that
+# was read. Caught by test_copies_are_written_with_the_batch_and_counted.
+<<<
+			wk->slot->total_scanned_bytes += u->size;
+===
+			;
+>>>
+
+# A copy is credited when it joins the batch
+# One whose donor is gone counts its bytes again when it is hashed. Caught by
+# test_a_file_whose_donor_is_gone_is_hashed_and_counted_once.
+<<<
+	hc->fiemap = NULL;
+	done_batch_add(wk, &u);
+===
+	hc->fiemap = NULL;
+	pscan_finish_file_bytes(wk->slot);
+	done_batch_add(wk, &u);
+>>>
+
+# A copy is written without a look at its donor
+# The donor's rows can be gone or of other extents, and the file gets a digest
+# that is not its own, or none. Caught by
+# test_a_declined_copy_goes_back_to_its_worker.
+<<<
+	return u->donor && dbfile_layout_matches(wdb, u->donor, u->fiemap) <= 0;
+===
+	return 0;
+>>>
+
+# A declined copy counts as a finished file
+# Then again when it is hashed. Caught by
+# test_a_declined_copy_goes_back_to_its_worker.
+<<<
+			if (!copy_written(wk, u, lost))
+				continue;
+===
+			copy_written(wk, u, lost);
+>>>
+
+# A copy whose write failed counts as copied
+# It has no digest, and nobody hashes it in this run. Caught by
+# test_a_declined_copy_goes_back_to_its_worker.
+<<<
+	if (!u->kept && !lost) {
+===
+	if (0) {
+>>>
+
+# The copies of a lost batch go back to the worker
+# Caught by test_copies_of_a_lost_batch_are_dropped.
+<<<
+	if (!u->kept && !lost) {
+===
+	if (!u->kept) {
+>>>
+
+# The copies of a lost batch count as copied
+# Caught by test_copies_of_a_lost_batch_are_dropped.
+<<<
+	if (!lost) {
+		layout_copy_count
+===
+	{
+		layout_copy_count
+>>>
+
+# A worker exits with a copy its last write declined
+# The file is never hashed, and its request leaks. Caught by
+# test_a_file_whose_donor_is_gone_is_hashed_and_counted_once.
+<<<
+			if (!wk->declined)
+				return;
+			continue;
+===
+			return;
+>>>
+
+# A copy declined on an empty queue waits for the next file
+# The prototype's: on a quiet queue it is hashed when the scan drains. Caught by
+# test_a_copy_declined_while_the_queue_is_empty_is_hashed_at_once.
+<<<
+	while (!wk->declined) {
+===
+	while (!wk->declined || starved) {
+>>>
+
+# A declined copy is looked up again
+# It finds the donor whose rows are gone and is declined, for ever. Caught by
+# test_a_file_whose_donor_is_gone_is_hashed_and_counted_once (its alarm).
+<<<
+	*may_copy = false;
+===
+	*may_copy = true;
+>>>
+
+# A file changed in the current clock tick has a version
+# Another change in the tick leaves the same one. Caught by
+# test_donor_watch_needs_a_settled_file.
+<<<
+	if (!w->ok)
+		w->version.btime = 0;	/* a version of its own, to no key */
 ===
 >>>
 
@@ -182,17 +298,17 @@
 # Not shipped: a write that puts the mtime back (rsync -t, touch -d) moves only
 # ctime. Caught by test_a_file_changed_while_hashed_is_no_donor.
 <<<
-	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim) &&
-	       timespec_ns(&st.st_ctim) == timespec_ns(&w->st.st_ctim);
+	       now.mtime == w->mtime &&
+	       now.version.ctime == w->version.ctime;
 ===
-	       timespec_ns(&st.st_mtim) == timespec_ns(&w->st.st_mtim);
+	       now.mtime == w->mtime;
 >>>
 
 # The watch starts after the map is taken
 # Not shipped: a write between the two moves the file off the extents mapped,
 # which are the clone's. Caught by test_a_file_changed_while_hashed_is_no_donor.
 <<<
-	if (layout_copy_wanted(cfg->layout, hc.filesize))
+	if (layout_copy_on(cfg->layout))
 		donor_watch_begin(&watch, job.fd, file);
 
 	t0 = phase_now(ph);
@@ -202,7 +318,7 @@
 	t0 = phase_now(ph);
 	hc.fiemap = do_fiemap(job.fd);
 	err = errno;
-	if (layout_copy_wanted(cfg->layout, hc.filesize))
+	if (layout_copy_on(cfg->layout))
 		donor_watch_begin(&watch, job.fd, file);
 >>>
 
@@ -210,14 +326,15 @@
 # Not shipped: the next write leaves the same ctime and is not seen.
 # Caught by test_donor_watch_needs_a_settled_file.
 <<<
-		timespec_ns(&w->st.st_ctim) < timespec_ns(&now) &&
+	w->ok = donor_look(w, fd) && w->version.ctime < now &&
 ===
+	w->ok = donor_look(w, fd) && now &&
 >>>
 
 # A resumed file is a donor whatever its head was hashed from
 # Not shipped. Caught by test_donor_watch_needs_a_settled_file.
 <<<
-		(!file->resume || timespec_ns(&w->st.st_mtim) == file->mtime);
+		(!file->resume || w->mtime == file->mtime);
 ===
 		true;
 >>>
@@ -316,6 +433,8 @@
 <<<
 		finish = NULL;
 		return;
+	case HASH_READ_FAILED: {
 ===
 		return;
+	case HASH_READ_FAILED: {
 >>>

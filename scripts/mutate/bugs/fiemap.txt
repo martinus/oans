@@ -312,3 +312,79 @@
 ===
 	    !record_in_range(e, off, len, &r))
 >>>
+
+# A compressed file is keyed by its records alone
+# #287: they do not say which part of the extent the file uses, and a file was
+# stored with the digest of another part. Caught by test_fiemap_layout_key and
+# test_fiemap_layout_key_of_a_compressed_file_is_of_its_version.
+<<<
+	if (encoded) {
+===
+	if (encoded && !words) {
+>>>
+
+# A compressed file of a filesystem without birth times is keyed
+# Not a shipped bug: an inode number that is used again then passes for the
+# file it was. Caught by the same tests.
+<<<
+		if (!version->btime)
+			return false;
+===
+>>>
+
+# The key leaves out the inode
+# Not a shipped bug, as the next two. Caught by
+# test_fiemap_layout_key_of_a_compressed_file_is_of_its_version.
+<<<
+		rec[words++] = version->ino;
+===
+>>>
+
+# The key leaves out the birth time
+# Caught by the same test.
+<<<
+		rec[words++] = version->btime;
+===
+>>>
+
+# The key leaves out the ctime
+# A snapshot's file changed since then passes for the one it was taken from.
+# Caught by the same test.
+<<<
+		rec[words++] = version->ctime;
+===
+>>>
+
+# Only the last record says whether a file is compressed
+# Not a shipped bug: one with a compressed record before a plain one is keyed by
+# its records alone. Caught by the same test.
+<<<
+		if (e->fe_flags & FIEMAP_EXTENT_ENCODED)
+			encoded = true;
+===
+		encoded = e->fe_flags & FIEMAP_EXTENT_ENCODED;
+>>>
+
+# A file with a preallocated extent is keyed
+# Not a wrong digest: such a donor never passes the check by its rows, so each
+# of its clones was looked up and declined. Caught by test_fiemap_layout_key.
+<<<
+				 FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_ENCRYPTED | \
+				 FIEMAP_EXTENT_UNWRITTEN)
+===
+				 FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_ENCRYPTED)
+>>>
+
+# A file without a record shares all its extents
+# Not a shipped bug. Caught by test_fiemap_layout_key.
+<<<
+	return fm->fm_mapped_extents > 0;
+}
+
+bool fiemap_layout_key
+===
+	return true;
+}
+
+bool fiemap_layout_key
+>>>

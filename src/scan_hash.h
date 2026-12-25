@@ -146,7 +146,7 @@ struct scan_workq {
  * Where the csum workers' time went (DUPEREMOVE_SCAN_STATS), summed over the
  * workers. Each worker times its own phases and adds them in when it exits.
  * The phases are disjoint; whatever a worker spent outside them (closing the
- * file, the layout copy's lookup, progress bookkeeping) is the rest of its
+ * file, the layout copy's key and lookup, progress bookkeeping) is the rest of its
  * life_ns. Without DUPEREMOVE_SCAN_STATS no worker reads a clock.
  */
 enum csum_phase {
@@ -179,7 +179,7 @@ enum hash_flush {
 };
 
 struct hash_batch_stats {
-	uint64_t	files;			/* finished files written */
+	uint64_t	files;	/* finished files written, hashed or copied */
 	uint64_t	flushes[HASH_FLUSHES];	/* takes of the write lock */
 };
 

@@ -1,20 +1,42 @@
 # file: src/layout_copy.c
 #
-# The snapshot-aware scan's copy of a donor's hashes (#206).
+# Which files the snapshot-aware scan (#206) looks up and offers.
 #
 #     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/layout_copy.txt
 #
-# What the copy stores is pinned by tests/integration/test_layout_copy.py; the
-# unit test is in tests/unit/test_scan_hash.c.
+# What the copy stores is pinned by tests/integration/test_layout_copy.py, how
+# it is written by scan_hash.txt; the unit test is in
+# tests/unit/test_scan_hash.c. None of these shipped.
 
-# a copied file's row is filled, so its bytes are credited to nothing else
-# pscan_finish_file() credits what the row lacks. The listing had counted the
-# file in the total, so the scan progress of a tree of snapshots stopped at the
-# share of it that was read. Caught by
-# test_a_copied_layout_credits_the_files_bytes.
-<<< additive
-	atomic_fetch_add(&lc->copied_files, 1);
+# a small file is keyed though nobody shares its extents
+# A table entry per small file of a tree without a single clone. Caught by
+# test_a_small_file_is_keyed_only_if_all_its_extents_are_shared.
+<<<
+	       (size >= LAYOUT_COPY_UNSHARED_MIN || fiemap_all_shared(fm)) &&
 ===
-	f->tprogress->file_scanned_bytes = f->filesize;
-	atomic_fetch_add(&lc->copied_files, 1);
+>>>
+
+# a large file needs shared extents too
+# Its clone made during the scan then finds no donor. Caught by the same test.
+<<<
+	       (size >= LAYOUT_COPY_UNSHARED_MIN || fiemap_all_shared(fm)) &&
+===
+	       fiemap_all_shared(fm) &&
+>>>
+
+# the size limit is off by one
+# Caught by the same test.
+<<<
+	       (size >= LAYOUT_COPY_UNSHARED_MIN || fiemap_all_shared(fm)) &&
+===
+	       (size > LAYOUT_COPY_UNSHARED_MIN || fiemap_all_shared(fm)) &&
+>>>
+
+# the kill switch does not stop the key
+# Caught by the same test.
+<<<
+	return lc->on &&
+	       (size
+===
+	return (size
 >>>
