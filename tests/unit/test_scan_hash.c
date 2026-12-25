@@ -212,6 +212,16 @@ struct fiemap *scan_hash_test_fiemap(int fd)
 	return fm;
 }
 
+static const struct timespec *hf_clock;	/* while set, the time it is */
+
+int scan_hash_test_clock(clockid_t clock, struct timespec *now)
+{
+	if (!hf_clock)
+		return clock_gettime(clock, now);
+	*now = *hf_clock;
+	return 0;
+}
+
 static void hb_record(void)
 {
 	if (hb_calls < G_N_ELEMENTS(hb_held))
@@ -707,30 +717,40 @@ MU_TEST(test_a_file_changed_while_hashed_is_no_donor) {
 
 /*
  * A write later in the tick of a file's last change leaves the same ctime, so
- * such a file is no donor however it was hashed. A tick can end before a file is
- * looked at, but not for each of these.
+ * such a file is no donor however it was hashed.
  */
 MU_TEST(test_a_file_changed_in_this_tick_is_no_donor) {
-	enum { FILES = 20 };
+	const size_t size = 2 * READ_BUF_LEN;
 	char dir[PATH_MAX], path[PATH_MAX];
-	unsigned int donors = 0;
+	size_t donors[2];
+	bool mapped;
 
 	scratch_make(dir, "tick");
-	for (unsigned int i = 0; i < FILES; i++) {
+	{
+		_cleanup_(freep) struct fiemap *fm =
+			hf_noise_file(dir, "f", size, path);
+
+		mapped = fm;
+	}
+	for (unsigned int held = 0; held < 2; held++) {
 		_cleanup_(rb_free) struct filescan fs;
 		struct pscan_thread slot = {0};
 		struct csum_worker wk;
+		struct stat st;
 		int64_t ids[1];
 
-		hf_init(&fs, &wk, ids, 931100 + i, &slot);
-		scratch_file(dir, "f", 2 * READ_BUF_LEN, 'x', path);
-		hf_hash(&wk, ids[0], path, 2 * READ_BUF_LEN);
-		donors += fs.layout.donors.count;
+		if (stat(path, &st))
+			abort();
+		hf_init(&fs, &wk, ids, 931100 + held, &slot);
+		hf_clock = held ? &st.st_ctim : NULL;
+		hf_hash(&wk, ids[0], path, size);
+		hf_clock = NULL;
+		donors[held] = fs.layout.donors.count;
 		layout_copy_free(&fs.layout);
-		unlink(path);
 	}
 	scratch_remove(dir);
-	mu_check(donors < FILES);
+	mu_assert_int_eq(mapped, donors[0]);
+	mu_assert_int_eq(0, donors[1]);
 }
 
 /*
