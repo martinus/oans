@@ -87,7 +87,7 @@ struct dbhandle {
  * (dbfile_count_dupe_work) must exclude them (EXTENTS_LEFT_OUT, below). Defined
  * once so the loader and the progress total can't silently drift.
  *
- * Deliberately a correlated exists probe (via idx_files_digest_size), NOT a
+ * Deliberately a correlated exists probe (via idx_files_groups), NOT a
  * materialized membership set: a "select ... group by digest, size" CTE is a
  * full-table group-by that a 3.5M-file hashfile pays ~6 s to materialize on
  * EVERY per-batch extent load, serializing the streaming producer while the
@@ -125,6 +125,9 @@ _Static_assert(FILE_EXTENTS_KEPT == 2048,
  * fragmented, whose extents every copy inherits; then the lowest id. No column
  * changes while a dedupe phase runs. Defined once because the loader and the
  * work estimate must elect the same file, or the progress total is wrong.
+ *
+ * idx_files_groups (dbfile_maint.c) spells the same order: an election is then
+ * one lookup, and a sort of the whole group if the two differ.
  *
  * F prefixes the columns: "" or an alias with its dot, as a string literal.
  */
@@ -182,7 +185,7 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg);
  * --stats measured: no misses).
  */
 #define LOOKASIDE_SLOT_SIZE		1200
-#define SCAN_WRITER_LOOKASIDE_SLOTS	512
+#define SCAN_WRITER_LOOKASIDE_SLOTS	768
 #define HANDLE_LOOKASIDE_SLOTS		256
 struct dbhandle *dbfile_open_scan_writer(char *filename);
 

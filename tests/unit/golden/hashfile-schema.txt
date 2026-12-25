@@ -37,7 +37,7 @@ version_minor	0
 [schema: added by dbfile_create_search_indexes()]
 index	idx_blocks_digest	blocks	CREATE INDEX idx_blocks_digest on blocks(digest)
 index	idx_extents_digest_len	extents	CREATE INDEX idx_extents_digest_len on extents(digest, len)
-index	idx_files_digest_size	files	CREATE INDEX idx_files_digest_size on files(digest, size)
+index	idx_files_groups	files	CREATE INDEX idx_files_groups on files(digest, size, (flags & 2) desc, (flags & 1024) desc, nr_extents, id, flags, dedupe_seq)
 
 [config: added by dbfile_store_scan_config()]
 opt_dedupe_same_file	0

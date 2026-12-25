@@ -277,6 +277,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_extent_rows_come_anchor_first_in_the_elected_order);
 	MU_RUN(test_dbfile_block_rows_come_anchor_first_then_by_file);
 	MU_RUN(test_dbfile_file_rows_come_target_first_then_by_id);
+	MU_RUN(test_dbfile_a_window_does_not_read_all_of_a_group);
 	MU_RUN(test_the_work_estimate_counts_only_groups_with_a_new_member);
 	MU_RUN(test_the_first_scan_work_estimate_counts_every_group);
 	MU_RUN(test_the_work_estimate_cuts_a_groups_work);

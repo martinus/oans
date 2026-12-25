@@ -952,7 +952,7 @@ static void dd_quiet_run(int q, int v, struct dd_quiet_run *r)
 	r->indexes = dbfile_query_u64(db->db,
 		"select count(*) from sqlite_master where type = 'index' "
 		"and name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		"'idx_files_digest_size')");
+		"'idx_files_groups')");
 	dbfile_close_handle(db);
 	scratch_remove(dir);
 	g_free(deleted);

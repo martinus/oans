@@ -32,15 +32,27 @@
  */
 int dbfile_create_search_indexes(struct dbhandle *db)
 {
+/*
+ * idx_files_groups is a whole-file group in the order of its election
+ * (FILES_TARGET_ORDER), with what the group queries judge a member by: its
+ * first row that is not inlined is the target, and no query reads the table for
+ * a member it does not load (GET_DUPLICATE_FILES). It replaces
+ * idx_files_digest_size, which an older oans on the same hashfile makes again
+ * for itself.
+ */
 #define CREATE_SEARCH_INDEXES						\
 "create index if not exists idx_blocks_digest on blocks(digest);"	\
 "create index if not exists idx_extents_digest_len on extents(digest, len);" \
-"create index if not exists idx_files_digest_size on files(digest, size);"
+"drop index if exists idx_files_digest_size;"				\
+"create index if not exists idx_files_groups on files("			\
+"digest, size, (flags & 2) desc, (flags & 1024) desc, nr_extents, id, "	\
+"flags, dedupe_seq);"
 /* Their names once more, for a bulk change that would rather re-sort. */
 #define DROP_SEARCH_INDEXES						\
 "drop index if exists idx_blocks_digest;"				\
 "drop index if exists idx_extents_digest_len;"				\
-"drop index if exists idx_files_digest_size;"
+"drop index if exists idx_files_digest_size;"				\
+"drop index if exists idx_files_groups;"
 	return dbfile_exec(db->db, CREATE_SEARCH_INDEXES);
 }
 
@@ -329,7 +341,7 @@ static bool has_search_indexes(struct dbhandle *db)
 	return dbfile_query_u64(db->db,
 		"select count(*) from sqlite_master where type = 'index' and "
 		"name in ('idx_blocks_digest', 'idx_extents_digest_len', "
-		"'idx_files_digest_size')") > 0;
+		"'idx_files_digest_size', 'idx_files_groups')") > 0;
 }
 
 int64_t dbfile_remove_file_ids(struct dbhandle *db, const int64_t *ids,

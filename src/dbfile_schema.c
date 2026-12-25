@@ -1235,7 +1235,7 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * window reaches the same answer, and since the target is never a destination it
  * never moves underneath anyone.
  *
- * `grp` counts every member too, not only those up to ?2. The target can sit
+ * A group counts every member too, not only those up to ?2. The target can sit
  * in a later window, and a member alone in an earlier one used to see a group
  * of one there; the target's window did not load it either, so it was never
  * deduped - 27% of the duplicate bytes of a first scan of a synthetic 600k-file
@@ -1255,40 +1255,59 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * alone in its generation: 69,395 of them on bench-queries.py's `manyfiles`,
  * each printed as a skipped group. `tgt` keeps a group whose target is in the
  * window only if another member would load with it (in the window, or at or
- * below ?3), one index probe per such group; when the target is outside the
- * window, grp's member in the window is not the target. A group of one can do
- * nothing (dext_work() is 0, and COUNT_FILES_WORK never counted it), and the
- * election still ranks every member, so no other group or row changes.
+ * below ?3); when the target is outside the window, any other member will do.
+ * A group of one can do nothing (dext_work() is 0, and COUNT_FILES_WORK never
+ * counted it), and the election still ranks every member, so no other group or
+ * row changes.
+ *
+ * A window must not read all members of its groups, or a group is read again in
+ * every window that holds one of its members: on 15M files, 1.8M groups of up
+ * to 1,034, that was most of a report's 10 minutes. idx_files_groups is in the
+ * election's order, so a group's target is the first row there, and the rest is
+ * read from the window's files. Two things keep SQLite to that: `limit -1`,
+ * which stops it from merging `e` and `tgt` into the outer query and electing
+ * once per member and use, and the cross joins, which keep it from looking a
+ * window's files up by group. The three parts of `r`: the window's members, the
+ * target among them if it is one; a target outside the window; the older copies
+ * that a target new this run takes with it (#272).
  */
+#define FILES_ELECTED(COL)						\
+"	(select m." COL " from files m "				\
+"	where m.digest = w.digest and m.size = w.size "			\
+"	and not (m.flags & 1) "						\
+"	order by " FILES_TARGET_ORDER("m.") " limit 1)"
 #define GET_DUPLICATE_FILES							\
-"with grp(digest, size) as ( "							\
-"	select digest, size from files "				\
-"	where not (flags & 1) and (digest, size) in ( "			\
-"		select digest, size from files "				\
-"		where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
-"		and not (flags & 1)) "						\
-"	group by digest, size having count(*) > 1), "			\
-"tgt(digest, size, fileid, seq) as ( "				\
-"	select digest, size, id, dedupe_seq from ( "			\
-"		select digest, size, id, dedupe_seq, row_number() over ( "	\
-"			partition by digest, size "			\
-"			order by " FILES_TARGET_ORDER("") ") rn "	\
-"		from files where not (flags & 1) "			\
-"		and (digest, size) in (select digest, size from grp)) t "	\
-"	where rn = 1 and (t.dedupe_seq <= ?1 or t.dedupe_seq > ?2 "	\
-"	or exists ( "						\
+"with win(digest, size) as ( "						\
+"	select distinct digest, size from files "			\
+"	where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
+"	and digest is not null and not (flags & 1)), "			\
+"e(digest, size, fileid, seq) as ( "					\
+"	select w.digest, w.size, " FILES_ELECTED("id") ", "		\
+	FILES_ELECTED("dedupe_seq") " from win w limit -1), "		\
+"tgt(digest, size, fileid, seq) as ( "					\
+"	select digest, size, fileid, seq from e where exists ( "	\
 "		select 1 from files m "					\
-"		where m.digest = t.digest and m.size = t.size "		\
-"		and m.id <> t.id and not (m.flags & 1) "		\
-"		and (m.dedupe_seq <= ?3 "				\
-"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))))) "	\
+"		where m.digest = e.digest and m.size = e.size "		\
+"		and m.id <> e.fileid and not (m.flags & 1) "		\
+"		and (e.seq <= ?1 or e.seq > ?2 or m.dedupe_seq <= ?3 "	\
+"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))) "	\
+"	limit -1) "							\
 "select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
-"       (f.id = t.fileid) as is_target, f.ino, f.flags "		\
-"from files f join tgt t on t.digest = f.digest and t.size = f.size "	\
-"where not (f.flags & 1) and ( "					\
-"	(f.dedupe_seq > ?1 and f.dedupe_seq <= ?2) or f.id = t.fileid "	\
-"	or (t.seq > ?1 and t.seq <= ?2 and f.dedupe_seq <= ?3)) "	\
-"order by is_target desc, f.id;"
+"       r.is_target, f.ino, f.flags from ( "				\
+"	select w.id as id, w.id = t.fileid as is_target "		\
+"	from files w cross join tgt t "					\
+"	on t.digest = w.digest and t.size = w.size "			\
+"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
+"	and not (w.flags & 1) "						\
+"	union all "							\
+"	select fileid, 1 from tgt where seq <= ?1 or seq > ?2 "	\
+"	union all "							\
+"	select o.id, 0 from tgt t cross join files o "			\
+"	on o.digest = t.digest and o.size = t.size "			\
+"	where t.seq > ?1 and t.seq <= ?2 "				\
+"	and o.dedupe_seq <= ?3 and not (o.flags & 1)) r "		\
+"cross join files f on f.id = r.id "					\
+"order by r.is_target desc, f.id;"
 	dbfile_prepare_stmt(get_duplicate_files, GET_DUPLICATE_FILES);
 
 /*
@@ -1383,7 +1402,8 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 	 */
 #define MAY_HAVE_COPY						\
 "select case when exists (select 1 from sqlite_master "			\
-"		where name = 'idx_files_digest_size') "			\
+"		where name in ('idx_files_groups', "		\
+"			'idx_files_digest_size')) "			\
 "	then " FILEDUP_MEMBER("f") "or exists (select 1 from files u "	\
 "		where u.digest is null and u.size = f.size) else 0 end "	\
 "from files f where f.id = ?1 and f.digest is not null;"
