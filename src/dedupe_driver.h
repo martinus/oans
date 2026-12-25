@@ -32,10 +32,15 @@
 struct dedupe_driver {
 	/*
 	 * The hashfile's config, which the run writes back: the locked
-	 * filesystem after the scan, and the dedupe watermark (dedupe_seq:
-	 * generations at or below it are deduped) as batches finish.
+	 * filesystem after the scan, and the dedupe watermarks (dedupe_seq:
+	 * generations at or below it are deduped; extent_seq and block_seq for
+	 * those two passes) as batches finish.
 	 */
 	struct dbfile_config	config;
+	/* The passes this run's dedupe phase does beside the whole-file one:
+	 * dedupe_advance_seq() leaves the watermark of another where it is. */
+	bool			extent_pass;
+	bool			block_pass;
 	/*
 	 * The run's handle, which the watermark is written to. The streaming
 	 * dedupe producer loads on a separate read connection, so its per-batch

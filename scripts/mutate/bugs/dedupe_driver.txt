@@ -66,7 +66,42 @@
 ===
 >>>
 
+# one watermark for all passes
+# An only_whole_files dedupe over files an interrupted or scan-only run had
+# hashed with their extents went past them, and no later run compared the
+# extents; the same with block hashes and an ordinary run. Up to 1.16.1. Caught
+# by test_dedupe_driver_a_pass_left_out_keeps_its_watermark, and with a real
+# dedupe by test_an_only_whole_files_dedupe_leaves_the_extents_to_the_next and
+# test_an_ordinary_dedupe_leaves_the_blocks_to_the_next_partial_one.
+<<<
+	if (!cfg->only_whole_files)
+		seq = MIN(seq, c->extent_seq);
+	if (cfg->do_block_hash)
+		seq = MIN(seq, c->block_seq);
+===
+>>>
+
 # ---------------------------------------------------------------- not shipped
+
+# a run without the extent pass counts it as done
+# Not a shipped bug by itself: written with the watermark per pass. Caught by
+# test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
+<<<
+	if (dd->extent_pass)
+		moves |= raise_seq(&moved.extent_seq, seq_hi);
+===
+	moves |= raise_seq(&moved.extent_seq, seq_hi);
+>>>
+
+# a run without the block search counts it as done
+# As above, for the blocks. Caught by
+# test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
+<<<
+	if (dd->block_pass)
+		moves |= raise_seq(&moved.block_seq, seq_hi);
+===
+	moves |= raise_seq(&moved.block_seq, seq_hi);
+>>>
 
 # -q -v loses the load lines
 # Not a shipped bug: written with the -q stop above, to show that -v keeps the

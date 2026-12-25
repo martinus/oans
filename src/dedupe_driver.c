@@ -319,9 +319,36 @@ static int report_duplicates(const struct options *cfg, struct dbhandle *db,
 }
 
 /*
- * Reaped-batch callback (producer thread): advance the durable dedupe_seq once a
- * batch and all earlier generations are done, never past a window whose load
- * failed. Serialized against worker writes on the shared write handle via
+ * The generation the run's passes start above: the lowest watermark among them.
+ * A run that leaves a pass out (another --dedupe-options) leaves that pass's
+ * watermark behind, and with one for all of them the files it went past were
+ * never compared by their extents or blocks, though the hashfile had the hashes.
+ * What the other passes did above it they find shared.
+ */
+static unsigned int first_generation(const struct dbfile_config *c,
+				     const struct options *cfg)
+{
+	unsigned int seq = c->dedupe_seq;
+
+	if (!cfg->only_whole_files)
+		seq = MIN(seq, c->extent_seq);
+	if (cfg->do_block_hash)
+		seq = MIN(seq, c->block_seq);
+	return seq;
+}
+
+static bool raise_seq(unsigned int *seq, unsigned int to)
+{
+	if (to <= *seq)
+		return false;
+	*seq = to;
+	return true;
+}
+
+/*
+ * Reaped-batch callback (producer thread): advance the durable watermarks, of
+ * the passes this run does, once a batch and all earlier generations are done,
+ * never past a window whose load failed. Serialized against worker writes on the shared write handle via
  * dbfile_lock(). The reap committed the batch's rows just before (the sink's
  * flush); a worker of a later batch may have opened the sink's transaction
  * again since, and then this write commits with that transaction: later, never
@@ -340,18 +367,21 @@ static int report_duplicates(const struct options *cfg, struct dbhandle *db,
 static void dedupe_advance_seq(void *ctx, unsigned int seq_hi)
 {
 	struct dedupe_driver *dd = ctx;
-	bool in_memory;
+	struct dbfile_config moved = dd->config;
+	bool in_memory, moves;
 
 	if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 		seq_hi = dd->load_failed_at;
-	if (seq_hi <= dd->config.dedupe_seq)
+	moves = raise_seq(&moved.dedupe_seq, seq_hi);
+	if (dd->extent_pass)
+		moves |= raise_seq(&moved.extent_seq, seq_hi);
+	if (dd->block_pass)
+		moves |= raise_seq(&moved.block_seq, seq_hi);
+	if (!moves)
 		return;
 	in_memory = dedupe_sink_hashfile_retries(dd->sink);
 	dbfile_lock();
 	if (!dd->sink->failed) {
-		struct dbfile_config moved = dd->config;
-
-		moved.dedupe_seq = seq_hi;
 		moved.blocksize = blocksize;
 		if (!in_memory && dbfile_sync_config(dd->write_db, &moved))
 			dd->sink->failed = true;
@@ -622,6 +652,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
+	dd->extent_pass = !cfg->only_whole_files;
+	dd->block_pass = cfg->do_block_hash;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_hashfile(&hs, db);
 	hs.keep = &dd->away;
@@ -787,8 +819,8 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		       struct dedupe_report *report)
 {
 	unsigned int max;
-	/* dd->config.dedupe_seq is bumped inside the loop */
-	unsigned int first_seq = dd->config.dedupe_seq;
+	/* The watermarks in dd->config move while the phase runs. */
+	unsigned int first_seq = first_generation(&dd->config, cfg);
 	unsigned int files_per_pass = DEDUPE_FILES_PER_PASS;
 	unsigned int stride, passes;
 	int ret = 0;
@@ -870,7 +902,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 	}
 
 	/*
-	 * Scale the bar. first_seq (the phase-start dedupe_seq) is the "old"
+	 * Scale the bar. first_seq (the phase-start watermark) is the "old"
 	 * watermark, so both figures match exactly what the per-pass loaders
 	 * hand the workers however the generations split across passes. Skipped
 	 * when there are no passes: it is pure display, and there would be

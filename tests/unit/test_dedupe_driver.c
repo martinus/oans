@@ -102,6 +102,91 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 }
 
 /*
+ * Each pass has a watermark of its own: a run moves those of the passes it does,
+ * and starts above the lowest of them. With one for all, a run without the
+ * extent pass went past files whose extents were stored but never compared.
+ */
+MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
+	static const struct {
+		bool whole, blocks;	/* the run's options */
+		unsigned int first;	/* where it starts */
+		unsigned int hi;	/* how far it gets */
+		unsigned int seq[3];	/* whole-file, extent, block after it */
+	} run[] = {
+		{ true, false, 0, 5, { 5, 0, 0 } },
+		{ false, false, 0, 3, { 5, 3, 0 } },	/* cut short */
+		{ false, false, 3, 6, { 6, 6, 0 } },
+		{ true, false, 6, 8, { 8, 6, 0 } },
+		{ false, true, 0, 8, { 8, 8, 8 } },
+		{ false, true, 8, 9, { 9, 9, 9 } },
+	};
+	unsigned int first[ARRAY_SIZE(run)];
+	struct dbfile_config mem[ARRAY_SIZE(run)], stored[ARRAY_SIZE(run)], old;
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dedupe_sink_hashfile hs;
+
+	dd.write_db = db;
+	dedupe_sink_hashfile(&hs, db);
+	dd.sink = &hs;
+	for (size_t i = 0; i < ARRAY_SIZE(run); i++) {
+		struct options o = { .only_whole_files = run[i].whole,
+				     .do_block_hash = run[i].blocks };
+
+		first[i] = first_generation(&dd.config, &o);
+		dd.extent_pass = !run[i].whole;
+		dd.block_pass = run[i].blocks;
+		dedupe_advance_seq(&dd, run[i].hi);
+		mem[i] = dd.config;
+		if (dbfile_get_config(db, &stored[i]))
+			abort();
+	}
+	/* An older oans has moved its one watermark, and wrote no other. */
+	exec(db, "delete from config where keyname in ('extent_sequence', "
+		 "'block_sequence')");
+	if (dbfile_get_config(db, &old))
+		abort();
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	for (size_t i = 0; i < ARRAY_SIZE(run); i++) {
+		mu_assert_int_eq((int)run[i].first, (int)first[i]);
+		mu_assert_int_eq((int)run[i].seq[0], (int)mem[i].dedupe_seq);
+		mu_assert_int_eq((int)run[i].seq[1], (int)mem[i].extent_seq);
+		mu_assert_int_eq((int)run[i].seq[2], (int)mem[i].block_seq);
+		mu_assert_int_eq((int)run[i].seq[0], (int)stored[i].dedupe_seq);
+		mu_assert_int_eq((int)run[i].seq[1], (int)stored[i].extent_seq);
+		mu_assert_int_eq((int)run[i].seq[2], (int)stored[i].block_seq);
+	}
+	mu_assert_int_eq(9, (int)old.extent_seq);
+	mu_assert_int_eq(9, (int)old.block_seq);
+}
+
+/* One above the whole-file watermark, which no oans writes, counts as it. */
+MU_TEST(test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dbfile_config cfg;
+
+	exec(db, "update config set keyval = case keyname "
+		 "when 'dedupe_sequence' then 4 else 2000000000 end "
+		 "where keyname like '%_sequence'");
+	if (dbfile_get_config(db, &cfg))
+		abort();
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_assert_int_eq(4, (int)cfg.dedupe_seq);
+	mu_assert_int_eq(4, (int)cfg.extent_seq);
+	mu_assert_int_eq(4, (int)cfg.block_seq);
+}
+
+/*
  * After a failed write the watermark stays where it was, in memory and in the
  * file, for the rest of the phase: which generations lost rows is not known.
  * Its own write failing is such a failure too, and leaves the value it had.

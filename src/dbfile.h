@@ -209,7 +209,15 @@ struct dbfile_config {
 	int		major;
 	int		minor;
 	char		hash_type[8];
+	/* Generations at or below it had their whole-file pass. */
 	unsigned int	dedupe_seq;
+	/*
+	 * And those the extent pass and the block search did: never above
+	 * dedupe_seq, and below it after a run whose --dedupe-options left the
+	 * pass out. A hashfile without them (1.16.1 and older) has dedupe_seq.
+	 */
+	unsigned int	extent_seq;
+	unsigned int	block_seq;
 	uuid_t		fs_uuid;
 };
 int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
