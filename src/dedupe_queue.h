@@ -54,7 +54,12 @@ struct dedupe_mark {
 	enum dedupe_pass	pass;
 	/* The pass is done with every generation up to this one. */
 	unsigned int		seq_hi;
-	/* Whole-file pass: it is done with every group up to `group`, if any. */
+	/*
+	 * A whole-file pass, which has work of all its generations until its
+	 * last batch: it is done with every group up to `group`, if any, for the
+	 * generations up to `pass_hi`.
+	 */
+	unsigned int		pass_hi;
 	bool			any_group;
 	struct file_group_key	group;
 };

@@ -391,7 +391,9 @@ def file_groups(db, sql, first, last):
                      db.execute("select count(*) from files").fetchone()[0] //
                      FEW_NEW_FILES)
     if few:
-        rows = db.execute(sql["NEW_FILE_GROUPS"], (first, last)).fetchall()
+        rows = db.execute(sql["NEW_FILE_GROUPS"],
+                          (b"", 0, first, last) if "?3" in
+                          sql["NEW_FILE_GROUPS"] else (first, last)).fetchall()
         return [(dg, size) for dg, size, n in rows if n > 1]
     inlined = {i for i, in db.execute(sql["INLINED_FILES"])}
     keys, at, n, new = [], None, 0, False

@@ -1006,13 +1006,19 @@ your data.
 Re\-running after an interruption resumes rather than starting over, so
 a scan too long to finish in one sitting still converges if you keep
 running it.
-Two things carry over: files that were fully hashed keep their hashes
-and are skipped next time, and a very large file that was in the middle
-of being hashed \(em a disk image, a backup archive \(em is checkpointed
-as it goes, so the next run picks it up where the last one stopped
-instead of reading it again from the start.
-Checkpoints need a \f[B]\-\-hashfile\f[R] to live in, and are dropped
-automatically once the file is fully hashed.
+Three things carry over.
+Files that were fully hashed keep their hashes and are skipped next
+time.
+A very large file that was in the middle of being hashed \(em a disk
+image, a backup archive \(em is checkpointed as it goes, so the next run
+picks it up where the last one stopped instead of reading it again from
+the start; the checkpoint is dropped once the file is fully hashed.
+And the dedupe phase goes on behind the last batch of duplicate groups
+it finished, also when files were added in between.
+All of it needs a \f[B]\-\-hashfile\f[R] to live in.
+A hashfile that \f[B]\-\-stats\f[R] shows with format 5.0 does not keep
+how far the whole\-file groups came: the next run goes over them again,
+and skips the ones that are already shared.
 .PP
 A file left partly hashed is picked up at the very start of the next
 run, before the directory walk begins, rather than when the walk happens

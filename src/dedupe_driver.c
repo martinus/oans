@@ -139,7 +139,7 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 	 * the same thing, so decide once. */
 	bool want_progress = !quiet || cfg->progress_json;
 
-	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+	if (filescan_init(fs, &params, dbfile_config_top_seq(&dd->config)))
 		return 1;
 	/* A hashfile stays on the filesystem it was written on. Pinned before
 	 * any root, so the UUID stored back below is it even when none locks. */
@@ -278,7 +278,39 @@ static struct pass_starts pass_starts(const struct dbfile_config *c,
 		.extents = cfg->only_whole_files ? PASS_LEFT_OUT :
 						   c->extent_seq,
 		.blocks = cfg->do_block_hash ? c->block_seq : PASS_LEFT_OUT,
+		.unfinished = c->unfinished,
 	};
+}
+
+/* A pass over the whole-file groups behind `after`, for generations (lo, hi]. */
+struct file_pass {
+	unsigned int		lo, hi;
+	struct file_group_key	after;
+};
+
+/*
+ * The whole-file passes of a run up to generation `max`, how many: the rest of
+ * the one an earlier run was stopped in, and one over all groups for the files
+ * scanned since. They cannot be one. A group before the place has had the older
+ * files, which are new behind it; and if a file scanned since is elected as its
+ * target, the older ones move onto that, also those the stopped run was done
+ * with (#272), so for the second pass they have to be old.
+ */
+static unsigned int file_passes(const struct pass_starts *s, unsigned int max,
+				struct file_pass pass[2])
+{
+	unsigned int n = 0, lo = s->files;
+
+	if (s->unfinished.hi) {
+		pass[n++] = (struct file_pass){
+			.lo = lo, .hi = s->unfinished.hi,
+			.after = s->unfinished.last,
+		};
+		lo = s->unfinished.hi;
+	}
+	if (lo < max)
+		pass[n++] = (struct file_pass){ .lo = lo, .hi = max };
+	return n;
 }
 
 /* Where the generation windows start: the whole files have none. */
@@ -288,22 +320,20 @@ static unsigned int first_window(const struct pass_starts *s)
 }
 
 /*
- * Report-only path (no -d): print the whole-file groups with a file of a
- * generation up to `max` that the pass has not done, a chunk of about max_files
- * at a time. The dedupe path is stream_file_groups(). After a failure it still
- * prints what it has; -1 then, and stderr says that the list is incomplete.
+ * Report-only path (no -d): print the whole-file groups of a pass, a chunk of
+ * about max_files at a time. The dedupe path is stream_file_groups(). After a
+ * failure it still prints what it has; -1 then, and stderr says that the list
+ * is incomplete.
  */
-static int report_file_groups(struct dbhandle *db, unsigned int seq_lo,
-			      unsigned int max, unsigned int max_files)
+static int report_file_groups(struct dbhandle *db, const struct file_pass *fp,
+			      unsigned int max_files)
 {
 	struct dbfile_file_pass *pass;
 	bool more = true;
 	int ret;
 
-	if (seq_lo >= max)
-		return 0;
 	vprintf("Loading identical files...\n");
-	pass = dbfile_file_pass_begin(db, seq_lo, max, max_files);
+	pass = dbfile_file_pass_begin(db, fp->lo, fp->hi, &fp->after, max_files);
 	ret = pass ? 0 : -1;
 	while (!ret && more && !interrupted()) {
 		struct results_tree res;
@@ -320,6 +350,20 @@ static int report_file_groups(struct dbhandle *db, unsigned int seq_lo,
 		eprintf("Error looking for identical files; the list is "
 			"incomplete\n");
 	return ret ? -1 : 0;
+}
+
+/* All that are not deduped yet, up to generation `max`. */
+static int report_whole_files(struct dbhandle *db, const struct pass_starts *start,
+			      unsigned int max, unsigned int max_files)
+{
+	struct file_pass pass[2];
+	unsigned int n = file_passes(start, max, pass);
+	int ret = 0;
+
+	for (unsigned int i = 0; i < n; i++)
+		if (report_file_groups(db, &pass[i], max_files))
+			ret = -1;
+	return ret;
 }
 
 /* The same for the extent groups, and in partial mode the blocks, of
@@ -368,10 +412,31 @@ static bool raise_seq(unsigned int *seq, unsigned int to)
 }
 
 /*
+ * A batch of a whole-file pass is done. The last one takes the watermark to the
+ * pass's last generation. After any other the pass is unfinished, and the next
+ * run begins behind the last group done, if it can be told.
+ */
+static bool move_file_pass(const struct dedupe_driver *dd,
+			   struct dbfile_config *c,
+			   const struct dedupe_mark *mark)
+{
+	if (raise_seq(&c->dedupe_seq, mark->seq_hi)) {
+		c->unfinished = (struct dbfile_unfinished){0};
+		return true;
+	}
+	if (!dd->keeps_place || !mark->any_group)
+		return false;
+	c->unfinished = (struct dbfile_unfinished){
+		.hi = mark->pass_hi, .last = mark->group,
+	};
+	return true;
+}
+
+/*
  * Reaped-batch callback (producer thread): advance the durable watermarks once
- * a batch and all earlier ones are done. The whole-file pass moves its own, the
- * generation windows those of extents and blocks (the ones this run does), and
- * never past a load that failed.
+ * a batch and all earlier ones are done. A whole-file pass moves its own and
+ * its place, the generation windows those of extents and blocks (the ones this
+ * run does), and never past a load that failed.
  *
  * dedupe_seq has to stay the highest of the three (struct dbfile_config): the
  * whole-file pass goes first, and one that failed holds the windows' marks at
@@ -384,14 +449,14 @@ static bool raise_seq(unsigned int *seq, unsigned int to)
  * before the rows it covers.
  *
  * Nor does it move once a write of this phase failed: which groups' rows that
- * took is not known here, so the next run does every group again from where the
- * watermark stood, and finds shared what is.
+ * took is not known here, so the next run does every group again from where
+ * watermark and place stood, and finds shared what is.
  *
- * Once a file has to be tried again by the next run, the stored watermark
- * stays where it is until the phase's end stores both (stream_duplicates()):
- * moved past that file's generation, a run killed before its end, or one that
- * cannot store them, would forget it, where now the next one goes over the
- * generations since and finds them shared.
+ * Once a file has to be tried again by the next run, the stored watermark and
+ * place stay where they are until the phase's end stores all of it
+ * (stream_duplicates()): moved past that file's generation or its group, a run
+ * killed before its end, or one that cannot store them, would forget it, where
+ * now the next one goes over what is since and finds it shared.
  */
 static void dedupe_advance_seq(void *ctx, const struct dedupe_mark *mark)
 {
@@ -401,7 +466,7 @@ static void dedupe_advance_seq(void *ctx, const struct dedupe_mark *mark)
 	bool in_memory, moves = false;
 
 	if (mark->pass == DEDUPE_PASS_FILES) {
-		moves = raise_seq(&moved.dedupe_seq, seq_hi);
+		moves = move_file_pass(dd, &moved, mark);
 	} else {
 		if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 			seq_hi = dd->load_failed_at;
@@ -441,32 +506,29 @@ static void load_failed(struct dedupe_driver *dd, unsigned int seq_lo)
 }
 
 /*
- * The whole-file pass: every group with a new file, once, in the order of
- * (digest, size), in batches of about max_files members. False if the run was
- * interrupted before it was done.
+ * A whole-file pass: every group with a new file, once, in the order of
+ * (digest, size), in batches of about max_files members. 0, 1 if the run was
+ * interrupted before it was done, or -1 when a load failed.
  *
  * Only its last batch moves the watermark, for all generations at once: a group
- * has its members in any of them. So a run stopped before that leaves the whole
- * pass to the next one, which finds shared what this one got to.
+ * has its members in any of them. The batches before it say which groups are
+ * done, and the next run goes on behind those.
  */
-static bool stream_file_groups(struct dedupe_driver *dd,
-			       struct dbhandle *pdb, bool inmem,
-			       struct dedupe_phase *ph,
-			       unsigned int max, unsigned int max_files)
+static int stream_file_groups(struct dedupe_driver *dd,
+			      struct dbhandle *pdb, bool inmem,
+			      struct dedupe_phase *ph,
+			      const struct file_pass *fp, unsigned int max_files)
 {
 	struct dedupe_mark mark = {
-		.pass = DEDUPE_PASS_FILES, .seq_hi = dd->start.files,
+		.pass = DEDUPE_PASS_FILES, .seq_hi = fp->lo, .pass_hi = fp->hi,
 	};
 	struct dbfile_file_pass *pass;
 	bool more = true, stopped = false;
 	int ret;
 
-	if (dd->start.files >= max)
-		return true;
-
 	pdedupe_set_activity("loading identical files");
 	load_lock(inmem);
-	pass = dbfile_file_pass_begin(pdb, dd->start.files, max, max_files);
+	pass = dbfile_file_pass_begin(pdb, fp->lo, fp->hi, &fp->after, max_files);
 	load_unlock(inmem);
 	ret = pass ? 0 : -1;
 	while (!ret && more) {
@@ -487,7 +549,7 @@ static bool stream_file_groups(struct dedupe_driver *dd,
 
 		mark.any_group = dbfile_file_pass_done(pass, &mark.group);
 		if (!ret && !more)
-			mark.seq_hi = max;
+			mark.seq_hi = fp->hi;
 		dedupe_batch_set_mark(batch, mark);
 		dedupe_seal_batch(ph, batch);
 		interrupt_test_batch_tick();
@@ -499,11 +561,31 @@ static bool stream_file_groups(struct dedupe_driver *dd,
 	if (ret) {
 		eprintf("Error loading whole-file duplicates; deduping what was "
 			"loaded\n");
-		load_failed(dd, dd->start.files);
+		load_failed(dd, fp->lo);
+		return -1;
 	}
 	if (stopped)
 		interrupt_report();
-	return !stopped;
+	return stopped;
+}
+
+/*
+ * All the whole files up to generation `max`. False if the run was interrupted
+ * before they were done. A pass that failed is the last one: the watermark of
+ * the next would say that this one is done.
+ */
+static bool stream_whole_files(struct dedupe_driver *dd,
+			       struct dbhandle *pdb, bool inmem,
+			       struct dedupe_phase *ph,
+			       unsigned int max, unsigned int max_files)
+{
+	struct file_pass pass[2];
+	unsigned int n = file_passes(&dd->start, max, pass);
+	int ret = 0;
+
+	for (unsigned int i = 0; !ret && i < n; i++)
+		ret = stream_file_groups(dd, pdb, inmem, ph, &pass[i], max_files);
+	return ret <= 0;
 }
 
 /* Load the extent groups due in one generation window into a batch and submit
@@ -791,7 +873,7 @@ static void stream_windows(struct dedupe_driver *dd, struct dbhandle *pdb,
  * the order they were sealed (see dedupe_advance_seq), preserving the Ctrl+C
  * invariant.
  *
- * All of the whole files come first (stream_file_groups()), then extents and
+ * All of the whole files come first (stream_whole_files()), then extents and
  * blocks by generation (stream_windows()): `max` is the last one, `stride` how
  * many a window of about `files_per_pass` files has.
  */
@@ -819,6 +901,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
+	dd->keeps_place = !inmem &&
+			  dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_hashfile(&hs, db);
 	hs.keep = &dd->away;
@@ -828,7 +912,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 			   &sink, cfg->dedupe_threads);
 
 	/* Interrupted in the first, the second would only find out again. */
-	if (stream_file_groups(dd, pdb, inmem, &phase, max, files_per_pass))
+	if (stream_whole_files(dd, pdb, inmem, &phase, max, files_per_pass))
 		stream_windows(dd, pdb, inmem, &phase, cfg->do_block_hash, max,
 			       stride);
 
@@ -1025,7 +1109,8 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 		uint64_t groups, bytes;
 
 		pdedupe_set_activity("analyzing duplicates");
-		dbfile_count_dupe_work(db, dd->start.files, dd->start.extents,
+		dbfile_count_dupe_work(db, dd->start.files,
+				       &dd->start.unfinished, dd->start.extents,
 				       cfg->only_whole_files, &groups, &bytes);
 		pdedupe_set_estimate(groups);
 		pdedupe_set_work_total(bytes);
@@ -1042,7 +1127,7 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 					stride, report);
 	} else {
 		unsigned int lo, hi = first;
-		bool failed = report_file_groups(db, dd->start.files, max,
+		bool failed = report_whole_files(db, &dd->start, max,
 						 files_per_pass);
 
 		while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {

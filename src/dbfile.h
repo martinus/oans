@@ -30,6 +30,14 @@ struct dbfile_config;
 #define DB_FILE_MINOR	1
 
 /*
+ * A file of this minor or a higher one may have the place of an unfinished
+ * whole-file pass in its config (struct dbfile_unfinished). An oans up to
+ * 1.16.1 works on 5.0 files, does not know it, and gives new files generations
+ * the place counts as done.
+ */
+#define DB_FILE_MINOR_UNFINISHED	1
+
+/*
  * The highest scan generation (files.dedupe_seq, config dedupe_sequence) a scan
  * starts from: a hashfile with one past it, or below 0, is damaged and is
  * rebuilt when a scan opens it. dbfile_store_file_info() stores a signed int;
@@ -211,6 +219,16 @@ struct dbfile_lock_holds {
 /* Takes the lock: not from a thread that holds it. */
 void dbfile_get_lock_holds(struct dbfile_lock_holds *out);
 
+/*
+ * How far a whole-file pass came that was stopped: it is done with every group
+ * up to `last` in the order of the keys, for the generations up to `hi`. The
+ * groups behind it are done up to dbfile_config.dedupe_seq, as any.
+ */
+struct dbfile_unfinished {
+	unsigned int		hi;		/* 0: no pass is unfinished */
+	struct file_group_key	last;
+};
+
 struct dbfile_config {
 	unsigned int	blocksize;
 	int		major;
@@ -225,11 +243,25 @@ struct dbfile_config {
 	 */
 	unsigned int	extent_seq;
 	unsigned int	block_seq;
+	struct dbfile_unfinished unfinished;
 	uuid_t		fs_uuid;
 };
 int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
-/* Not the version and the hash type: the open stores those (dbfile_int.h). */
+/*
+ * All of it or nothing, in the open transaction if there is one. Not the version
+ * and the hash type: the open stores those (dbfile_int.h).
+ */
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg);
+/*
+ * The highest generation a dedupe is done with, for all groups or for some. A
+ * file to be looked at by the next one needs a higher one: at or below it, an
+ * unfinished pass may have been past the file's group.
+ */
+static inline unsigned int dbfile_config_top_seq(const struct dbfile_config *cfg)
+{
+	return cfg->unfinished.hi > cfg->dedupe_seq ? cfg->unfinished.hi :
+						      cfg->dedupe_seq;
+}
 
 /*
  * Self-describing hashfile: the scan-shaping options plus the roots and
@@ -403,7 +435,7 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 /*
  * The whole-file pass (dbfile_groups.c): every whole-file group with a member in
  * generations (seq_lo, seq_hi], once, in the order of (digest, size), in chunks
- * of about max_members (1 or more).
+ * of about max_members (1 or more). With `after`, only the groups behind it.
  *
  * A group comes whole: its elected target (FILES_TARGET_ORDER) first, then by id
  * the members of those generations, and if the target is one of them, those up
@@ -421,11 +453,15 @@ struct dbfile_file_pass;
 struct dbfile_file_pass *dbfile_file_pass_begin(struct dbhandle *db,
 						unsigned int seq_lo,
 						unsigned int seq_hi,
+						const struct file_group_key *after,
 						unsigned int max_members);
 /* The next chunk, which can be empty. *more: there may be another one. */
 int dbfile_file_pass_next(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
 			  void *priv, bool *more);
-/* The last group all of whose members were handed over; false: none yet. */
+/*
+ * The last group all of whose members were handed over; false: none yet. A pass
+ * begun `after` it, over the same generations, hands over the rest.
+ */
 bool dbfile_file_pass_done(const struct dbfile_file_pass *p,
 			   struct file_group_key *last);
 void dbfile_file_pass_end(struct dbfile_file_pass *p);
@@ -593,10 +629,10 @@ struct dbfile_requeue {
 	bool		refused;	/* set FILE_DEDUPE_REFUSED */
 };
 /*
- * At the end of a dedupe phase: give each file that is at or below the
- * watermark cfg->dedupe_seq a generation above it, so the next run loads it as
+ * At the end of a dedupe phase: give each file that is at or below
+ * dbfile_config_top_seq(cfg) a generation above it, so the next run loads it as
  * new, and store cfg. One transaction, rolled back on an error, which is
- * returned. A file already above the watermark keeps its generation. The caller
+ * returned. A file already above it keeps its generation. The caller
  * holds dbfile_lock(), with no transaction open.
  *
  * A generation is what the next run loads and finishes at a time, so they get
@@ -662,8 +698,10 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 /*
  * What the dedupe phase is about to do, for the progress bar and ETA, counting
  * only generations above where each pass starts (files_lo, extents_lo) - the
- * ones this run can touch. Both figures come
- * from one query per pass, so they cannot drift.
+ * ones this run can touch. Both figures come from one query per pass, so they
+ * cannot drift. With an unfinished pass (`unfinished`, or NULL) there are two
+ * whole-file passes, its rest and then the generations above it, and the groups
+ * both load count for each.
  *
  * *groups is approximate (identical-file groups, and unless whole_file_only the
  * larger of that and the duplicate-extent group count, since the two overlap).
@@ -673,6 +711,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  * whole-file dup-group members (the whole-file pass sees to those files).
  */
 void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
+			    const struct dbfile_unfinished *unfinished,
 			    unsigned int extents_lo, bool whole_file_only,
 			    uint64_t *groups, uint64_t *bytes);
 int dbfile_prune_unscanned_files(struct dbhandle *db);

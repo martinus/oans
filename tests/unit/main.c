@@ -294,6 +294,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_file_rows_come_target_first_then_by_id);
 	MU_RUN(test_file_groups_a_new_file_reads_no_rows_of_its_old_group);
 	MU_RUN(test_file_groups_every_way_loads_each_group_once);
+	MU_RUN(test_file_groups_the_rest_of_a_pass);
 	MU_RUN(test_file_groups_a_split_group_keeps_its_target);
 	MU_RUN(test_file_groups_a_split_group_starts_over_without_its_target);
 	MU_RUN(test_file_groups_the_older_members_follow_a_target_that_went);
@@ -349,6 +350,8 @@ MU_TEST_SUITE(test_suite) {
 	 * without --hashfile takes, so none of this is a test-only seam. The
 	 * golden-format test opens a private file instead, so it runs first
 	 * here only to be read beside the format it pins. */
+	MU_RUN(test_dbfile_the_place_of_an_unfinished_pass);
+	MU_RUN(test_dbfile_the_config_is_stored_all_or_nothing);
 	MU_RUN(test_dbfile_the_format_matches_the_golden_file);
 	MU_RUN(test_dbfile_identify_touches_only_what_is_ours);
 	MU_RUN(test_dbfile_identify_knows_what_a_killed_first_run_left);
@@ -731,8 +734,11 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
 	MU_RUN(test_dedupe_driver_a_pass_left_out_keeps_its_watermark);
+	MU_RUN(test_dedupe_driver_each_batch_of_the_files_moves_the_place);
+	MU_RUN(test_dedupe_driver_a_stopped_pass_comes_before_the_next);
 	MU_RUN(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left);
 	MU_RUN(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark);
+	MU_RUN(test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one);
 	MU_RUN(test_dedupe_driver_each_window_is_done_with_its_last_batch);
 	MU_RUN(test_dedupe_driver_the_work_is_counted_for_each_pass);
 	MU_RUN(test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one);

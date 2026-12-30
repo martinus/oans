@@ -46,6 +46,21 @@ out:
 	return ret;
 }
 
+static int sync_config_blob(sqlite3_stmt *stmt, const char *key,
+			    const unsigned char *val, int len)
+{
+	int ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+
+	if (!ret)
+		ret = sqlite3_bind_blob(stmt, 2, val, len, SQLITE_TRANSIENT);
+	if (!ret) {
+		ret = sqlite3_step(stmt);
+		if (ret == SQLITE_DONE)
+			ret = sqlite3_reset(stmt);
+	}
+	return ret;
+}
+
 static int sync_config_int(sqlite3_stmt *stmt, const char *key, int64_t val)
 {
 	int ret;
@@ -63,6 +78,35 @@ static int sync_config_int(sqlite3_stmt *stmt, const char *key, int64_t val)
 
 	ret = 0;
 out:
+	return ret;
+}
+
+/*
+ * The three keys of an unfinished whole-file pass, or none of them. No version
+ * reads them that does not know what they say (DB_FILE_MINOR_UNFINISHED), so
+ * they need no version of their own.
+ */
+#define UNFINISHED_SEQ		"file_pass_sequence"
+#define UNFINISHED_DIGEST	"file_pass_digest"
+#define UNFINISHED_SIZE		"file_pass_size"
+
+static int sync_unfinished(sqlite3 *db, sqlite3_stmt *stmt,
+			   const struct dbfile_unfinished *u)
+{
+	int ret;
+
+	if (!u->hi)
+		return sqlite3_exec(db, "delete from config where keyname in ('"
+				    UNFINISHED_SEQ "', '" UNFINISHED_DIGEST
+				    "', '" UNFINISHED_SIZE "');", NULL, NULL,
+				    NULL);
+	ret = sync_config_int(stmt, UNFINISHED_SEQ, u->hi);
+	if (!ret)
+		ret = sync_config_int(stmt, UNFINISHED_SIZE,
+				      (int64_t)u->last.size);
+	if (!ret)
+		ret = sync_config_blob(stmt, UNFINISHED_DIGEST, u->last.digest,
+				       sizeof(u->last.digest));
 	return ret;
 }
 
@@ -119,6 +163,10 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
+	ret = sync_unfinished(db, stmt, &cfg->unfinished);
+	if (ret)
+		goto out;
+
 	uuid_unparse(cfg->fs_uuid, uuid);
 	ret = sync_config_text(stmt, "fs_uuid", uuid, 36);
 out:
@@ -127,9 +175,26 @@ out:
 	return ret;
 }
 
+/*
+ * The keys belong together: with a watermark that moved and an unfinished pass
+ * that was not taken back, or a place with half its key, a killed run would
+ * leave one that never was. A savepoint, as the dedupe's sink may have a
+ * transaction open on this handle.
+ */
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg)
 {
-	return __dbfile_sync_config(db->db, cfg);
+	int ret = dbfile_exec(db->db, "savepoint sync_config");
+
+	if (ret)
+		return ret;
+	ret = __dbfile_sync_config(db->db, cfg);
+	if (!ret)
+		ret = dbfile_exec(db->db, "release sync_config");
+	/* Not if SQLite rolled everything back by itself: then there is none. */
+	if (ret && !sqlite3_get_autocommit(db->db))
+		dbfile_exec(db->db, "rollback to sync_config; "
+				    "release sync_config");
+	return ret;
 }
 
 static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val);
@@ -547,6 +612,63 @@ static int get_config_text(sqlite3_stmt *stmt, const char *name, char *val, int 
 	return 0;
 }
 
+/* The row of one config key: SQLITE_ROW, SQLITE_DONE for none, or an error. */
+static int find_config(sqlite3_stmt *stmt, const char *name)
+{
+	int ret;
+
+	sqlite3_reset(stmt);
+	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	return ret ? ret : sqlite3_step(stmt);
+}
+
+/* A key's number, -1 when it has none, or one below 0. */
+static int find_config_number(sqlite3_stmt *stmt, const char *name, int64_t *val)
+{
+	int ret = find_config(stmt, name);
+
+	*val = -1;
+	if (ret == SQLITE_ROW &&
+	    sqlite3_column_type(stmt, 0) == SQLITE_INTEGER)
+		*val = sqlite3_column_int64(stmt, 0);
+	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+}
+
+/*
+ * Anything but a whole and possible one reads as none: then the pass is done
+ * over from cfg->dedupe_seq, which costs time and nothing else.
+ */
+static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
+{
+	struct dbfile_unfinished u;
+	int64_t hi, size;
+	int ret;
+
+	cfg->unfinished = (struct dbfile_unfinished){0};
+	if (cfg->minor < DB_FILE_MINOR_UNFINISHED)
+		return 0;
+	ret = find_config_number(stmt, UNFINISHED_SEQ, &hi);
+	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
+		goto out;
+	ret = find_config_number(stmt, UNFINISHED_SIZE, &size);
+	if (ret || size < 0)
+		goto out;
+	ret = find_config(stmt, UNFINISHED_DIGEST);
+	if (ret != SQLITE_ROW) {
+		ret = ret == SQLITE_DONE ? 0 : ret;
+		goto out;
+	}
+	ret = 0;
+	if (sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
+		u = (struct dbfile_unfinished){ .hi = hi, .last.size = size };
+		memcpy(u.last.digest, sqlite3_column_blob(stmt, 0), DIGEST_LEN);
+		cfg->unfinished = u;
+	}
+out:
+	sqlite3_reset(stmt);
+	return ret;
+}
+
 static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 {
 	int ret;
@@ -600,6 +722,10 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 		goto out;
 	cfg->extent_seq = MIN(cfg->extent_seq, cfg->dedupe_seq);
 	cfg->block_seq = MIN(cfg->block_seq, cfg->dedupe_seq);
+
+	ret = get_unfinished(stmt, cfg);
+	if (ret)
+		goto out;
 
 	ret = get_config_text(stmt, "fs_uuid", uuid, 36);
 	if (ret)

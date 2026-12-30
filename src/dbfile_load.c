@@ -277,6 +277,30 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "    where f.digest is not null and not (f.flags & 1) " WINDOW		\
 "    group by " KEY ", f.size) g)"
 
+/*
+ * The same for the rest of an unfinished pass: the groups behind the key
+ * (?3, ?4), for the generations (?1, ?2]. The target can be a file above them,
+ * which is not moved here but has all new members moved onto it. A group whose
+ * only new member is its target is none.
+ *
+ * One form for every seq_lo: in the order of the index it was as slow, since the
+ * lookups per group are the cost (2M files all left: 5.3 s, once in the run
+ * after an interrupt, and 2.5 s for *_ALL, which has none for a lone file).
+ */
+#define COUNT_FILES_REST						\
+"select count(w), " SUM_OF_WORK " from ( "				\
+"  select nullif(size * (c + case when "				\
+	FILES_ELECTED("dedupe_seq between ?1 + 1 and ?2", "g")		\
+"                                 then o - 1 else 0 end), 0) as w "	\
+"  from ( "								\
+"    select f.digest as digest, f.size as size, count(*) as c, "	\
+"           " FILES_OLD_MEMBERS " as o "				\
+"    from files f "							\
+"    where f.digest is not null and not (f.flags & 1) "			\
+"    and f.dedupe_seq > ?1 and f.dedupe_seq <= ?2 "			\
+"    and (+f.digest, f.size) > (?3, ?4) "				\
+"    group by +f.digest, f.size) g)"
+
 #define COUNT_EXTENTS_WORK(OLD, WINDOW)					\
 "select count(w), " SUM_OF_WORK " from ( "				\
 "  select case when " OLD " then e.len * count(*) "			\
@@ -294,18 +318,26 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 #define COUNT_EXTENTS_WORK_ALL						\
 	COUNT_EXTENTS_WORK("?1 > 0", "")
 
-/* Run `sql` with seq_lo bound to ?1 and read the first two columns. */
-static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
-				  uint64_t *a, uint64_t *b)
+/*
+ * Run `sql` with seq_lo bound to ?1, and what it asks of `rest` to the others,
+ * and add the first two columns to *a and *b.
+ */
+static void add_2u64(sqlite3 *db, const char *sql, unsigned int seq_lo,
+		     const struct dbfile_unfinished *rest,
+		     uint64_t *a, uint64_t *b)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-
 	int ret;
 
-	*a = *b = 0;
 	ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
 	if (ret == SQLITE_OK)
-		ret = sqlite3_bind_int64(stmt, 1, arg);
+		ret = sqlite3_bind_int64(stmt, 1, seq_lo);
+	if (ret == SQLITE_OK && rest) {
+		sqlite3_bind_int64(stmt, 2, rest->hi);
+		sqlite3_bind_blob(stmt, 3, rest->last.digest,
+				  sizeof(rest->last.digest), SQLITE_STATIC);
+		ret = sqlite3_bind_int64(stmt, 4, (int64_t)rest->last.size);
+	}
 	if (ret == SQLITE_OK)
 		ret = sqlite3_step(stmt);
 	if (ret != SQLITE_ROW) {
@@ -313,15 +345,15 @@ static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
 		perror_sqlite(ret, "estimating the dedupe work");
 		return;
 	}
-	*a = sqlite3_column_int64(stmt, 0);
-	*b = sqlite3_column_int64(stmt, 1);
+	*a += sqlite3_column_int64(stmt, 0);
+	*b += sqlite3_column_int64(stmt, 1);
 }
 
 /*
  * How much the dedupe phase is about to do, for the progress bar: the number of
  * duplicate groups and the exact kernel byte-verify volume, both counting only
- * generations above where each pass starts. Pure display - nothing here decides what gets
- * deduplicated.
+ * generations above where each pass starts. Pure display - nothing here decides
+ * what gets deduplicated.
  *
  * One query per pass yields both figures, rather than one per figure: they group
  * over the identical row set, so counting and summing separately scanned it
@@ -329,10 +361,18 @@ static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
  * predicate that must not drift.
  */
 void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
-			    unsigned int extents_lo, bool whole_file_only, uint64_t *groups,
-			    uint64_t *bytes)
+			    const struct dbfile_unfinished *unfinished,
+			    unsigned int extents_lo, bool whole_file_only,
+			    uint64_t *groups, uint64_t *bytes)
 {
-	uint64_t fgroups, fbytes, egroups = 0, ebytes = 0;
+	uint64_t fgroups = 0, fbytes = 0, egroups = 0, ebytes = 0;
+
+	/* An unfinished pass is two, each of its own bounds. */
+	if (unfinished && unfinished->hi) {
+		add_2u64(db->db, COUNT_FILES_REST, files_lo, unfinished,
+			 &fgroups, &fbytes);
+		files_lo = unfinished->hi;
+	}
 
 	/*
 	 * Whole-file work: a group with an older member counts all its new
@@ -343,9 +383,9 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
 	 * target is new this run counts its older members too, as the loader
 	 * moves them onto it (FILES_TARGET_IS_NEW, #272).
 	 */
-	dbfile_query_2u64_arg(db->db, files_lo ?
-		COUNT_FILES_WORK_SINCE : COUNT_FILES_WORK_ALL,
-		files_lo, &fgroups, &fbytes);
+	add_2u64(db->db, files_lo ?
+		 COUNT_FILES_WORK_SINCE : COUNT_FILES_WORK_ALL,
+		 files_lo, NULL, &fgroups, &fbytes);
 
 	/*
 	 * Extent work, excluding extents whose file is a whole-file dup-group
@@ -355,9 +395,9 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
 	 * over-count them (400k vs 200k groups on a 2M-extent hashfile).
 	 */
 	if (!whole_file_only)
-		dbfile_query_2u64_arg(db->db, extents_lo ?
-			COUNT_EXTENTS_WORK_SINCE : COUNT_EXTENTS_WORK_ALL,
-			extents_lo, &egroups, &ebytes);
+		add_2u64(db->db, extents_lo ?
+			 COUNT_EXTENTS_WORK_SINCE : COUNT_EXTENTS_WORK_ALL,
+			 extents_lo, NULL, &egroups, &ebytes);
 
 	/*
 	 * The whole-file and extent groups overlap heavily (a duplicate file is

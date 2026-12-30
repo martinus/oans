@@ -95,10 +95,10 @@
 # Not shipped. The extents of a run cut short between the two are then never
 # compared. Caught by test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
 <<<
-		moves = raise_seq(&moved.dedupe_seq, seq_hi);
+		moves = move_file_pass(dd, &moved, mark);
 	} else {
 ===
-		moves = raise_seq(&moved.dedupe_seq, seq_hi);
+		moves = move_file_pass(dd, &moved, mark);
 	}
 	{
 >>>
@@ -108,10 +108,10 @@
 # test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark.
 <<<
 		if (!ret && !more)
-			mark.seq_hi = max;
+			mark.seq_hi = fp->hi;
 ===
 		if (!ret)
-			mark.seq_hi = max;
+			mark.seq_hi = fp->hi;
 >>>
 
 # a failed load of the whole files moves their watermark
@@ -119,10 +119,10 @@
 # test.
 <<<
 		if (!ret && !more)
-			mark.seq_hi = max;
+			mark.seq_hi = fp->hi;
 ===
 		if (ret || !more)
-			mark.seq_hi = max;
+			mark.seq_hi = fp->hi;
 >>>
 
 # the windows go past a failed load of the whole files
@@ -130,10 +130,10 @@
 # test.
 <<<
 			"loaded\n");
-		load_failed(dd, dd->start.files);
+		load_failed(dd, fp->lo);
 ===
 			"loaded\n");
-		load_failed(dd, max);
+		load_failed(dd, fp->hi);
 >>>
 
 # a window is done before its blocks are searched
@@ -292,15 +292,10 @@
 # a failed load of the identical files is not reported
 # Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
 <<<
-	return ret ? -1 : 0;
-}
-
-/* The same for the extent groups
+		if (report_file_groups(db, &pass[i], max_files))
+			ret = -1;
 ===
-	return 0;
-}
-
-/* The same for the extent groups
+		report_file_groups(db, &pass[i], max_files);
 >>>
 
 # a failed load of the extents is not reported
@@ -435,10 +430,10 @@
 # Shipped up to 1.16.1 as an abort in filescan_init(). Caught by
 # test_dedupe_driver_a_scan_without_a_writer_fails.
 <<<
-	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+	if (filescan_init(fs, &params, dbfile_config_top_seq(&dd->config)))
 		return 1;
 ===
-	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+	if (filescan_init(fs, &params, dbfile_config_top_seq(&dd->config)))
 		abort();
 >>>
 
@@ -500,9 +495,10 @@
 # the dedupe phase loads the whole files that are done
 # Not shipped, see above, and caught by the same tests.
 <<<
-	if (dd->start.files >= max)
-		return true;
+	if (lo < max)
+		pass[n++]
 ===
+		pass[n++]
 >>>
 
 # the dedupe phase loads the extents that are done
@@ -511,4 +507,104 @@
 	unsigned int extents_lo = MAX(seq_lo, dd->start.extents);
 ===
 	unsigned int extents_lo = seq_lo;
+>>>
+
+# ------------------------------------------ the place of a stopped pass, not shipped
+
+# new files get the generations a stopped pass is done with
+# The next pass begins above them, so a new copy of a finished group is never
+# compared. Caught by test_dedupe_driver_a_scan_without_a_writer_fails.
+<<<
+	if (filescan_init(fs, &params, dbfile_config_top_seq(&dd->config)))
+===
+	if (filescan_init(fs, &params, dd->config.dedupe_seq))
+>>>
+
+# the second pass begins where the stopped one did
+# It takes every group again, and with a target of the stopped pass's
+# generations no older copy (#272). Caught by
+# test_dedupe_driver_a_stopped_pass_comes_before_the_next and
+# test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one.
+<<<
+		lo = s->unfinished.hi;
+===
+>>>
+
+# the stopped pass is done up to the newest file
+# A new copy before the place is then never looked at. Caught by the same tests.
+<<<
+			.lo = lo, .hi = s->unfinished.hi,
+===
+			.lo = lo, .hi = max,
+>>>
+
+# the stopped pass begins at the first group again
+# Costs time only. Caught by the same tests.
+<<<
+			.after = s->unfinished.last,
+===
+>>>
+
+# a failed first pass is followed by the second
+# Its end moves the watermark past the groups the first never loaded. Caught by
+# test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one.
+<<<
+	for (unsigned int i = 0; !ret && i < n; i++)
+===
+	for (unsigned int i = 0; i < n; i++)
+>>>
+
+# a failed first pass counts as an interrupt
+# The extent windows, which its failure holds, are then not loaded at all.
+# Caught by the same test.
+<<<
+	return ret <= 0;
+===
+	return !ret;
+>>>
+
+# a batch that finished no group clears the place
+# Only a part of a split group: the next run begins at the first one again.
+# Caught by test_dedupe_driver_each_batch_of_the_files_moves_the_place.
+<<<
+	if (!dd->keeps_place || !mark->any_group)
+===
+	if (!dd->keeps_place)
+>>>
+
+# a place is stored where the next run may not know it
+# Caught by test_dedupe_driver_each_batch_of_the_files_moves_the_place.
+<<<
+	if (!dd->keeps_place || !mark->any_group)
+===
+	if (!mark->any_group)
+>>>
+
+# a 5.0 file gets a place
+# An older oans works on it and gives new files the generations the place counts
+# as done. Caught by test_dedupe_driver_the_work_is_counted_for_each_pass.
+<<<
+	dd->keeps_place = !inmem &&
+			  dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
+===
+	dd->keeps_place = !inmem;
+>>>
+
+# a hashfile in memory gets a place
+# Costs a write per batch. Caught by the same test.
+<<<
+	dd->keeps_place = !inmem &&
+			  dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
+===
+	dd->keeps_place = dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
+>>>
+
+# a finished pass leaves its place
+# Every later run then goes over the groups behind it. Caught by
+# test_dedupe_driver_each_batch_of_the_files_moves_the_place.
+<<<
+		c->unfinished = (struct dbfile_unfinished){0};
+		return true;
+===
+		return true;
 >>>

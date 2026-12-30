@@ -190,10 +190,99 @@ out:
 # Not shipped: another oans may have rebuilt the file as its own version
 # meanwhile, whose rows hold the other path hash. Caught by
 # test_dbfile_a_hashfile_keeps_its_path_hash.
-<<<
-	return __dbfile_sync_config(db->db, cfg);
+<<< additive
+	ret = __dbfile_sync_config(db->db, cfg);
+	if (!ret)
 ===
-	int ret = dbfile_store_format(db->db, cfg);
+	ret = dbfile_store_format(db->db, cfg);
+	if (!ret)
+		ret = __dbfile_sync_config(db->db, cfg);
+	if (!ret)
+>>>
 
-	return ret ? ret : __dbfile_sync_config(db->db, cfg);
+# ---------------------------------- the place of a stopped whole-file pass, not shipped
+
+# a finished pass leaves its place in the file
+# Caught by test_dbfile_the_place_of_an_unfinished_pass.
+<<<
+	if (!u->hi)
+		return sqlite3_exec(
+===
+	if (!u->hi)
+		return 0;
+	if (false)
+		return sqlite3_exec(
+>>>
+
+# a place is stored in pieces
+# A killed run leaves a key of two groups, or a watermark with the place of the
+# pass before it. Caught by test_dbfile_the_config_is_stored_all_or_nothing.
+<<<
+	int ret = dbfile_exec(db->db, "savepoint sync_config");
+
+	if (ret)
+		return ret;
+	ret = __dbfile_sync_config(db->db, cfg);
+===
+	int ret = __dbfile_sync_config(db->db, cfg);
+
+	return ret;
+>>>
+
+# a config that cannot be stored leaves its savepoint open
+# The write lock then stays taken. Caught by the same test.
+<<<
+	if (ret && !sqlite3_get_autocommit(db->db))
+===
+	if (false)
+>>>
+
+# a 5.0 file has a place
+# An older oans may have given files the generations it counts as done. Caught by
+# test_dbfile_the_place_of_an_unfinished_pass.
+<<<
+	if (cfg->minor < DB_FILE_MINOR_UNFINISHED)
+		return 0;
+===
+>>>
+
+# a place at or below the watermark is one
+# Caught by the same test.
+<<<
+	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
+===
+	if (ret || hi < 0 || hi > DEDUPE_SEQ_MAX)
+>>>
+
+# a damaged generation of the place is taken
+# The scan numbers its files from there. Caught by the same test.
+<<<
+	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
+===
+	if (ret || hi <= (int64_t)cfg->dedupe_seq)
+>>>
+
+# a digest of another length is a place
+# Reads past the blob's end. Caught by the same test.
+<<<
+	if (sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
+===
+	if (sqlite3_column_bytes(stmt, 0) <= DIGEST_LEN) {
+>>>
+
+# a size that is no number is a place
+# Caught by the same test.
+<<<
+	if (ret || size < 0)
+===
+	if (ret)
+>>>
+
+# text is a number
+# Caught by the same test.
+<<<
+	if (ret == SQLITE_ROW &&
+	    sqlite3_column_type(stmt, 0) == SQLITE_INTEGER)
+===
+	if (ret == SQLITE_ROW)
 >>>

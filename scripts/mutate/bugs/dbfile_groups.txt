@@ -279,3 +279,30 @@
 				return ret;
 			if (rows - 1 > p->max_members && p->group->len > 2)
 >>>
+
+# ------------------------------------------- the rest of a stopped pass, not shipped
+
+# the rest of a pass begins at its first group
+# Costs time on every run after an interrupt. Caught by
+# test_file_groups_the_rest_of_a_pass.
+<<<
+	if (after)
+		p->at = *after;
+===
+>>>
+
+# the look for the new files' groups starts over
+# As the last one, but only in a run with few new files. Caught by the same test.
+<<<
+"and (+f.digest, f.size) > (?1, ?2) "					\
+===
+"and (?1 is not null or ?2) "						\
+>>>
+
+# the rest of a pass has the group it begins behind once more
+# Caught by the same test.
+<<<
+"and (+f.digest, f.size) > (?1, ?2) "					\
+===
+"and (+f.digest, f.size) >= (?1, ?2) "					\
+>>>

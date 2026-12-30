@@ -863,13 +863,17 @@ corrupting either. Only a power loss can, in principle, damage a hashfile — an
 never your data.
 
 Re-running after an interruption resumes rather than starting over, so a scan
-too long to finish in one sitting still converges if you keep running it. Two
-things carry over: files that were fully hashed keep their hashes and are
-skipped next time, and a very large file that was in the middle of being
+too long to finish in one sitting still converges if you keep running it. Three
+things carry over. Files that were fully hashed keep their hashes and are
+skipped next time. A very large file that was in the middle of being
 hashed — a disk image, a backup archive — is checkpointed as it goes, so the
 next run picks it up where the last one stopped instead of reading it again
-from the start. Checkpoints need a **\--hashfile** to live in, and are dropped
-automatically once the file is fully hashed.
+from the start; the checkpoint is dropped once the file is fully hashed. And
+the dedupe phase goes on behind the last batch of duplicate groups it finished,
+also when files were added in between. All of it needs a **\--hashfile** to live
+in. A hashfile that **\--stats** shows with format 5.0 does not keep how far the
+whole-file groups came: the next run goes over them again, and skips the ones
+that are already shared.
 
 A file left partly hashed is picked up at the very start of the next run,
 before the directory walk begins, rather than when the walk happens to reach

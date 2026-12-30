@@ -145,7 +145,7 @@ MU_TEST(test_dedupe_driver_the_watermark_stops_at_a_failed_window) {
 MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	static const struct {
 		bool whole, blocks;	/* the run's options */
-		struct pass_starts at;	/* where its passes start */
+		unsigned int at[3];	/* where its passes start */
 		unsigned int first;	/* and its windows */
 		unsigned int max;	/* what the whole-file pass does */
 		unsigned int hi;	/* and how far the windows get */
@@ -207,7 +207,9 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	g_free(path);
 
 	for (size_t i = 0; i < ARRAY_SIZE(run); i++) {
-		mu_check(!memcmp(&run[i].at, &at[i], sizeof(at[i])));
+		mu_assert_int_eq((int)run[i].at[0], (int)at[i].files);
+		mu_assert_int_eq((int)run[i].at[1], (int)at[i].extents);
+		mu_assert_int_eq((int)run[i].at[2], (int)at[i].blocks);
 		mu_assert_int_eq((int)run[i].first, (int)first_window(&at[i]));
 		mu_assert_int_eq((int)run[i].seq[0], (int)mem[i].dedupe_seq);
 		mu_assert_int_eq((int)run[i].seq[1], (int)mem[i].extent_seq);
@@ -223,13 +225,181 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	mu_assert_int_eq(10, (int)old.block_seq);
 }
 
+static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
+{
+	char sql[80];
+
+	snprintf(sql, sizeof(sql), "select dedupe_seq from files where id = %lld",
+		 (long long)id);
+	return (unsigned int)dbfile_query_u64(db->db, sql);
+}
+
+static struct file_group_key dd_key(int digest, uint64_t size)
+{
+	struct file_group_key key = { .size = size };
+
+	memset(key.digest, digest, sizeof(key.digest));
+	return key;
+}
+
+static bool dd_same_place(const struct dbfile_unfinished *a, unsigned int hi,
+			  int digest)
+{
+	const struct file_group_key key = dd_key(digest, 4096);
+
+	return a->hi == hi && a->last.size == key.size &&
+	       !memcmp(a->last.digest, key.digest, sizeof(key.digest));
+}
+
+/* A batch of a pass over generations (lo, hi] is done, with the groups up to
+ * `digest` (0: with none). */
+static void dd_mark_groups(struct dedupe_driver *dd, unsigned int lo,
+			   unsigned int hi, int digest)
+{
+	const struct dedupe_mark mark = {
+		.pass = DEDUPE_PASS_FILES, .seq_hi = lo, .pass_hi = hi,
+		.any_group = digest != 0, .group = dd_key(digest, 4096),
+	};
+
+	dedupe_advance_seq(dd, &mark);
+}
+
+/*
+ * A batch before the last of a whole-file pass moves no watermark, but the place
+ * the next run goes on from, in the file at once: a killed run has it too. One
+ * that finished no group leaves it, the last one takes it away. It stays where
+ * it is after a failed write, and from the first file to try again on it moves
+ * in memory only, until the phase's end stores both: such a file gets a
+ * generation above the pass's last one, or the next run would count it as done
+ * if its group is before the place.
+ */
+MU_TEST(test_dedupe_driver_each_batch_of_the_files_moves_the_place) {
+	char dir[PATH_MAX], *path;
+	struct dedupe_driver dd;
+	struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_sink_ops ops = dedupe_sink_hashfile(&hs, db);
+	const unsigned char digest[DIGEST_LEN] = { 1 };
+	struct dbfile_config stored[8], mem[8];
+	int64_t id[2] = { put_row(db, "/dd/old", 1, 0, 4096, 6),
+			  put_row(db, "/dd/new", 2, 0, 4096, 10) };
+	unsigned int seq[2];
+	int ret;
+
+	dd.write_db = db;
+	dd.sink = &hs;
+	dd.config.dedupe_seq = dd.config.extent_seq = 5;
+	for (unsigned int i = 0; i < ARRAY_SIZE(stored); i++) {
+		dd.keeps_place = i > 0;
+		switch (i) {
+		case 0:			/* no next run knows it */
+		case 1:
+			dd_mark_groups(&dd, 5, 9, 1);
+			break;
+		case 2:
+			dd_mark_groups(&dd, 5, 9, 2);
+			dd_mark_groups(&dd, 5, 9, 0);
+			break;
+		case 3:			/* the end, and then the next pass */
+			dd_mark_groups(&dd, 9, 9, 7);
+			break;
+		case 4:
+			dd_mark_groups(&dd, 9, 12, 3);
+			break;
+		case 5:
+			hs.failed = true;
+			dd_mark_groups(&dd, 9, 12, 4);
+			hs.failed = false;
+			break;
+		case 6:
+			ops.retry_files(ops.arg, digest,
+					(struct dedupe_sink_retry[]) {
+						{ .fileid = id[0] },
+						{ .fileid = id[1] } }, 2);
+			dd_mark_groups(&dd, 9, 12, 5);
+			break;
+		case 7:
+			ret = dedupe_sink_hashfile_requeue(&hs, 1024, &dd.config);
+			break;
+		}
+		mem[i] = dd.config;
+		if (dbfile_get_config(db, &stored[i]))
+			abort();
+	}
+	seq[0] = dd_file_seq(db, id[0]);
+	seq[1] = dd_file_seq(db, id[1]);
+	dedupe_sink_hashfile_end(&hs);
+	dbfile_close_handle(db);
+	scratch_remove(dir);
+	g_free(path);
+
+	mu_assert_int_eq(0, (int)mem[0].unfinished.hi);
+	mu_assert_int_eq(0, (int)stored[0].unfinished.hi);
+	for (unsigned int i = 1; i < ARRAY_SIZE(stored); i++) {
+		static const struct { unsigned int seq, hi, dig, stored; } w[] = {
+			{ 5, 9, 1, 1 }, { 5, 9, 2, 2 }, { 9, 0, 0, 0 },
+			{ 9, 12, 3, 3 }, { 9, 12, 3, 3 }, { 9, 12, 5, 3 },
+			{ 9, 12, 5, 5 },
+		};
+
+		mu_assert_int_eq((int)w[i - 1].seq, (int)mem[i].dedupe_seq);
+		mu_assert_int_eq((int)w[i - 1].seq, (int)stored[i].dedupe_seq);
+		mu_assert_int_eq((int)w[i - 1].hi, (int)mem[i].unfinished.hi);
+		if (!w[i - 1].hi) {
+			mu_assert_int_eq(0, (int)stored[i].unfinished.hi);
+			continue;
+		}
+		mu_check(dd_same_place(&mem[i].unfinished, 12 - 3 * (i < 3),
+				       (int)w[i - 1].dig));
+		mu_check(dd_same_place(&stored[i].unfinished, 12 - 3 * (i < 3),
+				       (int)w[i - 1].stored));
+	}
+	mu_assert_int_eq(0, ret);
+	mu_assert_int_eq(13, (int)seq[0]);
+	mu_assert_int_eq(13, (int)seq[1]);
+}
+
+/* A pass that was stopped is finished first, for its own generations, whatever
+ * was scanned or is gone since. */
+MU_TEST(test_dedupe_driver_a_stopped_pass_comes_before_the_next) {
+	static const struct {
+		unsigned int files, hi, max;	/* watermark, place, scanned */
+		unsigned int n, lo[2], to[2];
+	} t[] = {
+		{ 3, 0, 3, 0, {0}, {0} },
+		{ 3, 0, 5, 1, { 3 }, { 5 } },
+		{ 3, 6, 6, 1, { 3 }, { 6 } },
+		{ 3, 6, 4, 1, { 3 }, { 6 } },
+		{ 3, 6, 8, 2, { 3, 6 }, { 6, 8 } },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(t); i++) {
+		const struct pass_starts at = {
+			.files = t[i].files,
+			.unfinished = { .hi = t[i].hi, .last = dd_key(9, 4096) },
+		};
+		struct file_pass p[2];
+
+		mu_assert_int_eq((int)t[i].n, (int)file_passes(&at, t[i].max, p));
+		for (unsigned int k = 0; k < t[i].n; k++) {
+			struct file_group_key after =
+				dd_key(k == 0 && t[i].hi ? 9 : 0,
+				       k == 0 && t[i].hi ? 4096 : 0);
+
+			mu_assert_int_eq((int)t[i].lo[k], (int)p[k].lo);
+			mu_assert_int_eq((int)t[i].to[k], (int)p[k].hi);
+			mu_check(!memcmp(&after, &p[k].after, sizeof(after)));
+		}
+	}
+}
+
 /*
  * A pass gets only what is above its own start: with its table broken, a load
  * it need not do is one that does not fail.
  */
 MU_TEST(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left) {
 	static const char *const tables[] = { "files", "extents", "blocks" };
-	static const struct pass_starts done = { 1, 1, 1 };
+	static const struct pass_starts done = { 1, 1, 1, {0} };
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(tables); i++) {
 		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
@@ -247,11 +417,11 @@ MU_TEST(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left) {
 		dd.sink = &hs;
 		exec(db, sql);
 		capture_start(&c);
-		ret = report_file_groups(db, done.files, 1, 1024) ||
+		ret = report_whole_files(db, &done, 1, 1024) ||
 		      report_window(db, 0, 1, &done);
 		dedupe_phase_begin(&phase, dedupe_advance_seq, &dd,
 				   &dedupe_io_sys, &sink, 1);
-		if (!stream_file_groups(&dd, db, false, &phase, 1, 1024))
+		if (!stream_whole_files(&dd, db, false, &phase, 1, 1024))
 			ret = -1;
 		stream_extent_groups(&dd, db, false, &phase,
 				     (struct dedupe_mark){ 0 }, 0, 1);
@@ -561,6 +731,9 @@ MU_TEST(test_dedupe_driver_a_scan_without_a_writer_fails) {
 	int ret;
 
 	cfg.hashfile = g_strdup_printf("%s/gone/h.db", dir);
+	/* Its files would be above what a stopped pass is done with. */
+	dd.config.dedupe_seq = 5;
+	dd.config.unfinished.hi = 9;
 	capture_start(&c);
 	ret = scan_files(&dd, &fs, &cfg, false, roots, 1, db, &scanned, skips);
 	capture_stop(&c, &out, &err);
@@ -575,15 +748,7 @@ MU_TEST(test_dedupe_driver_a_scan_without_a_writer_fails) {
 	g_free(err);
 	mu_assert_int_eq(1, ret);
 	mu_check(said);
-}
-
-static unsigned int dd_file_seq(struct dbhandle *db, int64_t id)
-{
-	char sql[80];
-
-	snprintf(sql, sizeof(sql), "select dedupe_seq from files where id = %lld",
-		 (long long)id);
-	return (unsigned int)dbfile_query_u64(db->db, sql);
+	mu_assert_int_eq(9, (int)fs.top_seq);
 }
 
 static void dd_locked(void *ctx [[maybe_unused]])
@@ -1436,7 +1601,7 @@ MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
 		if (fails == 2)
 			sqlite3_set_authorizer(db->db, deny_function,
 					       "coalesce");
-		done[fails] = stream_file_groups(&dd[fails], db, true, &phase,
+		done[fails] = stream_whole_files(&dd[fails], db, true, &phase,
 						 8, 1);
 		dedupe_phase_end(&phase);
 		dedupe_sink_hashfile_end(&hs);
@@ -1457,6 +1622,7 @@ MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
 	for (unsigned int i = 0; i < 3; i++) {
 		mu_check(log[0].m[i].pass == DEDUPE_PASS_FILES);
 		mu_check(log[0].m[i].any_group);
+		mu_assert_int_eq(8, (int)log[0].m[i].pass_hi);
 		mu_assert_int_eq(i < 2 ? 4 : 8, (int)log[0].m[i].seq_hi);
 	}
 	mu_check(memcmp(&log[0].m[0].group, &log[0].m[1].group,
@@ -1472,6 +1638,120 @@ MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
 	mu_assert_int_eq(0, (int)log[2].n);
 	for (int i = 0; i < 3; i++)
 		g_free(err[i]);
+}
+
+/* Deny the function only once: *once is false from then on. */
+static int dd_deny_once(void *once, int action, const char *a, const char *name,
+			const char *db, const char *trigger)
+{
+	int ret = *(bool *)once ?
+		deny_function("coalesce", action, a, name, db, trigger) :
+		SQLITE_OK;
+
+	if (ret != SQLITE_OK)
+		*(bool *)once = false;
+	return ret;
+}
+
+/*
+ * A run that finds a stopped pass has two: what is left of that one, and all
+ * groups for the files scanned since. Its own loads count from where each
+ * begins. A failed one is the last: the next would be done with its own
+ * generations and say so for those before.
+ */
+MU_TEST(test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one) {
+	struct dd_marks log[2] = {0};
+	struct dedupe_driver dd[2];
+	unsigned char digest[DIGEST_LEN];
+	bool done[2];
+	int report[2];
+	char *listed[2];
+
+	digest_of(digest, 1);
+	for (int fails = 0; fails < 2; fails++) {
+		char dir[PATH_MAX], f[PATH_MAX], *out, *err;
+		struct dbhandle *db = memdb();
+		struct dedupe_sink_hashfile hs;
+		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
+		struct dedupe_io_ops io = dedupe_io_sys;
+		struct dedupe_phase phase = {0};
+		struct capture c;
+		int saved_q = quiet;
+		bool once = fails;
+
+		io.ioctl = dd_ioctl;
+		dd[fails] = (struct dedupe_driver){
+			.start = { .files = 4, .extents = 4, .blocks = 4,
+				   .unfinished = { .hi = 6,
+						   .last.size = 8192 } },
+			.write_db = db, .sink = &hs,
+		};
+		memcpy(dd[fails].start.unfinished.last.digest, digest,
+		       sizeof(digest));
+		scratch_make(dir, "rest");
+		/* Groups 0 to 3 of two files; group 1 is the last one done.
+		 * Groups 0 and 3 have a third since. */
+		for (unsigned int i = 0; i < 10; i++) {
+			g_autofree char *name = g_strdup_printf("g%u", i);
+			struct stat st;
+
+			scratch_file(dir, name, 8192, 1, f);
+			if (stat(f, &st))
+				abort();
+			put_dupe(db, f, st.st_ino, i < 8 ? i / 2 : (i - 8) * 3,
+				 8192, i < 8 ? 5 + i % 2 : 7, 0, 1);
+		}
+		sqlite3_set_authorizer(db->db, dd_deny_once, &once);
+		capture_start(&c);
+		quiet = 0;
+		report[fails] = report_whole_files(db, &dd[fails].start, 7, 1);
+		quiet = saved_q;
+		capture_stop(&c, &listed[fails], &err);
+		g_free(err);
+		once = fails;
+		capture_start(&c);
+		free_all_filerecs();
+		dedupe_phase_begin(&phase, dd_log_mark, &log[fails], &io,
+				   &sink, 1);
+		done[fails] = stream_whole_files(&dd[fails], db, true, &phase,
+						 7, 1);
+		dedupe_phase_end(&phase);
+		dedupe_sink_hashfile_end(&hs);
+		sqlite3_set_authorizer(db->db, NULL, NULL);
+		capture_stop(&c, &out, &err);
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(out);
+		g_free(err);
+	}
+
+	for (unsigned int i = 0; i < 10; i++) {
+		g_autofree char *name = g_strdup_printf("/g%u\"", i);
+
+		/* Of group 0 its target and the file that is new. */
+		mu_check((strstr(listed[0], name) != NULL) ==
+			 (i < 1 || i > 3));
+		/* The second pass's groups are still printed. */
+		mu_check((strstr(listed[1], name) != NULL) ==
+			 (i == 0 || i == 6 || i > 7));
+	}
+	g_free(listed[0]);
+	g_free(listed[1]);
+	mu_assert_int_eq(0, report[0]);
+	mu_assert_int_eq(-1, report[1]);
+	/* Groups 2, 3 and the end; 0, 3 and the end. */
+	mu_check(done[0] && !dd[0].load_failed_any);
+	mu_assert_int_eq(6, (int)log[0].n);
+	for (unsigned int i = 0; i < 6; i++) {
+		static const unsigned int seq[] = { 4, 4, 6, 6, 6, 7 };
+
+		mu_assert_int_eq((int)seq[i], (int)log[0].m[i].seq_hi);
+		mu_assert_int_eq(i < 3 ? 6 : 7, (int)log[0].m[i].pass_hi);
+	}
+	mu_check(done[1] && dd[1].load_failed_any);
+	mu_assert_int_eq(4, (int)dd[1].load_failed_at);
+	mu_assert_int_eq(0, (int)log[1].n);
 }
 
 /* A file with one extent, whose digest is `ext`, and in partial mode one block,
@@ -1576,14 +1856,22 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		unsigned int	files, extents;		/* the watermarks */
 		bool		whole;			/* only_whole_files */
 		unsigned int	windows, groups;
+		unsigned int	hi;			/* a stopped pass */
+		int		last;			/* up to this digest */
+		int		minor;			/* of the hashfile */
+		bool		inmem;
 	} run[] = {
-		{ 4, 4, false, 3, 1 },
-		{ 4, 4, true, 0, 1 },
-		{ 9, 4, false, 3, 0 },
-		{ 9, 8, false, 1, 0 },
-		{ 9, 5, false, 2, 0 },
-		{ 9, 9, false, 0, 0 },
+		{ 4, 4, false, 3, 1, 0, 0, 1, false },
+		{ 4, 4, true, 0, 1, 0, 0, 0, false },
+		{ 9, 4, false, 3, 0, 0, 0, 1, true },
+		{ 9, 8, false, 1, 0, 0, 0, 1, false },
+		{ 9, 5, false, 2, 0, 0, 0, 1, false },
+		{ 9, 9, false, 0, 0, 0, 0, 1, false },
+		{ 4, 9, false, 0, 1, 9, 0, 1, false },
+		{ 4, 9, false, 0, 0, 9, 255, 1, false },
+		{ 4, 9, false, 0, 1, 6, 255, 1, false },
 	};
+	bool keeps[ARRAY_SIZE(run)];
 	unsigned int windows[ARRAY_SIZE(run)], groups[ARRAY_SIZE(run)];
 	unsigned int last[ARRAY_SIZE(run)];
 
@@ -1592,7 +1880,8 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		struct dedupe_driver dd;
 		struct dbhandle *db = dd_hashfile(&dd, dir, &path);
 		struct options cfg = { .batch_size = 32 * 1024,
-				       .hashfile = path, .run_dedupe = true,
+				       .hashfile = run[i].inmem ? NULL : path,
+				       .run_dedupe = true,
 				       .only_whole_files = run[i].whole,
 				       .dedupe_threads = 1 };
 		struct dedupe_report report = {0};
@@ -1609,12 +1898,17 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		}
 		dd.config.dedupe_seq = run[i].files;
 		dd.config.extent_seq = run[i].extents;
+		dd.config.unfinished = (struct dbfile_unfinished){
+			.hi = run[i].hi, .last = dd_key(run[i].last, 0),
+		};
+		dd.config.minor = run[i].minor;
 		capture_start(&c);
 		process_duplicates(&dd, &fs, &cfg, db, &report);
 		capture_stop(&c, &out, &err);
 		windows[i] = pstate.dd.batches;
 		last[i] = pstate.dd.batch;
 		groups[i] = (unsigned int)pstate.dd.estimate;
+		keeps[i] = dd.keeps_place;
 		free_all_filerecs();
 		dbfile_close_handle(db);
 		scratch_remove(dir);
@@ -1627,6 +1921,8 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		/* Each time from 0: the whole-file pass counts none. */
 		mu_assert_int_eq((int)run[i].windows, (int)last[i]);
 		mu_assert_int_eq((int)run[i].groups, (int)groups[i]);
+		/* No place where the next run cannot know it. */
+		mu_check(keeps[i] == (run[i].minor && !run[i].inmem));
 	}
 }
 
@@ -1666,7 +1962,7 @@ MU_TEST(test_dedupe_driver_a_report_with_a_failed_load_fails) {
 			exec(db, sql);
 		}
 		capture_start(&c);
-		ret = report_file_groups(db, at.files, 1, 1024);
+		ret = report_whole_files(db, &at, 1, 1024);
 		if (!cases[i].only_whole_files)
 			ret |= report_window(db, 0, 1, &at);
 		capture_stop(&c, &out, &err);

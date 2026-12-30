@@ -2451,7 +2451,7 @@ static struct dbfile_file_pass *groups_open(struct dbhandle *db, unsigned int lo
 					    unsigned int hi, unsigned int max,
 					    bool few)
 {
-	struct dbfile_file_pass *p = new_pass(db, lo, hi, max);
+	struct dbfile_file_pass *p = new_pass(db, lo, hi, NULL, max);
 
 	if (open_pass(p, few))
 		abort();
@@ -2740,22 +2740,22 @@ MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
 
 	work_put(db);
 
-	dbfile_count_dupe_work(db, 90, 90, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, NULL, 90, true, &groups, &bytes);
 	mu_check(groups == 3);				/* W1, W2, W4 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000);
 
-	dbfile_count_dupe_work(db, 90, 90, false, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, NULL, 90, false, &groups, &bytes);
 	mu_check(groups == 3);				/* the larger of 3 and 3 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000	/* whole files */
 			  + 4096 + 8192 + 2 * 131072);	/* E1, E2, E5 */
 
 	/* Each kind from its own mark: nothing is newer than 91. */
-	dbfile_count_dupe_work(db, 90, 91, false, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, NULL, 91, false, &groups, &bytes);
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000);
-	dbfile_count_dupe_work(db, 91, 90, false, &groups, &bytes);
+	dbfile_count_dupe_work(db, 91, NULL, 90, false, &groups, &bytes);
 	mu_check(bytes == 4096 + 8192 + 2 * 131072);
-	dbfile_count_dupe_work(db, 0, 91, true, &groups, &bytes);
-	dbfile_count_dupe_work(db, 0, 91, false, &groups, &both);
+	dbfile_count_dupe_work(db, 0, NULL, 91, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, 0, NULL, 91, false, &groups, &both);
 	mu_check(bytes > 0 && both == bytes);
 
 	work_cleanup(db);
@@ -2777,7 +2777,7 @@ MU_TEST(test_the_work_estimate_cuts_a_groups_work) {
 		put_dupe(db, name, 340 + i, i < 3 ? 341 : i < 7 ? 342 : 343,
 			 i < 3 ? 1ULL << 62 : i < 7 ? pib : 5000, 91, 0, 1);
 	}
-	dbfile_count_dupe_work(db, 90, 90, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, 90, NULL, 90, true, &groups, &bytes);
 	mu_check(groups == 3);
 	mu_check(bytes == 2 * pib + 5000);
 
@@ -2796,11 +2796,11 @@ MU_TEST(test_the_first_scan_work_estimate_counts_every_group) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t fg0, fb0, g0, b0, fg1, fb1, g1, b1;
 
-	dbfile_count_dupe_work(db, 0, 0, true, &fg0, &fb0);
-	dbfile_count_dupe_work(db, 0, 0, false, &g0, &b0);
+	dbfile_count_dupe_work(db, 0, NULL, 0, true, &fg0, &fb0);
+	dbfile_count_dupe_work(db, 0, NULL, 0, false, &g0, &b0);
 	work_put(db);
-	dbfile_count_dupe_work(db, 0, 0, true, &fg1, &fb1);
-	dbfile_count_dupe_work(db, 0, 0, false, &g1, &b1);
+	dbfile_count_dupe_work(db, 0, NULL, 0, true, &fg1, &fb1);
+	dbfile_count_dupe_work(db, 0, NULL, 0, false, &g1, &b1);
 	work_cleanup(db);
 
 	/* W1, W2, W3 and W4 (W5 is alone, W6 has one member that counts). */
@@ -3146,6 +3146,147 @@ MU_TEST(test_reads_still_answer_while_writes_are_refused) {
 	file_cleanup(&out);
 }
 
+static struct dbfile_unfinished place_of(unsigned int hi, int digest,
+					 uint64_t size)
+{
+	struct dbfile_unfinished u = { .hi = hi, .last.size = size };
+
+	memset(u.last.digest, digest, sizeof(u.last.digest));
+	return u;
+}
+
+static bool same_place(const struct dbfile_unfinished *a,
+		       const struct dbfile_unfinished *b)
+{
+	return a->hi == b->hi && same_key(&a->last, &b->last);
+}
+
+/*
+ * Where a whole-file pass was stopped goes into the config and comes back, and
+ * is gone once the pass is done. Whatever is not all of a possible place reads
+ * as none, which only makes the pass start over: a place that is taken for one
+ * has files counted as deduped that nobody looked at.
+ */
+MU_TEST(test_dbfile_the_place_of_an_unfinished_pass) {
+#define SET(KEY, VAL) "update config set keyval = " VAL " where keyname = '" KEY "'"
+	static const char *const no_place[] = {
+		SET("file_pass_sequence", "3"),		/* the watermark */
+		SET("file_pass_sequence", "-7"),
+		SET("file_pass_sequence", "1073741824"),
+		SET("file_pass_sequence", "4294967303"),
+		SET("file_pass_sequence", "'7'"),
+		SET("file_pass_sequence", "null"),
+		SET("file_pass_size", "-1"),
+		SET("file_pass_size", "'big'"),
+		SET("file_pass_digest", "x'0102'"),
+		SET("file_pass_digest", "zeroblob(17)"),
+		SET("file_pass_digest", "null"),
+		"delete from config where keyname = 'file_pass_sequence'",
+		"delete from config where keyname = 'file_pass_size'",
+		"delete from config where keyname = 'file_pass_digest'",
+		SET("version_minor", "0"),	/* an old oans may have run */
+	};
+	static const char *const a_place[] = {
+		SET("file_pass_sequence", "4"),
+		SET("file_pass_sequence", "1073741823"),
+		SET("file_pass_size", "0"),
+	};
+#undef SET
+	const struct dbfile_unfinished want = place_of(7, 0xa5, 1ULL << 40);
+	const struct dbfile_unfinished none = {0};
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct dbfile_config cfg, got;
+
+	of_begin(&f);
+	db = dbfile_open_handle(f.path);
+	mu_check(db != NULL);
+	mu_check(dbfile_get_config(db, &cfg) == 0);
+	mu_check(same_place(&none, &cfg.unfinished));
+	mu_assert_int_eq(0, (int)dbfile_config_top_seq(&cfg));
+	cfg.dedupe_seq = 3;
+	mu_assert_int_eq(3, (int)dbfile_config_top_seq(&cfg));
+	cfg.unfinished = want;
+	mu_assert_int_eq(7, (int)dbfile_config_top_seq(&cfg));
+	mu_check(dbfile_sync_config(db, &cfg) == 0);
+	mu_check(dbfile_get_config(db, &got) == 0);
+	mu_check(same_place(&want, &got.unfinished));
+	mu_assert_int_eq(3, (int)got.dedupe_seq);
+
+	for (size_t i = 0; i < ARRAY_SIZE(no_place) + ARRAY_SIZE(a_place); i++) {
+		bool sound = i >= ARRAY_SIZE(no_place);
+
+		exec(db, "savepoint t");
+		exec(db, sound ? a_place[i - ARRAY_SIZE(no_place)] : no_place[i]);
+		got.unfinished = want;
+		mu_check(dbfile_get_config(db, &got) == 0);
+		mu_assert_int_eq(3, (int)got.dedupe_seq);
+		if (!sound && !same_place(&none, &got.unfinished))
+			printf("a place after: %s\n", no_place[i]);
+		mu_check(same_place(&none, &got.unfinished) == !sound);
+		exec(db, "rollback to t; release t");
+	}
+
+	cfg.unfinished = none;
+	mu_check(dbfile_sync_config(db, &cfg) == 0);
+	mu_check(rows(db, "config where keyname like 'file_pass%'") == 0);
+}
+
+static int count_commit(void *n)
+{
+	++*(int *)n;
+	return 0;
+}
+
+/*
+ * The config goes into the file at once: with the watermark written and not the
+ * place, or half of that, a killed run would leave what never was. In the open
+ * transaction, if there is one, which a failure does not end.
+ */
+MU_TEST(test_dbfile_the_config_is_stored_all_or_nothing) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct dbfile_config cfg, got;
+	int commits = 0;
+
+	of_begin(&f);
+	db = dbfile_open_handle(f.path);
+	mu_check(db != NULL);
+	mu_check(dbfile_get_config(db, &cfg) == 0);
+	cfg.dedupe_seq = cfg.extent_seq = 3;
+	cfg.unfinished = place_of(7, 1, 4096);
+	sqlite3_commit_hook(db->db, count_commit, &commits);
+	mu_check(dbfile_sync_config(db, &cfg) == 0);
+	mu_assert_int_eq(1, commits);
+
+	exec(db, "create temp trigger t before insert on config when "
+		 "new.keyname = 'file_pass_digest' "
+		 "begin select raise(abort, 'planted'); end");
+	cfg.dedupe_seq = 4;
+	cfg.unfinished = place_of(8, 2, 8192);
+	for (int in_trans = 0; in_trans < 2; in_trans++) {
+		char *out, *err;
+		struct capture c;
+		int ret;
+
+		if (in_trans)
+			exec(db, "begin");
+		capture_start(&c);
+		ret = dbfile_sync_config(db, &cfg);
+		capture_stop(&c, &out, &err);
+		g_free(out);
+		g_free(err);
+		mu_check(ret != 0);
+		mu_check(sqlite3_get_autocommit(db->db) == !in_trans);
+		if (in_trans)
+			exec(db, "commit");
+		mu_check(dbfile_get_config(db, &got) == 0);
+		mu_assert_int_eq(3, (int)got.dedupe_seq);
+		mu_assert_int_eq(7, (int)got.unfinished.hi);
+		mu_check(got.unfinished.last.size == 4096);
+	}
+	sqlite3_commit_hook(db->db, NULL, NULL);
+}
 
 /*
  * The hashfile format, pinned against a checked-in golden file
@@ -3202,12 +3343,14 @@ static bool golden_exec(sqlite3 *db, const char *sql, char **err)
 	"select keyname, case when keyname = 'fs_uuid' then '*' "	\
 	"else quote(keyval) end from main.config " WHERE " order by keyname"
 #define GOLDEN_NEW_OBJECTS "where name not in (select name from golden_seen)"
-#define GOLDEN_NEW_KEYS "where keyname not in (select keyname from golden_keys)"
+#define GOLDEN_IS_NEW_KEY "keyname not in (select keyname from golden_keys)"
+#define GOLDEN_NEW_KEYS "where " GOLDEN_IS_NEW_KEY
 
 /* The dump of a fresh hashfile at `path`, or NULL with the reason in *err. */
 static char *golden_dump(const char *path, char **err)
 {
 	struct dbhandle *db;
+	struct dbfile_config cfg;
 	unsigned int saved_blocksize = blocksize;
 	char root[] = "/golden/root", pattern[] = "*.tmp";
 	char *roots[] = { root }, *excludes[] = { pattern };
@@ -3274,6 +3417,21 @@ static char *golden_dump(const char *path, char **err)
 			       GOLDEN_SCHEMA_SQL(GOLDEN_NEW_OBJECTS), err);
 	g_string_append(out,
 			"\n[config: added by dbfile_store_scan_config()]\n");
+	ok = ok && golden_rows(db->db, out,
+			       GOLDEN_CONFIG_SQL(GOLDEN_NEW_KEYS), err);
+
+	/* And one whose whole-file pass was stopped. */
+	ok = ok && golden_exec(db->db, "insert into golden_keys select keyname "
+			       "from main.config where " GOLDEN_IS_NEW_KEY, err);
+	if (ok && (dbfile_get_config(db, &cfg) ||
+		   (cfg.unfinished = place_of(9, 0xa5, 12288), 0) ||
+		   dbfile_sync_config(db, &cfg))) {
+		*err = g_strdup_printf("dbfile_sync_config(): %s",
+				       sqlite3_errmsg(db->db));
+		ok = false;
+	}
+	g_string_append(out,
+			"\n[config: added by an unfinished whole-file pass]\n");
 	ok = ok && golden_rows(db->db, out,
 			       GOLDEN_CONFIG_SQL(GOLDEN_NEW_KEYS), err);
 

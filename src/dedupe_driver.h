@@ -35,6 +35,8 @@
 #define PASS_LEFT_OUT	UINT_MAX	/* above every generation: never due */
 struct pass_starts {
 	unsigned int	files, extents, blocks;
+	/* The whole-file pass of an earlier run, which this one finishes. */
+	struct dbfile_unfinished unfinished;
 };
 
 /*
@@ -47,11 +49,15 @@ struct dedupe_driver {
 	 * The hashfile's config, which the run writes back: the locked
 	 * filesystem after the scan, and the dedupe watermarks (dedupe_seq:
 	 * generations at or below it are deduped; extent_seq and block_seq for
-	 * those two passes) as batches finish.
+	 * those two passes; and the place of a whole-file pass that is not
+	 * finished) as batches finish.
 	 */
 	struct dbfile_config	config;
 	/* Taken from the config before the dedupe phase, which moves that. */
 	struct pass_starts	start;
+	/* Whether the next run can know how far a whole-file pass came: not in
+	 * memory, nor in a file an older oans would work on. */
+	bool			keeps_place;
 	/*
 	 * The run's handle, which the watermark is written to. The streaming
 	 * dedupe producer loads on a separate read connection, so its per-batch

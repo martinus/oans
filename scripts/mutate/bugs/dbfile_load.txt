@@ -174,15 +174,49 @@
 # pass catches up. Caught by
 # test_the_work_estimate_counts_only_groups_with_a_new_member.
 <<<
-			extents_lo, &egroups, &ebytes);
+			 extents_lo, NULL, &egroups, &ebytes);
 ===
-			files_lo, &egroups, &ebytes);
+			 files_lo, NULL, &egroups, &ebytes);
 >>>
 
 # the form of the extent count follows the whole-file pass's mark
 # Caught by the same test: the form for a first scan has no window.
 <<<
-		dbfile_query_2u64_arg(db->db, extents_lo ?
+		add_2u64(db->db, extents_lo ?
 ===
-		dbfile_query_2u64_arg(db->db, files_lo ?
+		add_2u64(db->db, files_lo ?
+>>>
+
+# the work of a stopped pass's rest is not counted
+# Not shipped. The progress then stands at 100% while the rest is done. Caught by
+# test_file_groups_the_rest_of_a_pass.
+<<<
+	if (unfinished && unfinished->hi) {
+===
+	if (false) {
+>>>
+
+# the work after a stopped pass is counted from where that began
+# Not shipped. Groups of the rest are in it twice. Caught by
+# test_file_groups_the_rest_of_a_pass.
+<<<
+		files_lo = unfinished->hi;
+===
+>>>
+
+# the rest of a stopped pass counts the groups before its place
+# Not shipped. Caught by test_file_groups_the_rest_of_a_pass.
+<<<
+"    and (+f.digest, f.size) > (?3, ?4) "				\
+===
+"    and (?3 is not null or ?4) "					\
+>>>
+
+# a target scanned after a stopped pass counts for its new one
+# Not shipped. The older copies stay where they are in the rest of the pass.
+# Caught by test_file_groups_the_rest_of_a_pass.
+<<<
+	FILES_ELECTED("dedupe_seq between ?1 + 1 and ?2", "g")		\
+===
+	FILES_ELECTED("dedupe_seq > ?1", "g")				\
 >>>

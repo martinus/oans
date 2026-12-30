@@ -20,6 +20,7 @@ Dedupe progress is byte-weighted:
 - The done event is printed once, last in `main()`, with the final `exit_status`, so failed and interrupted runs have it too; `run()` fills `struct run_result` for it. Printed inside `run()`, every early return skipped it. Pinned by `test_every_run_ends_with_one_done_event`.
   - Its `files_scanned` is the files queued (`pscan_files_scanned()`), but the files hashed or copied when the scan was cut short (`files_done()`). `run_history` takes the same number and never sees the second: such a run records none.
 - #184, #270: `dbfile_count_dupe_work()` (once per phase) runs one query per kind (whole-file, extent), each giving count and sum, grouping only rows newer than the pass's watermark with one older-member probe per group (#265; `hashfile-sqlite.md`). `seq_lo == 0` has no window, no probe. Not a `WHERE` on the group key (#184): 12.5 s at 100% new.
+- With a stopped whole-file pass (`dedupe-seq.md`) the whole files take two queries: `COUNT_FILES_REST` for the groups behind its place and `COUNT_FILES_WORK_SINCE` from its `hi` on, each as the loader does that pass. Pinned by `test_file_groups_the_rest_of_a_pass`.
 - The group estimate is per-run, like `dd.done`, for `max(estimate, queued)`.
 - "batch x/y" counts the windows of extents and blocks; the whole-file pass has no number of chunks to show, so it shows none (`pdedupe_set_batch()` is called from the first window on).
 - `process_duplicates()` skips the call when no pass has anything to do: insurance for a failed best-effort `dbfile_create_search_indexes()`.

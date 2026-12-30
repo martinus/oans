@@ -429,9 +429,11 @@ erDiagram
   interrupted run resumes instead of starting over.
 - **`config`**: key/value settings: format version, block size, hash type,
   filesystem UUID, the dedupe watermarks (`dedupe_sequence`,
-  `extent_sequence`, `block_sequence`), and the stored scan options. **`scan_roots`** and **`scan_excludes`** hold the rest of the
-  stored scan configuration; **`run_history`** one row per completed run, for
-  `--history` and `--json`.
+  `extent_sequence`, `block_sequence`), where a whole-file pass was stopped
+  (`file_pass_sequence`, `file_pass_digest`, `file_pass_size`, only while one
+  is unfinished), and the stored scan options. **`scan_roots`** and
+  **`scan_excludes`** hold the rest of the stored scan configuration;
+  **`run_history`** one row per completed run, for `--history` and `--json`.
 
 The full schema, as a fresh hashfile has it, is in
 [`tests/unit/golden/hashfile-schema.txt`](../tests/unit/golden/hashfile-schema.txt).
@@ -440,16 +442,22 @@ The full schema, as a fresh hashfile has it, is in
 
 The scan numbers files in *generations*: every `--batchsize` files (1024 by
 default) the generation counter goes up by one, starting above the stored
-watermark `dedupe_sequence`. The dedupe phase looks at what is above it.
+watermark `dedupe_sequence` and above `file_pass_sequence`, if there is one. The
+dedupe phase looks at what is above the watermark.
 
 The whole files come first, in one pass over the groups of identical files in
 the order of their digest ([`dbfile_groups.c`](../src/dbfile_groups.c)). It loads
 each group with a new member once, in chunks of about 65,536 files: the new
 members, and one from an earlier generation if that is the target. When many
 files are new it reads the index of all groups from end to end, otherwise it
-looks up the groups of the new files. A group's members can be in any generation, so the watermark moves only at
-the end of the pass, past all of them. A run stopped before that leaves the
-whole pass to the next one, which finds already shared what was deduped.
+looks up the groups of the new files. A group's members can be in any
+generation, so the watermark moves only at the end of the pass, past all of them.
+
+Until then each finished batch stores the key of its last group and the pass's
+last generation. If the run is stopped, the next one begins with the groups
+behind that key, for the generations of the stopped pass, and then does a pass of
+its own over the files scanned since. They are two passes because a group before
+the key is done with the older files and not with the newer ones.
 
 Extents, and blocks in partial mode, follow by *windows* of generations. For each
 window the phase loads the groups with a member in the window, plus one member

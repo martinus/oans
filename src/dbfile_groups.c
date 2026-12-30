@@ -45,17 +45,18 @@
 #define MAX_INLINED_ID	((int64_t)1 << 28)
 
 /*
- * The second starts from the files of generations (?1, ?2]: their keys, each
- * with the rows in the index that have it. For a run with few new files, whose
- * walk would read the index of all the others (FEW_NEW_FILES).
+ * The second starts from the files of generations (?3, ?4]: their keys behind
+ * the same one, each with the rows in the index that have it. For a run with few
+ * new files, whose walk would read the index of all the others (FEW_NEW_FILES).
  *
  * `+f.digest`, or SQLite takes the walk to save the sort.
  */
 #define NEW_FILE_GROUPS							\
 "select f.digest, f.size, (select count(*) from files m "		\
 "	where m.digest = f.digest and m.size = f.size) "		\
-"from files f where f.dedupe_seq > ?1 and f.dedupe_seq <= ?2 "		\
+"from files f where f.dedupe_seq > ?3 and f.dedupe_seq <= ?4 "		\
 "and f.digest is not null and not (f.flags & 1) "			\
+"and (+f.digest, f.size) > (?1, ?2) "					\
 "group by +f.digest, f.size order by +f.digest, f.size;"
 
 #define COUNT_NEW_FILES							\
@@ -526,8 +527,11 @@ static int read_new_groups(struct dbfile_file_pass *p)
 	if (ret)
 		return ret;
 	p->new_groups = g_array_new(FALSE, FALSE, sizeof(struct new_group));
-	sqlite3_bind_int64(stmt, 1, p->seq_lo);
-	sqlite3_bind_int64(stmt, 2, p->seq_hi);
+	ret = bind_key(stmt, &p->at);
+	if (ret)
+		return ret;
+	sqlite3_bind_int64(stmt, 3, p->seq_lo);
+	sqlite3_bind_int64(stmt, 4, p->seq_hi);
 	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
 		struct new_group g = { .rows = sqlite3_column_int64(stmt, 2) };
 
@@ -581,6 +585,7 @@ static int open_pass(struct dbfile_file_pass *p, bool few)
 static struct dbfile_file_pass *new_pass(struct dbhandle *db,
 					 unsigned int seq_lo,
 					 unsigned int seq_hi,
+					 const struct file_group_key *after,
 					 unsigned int max_members)
 {
 	struct dbfile_file_pass *p = g_new0(struct dbfile_file_pass, 1);
@@ -593,15 +598,19 @@ static struct dbfile_file_pass *new_pass(struct dbhandle *db,
 		.names = g_string_new(NULL),
 		.inlined = g_array_new(FALSE, TRUE, sizeof(uint64_t)),
 	};
+	if (after)
+		p->at = *after;
 	return p;
 }
 
 struct dbfile_file_pass *dbfile_file_pass_begin(struct dbhandle *db,
 						unsigned int seq_lo,
 						unsigned int seq_hi,
+						const struct file_group_key *after,
 						unsigned int max_members)
 {
-	struct dbfile_file_pass *p = new_pass(db, seq_lo, seq_hi, max_members);
+	struct dbfile_file_pass *p = new_pass(db, seq_lo, seq_hi, after,
+					      max_members);
 	bool few;
 
 	if (start_from_new(p, &few) || open_pass(p, few)) {
