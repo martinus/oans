@@ -36,6 +36,10 @@
 # A full pass writes a stamp keyed by the snapshot's git tree id; --status
 # reads it, so nobody re-runs gates on a tree that already passed.
 #
+# A leg whose build fails stops the others (STOPPED rows): the tree changes anyway,
+# and a run that went on for the slow legs took 3 minutes to say what clang had
+# said after 15 s. A failing test stops nothing. --keep-going runs all legs.
+#
 # Time limits: the whole run ends within --budget seconds of its start, 540 by
 # default, so a hung leg is a TIMEOUT row (exit 1) inside one 10-minute agent
 # Bash call instead of a call the Bash limit cuts off. Each parallel leg gets at
@@ -65,6 +69,7 @@ full_mutation=0
 perf=0
 ab=0
 status_only=0
+keep_going=0
 budget=""
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -74,6 +79,7 @@ while [ $# -gt 0 ]; do
 	--perf) perf=1 ;;
 	--ab) ab=1 ;;
 	--status) status_only=1 ;;
+	--keep-going) keep_going=1 ;;
 	--budget) budget=$2; shift ;;
 	-h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
 	*) echo "gates: unknown argument $1" >&2; exit 2 ;;
@@ -198,6 +204,22 @@ leg_cmd() {
 	esac
 }
 
+# Is this the log of a compiler or linker error? Make names the target it could
+# not make, after Makefile:<line> or <builtin>; `test` is the suite, not a build.
+does_not_build() {
+	grep -qE '(^|[ :])(fatal )?error: |undefined reference to|multiple definition of' "$1" &&
+		grep -qE '^make.*\*\*\* \[[^]]*: ([^] ]+\.o|oans|test-build)\]' "$1"
+}
+
+# After the first leg whose build failed: end the others.
+stop_others() {
+	local f
+	echo "$1" > "$root/stopped-by"
+	for f in "$root"/*.pid; do
+		[ -f "$f" ] && kill -TERM -- "-$(cat "$f")" 2>/dev/null
+	done
+}
+
 run_leg() {
 	local leg=$1 dir=$root/$1 t0 rc
 	mkdir -p "$dir"
@@ -205,6 +227,11 @@ run_leg() {
 	export LOG=$root/$leg.log
 	rm -f "$LOG.retry"
 	t0=$(date +%s)
+	if [ -f "$root/stopped-by" ]; then
+		echo "gates: not started, $(cat "$root/stopped-by") does not build" > "$LOG"
+		echo "stopped 0 0" > "$root/$leg.rc"
+		return
+	fi
 	local limit
 	limit=$(leg_limit "$leg" "$t0")
 	if [ "$limit" -lt 1 ]; then
@@ -215,9 +242,16 @@ run_leg() {
 	# -k: a leg that ignores TERM is killed KILL_GRACE s later (exit 137, not 124).
 	(cd "$dir" && exec timeout -k $KILL_GRACE "$limit" bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
 	echo $! > "$root/$leg.pid"
+	# Stopped between the check above and the line before: nobody saw the pid.
+	[ -f "$root/stopped-by" ] && kill -TERM -- "-$!" 2>/dev/null
 	wait $!
 	rc=$?
 	rm -f "$root/$leg.pid"
+	if [ -f "$root/stopped-by" ]; then
+		case $rc in 143|137) rc=stopped ;; esac
+	elif [ $rc != 0 ] && [ $keep_going = 0 ] && does_not_build "$LOG"; then
+		stop_others "$leg"
+	fi
 	echo "$rc $(( $(date +%s) - t0 )) $limit" > "$root/$leg.rc"
 }
 
@@ -250,7 +284,7 @@ if [ $ab = 1 ] || [ $perf = 1 ]; then
 fi
 [ $ab = 1 ] && legs="$legs ab"
 [ $perf = 1 ] && legs="$legs perf"
-rm -f "$root"/*.rc "$root"/*.pid
+rm -f "$root"/*.rc "$root"/*.pid "$root/stopped-by"
 
 echo "gates: tree ${tree:0:12} = HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD && echo '' || echo ' + uncommitted'), base $(git rev-parse --short "$base"), budget ${budget}s, mirrors in $root"
 pids=()
@@ -269,6 +303,7 @@ for l in $legs; do
 	res=PASS
 	[ "$rc" = 0 ] || { res=FAIL; fail=1; }
 	timed_out "$rc" "$secs" "$limit" && res=TIMEOUT
+	[ "$rc" = stopped ] && res=STOPPED
 	[ $res = PASS ] && [ -f "$root/$l.log.retry" ] && res=FLAKY
 	note=""
 	[ "$l" = mutation ] && note=" ($(grep -c '^=== ' "$root/$l.log" || true) of $mut_total bug files; CI replays all)"
@@ -276,7 +311,7 @@ for l in $legs; do
 done
 for l in $legs; do
 	read -r rc secs limit < "$root/$l.rc"
-	[ "$rc" = 0 ] && continue
+	[ "$rc" = 0 ] || [ "$rc" = stopped ] && continue
 	if timed_out "$rc" "$secs" "$limit"; then
 		# A hang prints no error line: show where the log stopped.
 		echo; echo "--- $l: TIMEOUT after ${secs}s (limit ${limit}s); last lines of $root/$l.log"
@@ -297,6 +332,7 @@ if [ $fail = 0 ]; then
 	fi
 	echo "gates: PASS ($(( $(date +%s) - t_start ))s)"
 else
+	[ -f "$root/stopped-by" ] && echo "gates: $(cat "$root/stopped-by") does not build, so the rest was stopped (--keep-going runs it)"
 	echo "gates: FAIL ($(( $(date +%s) - t_start ))s)"
 fi
 exit $fail
