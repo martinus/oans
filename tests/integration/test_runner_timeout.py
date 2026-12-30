@@ -1,5 +1,6 @@
 """tests/run.py's per-test timeout: a hung test is a FAIL naming it, the rest
-of the suite still runs, and the hung test's processes are gone.
+of the suite still runs, and the hung test's processes are gone. And
+--serial-jobs: a layout test that fails beside others is asked again, alone.
 
 Without it a hang wedged the whole suite: a verify run sat until the Bash
 tool's 10-minute limit cut it off, and the FAIL already in its log was read
@@ -13,12 +14,14 @@ so the normal suite never collects it, not even as a skip.
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
 from harness import DuperemoveTest
 
 FIXTURE_ENV = "OANS_RUNNER_HANG_FIXTURE"
+SERIAL_ENV = "OANS_RUNNER_SERIAL_FIXTURE"
 RUN_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.py")
 TIMEOUT = 2
 
@@ -41,6 +44,26 @@ if os.environ.get(FIXTURE_ENV):
 
         def test_d_passes(self):
             pass
+
+
+if os.environ.get(SERIAL_ENV):
+    class SerialFixture(unittest.TestCase):
+        serial = True
+
+        def times_run(self):
+            with open(os.environ[SERIAL_ENV] + self._testMethodName, "a+") as f:
+                f.write("x")
+                f.seek(0)
+                return len(f.read())
+
+        def test_a_fails_beside_others(self):
+            self.assertEqual(2, self.times_run())
+
+        def test_b_always_fails(self):
+            self.assertEqual(0, self.times_run())
+
+        def test_c_passes(self):
+            self.assertEqual(1, self.times_run())
 
 
 def _alive(pid):
@@ -99,6 +122,27 @@ class RunnerTimeoutTest(DuperemoveTest):
         for name in ("test_b_passes", "test_d_passes"):
             self.assertLess(out.index(f"{name} (test_runner_timeout.HangFixture.{name}) ... ok"),
                             hang, out)
+
+    def run_serial(self, *args):
+        env = dict(os.environ, **{SERIAL_ENV: tempfile.mkdtemp(dir=self.work) + "/"})
+        proc = subprocess.run([sys.executable, RUN_PY, "-j", "2", *args, "SerialFixture"],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, timeout=60)
+        self.assertEqual(1, proc.returncode, proc.stdout)
+        return proc.stdout
+
+    def test_a_layout_test_that_fails_beside_others_is_run_again_alone(self):
+        out = self.run_serial("--serial-jobs", "2")
+        self.assertIn("2 of 3 extent-layout tests failed side by side, once more alone", out)
+        self.assertRegex(out, r"test_a_fails_beside_others .*\.\.\. ok")
+        self.assertIn("Ran 3 tests", out)
+        self.assertIn("FAILED (failures=1, errors=0", out)
+        self.assertIn("FAIL: test_b_always_fails", out)
+
+    def test_an_ordinary_run_asks_once(self):
+        out = self.run_serial()
+        self.assertNotIn("side by side", out)
+        self.assertIn("FAILED (failures=2, errors=0", out)
 
 
 if __name__ == "__main__":
