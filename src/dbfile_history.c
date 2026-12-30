@@ -25,60 +25,33 @@ void dbfile_config_defaults(struct dbfile_config *cfg)
 	cfg->minor = DB_FILE_MINOR;
 }
 
+/* Store the value of `key`; `ret` is what binding it to ?2 returned. */
+static int store_config(sqlite3_stmt *stmt, const char *key, int ret)
+{
+	if (!ret)
+		ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+	if (!ret)
+		ret = sqlite3_step(stmt);
+	return ret == SQLITE_DONE ? sqlite3_reset(stmt) : ret;
+}
+
 static int sync_config_text(sqlite3_stmt *stmt, const char *key,
 			    const char *val, int len)
 {
-	int ret;
-
-	ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
-	if (ret)
-		goto out;
-	ret = sqlite3_bind_text(stmt, 2, val, len, SQLITE_TRANSIENT);
-	if (ret)
-		goto out;
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_DONE)
-		goto out;
-	sqlite3_reset(stmt);
-
-	ret = 0;
-out:
-	return ret;
+	return store_config(stmt, key, sqlite3_bind_text(stmt, 2, val, len,
+							 SQLITE_TRANSIENT));
 }
 
 static int sync_config_blob(sqlite3_stmt *stmt, const char *key,
 			    const unsigned char *val, int len)
 {
-	int ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
-
-	if (!ret)
-		ret = sqlite3_bind_blob(stmt, 2, val, len, SQLITE_TRANSIENT);
-	if (!ret) {
-		ret = sqlite3_step(stmt);
-		if (ret == SQLITE_DONE)
-			ret = sqlite3_reset(stmt);
-	}
-	return ret;
+	return store_config(stmt, key, sqlite3_bind_blob(stmt, 2, val, len,
+							 SQLITE_TRANSIENT));
 }
 
 static int sync_config_int(sqlite3_stmt *stmt, const char *key, int64_t val)
 {
-	int ret;
-
-	ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
-	if (ret)
-		goto out;
-	ret = sqlite3_bind_int64(stmt, 2, val);
-	if (ret)
-		goto out;
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_DONE)
-		goto out;
-	sqlite3_reset(stmt);
-
-	ret = 0;
-out:
-	return ret;
+	return store_config(stmt, key, sqlite3_bind_int64(stmt, 2, val));
 }
 
 /*
@@ -209,7 +182,6 @@ int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg)
 
 static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val);
 static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val);
-static int sync_config_int(sqlite3_stmt *stmt, const char *key, int64_t val);
 
 /* Delete every row of `table`, then insert each of `n` strings in order. */
 static int replace_string_rows(sqlite3 *db, const char *insert_sql,
@@ -530,26 +502,39 @@ int dbfile_get_run_summary(struct dbhandle *dbh, struct run_summary *s)
 	return 0;
 }
 
-static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
+/* The row of one config key: SQLITE_ROW, SQLITE_DONE for none, or an error. */
+static int find_config(sqlite3_stmt *stmt, const char *name)
 {
 	int ret;
 
-	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
-	if (ret) {
-		perror_sqlite(ret, "retrieving row from config table (bind)");
-		return ret;
-	}
-
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW)
-		*val = sqlite3_column_int64(stmt, 0);
-
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "retrieving row from config table (step)");
-		return ret;
-	}
-
 	sqlite3_reset(stmt);
-	return 0;
+	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	return ret ? ret : sqlite3_step(stmt);
+}
+
+/* What find_config() answered, as 0 or an error. */
+static int config_error(int ret)
+{
+	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+}
+
+/* The same at the end of a read that prints its error. */
+static int config_read(sqlite3_stmt *stmt, int ret)
+{
+	sqlite3_reset(stmt);
+	ret = config_error(ret);
+	if (ret)
+		perror_sqlite(ret, "retrieving row from config table (step)");
+	return ret;
+}
+
+static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
+{
+	int ret = find_config(stmt, name);
+
+	if (ret == SQLITE_ROW)
+		*val = sqlite3_column_int64(stmt, 0);
+	return config_read(stmt, ret);
 }
 
 /*
@@ -589,47 +574,18 @@ static int get_config_uint(sqlite3_stmt *stmt, const char *name,
 
 static int get_config_text(sqlite3_stmt *stmt, const char *name, char *val, int len)
 {
-	int ret;
-	const unsigned char *local;
+	int ret = find_config(stmt, name);
 
-	if (!val)
-		return 0;
-
-	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
-	if (ret) {
-		perror_sqlite(ret, "retrieving row from config table (bind)");
-		return ret;
-	}
-
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		int have;
-
+	if (ret == SQLITE_ROW) {
 		/* A foreign or damaged config can hold a shorter value, or NULL
 		 * (#288): copy only what is there. */
-		local = sqlite3_column_text(stmt, 0);
-		have = local ? sqlite3_column_bytes(stmt, 0) : 0;
+		const void *local = sqlite3_column_text(stmt, 0);
+		int have = local ? sqlite3_column_bytes(stmt, 0) : 0;
+
 		memset(val, 0, len);
-		memcpy(val, local ? (const void *)local : "", have < len ? have : len);
+		memcpy(val, local ? local : "", have < len ? have : len);
 	}
-
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "retrieving row from config table (step)");
-		return ret;
-	}
-
-	sqlite3_reset(stmt);
-
-	return 0;
-}
-
-/* The row of one config key: SQLITE_ROW, SQLITE_DONE for none, or an error. */
-static int find_config(sqlite3_stmt *stmt, const char *name)
-{
-	int ret;
-
-	sqlite3_reset(stmt);
-	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
-	return ret ? ret : sqlite3_step(stmt);
+	return config_read(stmt, ret);
 }
 
 /* A key's number, -1 when it has none, or one below 0. */
@@ -641,7 +597,7 @@ static int find_config_number(sqlite3_stmt *stmt, const char *name, int64_t *val
 	if (ret == SQLITE_ROW &&
 	    sqlite3_column_type(stmt, 0) == SQLITE_INTEGER)
 		*val = sqlite3_column_int64(stmt, 0);
-	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+	return config_error(ret);
 }
 
 /* Into cfg->path_hash, by the version in cfg and what the file says of it. */
@@ -662,7 +618,7 @@ static int get_path_hash(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 			cfg->path_hash = PATH_HASH_UNKNOWN;
 	}
 	sqlite3_reset(stmt);
-	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+	return config_error(ret);
 }
 
 /*
@@ -688,7 +644,7 @@ static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 		u->last.size = size;
 		memcpy(u->last.digest, sqlite3_column_blob(stmt, 0), DIGEST_LEN);
 	}
-	ret = ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+	ret = config_error(ret);
 out:
 	sqlite3_reset(stmt);
 	return ret;

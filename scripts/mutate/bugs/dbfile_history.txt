@@ -114,9 +114,9 @@
 # a short config value is copied at the field's full length
 <<<
 		memset(val, 0, len);
-		memcpy(val, local ? (const void *)local : "", have < len ? have : len);
+		memcpy(val, local ? local : "", have < len ? have : len);
 ===
-		memcpy(val, local ? (const void *)local : "", len);
+		memcpy(val, local ? local : "", len);
 >>>
 
 # a damaged number is read as its low 32 bits
