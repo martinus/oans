@@ -32,10 +32,11 @@ struct dedupe_queue;
  * dedupes, so the pool never drains between batches or between the whole-file
  * and extent passes.
  *
- * A batch owns its two results trees (whole-file + extent; the two passes'
- * filerec sets are disjoint thanks to the static whole-file exclusion in
- * GET_DUPLICATE_EXTENTS) and holds one lifetime ref on every filerec it loaded,
- * released at completion. The producer admits at most DEDUPE_MAX_INFLIGHT
+ * A batch owns the results tree of its groups, whole-file or extent ones (the
+ * two passes' filerec sets are disjoint thanks to the static whole-file
+ * exclusion in GET_DUPLICATE_EXTENTS), and holds one lifetime ref on every
+ * filerec it loaded, released at completion. The producer admits at most
+ * DEDUPE_MAX_INFLIGHT
  * batches (RAM double buffer) and reaps them strictly in the order it sealed
  * them, so a durable watermark only moves to a batch's mark once that batch and
  * all earlier ones are done - preserving the Ctrl+C invariant.
@@ -43,24 +44,21 @@ struct dedupe_queue;
 #define DEDUPE_MAX_INFLIGHT	2
 
 /*
- * How far the phase is once a batch and all before it are done: handed to the
- * phase's on_complete, by which the front end moves its watermarks.
+ * What is done once a batch and all before it are, for the generations up to
+ * `seq_hi`: handed to the phase's on_complete, by which the front end moves its
+ * watermarks.
  */
-enum dedupe_pass {
-	DEDUPE_PASS_FILES,	/* whole-file groups, by (digest, size) */
-	DEDUPE_PASS_WINDOWS,	/* extents and blocks, by generation */
+enum dedupe_done {
+	/* The whole-file groups up to `group`, if any (the order is that of
+	 * (digest, size)). */
+	DEDUPE_DONE_GROUPS,
+	DEDUPE_DONE_FILES,	/* all whole-file groups */
+	DEDUPE_DONE_WINDOWS,	/* extents and blocks */
 };
 struct dedupe_mark {
-	enum dedupe_pass	pass;
-	/* The pass is done with every generation up to this one. */
+	enum dedupe_done	done;
 	unsigned int		seq_hi;
-	/*
-	 * A whole-file pass, which has work of all its generations until its
-	 * last batch: it is done with every group up to `group`, if any, for the
-	 * generations up to `pass_hi`.
-	 */
-	unsigned int		pass_hi;
-	bool			any_group;
+	bool			any_group;	/* DEDUPE_DONE_GROUPS only */
 	struct file_group_key	group;
 };
 
@@ -80,10 +78,10 @@ enum batch_state {
 typedef void (*dedupe_complete_fn)(void *ctx, const struct dedupe_mark *mark);
 
 struct dedupe_batch {
-	struct results_tree	res_files;	/* whole-file groups */
-	struct results_tree	res_extents;	/* extent groups */
+	struct results_tree	res;		/* its groups, one kind only: */
+	bool			whole_file;	/* identical files, or extents */
 	GPtrArray		*held;		/* filerecs to put at completion */
-	struct dedupe_mark	mark;		/* for on_complete at the reap */
+	struct dedupe_mark	mark;		/* the seal's, for on_complete */
 	_Atomic int		outstanding;	/* work items not yet finished */
 	/* LOADING from the calloc; dedupe_seal_batch() sets SEALED under
 	 * producer_mutex, and workers read it there
@@ -98,7 +96,6 @@ struct dedupe_batch {
 struct dedupe_work_item {
 	struct dupe_extents	*dext;
 	struct dedupe_batch	*batch;
-	bool			whole_file;
 };
 
 /*
@@ -162,8 +159,9 @@ void dedupe_queue_open(struct dedupe_queue *q,
 void dedupe_queue_close(struct dedupe_queue *q);
 
 struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
-					      struct dedupe_mark mark);
-void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b);
+					      bool whole_file);
+void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b,
+			     struct dedupe_mark mark);
 void dedupe_queue_await_slot(struct dedupe_queue *q);
 void dedupe_queue_drain(struct dedupe_queue *q);
 

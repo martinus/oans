@@ -282,6 +282,11 @@ int dbfile_abort_trans(sqlite3 *db)
 	return ret;
 }
 
+bool dbfile_in_memory(const struct dbhandle *db)
+{
+	return db->inmem;
+}
+
 int dbfile_group_begin(struct dbhandle *db)
 {
 	return dbfile_begin_trans(db->db);

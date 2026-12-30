@@ -173,13 +173,10 @@ static void dedupe_worker_body(void *priv)
 	struct dupe_extents *dext = item->dext;
 	struct dedupe_batch *batch = item->batch;
 	struct dedupe_queue *q = batch->queue;
-	bool whole_file = item->whole_file;
 
 	/* Before anything below reads the group. */
 	ownership_check(dext->de_owner == DEXT_WORKER,
 			"L1: a worker runs only a group pushed to it");
-	struct results_tree *res = whole_file ? &batch->res_files
-					      : &batch->res_extents;
 	/*
 	 * The row shows the group from the claim on: its first member as the
 	 * (provisional) target and, as the work total, the data the kernel has
@@ -220,7 +217,8 @@ static void dedupe_worker_body(void *priv)
 		return;
 	}
 
-	extent_dedupe_worker(q->env, dext, &gp, whole_file, res, &fiemap_bytes);
+	extent_dedupe_worker(q->env, dext, &gp, batch->whole_file, &batch->res,
+			     &fiemap_bytes);
 
 	/*
 	 * Settle up the byte bar: credit whatever work never reached the kernel
@@ -260,15 +258,14 @@ static void dedupe_worker(void *priv, void *queue)
 }
 
 struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
-					      struct dedupe_mark mark)
+					      bool whole_file)
 {
 	struct dedupe_batch *b = calloc(1, sizeof(*b));
 
 	abort_on(!b);	/* OOM; calloc zeroed outstanding, state LOADING */
-	init_results_tree(&b->res_files);
-	init_results_tree(&b->res_extents);
+	init_results_tree(&b->res);
+	b->whole_file = whole_file;
 	b->held = g_ptr_array_new();
-	b->mark = mark;
 	INIT_LIST_HEAD(&b->list);
 	b->queue = q;
 	ownership_check(q->open_batch == NULL,
@@ -278,7 +275,7 @@ struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
 }
 
 /* Reap a completed batch (producer thread): commit its rows (the sink's flush),
- * advance the durable watermarks, then free its results trees and drop its
+ * advance the durable watermarks, then free its results tree and drop its
  * filerec refs. */
 static void free_batch(struct dedupe_batch *b)
 {
@@ -329,8 +326,7 @@ static void free_batch(struct dedupe_batch *b)
 	if (q->batch_complete_cb && !q->watermark_frozen)
 		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 
-	free_results_tree(&b->res_files);
-	free_results_tree(&b->res_extents);
+	free_results_tree(&b->res);
 	for (i = 0; i < b->held->len; i++)
 		filerec_put(g_ptr_array_index(b->held, i));
 	g_ptr_array_free(b->held, TRUE);
@@ -375,13 +371,16 @@ void dedupe_queue_await_slot(struct dedupe_queue *q)
 	g_mutex_unlock(&q->producer_mutex);
 }
 
-/* Finish a batch: mark it sealed, enqueue it, and reap it
- * (and any earlier ready batch) if it is already complete. */
-void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b)
+/* Finish a batch: enqueue it, and reap it (and any earlier ready batch) if it
+ * is already complete. `mark` comes only now: how far the phase is with a batch
+ * is known after its load. */
+void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b,
+			     struct dedupe_mark mark)
 {
 	ownership_check(q->open_batch == b && b->state == BATCH_LOADING,
 			"a batch is sealed once, after its begin");
 	q->open_batch = NULL;
+	b->mark = mark;
 	g_mutex_lock(&q->producer_mutex);
 	b->state = BATCH_SEALED;
 	list_add_tail(&b->list, &q->inflight_batches);

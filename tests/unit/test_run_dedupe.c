@@ -30,11 +30,11 @@ static void rd_on_complete(void *ctx [[maybe_unused]],
 	rd_nseqs++;
 }
 
-/* A batch of the window that ends at generation seq_hi. */
-static struct dedupe_batch *rd_batch(unsigned int seq_hi)
+/* Seal `b` as the last batch of the window that ends at generation seq_hi. */
+static void rd_seal(struct dedupe_batch *b, unsigned int seq_hi)
 {
-	return dedupe_begin_batch(&rd_phase, (struct dedupe_mark){
-		.pass = DEDUPE_PASS_WINDOWS, .seq_hi = seq_hi,
+	dedupe_seal_batch(&rd_phase, b, (struct dedupe_mark){
+		.done = DEDUPE_DONE_WINDOWS, .seq_hi = seq_hi,
 	});
 }
 
@@ -340,7 +340,7 @@ static void rd_run_cleanup(struct rd_run *run)
 		return;
 	rd_release_held();
 	if (rd_phase.queue.open_batch)
-		dedupe_seal_batch(&rd_phase, rd_phase.queue.open_batch);
+		rd_seal(rd_phase.queue.open_batch, 1);
 	dedupe_drain(&rd_phase);
 	list_for_each_entry(f, &filerec_head, rec_list)
 		f->refs = 0;
@@ -389,7 +389,7 @@ MU_TEST(test_dedupe_phase_begin_resets_the_counts) {
 /*
  * A group that loaded with one member is counted, not pushed, and its filerec
  * is held until the batch is reaped. Empty and single-only batches still move
- * the watermark, in order, to the mark set last.
+ * the watermark, in order, to the mark of their seal.
  */
 MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
 	_cleanup_(rd_run_cleanup) struct rd_run run = {0};
@@ -400,32 +400,29 @@ MU_TEST(test_dedupe_phase_counts_a_lone_member_and_reaps_in_order) {
 
 	rd_begin(&run);
 
-	b = rd_batch(4);
+	b = dedupe_begin_batch(&rd_phase, false);
 	f = filerec_new("/rd/lone", 4242, 8192);
 	mu_check(f != NULL);
-	mu_check(insert_one_result(dedupe_batch_files(b), digest, f, 0, 8192,
-				   0) == 0);
-	dedupe_push(&rd_phase, b, true);
-	dedupe_push(&rd_phase, b, false);
+	mu_check(insert_one_result(&b->res, digest, f, 0, 8192, 0) == 0);
+	dedupe_push(&rd_phase, b);
 	mu_check(f->refs == 1);		/* the batch's ref */
-	dedupe_seal_batch(&rd_phase, b);		/* nothing in flight: reaped at once */
+	rd_seal(b, 4);				/* nothing in flight: reaped at once */
 	mu_check(filerec_find(4242) == NULL);	/* ref dropped, filerec freed */
 
-	b = rd_batch(9);
-	dedupe_batch_set_mark(b, (struct dedupe_mark){
-		.pass = DEDUPE_PASS_FILES, .seq_hi = 11, .any_group = true,
+	b = dedupe_begin_batch(&rd_phase, true);
+	dedupe_seal_batch(&rd_phase, b, (struct dedupe_mark){
+		.done = DEDUPE_DONE_GROUPS, .seq_hi = 11, .any_group = true,
 		.group = { .digest = { 0x5a }, .size = 8192 },
 	});
-	dedupe_seal_batch(&rd_phase, b);
 
 	r = rd_end(&run);
 	mu_check(r.single_groups_skipped == 1);
 	mu_check(r.groups == 0);
 	mu_check(rd_nseqs == 2);
 	mu_check(rd_marks[0].seq_hi == 4 && !rd_marks[0].any_group);
-	mu_check(rd_marks[0].pass == DEDUPE_PASS_WINDOWS);
+	mu_check(rd_marks[0].done == DEDUPE_DONE_WINDOWS);
 	mu_check(rd_marks[1].seq_hi == 11 && rd_marks[1].any_group);
-	mu_check(rd_marks[1].pass == DEDUPE_PASS_FILES);
+	mu_check(rd_marks[1].done == DEDUPE_DONE_GROUPS);
 	mu_check(rd_marks[1].group.digest[0] == 0x5a &&
 		 rd_marks[1].group.size == 8192);
 }
@@ -439,17 +436,15 @@ MU_TEST(test_dedupe_phase_begin_unfreezes_the_watermark) {
 	struct dedupe_batch *b;
 
 	rd_begin(&run);
-	b = rd_batch(3);
+	b = dedupe_begin_batch(&rd_phase, false);
 	b->cut_short = true;	/* as a worker skipping a group on SIGINT */
-	dedupe_seal_batch(&rd_phase, b);
-	b = rd_batch(5);
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(b, 3);
+	rd_seal(dedupe_begin_batch(&rd_phase, false), 5);
 	rd_end(&run);
 	mu_check(rd_nseqs == 0);
 
 	rd_begin(&run);
-	b = rd_batch(7);
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(dedupe_begin_batch(&rd_phase, false), 7);
 	rd_end(&run);
 	mu_check(rd_nseqs == 1);
 	mu_check(rd_marks[0].seq_hi == 7);
@@ -1055,26 +1050,23 @@ static struct filerec *fk_rec(int i)
 
 /*
  * Load fake files idx[0..n) into batch `b` as one group, idx[0] first (the
- * target): whole-file with poff 0 and of `len` bytes at the scan, as the
- * whole-file pass loads them, or an extent at offset 0 with each member's first
- * physical address, as the scan stored it. `tag` keeps groups of one length
- * apart.
+ * target): in a whole-file batch with poff 0 and of `len` bytes at the scan, as
+ * the whole-file pass loads them, else an extent at offset 0 with each member's
+ * first physical address, as the scan stored it. `tag` keeps groups of one
+ * length apart.
  */
-static void fk_group(struct dedupe_batch *b, bool whole_file,
-		     unsigned char tag, const int *idx, unsigned int n,
-		     uint64_t len)
+static void fk_group(struct dedupe_batch *b, unsigned char tag, const int *idx,
+		     unsigned int n, uint64_t len)
 {
 	unsigned char digest[DIGEST_LEN] = { tag };
-	struct results_tree *res = whole_file ? dedupe_batch_files(b)
-					      : dedupe_batch_extents(b);
 
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
 
-		if (whole_file)
+		if (b->whole_file)
 			f->scanned = len;
-		if (insert_one_result(res, digest, fk_rec(idx[i]), 0, len,
-				      whole_file ? 0 : f->phys[0]))
+		if (insert_one_result(&b->res, digest, fk_rec(idx[i]), 0, len,
+				      b->whole_file ? 0 : f->phys[0]))
 			abort();
 	}
 }
@@ -1090,7 +1082,7 @@ static void fk_pair_at(struct dedupe_batch *b, const int *idx,
 		struct filerec *rec = filerec_new(f->path, 70000 + idx[i],
 						  f->scanned);
 
-		if (!rec || insert_one_result(dedupe_batch_extents(b), digest,
+		if (!rec || insert_one_result(&b->res, digest,
 					      rec, at[i] * FK_BS, len,
 					      f->phys[at[i]]))
 			abort();
@@ -1098,12 +1090,11 @@ static void fk_pair_at(struct dedupe_batch *b, const int *idx,
 	}
 }
 
-/* Push both trees of `b` and seal it, as stream_duplicates() does. */
+/* Push `b` and seal it, as the last batch of generation 1. */
 static void fk_push_seal(struct dedupe_batch *b)
 {
-	dedupe_push(&rd_phase, b, true);
-	dedupe_push(&rd_phase, b, false);
-	dedupe_seal_batch(&rd_phase, b);
+	dedupe_push(&rd_phase, b);
+	rd_seal(b, 1);
 }
 
 /* One batch holding one group of files idx[0..n), run to the end. */
@@ -1114,8 +1105,8 @@ static struct dedupe_report fk_dedupe_group(bool whole_file, const int *idx,
 	struct dedupe_batch *b;
 
 	fk_begin(&run);
-	b = rd_batch(1);
-	fk_group(b, whole_file, 1, idx, n, len);
+	b = dedupe_begin_batch(&rd_phase, whole_file);
+	fk_group(b, 1, idx, n, len);
 	fk_push_seal(b);
 	return fk_end(&run);
 }
@@ -2100,7 +2091,7 @@ MU_TEST(test_dedupe_io_reports_no_hole_it_does_not_know_of) {
 	memcpy(fk.files[idx[1]].tok, fk.files[idx[0]].tok + 4,
 	       8 * sizeof(uint64_t));
 	fk_begin(&run);
-	b = rd_batch(1);
+	b = dedupe_begin_batch(&rd_phase, false);
 	fk_pair_at(b, idx, (uint64_t[]){ 4, 0 }, len);
 	fk_push_seal(b);
 	r = fk_end(&run);
@@ -2233,12 +2224,12 @@ MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 		small[i] = fk_add(2 * FK_BS, 2);
 
 	fk_begin(&run);
-	b = rd_batch(1);
-	fk_group(b, true, 1, big, 3, 4 * FK_BS);
-	fk_group(b, true, 2, small, 2, 2 * FK_BS);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 1, big, 3, 4 * FK_BS);
+	fk_group(b, 2, small, 2, 2 * FK_BS);
 	rd_hold_pushes = true;
 	rd_nheld = rd_npushed = 0;
-	dedupe_push(&rd_phase, b, true);
+	dedupe_push(&rd_phase, b);
 	rd_hold_pushes = false;
 
 	/* Largest work first: 4 blocks * 2 copies, then 2 blocks * 1. */
@@ -2248,8 +2239,7 @@ MU_TEST(test_dedupe_push_reads_no_group_after_pushing_it) {
 	mu_check(rd_pushed[1] == 2 * FK_BS);
 
 	rd_release_held();
-	dedupe_push(&rd_phase, b, false);
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(b, 1);
 	r = fk_end(&run);
 
 	mu_check(r.groups == 2);
@@ -3231,9 +3221,9 @@ MU_TEST(test_dedupe_io_counts_storage_once_across_groups) {
 	fk_copies(idx, 4, len);
 	fk_reflink(idx[3], idx[1]);
 	fk_begin(&run);
-	b = rd_batch(1);
-	fk_group(b, true, 1, idx, 2, len);
-	fk_group(b, true, 2, idx + 2, 2, len);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 1, idx, 2, len);
+	fk_group(b, 2, idx + 2, 2, len);
 	fk_push_seal(b);
 	r = fk_end(&run);
 	mu_check(r.groups == 2 && r.dest_deduped == 2);
@@ -3260,9 +3250,9 @@ MU_TEST(test_dedupe_io_takes_back_storage_a_later_target_is_on) {
 	fk_copies(idx, 5, len);
 	fk_reflink(idx[3], idx[1]);
 	fk_begin(&run);
-	b = rd_batch(1);
-	fk_group(b, true, 1, idx, 3, len);
-	fk_group(b, true, 2, idx + 3, 2, len);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 1, idx, 3, len);
+	fk_group(b, 2, idx + 3, 2, len);
 	fk_push_seal(b);
 	r = fk_end(&run);
 	mu_check(fk_call_is(0, idx[0], 0, len, idx + 1, 2));
@@ -3312,9 +3302,9 @@ MU_TEST(test_dedupe_io_takes_back_storage_a_failed_member_kept) {
 	fk.files[idx[4]].fail_call = 1;
 	fk.files[idx[4]].fail_errno = EIO;
 	fk_begin(&run);
-	b = rd_batch(1);
-	fk_group(b, true, 1, idx, 3, len);
-	fk_group(b, true, 2, idx + 3, 2, len);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 1, idx, 3, len);
+	fk_group(b, 2, idx + 3, 2, len);
 	fk_push_seal(b);
 	r = fk_end(&run);
 	mu_check(r.dest_deduped == 2 && r.dest_errors == 1);
@@ -3534,7 +3524,7 @@ MU_TEST(test_dedupe_io_asks_nothing_past_the_end_of_a_shrunk_target) {
 		fk.files[idx[0]].shrink_at = 3;
 		fk.files[idx[0]].shrink_to = left * FK_BS;
 		fk_begin(&run);
-		b = rd_batch(1);
+		b = dedupe_begin_batch(&rd_phase, false);
 		fk_pair_at(b, idx, at, len);
 		fk_push_seal(b);
 		r = fk_end(&run);
@@ -3619,7 +3609,7 @@ MU_TEST(test_dedupe_io_finds_holes_and_storage_inside_the_files) {
 		fk_punch(idx[i], at[i] + 1, blocks - 2);
 	}
 	fk_begin(&run);
-	b = rd_batch(1);
+	b = dedupe_begin_batch(&rd_phase, false);
 	fk_pair_at(b, idx, at, len);
 	fk_push_seal(b);
 	r = fk_end(&run);
@@ -4318,9 +4308,9 @@ MU_TEST(test_dedupe_io_finishes_an_extent_that_failed_half_way) {
 
 	fk.files[idx[1]].fail_call = 0;
 	fk_begin(&run);
-	b = rd_batch(1);
+	b = dedupe_begin_batch(&rd_phase, false);
 	for (int i = 0; i < 2; i++)
-		if (insert_one_result(dedupe_batch_extents(b),
+		if (insert_one_result(&b->res,
 				      (unsigned char *)digest, fk_rec(idx[i]),
 				      0, len, poff[i]))
 			abort();
@@ -4404,12 +4394,13 @@ MU_TEST(test_dedupe_sink_is_flushed_before_the_watermark_moves) {
 	fk_begin(&run);
 	rs_set_seq(idx, 2, 1);
 	rs_set_seq(idx + 2, 2, 2);
-	b = rd_batch(1);
-	fk_group(b, true, 1, idx, 2, 2 * FK_BS);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 1, idx, 2, 2 * FK_BS);
 	fk_push_seal(b);
-	b = rd_batch(2);
-	fk_group(b, true, 2, idx + 2, 2, 2 * FK_BS);
-	fk_push_seal(b);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 2, idx + 2, 2, 2 * FK_BS);
+	dedupe_push(&rd_phase, b);
+	rd_seal(b, 2);
 	fk_end(&run);
 
 	mu_assert_int_eq(2, rs.ngroups);
@@ -4421,10 +4412,11 @@ MU_TEST(test_dedupe_sink_is_flushed_before_the_watermark_moves) {
 	/* A batch cut short: no watermark, but its finished group's rows. */
 	fk_begin(&run);
 	rs_set_seq(idx + 4, 2, 3);
-	b = rd_batch(3);
-	fk_group(b, true, 3, idx + 4, 2, 2 * FK_BS);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 3, idx + 4, 2, 2 * FK_BS);
 	b->cut_short = true;	/* as a worker skipping a group on SIGINT */
-	fk_push_seal(b);
+	dedupe_push(&rd_phase, b);
+	rd_seal(b, 3);
 	fk_end(&run);
 	frozen_flushes = rs.flushes;
 	frozen_unflushed = rs_unflushed(UINT_MAX);
@@ -4444,13 +4436,12 @@ static void fk_group_at(struct dedupe_batch *b, const int *idx,
 			const uint64_t *loff, unsigned int n, uint64_t len)
 {
 	unsigned char digest[DIGEST_LEN] = { 2 };
-	struct results_tree *res = dedupe_batch_extents(b);
 
 	for (unsigned int i = 0; i < n; i++) {
 		struct fk_file *f = &fk.files[idx[i]];
 
-		if (insert_one_result(res, digest, fk_rec(idx[i]), loff[i], len,
-				      f->phys[loff[i] / FK_BS]))
+		if (insert_one_result(&b->res, digest, fk_rec(idx[i]), loff[i],
+				      len, f->phys[loff[i] / FK_BS]))
 			abort();
 	}
 }
@@ -4481,7 +4472,7 @@ MU_TEST(test_dedupe_sink_reports_each_members_own_offsets) {
 	f_phys = fk.files[f].phys[0];
 
 	fk_begin(&run);
-	b = rd_batch(1);
+	b = dedupe_begin_batch(&rd_phase, false);
 	fk_group_at(b, (int[]){ t, m, f }, (uint64_t[]){ 0, 2 * FK_BS, 0 }, 3,
 		    len);
 	fk_push_seal(b);
@@ -4527,7 +4518,7 @@ MU_TEST(test_dedupe_io_tells_two_extents_of_one_refused_file_apart) {
 		fk.files[m].tok[k] = fk.files[t].tok[k % 4];
 
 	fk_begin(&run);
-	b = rd_batch(1);
+	b = dedupe_begin_batch(&rd_phase, false);
 	fk_group_at(b, (int[]){ t, m, m, n }, (uint64_t[]){ 0, 0, len, 0 }, 4,
 		    len);
 	fk_push_seal(b);
@@ -4554,14 +4545,11 @@ MU_TEST(test_dedupe_io_tells_two_extents_of_one_refused_file_apart) {
  * ---------------------------------------------------------------------------
  */
 
-/* A group of two fresh filerecs in one of b's trees; `tag` tells groups of a
- * batch apart, `id` their files. */
-static void own_group(struct dedupe_batch *b, bool whole_file,
-		      unsigned char tag, int64_t id)
+/* A batch with a group of two fresh filerecs, `id` and the next one. */
+static struct dedupe_batch *own_batch(int64_t id)
 {
-	unsigned char digest[DIGEST_LEN] = { tag };
-	struct results_tree *res = whole_file ? dedupe_batch_files(b)
-					      : dedupe_batch_extents(b);
+	unsigned char digest[DIGEST_LEN] = { 1 };
+	struct dedupe_batch *b = dedupe_begin_batch(&rd_phase, true);
 
 	for (int64_t i = id; i < id + 2; i++) {
 		char name[32];
@@ -4569,9 +4557,10 @@ static void own_group(struct dedupe_batch *b, bool whole_file,
 
 		snprintf(name, sizeof(name), "/own/%lld", (long long)i);
 		f = filerec_new(name, i, 4 * FK_BS);
-		if (!f || insert_one_result(res, digest, f, 0, 4 * FK_BS, 0))
+		if (!f || insert_one_result(&b->res, digest, f, 0, 4 * FK_BS, 0))
 			abort();
 	}
+	return b;
 }
 
 /* Put back every group rd_pool_push() held (and poisoned). */
@@ -4581,34 +4570,33 @@ static void own_unpoison(void)
 		*rd_held[i].dext = rd_held[i].saved;
 }
 
-/* A batch with a whole-file and an extent group, nothing pushed yet. */
-static struct dedupe_batch *own_batch(void)
+/* No group reaches a worker, and no filerec is left of the parent's. */
+static void own_hold_pushes(void)
 {
-	struct dedupe_batch *b;
-
 	free_all_filerecs();
 	rd_hold_pushes = true;
 	rd_nheld = 0;
-	b = rd_batch(1);
-	own_group(b, true, 1, 81000);
-	own_group(b, false, 2, 81002);
-	return b;
 }
 
-/* Push the whole-file tree, then the whole-file tree again or, legally, the
- * extent tree. */
+/* Push a batch, then it again or, legally, the next one. */
 static void own_push_twice(void *arg)
 {
-	struct dedupe_batch *b = own_batch();
+	struct dedupe_batch *b;
 
-	dedupe_push(&rd_phase, b, true);
+	own_hold_pushes();
+	b = own_batch(81000);
+	dedupe_push(&rd_phase, b);
 	own_unpoison();
-	dedupe_push(&rd_phase, b, *(bool *)arg);
+	if (!*(bool *)arg) {
+		rd_seal(b, 1);
+		b = own_batch(81002);
+	}
+	dedupe_push(&rd_phase, b);
 }
 
 /*
  * L1: a pushed group is its worker's, which may free it at once; the producer
- * reads it no more. Pushing one tree twice would walk every pushed group of it
+ * reads it no more. Pushing a batch twice would walk every pushed group of it
  * (and hand each to a second worker).
  */
 MU_TEST(test_ownership_the_producer_reads_no_group_it_pushed) {
@@ -4621,21 +4609,24 @@ MU_TEST(test_ownership_the_producer_reads_no_group_it_pushed) {
 	mu_assert_int_eq(CHILD_EXITED, in_child(own_push_twice, &again, NULL));
 }
 
-/* Add a third member to the whole-file group, after its push or before. */
+/* Add a third member to a group, after its push or before. */
 static void own_insert(void *arg)
 {
 	bool after_push = *(bool *)arg;
 	unsigned char digest[DIGEST_LEN] = { 1 };
-	struct dedupe_batch *b = own_batch();
-	struct filerec *f = filerec_new("/own/late", 81009, 4 * FK_BS);
+	struct dedupe_batch *b;
+	struct filerec *f;
 
+	own_hold_pushes();
+	b = own_batch(81000);
+	f = filerec_new("/own/late", 81009, 4 * FK_BS);
 	if (!after_push &&
-	    insert_one_result(dedupe_batch_files(b), digest, f, 0, 4 * FK_BS, 0))
+	    insert_one_result(&b->res, digest, f, 0, 4 * FK_BS, 0))
 		abort();
-	dedupe_push(&rd_phase, b, true);
+	dedupe_push(&rd_phase, b);
 	own_unpoison();
 	if (after_push &&
-	    insert_one_result(dedupe_batch_files(b), digest, f, 0, 4 * FK_BS, 0))
+	    insert_one_result(&b->res, digest, f, 0, 4 * FK_BS, 0))
 		abort();
 }
 
@@ -4674,13 +4665,12 @@ static void own_work(void *arg)
 	rd_phase.env.report_net_shared = false;
 	rd_phase.queue.env = &rd_phase.env;
 	pdedupe_begin(0, 1);
-	b = rd_batch(1);
-	fk_group(b, true, 1, idx, 2, 4 * FK_BS);
+	b = dedupe_begin_batch(&rd_phase, true);
+	fk_group(b, 1, idx, 2, 4 * FK_BS);
 	if (!item)
 		abort();
-	item->dext = only_group(dedupe_batch_files(b));
+	item->dext = only_group(&b->res);
 	item->batch = b;
-	item->whole_file = true;
 	if (handed_over)
 		item->dext->de_owner = DEXT_WORKER;
 	atomic_fetch_add(&b->outstanding, 1);
@@ -4703,11 +4693,11 @@ MU_TEST(test_ownership_a_worker_runs_only_a_group_pushed_to_it) {
 /* Begin a batch while one is loading or, legally, once it is sealed. */
 static void own_begin_twice(void *arg)
 {
-	struct dedupe_batch *a = rd_batch(1);
+	struct dedupe_batch *a = dedupe_begin_batch(&rd_phase, false);
 
 	if (*(bool *)arg)
-		dedupe_seal_batch(&rd_phase, a);
-	rd_batch(2);
+		rd_seal(a, 1);
+	dedupe_begin_batch(&rd_phase, false);
 }
 
 /* The producer loads one batch, rd_phase.queue.open_batch, at a time. */
@@ -4724,12 +4714,12 @@ MU_TEST(test_ownership_the_producer_loads_one_batch_at_a_time) {
 /* Seal a batch with work in flight once, or twice. */
 static void own_seal(void *arg)
 {
-	struct dedupe_batch *b = rd_batch(1);
+	struct dedupe_batch *b = dedupe_begin_batch(&rd_phase, false);
 
 	b->outstanding = 1;	/* a group still running keeps it unreaped */
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(b, 1);
 	if (*(bool *)arg)
-		dedupe_seal_batch(&rd_phase, b);
+		rd_seal(b, 1);
 }
 
 /* LOADING -> SEALED happens once. */
@@ -4747,10 +4737,10 @@ MU_TEST(test_ownership_a_batch_is_sealed_once) {
  * check passes and only its state is wrong), or one sealed. */
 static void own_reap(void *arg)
 {
-	struct dedupe_batch *b = rd_batch(1);
+	struct dedupe_batch *b = dedupe_begin_batch(&rd_phase, false);
 
 	if (*(bool *)arg) {
-		dedupe_seal_batch(&rd_phase, b);	/* nothing in flight: reaped here */
+		rd_seal(b, 1);	/* nothing in flight: reaped here */
 		return;
 	}
 	rd_phase.queue.open_batch = NULL;
@@ -4775,21 +4765,21 @@ MU_TEST(test_ownership_a_batch_is_reaped_only_after_its_seal) {
 static void own_reap_during_load(void *arg)
 {
 	bool during = *(bool *)arg;
-	struct dedupe_batch *a = rd_batch(1);
+	struct dedupe_batch *a = dedupe_begin_batch(&rd_phase, false);
 	struct dedupe_batch *b;
 
 	a->outstanding = 1;
-	dedupe_seal_batch(&rd_phase, a);
+	rd_seal(a, 1);
 	if (!during) {
 		a->outstanding = 0;
 		dedupe_await_slot(&rd_phase);
 	}
-	b = rd_batch(2);
+	b = dedupe_begin_batch(&rd_phase, false);
 	if (during) {
 		a->outstanding = 0;
 		dedupe_await_slot(&rd_phase);
 	}
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(b, 2);
 }
 
 /*
@@ -4816,10 +4806,10 @@ static void own_drain(void *arg)
 
 	if (!during)
 		dedupe_drain(&rd_phase);
-	b = rd_batch(1);
+	b = dedupe_begin_batch(&rd_phase, false);
 	if (during)
 		dedupe_drain(&rd_phase);
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(b, 1);
 }
 
 /* L2, #227 as it shipped: the partial-mode drain sat inside the load. It
@@ -4881,23 +4871,22 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 	y = fk_add(4 * FK_BS, 1);
 
 	fk_begin(&run);
-	a = rd_batch(1);
-	fk_group(a, true, 1, (int[]){ t, x }, 2, 4 * FK_BS);
+	a = dedupe_begin_batch(&rd_phase, true);
+	fk_group(a, 1, (int[]){ t, x }, 2, 4 * FK_BS);
 	rd_hold_pushes = true;
 	rd_nheld = 0;
-	dedupe_push(&rd_phase, a, true);
-	dedupe_push(&rd_phase, a, false);
+	dedupe_push(&rd_phase, a);
 	rd_hold_pushes = false;
-	dedupe_seal_batch(&rd_phase, a);
+	rd_seal(a, 1);
 	mu_assert_int_eq(1, rd_nheld);
 
-	b = rd_batch(2);
+	b = dedupe_begin_batch(&rd_phase, true);
 	anchor = filerec_find(FK_FILEID + t);	/* loaded again, as the anchor */
 	mu_check(anchor != NULL && anchor->refs == 1);
-	mu_check(insert_one_result(dedupe_batch_files(b), digest, anchor, 0,
-				   4 * FK_BS, 0) == 0);
-	mu_check(insert_one_result(dedupe_batch_files(b), digest, fk_rec(y), 0,
-				   4 * FK_BS, 0) == 0);
+	mu_check(insert_one_result(&b->res, digest, anchor, 0, 4 * FK_BS,
+				   0) == 0);
+	mu_check(insert_one_result(&b->res, digest, fk_rec(y), 0, 4 * FK_BS,
+				   0) == 0);
 
 	/* A's group runs and finishes; A is complete but not reaped. */
 	rd_release_held();
@@ -4907,10 +4896,9 @@ MU_TEST(test_dedupe_push_reaps_no_batch_while_one_loads) {
 			    &rd_phase.queue.producer_mutex);
 	g_mutex_unlock(&rd_phase.queue.producer_mutex);
 
-	dedupe_push(&rd_phase, b, true);
+	dedupe_push(&rd_phase, b);
 	mu_assert_int_eq(2, anchor->refs);	/* A's and B's */
-	dedupe_push(&rd_phase, b, false);
-	dedupe_seal_batch(&rd_phase, b);
+	rd_seal(b, 2);
 	r = fk_end(&run);
 
 	mu_check(r.groups == 2);

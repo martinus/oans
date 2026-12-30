@@ -412,31 +412,13 @@ static bool raise_seq(unsigned int *seq, unsigned int to)
 }
 
 /*
- * A batch of a whole-file pass is done. The last one takes the watermark to the
- * pass's last generation. After any other the pass is unfinished, and the next
- * run begins behind the last group done, if it can be told.
- */
-static bool move_file_pass(const struct dedupe_driver *dd,
-			   struct dbfile_config *c,
-			   const struct dedupe_mark *mark)
-{
-	if (raise_seq(&c->dedupe_seq, mark->seq_hi)) {
-		c->unfinished = (struct dbfile_unfinished){0};
-		return true;
-	}
-	if (!dd->keeps_place || !mark->any_group)
-		return false;
-	c->unfinished = (struct dbfile_unfinished){
-		.hi = mark->pass_hi, .last = mark->group,
-	};
-	return true;
-}
-
-/*
  * Reaped-batch callback (producer thread): advance the durable watermarks once
- * a batch and all earlier ones are done. A whole-file pass moves its own and
- * its place, the generation windows those of extents and blocks (the ones this
- * run does), and never past a load that failed.
+ * a batch and all earlier ones are done. The last batch of a whole-file pass
+ * moves that pass's own; after any other the pass is unfinished, and the next
+ * run begins behind the last group done, if one is (an in-memory hashfile gets
+ * that place too, and is thrown away). The generation windows move those of
+ * extents and blocks (the ones this run does), and never past a load that
+ * failed.
  *
  * dedupe_seq has to stay the highest of the three (struct dbfile_config): the
  * whole-file pass goes first, and one that failed holds the windows' marks at
@@ -465,15 +447,27 @@ static void dedupe_advance_seq(void *ctx, const struct dedupe_mark *mark)
 	unsigned int seq_hi = mark->seq_hi;
 	bool in_memory, moves = false;
 
-	if (mark->pass == DEDUPE_PASS_FILES) {
-		moves = move_file_pass(dd, &moved, mark);
-	} else {
+	switch (mark->done) {
+	case DEDUPE_DONE_GROUPS:
+		moves = mark->any_group;
+		if (moves)
+			moved.unfinished = (struct dbfile_unfinished){
+				.hi = seq_hi, .last = mark->group,
+			};
+		break;
+	case DEDUPE_DONE_FILES:
+		moves = raise_seq(&moved.dedupe_seq, seq_hi);
+		if (moves)
+			moved.unfinished = (struct dbfile_unfinished){0};
+		break;
+	case DEDUPE_DONE_WINDOWS:
 		if (dd->load_failed_any && seq_hi > dd->load_failed_at)
 			seq_hi = dd->load_failed_at;
 		if (dd->start.extents != PASS_LEFT_OUT)
 			moves |= raise_seq(&moved.extent_seq, seq_hi);
 		if (dd->start.blocks != PASS_LEFT_OUT)
 			moves |= raise_seq(&moved.block_seq, seq_hi);
+		break;
 	}
 	if (!moves)
 		return;
@@ -490,13 +484,34 @@ static void dedupe_advance_seq(void *ctx, const struct dedupe_mark *mark)
 }
 
 /*
+ * What the functions below share, from stream_duplicates(): the phase they feed
+ * and the handle they load on. A batch is about files_per_pass files, a window
+ * `stride` generations; `max` is the last one.
+ */
+struct stream {
+	struct dedupe_driver	*dd;
+	struct dedupe_phase	*ph;
+	struct dbhandle		*db;
+	unsigned int		max, files_per_pass, stride;
+};
+
+/*
  * The in-memory shared-cache db (no WAL) shares its handle with the dedupe
  * workers, so the producer must serialize its loads against worker writes with
  * dbfile_lock(); the hashfile path loads on a separate WAL read connection that
  * doesn't block the writer, so there these are no-ops.
  */
-static void load_lock(bool inmem)   { if (inmem) dbfile_lock(); }
-static void load_unlock(bool inmem) { if (inmem) dbfile_unlock(); }
+static void load_lock(const struct stream *s)
+{
+	if (dbfile_in_memory(s->db))
+		dbfile_lock();
+}
+
+static void load_unlock(const struct stream *s)
+{
+	if (dbfile_in_memory(s->db))
+		dbfile_unlock();
+}
 
 static void load_failed(struct dedupe_driver *dd, unsigned int seq_lo)
 {
@@ -506,118 +521,115 @@ static void load_failed(struct dedupe_driver *dd, unsigned int seq_lo)
 }
 
 /*
+ * Interrupted: load no further batches. Groups already running finish -
+ * FIDEDUPERANGE is atomic, and stopping a worker mid-group would buy nothing -
+ * while queued ones are skipped and keep their batch from moving the watermark
+ * (see dedupe_worker_body()). dedupe_phase_end() reaps in order, so the durable
+ * watermarks still name only what is fully processed.
+ */
+static bool stop_loading(void)
+{
+	if (!interrupted())
+		return false;
+	interrupt_report();
+	return true;
+}
+
+/*
  * A whole-file pass: every group with a new file, once, in the order of
- * (digest, size), in batches of about max_files members. 0, 1 if the run was
- * interrupted before it was done, or -1 when a load failed.
+ * (digest, size), in batches of about files_per_pass members.
  *
  * Only its last batch moves the watermark, for all generations at once: a group
  * has its members in any of them. The batches before it say which groups are
  * done, and the next run goes on behind those.
  */
-static int stream_file_groups(struct dedupe_driver *dd,
-			      struct dbhandle *pdb, bool inmem,
-			      struct dedupe_phase *ph,
-			      const struct file_pass *fp, unsigned int max_files)
+static void stream_file_groups(const struct stream *s,
+			       const struct file_pass *fp)
 {
 	struct dedupe_mark mark = {
-		.pass = DEDUPE_PASS_FILES, .seq_hi = fp->lo, .pass_hi = fp->hi,
+		.done = DEDUPE_DONE_GROUPS, .seq_hi = fp->hi,
 	};
 	struct dbfile_file_pass *pass;
-	bool more = true, stopped = false;
+	bool more = true;
 	int ret;
 
 	pdedupe_set_activity("loading identical files");
-	load_lock(inmem);
-	pass = dbfile_file_pass_begin(pdb, fp->lo, fp->hi, &fp->after, max_files);
-	load_unlock(inmem);
+	load_lock(s);
+	pass = dbfile_file_pass_begin(s->db, fp->lo, fp->hi, &fp->after,
+				      s->files_per_pass);
+	load_unlock(s);
 	ret = pass ? 0 : -1;
-	while (!ret && more) {
+	while (!ret && more && !stop_loading()) {
 		struct dedupe_batch *batch;
 
-		stopped = interrupted();
-		if (stopped)
-			break;
-
-		dedupe_await_slot(ph);		/* bound to 2 batches in flight */
-		batch = dedupe_begin_batch(ph, mark);
+		dedupe_await_slot(s->ph);	/* bound to 2 batches in flight */
+		batch = dedupe_begin_batch(s->ph, true);
 		pdedupe_set_activity("loading identical files");
-		load_lock(inmem);
-		ret = dedupe_load_same_files(pass, dedupe_batch_files(batch),
-					     &more);
-		load_unlock(inmem);
-		dedupe_push(ph, batch, true);
+		load_lock(s);
+		ret = dedupe_load_same_files(pass, &batch->res, &more);
+		load_unlock(s);
+		dedupe_push(s->ph, batch);
 
 		mark.any_group = dbfile_file_pass_done(pass, &mark.group);
 		if (!ret && !more)
-			mark.seq_hi = fp->hi;
-		dedupe_batch_set_mark(batch, mark);
-		dedupe_seal_batch(ph, batch);
+			mark.done = DEDUPE_DONE_FILES;
+		dedupe_seal_batch(s->ph, batch, mark);
 		interrupt_test_batch_tick();
 	}
-	load_lock(inmem);
+	load_lock(s);
 	dbfile_file_pass_end(pass);
-	load_unlock(inmem);
+	load_unlock(s);
 
 	if (ret) {
 		eprintf("Error loading whole-file duplicates; deduping what was "
 			"loaded\n");
-		load_failed(dd, fp->lo);
-		return -1;
+		load_failed(s->dd, fp->lo);
 	}
-	if (stopped)
-		interrupt_report();
-	return stopped;
 }
 
 /*
- * All the whole files up to generation `max`. False if the run was interrupted
- * before they were done. A pass that failed is the last one: the watermark of
- * the next would say that this one is done.
+ * All the whole files. A pass that failed is the last one: the watermark of the
+ * next would say that this one is done.
  */
-static bool stream_whole_files(struct dedupe_driver *dd,
-			       struct dbhandle *pdb, bool inmem,
-			       struct dedupe_phase *ph,
-			       unsigned int max, unsigned int max_files)
+static void stream_whole_files(const struct stream *s)
 {
 	struct file_pass pass[2];
-	unsigned int n = file_passes(&dd->start, max, pass);
-	int ret = 0;
+	unsigned int n = file_passes(&s->dd->start, s->max, pass);
 
-	for (unsigned int i = 0; !ret && i < n; i++)
-		ret = stream_file_groups(dd, pdb, inmem, ph, &pass[i], max_files);
-	return ret <= 0;
+	for (unsigned int i = 0; i < n; i++) {
+		if (s->dd->load_failed_any || stop_loading())
+			break;
+		stream_file_groups(s, &pass[i]);
+	}
 }
 
 /* Load the extent groups due in one generation window into a batch and submit
  * it. */
-static void stream_extent_groups(struct dedupe_driver *dd,
-				 struct dbhandle *pdb, bool inmem,
-				 struct dedupe_phase *ph,
+static void stream_extent_groups(const struct stream *s,
 				 struct dedupe_mark mark,
 				 unsigned int seq_lo, unsigned int seq_hi)
 {
-	unsigned int extents_lo = MAX(seq_lo, dd->start.extents);
+	unsigned int extents_lo = MAX(seq_lo, s->dd->start.extents);
 	struct dedupe_batch *batch;
 	int ret;
 
 	if (extents_lo >= seq_hi)
 		return;
 
-	batch = dedupe_begin_batch(ph, mark);
+	batch = dedupe_begin_batch(s->ph, false);
 	pdedupe_set_activity("loading duplicate extents");
-	load_lock(inmem);
-	ret = dedupe_load_extent_hashes(pdb, dedupe_batch_extents(batch),
-					extents_lo, seq_hi);
-	load_unlock(inmem);
+	load_lock(s);
+	ret = dedupe_load_extent_hashes(s->db, &batch->res, extents_lo, seq_hi);
+	load_unlock(s);
 	if (ret) {
 		eprintf("Error loading duplicate extents for generations "
 			"(%u, %u]; deduping what was loaded\n", extents_lo,
 			seq_hi);
-		load_failed(dd, extents_lo);
+		load_failed(s->dd, extents_lo);
 	}
 
-	dedupe_push(ph, batch, false);
-	dedupe_seal_batch(ph, batch);
+	dedupe_push(s->ph, batch);
+	dedupe_seal_batch(s->ph, batch, mark);
 }
 
 /*
@@ -652,20 +664,17 @@ static bool rows_uncommitted(struct dedupe_driver *dd)
  * commit. So a window whose rows could not be committed is not searched; that
  * run has failed already, and the next one does the window again.
  */
-static bool stream_search_blocks(struct dedupe_driver *dd,
-				 struct dbhandle *pdb, bool inmem,
-				 struct dedupe_phase *ph,
+static bool stream_search_blocks(const struct stream *s,
 				 unsigned int seq_lo, unsigned int seq_hi)
 {
+	struct dedupe_driver *dd = s->dd;
 	struct hash_tree dups_tree;
 	struct dedupe_batch *batch;
 	int ret;
 
-	dedupe_drain(ph);
-	if (interrupted()) {
-		interrupt_report();
+	dedupe_drain(s->ph);
+	if (stop_loading())
 		return false;
-	}
 	if (rows_uncommitted(dd)) {
 		eprintf("Error: the hashfile did not take the rows of the groups "
 			"before; not searching the blocks of generations "
@@ -673,29 +682,25 @@ static bool stream_search_blocks(struct dedupe_driver *dd,
 		load_failed(dd, seq_lo);
 		return true;
 	}
-	batch = dedupe_begin_batch(ph, (struct dedupe_mark){
-		.pass = DEDUPE_PASS_WINDOWS, .seq_hi = seq_hi,
-	});
-
+	batch = dedupe_begin_batch(s->ph, false);
 	init_hash_tree(&dups_tree);
 	pdedupe_set_activity("loading duplicate blocks");
-	load_lock(inmem);
-	ret = dedupe_load_block_hashes(pdb, &dups_tree, seq_lo, seq_hi);
-	load_unlock(inmem);
+	load_lock(s);
+	ret = dedupe_load_block_hashes(s->db, &dups_tree, seq_lo, seq_hi);
+	load_unlock(s);
 	if (ret) {
 		eprintf("Error loading block hashes for generations "
 			"(%u, %u]; partial dedupe may be incomplete\n",
 			seq_lo, seq_hi);
 		load_failed(dd, seq_lo);
-	} else if (find_additional_dedupe(&dups_tree, dedupe_batch_extents(batch),
-					  seq_lo)) {
+	} else if (find_additional_dedupe(&dups_tree, &batch->res, seq_lo)) {
 		eprintf("Error searching the blocks of generations "
 			"(%u, %u]; deduping what was found\n",
 			seq_lo, seq_hi);
 		load_failed(dd, seq_lo);
 	}
 	free_hash_tree(&dups_tree);
-	dedupe_push(ph, batch, false);
+	dedupe_push(s->ph, batch);
 
 	/*
 	 * A file with a duplicate block that the search matched to nothing is
@@ -704,7 +709,9 @@ static bool stream_search_blocks(struct dedupe_driver *dd,
 	 * that it is pushed.
 	 */
 	filerec_free_unreferenced();
-	dedupe_seal_batch(ph, batch);
+	dedupe_seal_batch(s->ph, batch, (struct dedupe_mark){
+		.done = DEDUPE_DONE_WINDOWS, .seq_hi = seq_hi,
+	});
 	return true;
 }
 
@@ -794,43 +801,26 @@ static int next_window(struct dbhandle *db, unsigned int max,
 	return 1;
 }
 
-/*
- * The extent and block passes, by window of `stride` generations up to `max`.
- */
-static void stream_windows(struct dedupe_driver *dd, struct dbhandle *pdb,
-			   bool inmem, struct dedupe_phase *ph, bool partial,
-			   unsigned int max, unsigned int stride)
+/* The extent and block passes, by window of generations. */
+static void stream_windows(const struct stream *s)
 {
-	const unsigned int first = first_window(&dd->start);
+	const struct pass_starts *start = &s->dd->start;
+	const unsigned int first = first_window(start);
 	unsigned int lo, hi = first;
 	int more;
 
 	for (;;) {
-		struct dedupe_mark mark = { .pass = DEDUPE_PASS_WINDOWS };
+		struct dedupe_mark mark = { .done = DEDUPE_DONE_WINDOWS };
 		unsigned int blocks_lo;
 		bool search;
 
-		load_lock(inmem);
-		more = next_window(pdb, max, stride, &lo, &hi);
-		load_unlock(inmem);
-		if (more <= 0)
+		load_lock(s);
+		more = next_window(s->db, s->max, s->stride, &lo, &hi);
+		load_unlock(s);
+		if (more <= 0 || stop_loading())
 			break;
 
-		/*
-		 * Interrupted: load no further batches. Groups already running
-		 * finish - FIDEDUPERANGE is atomic, and stopping a worker
-		 * mid-group would buy nothing - while queued ones are skipped
-		 * and keep their batch from moving the watermark (see
-		 * dedupe_worker_body()). dedupe_phase_end() reaps in order, so
-		 * the durable watermarks still name only fully-processed
-		 * generations.
-		 */
-		if (interrupted()) {
-			interrupt_report();
-			break;
-		}
-
-		dedupe_await_slot(ph);		/* bound to 2 batches in flight */
+		dedupe_await_slot(s->ph);	/* bound to 2 batches in flight */
 
 		/*
 		 * Partial mode gives up the overlap of two windows, and of the
@@ -846,23 +836,22 @@ static void stream_windows(struct dedupe_driver *dd, struct dbhandle *pdb,
 		 * filerec in both windows), and push_results() then
 		 * dereferenced it: issue #227.
 		 */
-		if (partial)
-			dedupe_drain(ph);
+		if (start->blocks != PASS_LEFT_OUT)
+			dedupe_drain(s->ph);
 
-		pdedupe_set_batch((lo - first) / stride + 1);
+		pdedupe_set_batch((lo - first) / s->stride + 1);
 		/* The window is done with its last batch. */
-		blocks_lo = MAX(lo, dd->start.blocks);
+		blocks_lo = MAX(lo, start->blocks);
 		search = blocks_lo < hi;
 		mark.seq_hi = search ? lo : hi;
-		stream_extent_groups(dd, pdb, inmem, ph, mark, lo, hi);
+		stream_extent_groups(s, mark, lo, hi);
 
-		if (search && !stream_search_blocks(dd, pdb, inmem, ph,
-						    blocks_lo, hi))
+		if (search && !stream_search_blocks(s, blocks_lo, hi))
 			break;
 		interrupt_test_batch_tick();
 	}
 	if (more < 0)
-		load_failed(dd, lo);
+		load_failed(s->dd, lo);
 }
 
 /*
@@ -873,20 +862,21 @@ static void stream_windows(struct dedupe_driver *dd, struct dbhandle *pdb,
  * the order they were sealed (see dedupe_advance_seq), preserving the Ctrl+C
  * invariant.
  *
- * All of the whole files come first (stream_whole_files()), then extents and
- * blocks by generation (stream_windows()): `max` is the last one, `stride` how
- * many a window of about `files_per_pass` files has.
+ * All of the whole files come first, then extents and blocks by generation.
  */
 static int stream_duplicates(struct dedupe_driver *dd,
 			     const struct options *cfg, struct dbhandle *db,
 			     unsigned int max, unsigned int files_per_pass,
 			     unsigned int stride, struct dedupe_report *report)
 {
-	bool inmem = !cfg->hashfile;
-	struct dbhandle *pdb = inmem ? db : dbfile_open_handle(cfg->hashfile);
+	struct dedupe_phase phase = {0};
+	const struct stream s = {
+		.dd = dd, .ph = &phase,
+		.db = cfg->hashfile ? dbfile_open_handle(cfg->hashfile) : db,
+		.max = max, .files_per_pass = files_per_pass, .stride = stride,
+	};
 	struct dedupe_sink_hashfile hs;
 	struct dedupe_sink_ops sink;
-	struct dedupe_phase phase = {0};
 	struct dedupe_stats stats = {0};
 
 	/*
@@ -894,14 +884,13 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	 * progress block process_duplicates() started is ended here, since the
 	 * dedupe phase that would end it never begins (#286).
 	 */
-	if (!pdb) {
+	if (!s.db) {
 		eprintf("Unable to open a read handle for the dedupe phase\n");
 		pdedupe_end();
 		return -1;
 	}
 
 	dd->write_db = db;
-	dd->keeps_place = !inmem;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_hashfile(&hs, db);
 	hs.keep = &dd->away;
@@ -910,10 +899,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	dedupe_phase_begin(&phase, dedupe_advance_seq, dd, &dedupe_io_sys,
 			   &sink, cfg->dedupe_threads);
 
-	/* Interrupted in the first, the second would only find out again. */
-	if (stream_whole_files(dd, pdb, inmem, &phase, max, files_per_pass))
-		stream_windows(dd, pdb, inmem, &phase, cfg->do_block_hash, max,
-			       stride);
+	stream_whole_files(&s);
+	stream_windows(&s);
 
 	*report = dedupe_phase_end(&phase);
 	/* On an error the next run gets to them too (dedupe_advance_seq()). */
@@ -928,8 +915,8 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	if (cfg->scan_stats)
 		dedupe_stats_print(&stats);
 
-	if (!inmem)
-		dbfile_close_handle(pdb);
+	if (s.db != db)
+		dbfile_close_handle(s.db);
 	if (hs.failed)
 		eprintf("Error: a write to the hashfile failed while "
 			"deduplicating. What was deduplicated stays so; the "

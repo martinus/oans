@@ -23,13 +23,10 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *   dedupe_phase_begin(&ph, on_complete, ctx, &dedupe_io_sys, &sink, dedupe_threads);
  *   for each chunk of whole-file groups, then each generation window (lo, hi]:
  *       dedupe_await_slot(&ph);              // block until an in-flight slot frees
- *       batch = dedupe_begin_batch(&ph, mark);
- *       // load whole-file groups into dedupe_batch_files(batch), then:
- *       dedupe_push(&ph, batch, true);
- *       // or extent groups into dedupe_batch_extents(batch), then:
- *       dedupe_push(&ph, batch, false);
- *       // dedupe_batch_set_mark() if the load decides how far it got
- *       dedupe_seal_batch(&ph, batch);       // enqueue + reap completed batches
+ *       batch = dedupe_begin_batch(&ph, whole_file);
+ *       // load groups of that kind into batch->res, then:
+ *       dedupe_push(&ph, batch);
+ *       dedupe_seal_batch(&ph, batch, mark); // enqueue + reap completed batches
  *   report = dedupe_phase_end(&ph);          // drain, tear down
  *   dedupe_sink_hashfile_end(&hs);           // commit, stop the sink's timer
  *   dedupe_report_print(&report, ...);       // the front end prints it
@@ -104,14 +101,9 @@ void dedupe_await_slot(struct dedupe_phase *ph);
  * search, whose sources must not move meanwhile; see dedupe_queue.c. */
 void dedupe_drain(struct dedupe_phase *ph);
 struct dedupe_batch *dedupe_begin_batch(struct dedupe_phase *ph,
-				       struct dedupe_mark mark);
-/* Before the seal: how far the phase is with this batch, when only its load
- * told. */
-void dedupe_batch_set_mark(struct dedupe_batch *b, struct dedupe_mark mark);
-struct results_tree *dedupe_batch_files(struct dedupe_batch *b);
-struct results_tree *dedupe_batch_extents(struct dedupe_batch *b);
-void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b,
-		 bool whole_file);
-void dedupe_seal_batch(struct dedupe_phase *ph, struct dedupe_batch *b);
+				       bool whole_file);
+void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b);
+void dedupe_seal_batch(struct dedupe_phase *ph, struct dedupe_batch *b,
+		       struct dedupe_mark mark);
 
 #endif	/* __RUN_DEDUPE_H__ */

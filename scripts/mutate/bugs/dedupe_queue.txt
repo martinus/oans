@@ -236,3 +236,22 @@
 ===
 			;
 >>>
+
+# a batch is sealed without its mark
+# Not shipped: written with the mark at the seal. No watermark then moves.
+# Caught by test_dedupe_phase_counts_a_lone_member_and_reaps_in_order.
+<<<
+	b->mark = mark;
+===
+	(void)mark;
+>>>
+
+# a batch forgets that it is one of whole files
+# Not shipped: written with one results tree per batch. The members' extent
+# hashes then stay, and no address of theirs is asked for. Caught by
+# test_dedupe_sink_drops_every_whole_file_members_hashes.
+<<<
+	b->whole_file = whole_file;
+===
+	(void)whole_file;
+>>>

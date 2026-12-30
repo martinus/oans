@@ -137,6 +137,11 @@ struct dbhandle *dbfile_open_handle_ro(char *filename);
  */
 int dbfile_has_scan_config(char *filename);
 void dbfile_close_handle(struct dbhandle *db);
+/*
+ * Opened without a file name: the shared-cache database in memory. It has no
+ * WAL, so who loads from it holds dbfile_lock() against the writers.
+ */
+bool dbfile_in_memory(const struct dbhandle *db);
 
 /*
  * Replace f->filename with a heap copy of `name` (freeing the previous one);

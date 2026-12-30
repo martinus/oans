@@ -95,12 +95,13 @@
 # Not shipped. The extents of a run cut short between the two are then never
 # compared. Caught by test_dedupe_driver_a_pass_left_out_keeps_its_watermark.
 <<<
-		moves = move_file_pass(dd, &moved, mark);
-	} else {
+			moved.unfinished = (struct dbfile_unfinished){0};
+		break;
+	case DEDUPE_DONE_WINDOWS:
 ===
-		moves = move_file_pass(dd, &moved, mark);
-	}
-	{
+			moved.unfinished = (struct dbfile_unfinished){0};
+		/* fall through */
+	case DEDUPE_DONE_WINDOWS:
 >>>
 
 # a batch before the last moves the whole-file watermark
@@ -108,10 +109,10 @@
 # test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark.
 <<<
 		if (!ret && !more)
-			mark.seq_hi = fp->hi;
+			mark.done = DEDUPE_DONE_FILES;
 ===
 		if (!ret)
-			mark.seq_hi = fp->hi;
+			mark.done = DEDUPE_DONE_FILES;
 >>>
 
 # a failed load of the whole files moves their watermark
@@ -119,10 +120,10 @@
 # test.
 <<<
 		if (!ret && !more)
-			mark.seq_hi = fp->hi;
+			mark.done = DEDUPE_DONE_FILES;
 ===
 		if (ret || !more)
-			mark.seq_hi = fp->hi;
+			mark.done = DEDUPE_DONE_FILES;
 >>>
 
 # the windows go past a failed load of the whole files
@@ -130,10 +131,10 @@
 # test.
 <<<
 			"loaded\n");
-		load_failed(dd, fp->lo);
+		load_failed(s->dd, fp->lo);
 ===
 			"loaded\n");
-		load_failed(dd, fp->hi);
+		load_failed(s->dd, fp->hi);
 >>>
 
 # a window is done before its blocks are searched
@@ -241,10 +242,10 @@
 # failed behind the sink's open transaction, and they searched nothing. Caught
 # by test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction.
 <<<
-	dedupe_drain(ph);
-	if (interrupted()) {
+	dedupe_drain(s->ph);
+	if (stop_loading())
 ===
-	if (interrupted()) {
+	if (stop_loading())
 >>>
 
 # the block search starts behind a COMMIT that failed
@@ -415,7 +416,7 @@
 # the dedupe phase does not fail for it
 <<<
 	if (more < 0)
-		load_failed(dd, lo);
+		load_failed(s->dd, lo);
 ===
 >>>
 
@@ -504,7 +505,7 @@
 # the dedupe phase loads the extents that are done
 # Not shipped, see above, and caught by the same tests.
 <<<
-	unsigned int extents_lo = MAX(seq_lo, dd->start.extents);
+	unsigned int extents_lo = MAX(seq_lo, s->dd->start.extents);
 ===
 	unsigned int extents_lo = seq_lo;
 >>>
@@ -550,52 +551,25 @@
 # Its end moves the watermark past the groups the first never loaded. Caught by
 # test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one.
 <<<
-	for (unsigned int i = 0; !ret && i < n; i++)
+		if (s->dd->load_failed_any || stop_loading())
 ===
-	for (unsigned int i = 0; i < n; i++)
->>>
-
-# a failed first pass counts as an interrupt
-# The extent windows, which its failure holds, are then not loaded at all.
-# Caught by the same test.
-<<<
-	return ret <= 0;
-===
-	return !ret;
+		if (stop_loading())
 >>>
 
 # a batch that finished no group clears the place
 # Only a part of a split group: the next run begins at the first one again.
 # Caught by test_dedupe_driver_each_batch_of_the_files_moves_the_place.
 <<<
-	if (!dd->keeps_place || !mark->any_group)
+		moves = mark->any_group;
 ===
-	if (!dd->keeps_place)
->>>
-
-# a place is stored where the next run may not know it
-# Caught by test_dedupe_driver_each_batch_of_the_files_moves_the_place.
-<<<
-	if (!dd->keeps_place || !mark->any_group)
-===
-	if (!mark->any_group)
->>>
-
-# a hashfile in memory gets a place
-# Costs a write per batch. Caught by
-# test_dedupe_driver_the_work_is_counted_for_each_pass.
-<<<
-	dd->keeps_place = !inmem;
-===
-	dd->keeps_place = true;
+		moves = true;
 >>>
 
 # a finished pass leaves its place
 # Every later run then goes over the groups behind it. Caught by
 # test_dedupe_driver_each_batch_of_the_files_moves_the_place.
 <<<
-		c->unfinished = (struct dbfile_unfinished){0};
-		return true;
+		if (moves)
+			moved.unfinished = (struct dbfile_unfinished){0};
 ===
-		return true;
 >>>
