@@ -49,7 +49,9 @@ class PartialReportTest(DuperemoveTest):
                       self.out)
         self.assertIn(f'0\t"{a}"', self.out)
         self.assertIn(f'0\t"{b}"', self.out)
-        self.assertNotIn(c, self.out)
+        # As the list quotes it: a frame of the progress names the files being
+        # hashed too, when the scan is slow (valgrind on a busy runner).
+        self.assertNotIn(f'0\t"{c}"', self.out)
 
     def test_every_copy_is_listed_whatever_was_loaded_before(self):
         """A file of an extent group is loaded before the blocks are. Here it is
