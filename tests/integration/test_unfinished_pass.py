@@ -10,14 +10,10 @@ scanned since can have a digest before the place as well as behind it.
 
 import os
 import random
-import signal
-import subprocess
-import time
 
 import hashfile_fixtures as fx
-from harness import (DUPEREMOVE, DuperemoveTest, files_share,
-                     requires_real_binary, requires_reflink,
-                     skip_without_hooks)
+from harness import (DuperemoveTest, files_share, requires_real_binary,
+                     requires_reflink)
 
 KiB = 1 << 10
 GROUPS = 60
@@ -140,7 +136,7 @@ class UnfinishedPassTest(PlaceTest):
         hi = self.place()[0]
         late = self.add_files("x")
         self.run_tree()
-        seqs = dict(self.hf_query("select filename, dedupe_seq from files"))
+        seqs = self.seqs()
         for f in late:
             self.assertGreater(seqs[f], hi, "the scan gave it a generation "
                                             "that counts as done")
@@ -162,9 +158,7 @@ class UnfinishedPassTest(PlaceTest):
         self.scan(self.tree)
         self.assertDmOk()
         self.assertEqual(place, self.place())
-        self.assertGreater(self.hf_scalar(
-            "select dedupe_seq from files where filename = ?",
-            (self.path("tree/0a"),)), hi)
+        self.assertGreater(self.seqs()[self.path("tree/0a")], hi)
 
         # 25 batches are left of the first pass at most.
         self.run_tree(stop=40)
@@ -299,9 +293,8 @@ class RetryBesideAPlaceTest(PlaceTest):
         bad = self.fail_files()
         self.dm("-rd", "-B", "1", self.tree, env=SMALL)
         self.assertIsNone(self.place())
-        self.assertGreater(self.hf_scalar(
-            "select dedupe_seq from files where filename = ?", (bad[1],)),
-            self.hf_config("dedupe_sequence"))
+        self.assertGreater(self.seqs()[bad[1]],
+                           self.hf_config("dedupe_sequence"))
         self.readable_again(bad)
 
     def test_a_run_stopped_again(self):
@@ -314,9 +307,8 @@ class RetryBesideAPlaceTest(PlaceTest):
                     SMALL, DUPEREMOVE_INTERRUPT_AFTER_BATCHES=str(stop)))
                 self.assertEqual(130, self.rc, self.out)
                 hi = self.place()[0]
-                self.assertGreater(self.hf_scalar(
-                    "select dedupe_seq from files where filename = ?",
-                    (bad[1],)), hi, "a pass that is to go on behind it has it")
+                self.assertGreater(self.seqs()[bad[1]], hi,
+                                   "a pass that is to go on behind it has it")
                 self.readable_again(bad)
                 self.tearDown()
                 self.setUp()
@@ -328,28 +320,15 @@ class RetryBesideAPlaceTest(PlaceTest):
         self.run_tree(stop=10)
         place = self.place()
         bad = self.fail_files()
-        env = dict(os.environ, DUPEREMOVE_DEDUPE_DELAY_MS="20", **SMALL)
-        skip_without_hooks(env)
         # The last group of the first pass that has only good files.
         last = max((files for files in self.groups.values()
                     if not self.done(files) and not set(files) & set(bad)),
                    key=lambda files: self.hf_query(
                        "select digest from files where filename = ?",
                        (files[0],)))
-        p = subprocess.Popen(
-            [DUPEREMOVE, "-q", "--dedupe-threads=1", "--hashfile", self.hf,
-             "-rd", "-B", "1", self.tree],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-        try:
-            deadline = time.monotonic() + 60
-            while not files_share(last[0], last[1]):
-                self.assertIsNone(p.poll(), "the run ended before the kill")
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.002)
-        finally:
-            p.send_signal(signal.SIGKILL)
-            p.wait()
-        self.assertEqual(-signal.SIGKILL, p.returncode)
+        self.dm_killed_when(lambda: files_share(last[0], last[1]),
+                            "--dedupe-threads=1", "-rd", "-B", "1", self.tree,
+                            env=dict(SMALL, DUPEREMOVE_DEDUPE_DELAY_MS="20"))
         self.assertEqual(place[0], self.place()[0])
         self.assertFalse(self.done([bad[1]]))
         self.readable_again(bad)

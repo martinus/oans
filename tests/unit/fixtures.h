@@ -189,6 +189,37 @@ static int abort_query_cb(void *unused [[maybe_unused]])
 	sqlite3_progress_handler(db->db, 0, NULL, NULL);
 }
 
+static int abort_nth_cb(void *left)
+{
+	int *n = left;
+
+	return *n > 0 && --*n == 0;
+}
+
+/* Aborts the statement running at the `*left`th step from here, and none after
+ * it. The test counts on until *left stays above 0: then nothing was aborted. */
+[[maybe_unused]] static void db_abort_nth_step(struct dbhandle *db, int *left)
+{
+	sqlite3_progress_handler(db->db, 1, abort_nth_cb, left);
+}
+
+/* The place of an unfinished whole-file pass; the digest is `digest` in each
+ * byte. */
+[[maybe_unused]] static struct dbfile_unfinished place_of(unsigned int hi, int digest,
+							  uint64_t size)
+{
+	struct dbfile_unfinished u = { .hi = hi, .last.size = size };
+
+	memset(u.last.digest, digest, sizeof(u.last.digest));
+	return u;
+}
+
+[[maybe_unused]] static bool same_place(const struct dbfile_unfinished *a,
+					const struct dbfile_unfinished *b)
+{
+	return a->hi == b->hi && file_group_key_eq(&a->last, &b->last);
+}
+
 /*
  * Row count for the tables no shipped API reports. `files`, `blocks` and
  * `extents` deliberately go through dbfile_get_stats() instead - that is what

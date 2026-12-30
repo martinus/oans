@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -477,6 +478,25 @@ class DuperemoveTest(unittest.TestCase):
         self.assertNoSanitizerReport(self.out)
         return self.out
 
+    def dm_killed_when(self, reached, *args, env=None):
+        """Run oans and SIGKILL it once reached() is true. A test that uses it
+        is @requires_real_binary: the signal must reach oans, no wrapper."""
+        skip_without_hooks(env)
+        p = subprocess.Popen(
+            [DUPEREMOVE, "-q", "--hashfile", self.hf, *args],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, **(env or {})))
+        try:
+            deadline = time.monotonic() + 60
+            while not reached():
+                self.assertIsNone(p.poll(), "the run ended before the kill")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.002)
+        finally:
+            p.kill()
+            p.wait()
+        self.assertEqual(-signal.SIGKILL, p.returncode)
+
     def assertNoSanitizerReport(self, output):
         """Fail if `output` carries a sanitizer finding, whatever the test
         then goes on to assert about the run."""
@@ -620,6 +640,10 @@ class DuperemoveTest(unittest.TestCase):
         """A value of the hashfile's config table, None when there is none."""
         return self.hf_scalar("select keyval from config where keyname = ?",
                               (name,))
+
+    def seqs(self):
+        """Each file's dedupe_seq."""
+        return dict(self.hf_query("select filename, dedupe_seq from files"))
 
     @staticmethod
     def _wait_until_blocked_on(path, *procs, limit=20.0):

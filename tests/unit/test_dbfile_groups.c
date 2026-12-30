@@ -718,14 +718,6 @@ MU_TEST(test_file_groups_start_from_the_new_files_when_they_are_few) {
 	}
 }
 
-/* Aborts the statement running at the gp_fail_at-th step from here, once. */
-static int gp_fail_at;
-
-static int gp_fail_cb(void *unused [[maybe_unused]])
-{
-	return gp_fail_at > 0 && --gp_fail_at == 0;
-}
-
 /* All that a pass hands over, in chunks of 2, or false if it failed. */
 static bool gp_all(struct dbhandle *db, struct row_log *log)
 {
@@ -747,7 +739,7 @@ static bool gp_all(struct dbhandle *db, struct row_log *log)
  */
 MU_TEST(test_file_groups_a_failed_query_fails_the_pass) {
 	bool swallowed = false, same = true;
-	int steps[2] = {0};
+	int steps[2] = {0}, left;
 	char *out, *err;
 	struct capture c;
 
@@ -765,14 +757,14 @@ MU_TEST(test_file_groups_a_failed_query_fails_the_pass) {
 				 i == 7 ? FILE_INLINED : 0, 2 - i % 2);
 		}
 		same &= gp_all(db, &want) && want.n > 4;
-		sqlite3_progress_handler(db->db, 1, gp_fail_cb, NULL);
 		do {
 			bool ok;
 
-			gp_fail_at = ++steps[few];
+			left = ++steps[few];
+			db_abort_nth_step(db, &left);
 			ok = gp_all(db, &got);
-			swallowed |= ok && !gp_fail_at;
-		} while (!gp_fail_at);
+			swallowed |= ok && !left;
+		} while (!left);
 		db_allow_queries(db);
 		same &= !strcmp(want.buf, got.buf);
 		dbfile_close_handle(db);

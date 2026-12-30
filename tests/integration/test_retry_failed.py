@@ -11,12 +11,8 @@ after a run without failures the next one has nothing to do.
 """
 
 import os
-import signal
-import subprocess
-import time
-from harness import (DUPEREMOVE, DuperemoveTest, files_share,
-                     requires_btrfs, requires_real_binary, requires_reflink,
-                     skip_without_hooks)
+from harness import (DuperemoveTest, files_share, requires_btrfs,
+                     requires_real_binary, requires_reflink)
 
 KiB = 1 << 10
 MiB = 1 << 20
@@ -38,9 +34,6 @@ class RetryTest(DuperemoveTest):
 
     def dedupe_tree(self, *extra, env=None):
         self.dm("-rd", *extra, self.path("tree"), quiet=False, env=env)
-
-    def seqs(self):
-        return dict(self.hf_query("select filename, dedupe_seq from files"))
 
     def watermark(self):
         return int(self.hf_scalar("select keyval from config "
@@ -209,27 +202,17 @@ class RetryFailedTest(RetryTest):
         # The order the windows of extents take them in.
         pairs.sort(key=lambda p: max(seqs[f] for f in p))
 
-        env = dict(os.environ, DUPEREMOVE_DEDUPE_DELAY_MS="200", **WINDOWS)
-        skip_without_hooks(env)
+        # Killed at the fourth pair of six: the whole-file pass was reaped, as
+        # at most two batches are in flight, and the last ones keep the run
+        # alive for 200 ms each.
         os.chmod(bad, 0)
-        p = subprocess.Popen(
-            [DUPEREMOVE, "-q", "--io-threads=1", "--hashfile", self.hf,
-             "-rd", *opts, self.path("tree")],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         try:
-            # The fourth pair of six: the whole-file pass was reaped, as at
-            # most two batches are in flight, and the last ones keep the run
-            # alive for 200 ms each.
-            deadline = time.monotonic() + 60
-            while not files_share(*pairs[3]):
-                self.assertIsNone(p.poll(), "the run ended before the kill")
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.005)
+            self.dm_killed_when(lambda: files_share(*pairs[3]),
+                                "--io-threads=1", "-rd", *opts,
+                                self.path("tree"), env=dict(
+                                    WINDOWS, DUPEREMOVE_DEDUPE_DELAY_MS="200"))
         finally:
-            p.send_signal(signal.SIGKILL)
-            p.wait()
             os.chmod(bad, 0o644)
-        self.assertEqual(-signal.SIGKILL, p.returncode)
         self.assertLess(self.watermark(), self.seqs()[bad])
 
         self.dedupe_tree()

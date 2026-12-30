@@ -3254,21 +3254,6 @@ MU_TEST(test_reads_still_answer_while_writes_are_refused) {
 	file_cleanup(&out);
 }
 
-static struct dbfile_unfinished place_of(unsigned int hi, int digest,
-					 uint64_t size)
-{
-	struct dbfile_unfinished u = { .hi = hi, .last.size = size };
-
-	memset(u.last.digest, digest, sizeof(u.last.digest));
-	return u;
-}
-
-static bool same_place(const struct dbfile_unfinished *a,
-		       const struct dbfile_unfinished *b)
-{
-	return a->hi == b->hi && file_group_key_eq(&a->last, &b->last);
-}
-
 /*
  * Where a whole-file pass was stopped goes into the config and comes back, and
  * is gone once the pass is done. Whatever is not all of a possible place reads
@@ -3339,14 +3324,6 @@ MU_TEST(test_dbfile_the_place_of_an_unfinished_pass) {
 	mu_check(rows(db, "config where keyname like 'file_pass%'") == 0);
 }
 
-/* Stops the `at`th step SQLite takes, and none after it. */
-static int stop_nth(void *arg)
-{
-	struct deny_nth *n = arg;
-
-	return ++n->seen == n->at;
-}
-
 /*
  * A config of which one key could not be read is an error, not a config
  * without that key: the file would get the other path hash, or its unfinished
@@ -3355,8 +3332,8 @@ static int stop_nth(void *arg)
 MU_TEST(test_dbfile_a_config_that_cannot_be_read_is_an_error) {
 	_cleanup_(of_end) struct open_fixture f;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
-	struct deny_nth n = {0};
 	struct dbfile_config want, got;
+	int at = 0, left;
 	unsigned int failed = 0, wrong = 0;
 	struct capture c;
 	char *out, *err;
@@ -3375,9 +3352,8 @@ MU_TEST(test_dbfile_a_config_that_cannot_be_read_is_an_error) {
 
 	capture_start(&c);
 	do {
-		n.at++;
-		n.seen = 0;
-		sqlite3_progress_handler(db->db, 1, stop_nth, &n);
+		left = ++at;
+		db_abort_nth_step(db, &left);
 		if (dbfile_get_config(db, &got))
 			failed++;
 		else if (got.path_hash != want.path_hash ||
@@ -3386,12 +3362,12 @@ MU_TEST(test_dbfile_a_config_that_cannot_be_read_is_an_error) {
 			 !same_place(&got.unfinished, &want.unfinished) ||
 			 memcmp(got.fs_uuid, want.fs_uuid, sizeof(want.fs_uuid)))
 			wrong++;
-	} while (n.seen >= n.at && n.at < 5000);
-	sqlite3_progress_handler(db->db, 0, NULL, NULL);
+	} while (!left && at < 5000);
+	db_allow_queries(db);
 	capture_stop(&c, &out, &err);
 	g_free(out);
 	g_free(err);
-	mu_check(n.at < 5000);
+	mu_check(at < 5000);
 	mu_check(failed > 30);
 	mu_assert_int_eq(0, (int)wrong);
 }
