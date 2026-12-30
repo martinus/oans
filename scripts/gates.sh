@@ -211,12 +211,13 @@ does_not_build() {
 		grep -qE '^make.*\*\*\* \[[^]]*: ([^] ]+\.o|oans|test-build)\]' "$1"
 }
 
-# After the first leg whose build failed: end the others.
+# After the first leg whose build failed: end the others. Each gets a mark, for
+# what `timeout` exits with after a TERM of ours differs between machines.
 stop_others() {
 	local f
 	echo "$1" > "$root/stopped-by"
 	for f in "$root"/*.pid; do
-		[ -f "$f" ] && kill -TERM -- "-$(cat "$f")" 2>/dev/null
+		[ -f "$f" ] && touch "${f%.pid}.stopped" && kill -TERM -- "-$(cat "$f")" 2>/dev/null
 	done
 }
 
@@ -243,13 +244,13 @@ run_leg() {
 	(cd "$dir" && exec timeout -k $KILL_GRACE "$limit" bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
 	echo $! > "$root/$leg.pid"
 	# Stopped between the check above and the line before: nobody saw the pid.
-	[ -f "$root/stopped-by" ] && kill -TERM -- "-$!" 2>/dev/null
+	[ -f "$root/stopped-by" ] && touch "$root/$leg.stopped" && kill -TERM -- "-$!" 2>/dev/null
 	wait $!
 	rc=$?
 	rm -f "$root/$leg.pid"
-	if [ -f "$root/stopped-by" ]; then
-		case $rc in 143|137) rc=stopped ;; esac
-	elif [ $rc != 0 ] && [ $keep_going = 0 ] && does_not_build "$LOG"; then
+	if [ $rc != 0 ] && [ -f "$root/$leg.stopped" ]; then
+		rc=stopped
+	elif [ $rc != 0 ] && [ $keep_going = 0 ] && [ ! -f "$root/stopped-by" ] && does_not_build "$LOG"; then
 		stop_others "$leg"
 	fi
 	echo "$rc $(( $(date +%s) - t0 )) $limit" > "$root/$leg.rc"
@@ -284,7 +285,7 @@ if [ $ab = 1 ] || [ $perf = 1 ]; then
 fi
 [ $ab = 1 ] && legs="$legs ab"
 [ $perf = 1 ] && legs="$legs perf"
-rm -f "$root"/*.rc "$root"/*.pid "$root/stopped-by"
+rm -f "$root"/*.rc "$root"/*.pid "$root"/*.stopped "$root/stopped-by"
 
 echo "gates: tree ${tree:0:12} = HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD && echo '' || echo ' + uncommitted'), base $(git rev-parse --short "$base"), budget ${budget}s, mirrors in $root"
 pids=()
