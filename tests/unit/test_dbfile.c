@@ -3328,6 +3328,63 @@ MU_TEST(test_dbfile_the_place_of_an_unfinished_pass) {
 	mu_check(rows(db, "config where keyname like 'file_pass%'") == 0);
 }
 
+/* Stops the `at`th step SQLite takes, and none after it. */
+static int stop_nth(void *arg)
+{
+	struct deny_nth *n = arg;
+
+	return ++n->seen == n->at;
+}
+
+/*
+ * A config of which one key could not be read is an error, not a config
+ * without that key: the file would get the other path hash, or its unfinished
+ * pass would start over.
+ */
+MU_TEST(test_dbfile_a_config_that_cannot_be_read_is_an_error) {
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct deny_nth n = {0};
+	struct dbfile_config want, got;
+	unsigned int failed = 0, wrong = 0;
+	struct capture c;
+	char *out, *err;
+
+	of_begin(&f);
+	db = dbfile_open_handle(f.path);
+	mu_check(db != NULL);
+	mu_check(dbfile_get_config(db, &want) == 0);
+	want.dedupe_seq = 5;
+	want.extent_seq = 4;
+	want.block_seq = 3;
+	want.unfinished = place_of(7, 0xa5, 4096);
+	memset(want.fs_uuid, 7, sizeof(want.fs_uuid));
+	mu_check(dbfile_sync_config(db, &want) == 0);
+	mu_check(want.path_hash == PATH_HASH_CLUSTERED);
+
+	capture_start(&c);
+	do {
+		n.at++;
+		n.seen = 0;
+		sqlite3_progress_handler(db->db, 1, stop_nth, &n);
+		if (dbfile_get_config(db, &got))
+			failed++;
+		else if (got.path_hash != want.path_hash ||
+			 got.dedupe_seq != 5 || got.extent_seq != 4 ||
+			 got.block_seq != 3 ||
+			 !same_place(&got.unfinished, &want.unfinished) ||
+			 memcmp(got.fs_uuid, want.fs_uuid, sizeof(want.fs_uuid)))
+			wrong++;
+	} while (n.seen >= n.at && n.at < 5000);
+	sqlite3_progress_handler(db->db, 0, NULL, NULL);
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+	mu_check(n.at < 5000);
+	mu_check(failed > 30);
+	mu_assert_int_eq(0, (int)wrong);
+}
+
 static int count_commit(void *n)
 {
 	++*(int *)n;

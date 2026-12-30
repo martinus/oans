@@ -222,6 +222,17 @@ out:
 		cfg->path_hash = PATH_HASH_CLUSTERED;
 >>>
 
+# a note that could not be read is none
+# The run then goes on with a hash the rows may not have. Caught by
+# test_dbfile_a_config_that_cannot_be_read_is_an_error.
+<<<
+	ret = get_path_hash(stmt, cfg);
+	if (ret)
+		goto out;
+===
+	ret = get_path_hash(stmt, cfg);
+>>>
+
 # a path hash of a later version is the plain one
 # Caught by test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
 <<<

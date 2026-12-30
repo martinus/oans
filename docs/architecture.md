@@ -428,7 +428,7 @@ erDiagram
 - **`scan_checkpoints`**: where hashing of a very large file stopped, so an
   interrupted run resumes instead of starting over.
 - **`config`**: key/value settings: format version, block size, hash type,
-  filesystem UUID, the dedupe watermarks (`dedupe_sequence`,
+  which path hash an upgraded file has (`path_hash_type`), filesystem UUID, the dedupe watermarks (`dedupe_sequence`,
   `extent_sequence`, `block_sequence`), where a whole-file pass was stopped
   (`file_pass_sequence`, `file_pass_digest`, `file_pass_size`, only while one
   is unfinished), and the stored scan options. **`scan_roots`** and

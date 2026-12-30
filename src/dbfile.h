@@ -119,8 +119,9 @@ struct dbhandle *dbfile_open_handle(char *filename);
 /*
  * A scan's first open of its hashfile. It alone gives a 5.0 file the newest
  * version, and may start one over when this binary cannot use what is in it:
- * another version's, duperemove's, or damaged. The rebuilt file keeps the stored scan configuration and the block
- * size, or takes `blocksize` when -b set it (@blocksize_given).
+ * another version's, duperemove's, or damaged. The rebuilt file keeps the stored
+ * scan configuration and the block size, or takes `blocksize` when -b set it
+ * (@blocksize_given).
  */
 struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given);
 /* Read-only open for report modes: no writes, safe to run while another oans

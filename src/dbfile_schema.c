@@ -352,9 +352,9 @@ static int create_tables(sqlite3 *db)
 /*
  * path_hash is csum_path_clustered(filename), or csum_path(filename) in a file
  * that is or was a 5.0 one (enum path_hash_type): a compact 64-bit stand-in for
- * the full path in the uniqueness index. The path text is still stored (files must be opened by name
- * to dedupe), but UNIQUE is enforced on the hash so its automatic index costs 8
- * bytes/row instead of a second copy of every path.
+ * the full path in the uniqueness index. The path text is still stored (files
+ * must be opened by name to dedupe), but UNIQUE is enforced on the hash so its
+ * automatic index costs 8 bytes/row instead of a second copy of every path.
  */
 #define	CREATE_TABLE_FILES						\
 "CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY NOT NULL, "	\
@@ -786,10 +786,10 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
 	}
 
 	/*
-	 * A 5.0 file goes on as a 5.1 one with the rows and path hashes it has,
-	 * which dbfile_store_format() notes in it. Before the first new row, for
-	 * from here on 1.16.1 would misread it. -R and the like leave the version
-	 * alone: going back to 1.16.1 costs a full rescan.
+	 * A 5.0 file goes on as a 5.1 one, in which the run can leave the place
+	 * of an unfinished pass. It has the rows and path hashes it had, which
+	 * dbfile_store_format() notes in it. -R and the like leave the version
+	 * alone, for 1.16.1 starts a 5.1 file over.
 	 */
 	if (spec->mode == OPEN_SCAN)
 		cfg.minor = DB_FILE_MINOR;
