@@ -359,6 +359,13 @@ def one_tree(args, work, seed):
     return bad, bool(base), tree.freed, tree.stopped, tree.placed
 
 
+def stop(*_):
+    """End, once: timeout(1) signals its child and then the group it is in, and
+    the second TERM would break off the clean-up the first one began."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    sys.exit(143)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--oans", default=os.path.join(HERE, "..", "oans"))
@@ -386,7 +393,7 @@ def main():
         os.path.expanduser("~/.itest-scratch")
     work = tempfile.mkdtemp(prefix="fresh-", dir=top)
     # A gate that runs out of time ends this with TERM: leave no trees behind.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGTERM, stop)
     pool = ThreadPoolExecutor(args.jobs)
     try:
         got = list(pool.map(lambda seed: one_tree(args, work, seed), trees))
