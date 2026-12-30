@@ -188,6 +188,14 @@ more after all its copies are gone, to compare its extents with those of
 other files.
 Files of which only snapshots go are not, except once with a hashfile
 last written by version 1.16.1 or older.
+.PP
+A scan gives a hashfile of version 1.16.1 or older the newer format 5.1
+(\f[B]\-\-stats\f[R] shows it) and keeps everything in it: no file is
+hashed again.
+There is no way back.
+Version 1.16.1 or older starts such a hashfile over, also with
+\f[B]\-R\f[R]: it hashes every file again and forgets the stored paths
+and options.
 .RE
 .SS Scan tuning
 .TP
@@ -1016,9 +1024,6 @@ the start; the checkpoint is dropped once the file is fully hashed.
 And the dedupe phase goes on behind the last batch of duplicate groups
 it finished, also when files were added in between.
 All of it needs a \f[B]\-\-hashfile\f[R] to live in.
-A hashfile that \f[B]\-\-stats\f[R] shows with format 5.0 does not keep
-how far the whole\-file groups came: the next run goes over them again,
-and skips the ones that are already shared.
 .PP
 A file left partly hashed is picked up at the very start of the next
 run, before the directory walk begins, rather than when the walk happens

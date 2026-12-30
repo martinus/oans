@@ -1860,18 +1860,17 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		unsigned int	windows, groups;
 		unsigned int	hi;			/* a stopped pass */
 		int		last;			/* up to this digest */
-		int		minor;			/* of the hashfile */
 		bool		inmem;
 	} run[] = {
-		{ 4, 4, false, 3, 1, 0, 0, 1, false },
-		{ 4, 4, true, 0, 1, 0, 0, 0, false },
-		{ 9, 4, false, 3, 0, 0, 0, 1, true },
-		{ 9, 8, false, 1, 0, 0, 0, 1, false },
-		{ 9, 5, false, 2, 0, 0, 0, 1, false },
-		{ 9, 9, false, 0, 0, 0, 0, 1, false },
-		{ 4, 9, false, 0, 1, 9, 0, 1, false },
-		{ 4, 9, false, 0, 0, 9, 255, 1, false },
-		{ 4, 9, false, 0, 1, 6, 255, 1, false },
+		{ 4, 4, false, 3, 1, 0, 0, false },
+		{ 4, 4, true, 0, 1, 0, 0, false },
+		{ 9, 4, false, 3, 0, 0, 0, true },
+		{ 9, 8, false, 1, 0, 0, 0, false },
+		{ 9, 5, false, 2, 0, 0, 0, false },
+		{ 9, 9, false, 0, 0, 0, 0, false },
+		{ 4, 9, false, 0, 1, 9, 0, false },
+		{ 4, 9, false, 0, 0, 9, 255, false },
+		{ 4, 9, false, 0, 1, 6, 255, false },
 	};
 	bool keeps[ARRAY_SIZE(run)];
 	unsigned int windows[ARRAY_SIZE(run)], groups[ARRAY_SIZE(run)];
@@ -1903,7 +1902,6 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		dd.config.unfinished = (struct dbfile_unfinished){
 			.hi = run[i].hi, .last = dd_key(run[i].last, 0),
 		};
-		dd.config.minor = run[i].minor;
 		capture_start(&c);
 		process_duplicates(&dd, &fs, &cfg, db, &report);
 		capture_stop(&c, &out, &err);
@@ -1924,7 +1922,7 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		mu_assert_int_eq((int)run[i].windows, (int)last[i]);
 		mu_assert_int_eq((int)run[i].groups, (int)groups[i]);
 		/* No place where the next run cannot know it. */
-		mu_check(keeps[i] == (run[i].minor && !run[i].inmem));
+		mu_check(keeps[i] == !run[i].inmem);
 	}
 }
 

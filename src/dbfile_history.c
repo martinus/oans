@@ -25,8 +25,8 @@ void dbfile_config_defaults(struct dbfile_config *cfg)
 	cfg->minor = DB_FILE_MINOR;
 }
 
-static int sync_config_text(sqlite3_stmt *stmt, const char *key, char *val,
-			    int len)
+static int sync_config_text(sqlite3_stmt *stmt, const char *key,
+			    const char *val, int len)
 {
 	int ret;
 
@@ -82,9 +82,15 @@ out:
 }
 
 /*
+ * How a 5.1 file that was a 5.0 one says that its path hashes are csum_path()
+ * (enum path_hash_type). A file with the clustered ones has no such key.
+ */
+#define PATH_HASH_KEY		"path_hash_type"
+#define PATH_HASH_KEY_PLAIN	"plain"
+
+/*
  * The three keys of an unfinished whole-file pass, or none of them. No version
- * reads them that does not know what they say (DB_FILE_MINOR_UNFINISHED), so
- * they need no version of their own.
+ * that does not know them works on a 5.1 file.
  */
 #define UNFINISHED_SEQ		"file_pass_sequence"
 #define UNFINISHED_DIGEST	"file_pass_digest"
@@ -120,6 +126,7 @@ static int prepare_config_store(sqlite3 *db, sqlite3_stmt **stmt)
 	return ret;
 }
 
+/* A rebuild dropped the table, and with it the path hash's key of the old file. */
 int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
@@ -128,6 +135,9 @@ int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		return ret;
 	ret = sync_config_text(stmt, "hash_type", cfg->hash_type, 8);
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+		ret = sync_config_text(stmt, PATH_HASH_KEY, PATH_HASH_KEY_PLAIN,
+				       -1);
 	if (!ret)
 		ret = sync_config_int(stmt, "version_minor", cfg->minor);
 	if (!ret)
@@ -634,6 +644,27 @@ static int find_config_number(sqlite3_stmt *stmt, const char *name, int64_t *val
 	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
 }
 
+/* Into cfg->path_hash, by the version in cfg and what the file says of it. */
+static int get_path_hash(sqlite3_stmt *stmt, struct dbfile_config *cfg)
+{
+	const char *val;
+	int ret;
+
+	cfg->path_hash = PATH_HASH_PLAIN;
+	if (cfg->minor < 1)
+		return 0;
+	ret = find_config(stmt, PATH_HASH_KEY);
+	if (ret == SQLITE_DONE) {
+		cfg->path_hash = PATH_HASH_CLUSTERED;
+	} else if (ret == SQLITE_ROW) {
+		val = (const char *)sqlite3_column_text(stmt, 0);
+		if (!val || strcmp(val, PATH_HASH_KEY_PLAIN))
+			cfg->path_hash = PATH_HASH_UNKNOWN;
+	}
+	sqlite3_reset(stmt);
+	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+}
+
 /*
  * Into cfg->unfinished, which is none before. Anything but a whole and possible
  * one stays none: then the pass is done over from cfg->dedupe_seq, which costs
@@ -645,8 +676,6 @@ static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 	int64_t hi, size;
 	int ret;
 
-	if (cfg->minor < DB_FILE_MINOR_UNFINISHED)
-		return 0;
 	ret = find_config_number(stmt, UNFINISHED_SEQ, &hi);
 	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
 		goto out;
@@ -700,6 +729,10 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 	 * config row by row. Those wrote 5.0. */
 	cfg->minor = 0;
 	ret = get_config_int(stmt, "version_minor", &cfg->minor);
+	if (ret)
+		goto out;
+
+	ret = get_path_hash(stmt, cfg);
 	if (ret)
 		goto out;
 

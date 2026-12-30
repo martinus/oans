@@ -231,19 +231,36 @@ class UnfinishedPassTest(PlaceTest):
                 self.run_tree()
                 self.assertAllDone()
 
-    def test_a_hashfile_older_versions_use_has_no_place(self):
-        """oans 1.16.1 numbers new files from dedupe_sequence + 1, which an
-        unfinished pass would count as done."""
+    def test_a_5_0_hashfile_keeps_the_place_too(self):
+        """What every user of 1.16.1 has. The scan makes it 5.1, which 1.16.1
+        does not touch: it numbers new files from dedupe_sequence + 1, which an
+        unfinished pass counts as done."""
         os.makedirs(self.path("empty"))
         self.scan(self.path("empty"))
         fx.make_5_0(self.hf)
+        self.scan(self.tree, "-B", "1")
+        self.assertDmOk()
+        fx.make_5_0(self.hf)
+        rows = "select id, filename, path_hash, dedupe_seq from files"
+        before = self.hf_query(rows)
+
         self.run_tree(stop=8)
-        self.assertGreater(self.shared(), 8)
-        self.assertIsNone(self.place())
+        self.assertEqual(before, self.hf_query(rows), "hashed again")
+        self.assertEqual(1, self.hf_config("version_minor"))
+        place = self.place()
+        self.assertIsNotNone(place)
         self.assertEqual(0, self.hf_config("dedupe_sequence"))
+        shared = self.shared()
+        self.assertGreater(shared, 8)
+
+        self.run_tree(stop=8)
+        self.assertLessEqual(self.already_shared(), 4)
+        self.assertGreater(self.place()[1], place[1])
+        self.assertGreater(self.shared(), shared + 8)
         self.run_tree()
-        self.assertGreater(self.already_shared(), 8)
+        self.assertLessEqual(self.already_shared(), 4)
         self.assertAllDone()
+        self.assertEqual(before, self.hf_query(rows))
 
 
 @requires_reflink

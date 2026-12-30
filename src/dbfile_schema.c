@@ -257,7 +257,7 @@ out:
 /* Whether this binary reads the format of one of our hashfiles; says why not. */
 static bool dbfile_check(const char *filename, const struct dbfile_config *cfg)
 {
-	/* A lower minor is read and written as what it is (DB_FILE_MINOR). */
+	/* A lower minor is read as what it is, and a scan raises it. */
 	if (cfg->major != DB_FILE_MAJOR || cfg->minor < 0 ||
 	    cfg->minor > DB_FILE_MINOR) {
 		eprintf("Hash db version mismatch (mine: %d.%d, file: %d.%d)\n",
@@ -273,6 +273,13 @@ static bool dbfile_check(const char *filename, const struct dbfile_config *cfg)
 			"using a hashfile generated from an old version, "
 			"which cannot be read anymore.\n", filename, 8,
 			cfg->hash_type, 8, HASH_TYPE);
+		return false;
+	}
+
+	if (cfg->path_hash == PATH_HASH_UNKNOWN) {
+		/* escape-ok: as above. */
+		eprintf("Error: Hashfile %s has path hashes of a kind this "
+			"oans does not know\n", filename);
 		return false;
 	}
 
@@ -343,9 +350,9 @@ static int create_tables(sqlite3 *db)
 		goto out;
 
 /*
- * path_hash is csum_path_clustered(filename), or csum_path(filename) in a 5.0
- * hashfile (DB_FILE_MINOR): a compact 64-bit stand-in for the full path in the
- * uniqueness index. The path text is still stored (files must be opened by name
+ * path_hash is csum_path_clustered(filename), or csum_path(filename) in a file
+ * that is or was a 5.0 one (enum path_hash_type): a compact 64-bit stand-in for
+ * the full path in the uniqueness index. The path text is still stored (files must be opened by name
  * to dedupe), but UNIQUE is enforced on the hash so its automatic index costs 8
  * bytes/row instead of a second copy of every path.
  */
@@ -634,7 +641,8 @@ static int drop_schema(sqlite3 *db)
 enum open_mode {
 	OPEN_REPORT,	/* read it, and write nothing */
 	OPEN_WRITE,	/* create or upgrade it */
-	OPEN_SCAN,	/* and start it over, if a scan cannot use what is in it */
+	OPEN_SCAN,	/* and give it the newest version, or start it over if a
+			 * scan cannot use what is in it */
 };
 
 struct open_spec {
@@ -716,11 +724,11 @@ static int needs_rebuild(sqlite3 *db, const char *filename, enum open_mode mode,
  *
  * A rebuild keeps what a scheduled job replays: the scan configuration - one
  * that cannot be read stops it - and the block size, unless this run was given
- * one. It does not keep the format's minor: the new file has the newest.
+ * one. It does not keep the path hash: the new file has the clustered one.
  */
 static int prepare_in_trans(sqlite3 *db, const char *filename,
 			    const struct open_spec *spec,
-			    enum hashfile_kind kind, int *minor)
+			    enum hashfile_kind kind, bool *clustered)
 {
 	bool fresh = kind == HASHFILE_NEW, rebuild = kind == HASHFILE_OLD;
 	struct dbfile_config cfg;
@@ -777,7 +785,15 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
 		blocksize = cfg.blocksize;
 	}
 
-	*minor = cfg.minor;
+	/*
+	 * A 5.0 file goes on as a 5.1 one with the rows and path hashes it has,
+	 * which dbfile_store_format() notes in it. Before the first new row, for
+	 * from here on 1.16.1 would misread it. -R and the like leave the version
+	 * alone: going back to 1.16.1 costs a full rescan.
+	 */
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
+	*clustered = cfg.path_hash == PATH_HASH_CLUSTERED;
 
 	/* May store the default config, if fields were missing
 	 * or if the database did not exist
@@ -799,11 +815,11 @@ static int prepare_in_trans(sqlite3 *db, const char *filename,
  * before it: another oans may have created or rebuilt it while this one waited
  * for the lock, and rebuilding it again would drop that run's rows.
  *
- * Returns 0 and the format's minor version in *minor, an SQLite error, or -1
- * when it has said why.
+ * Returns 0 and whether the path hashes are the clustered ones in *clustered, an
+ * SQLite error, or -1 when it has said why.
  */
 static int dbfile_prepare(sqlite3 *db, const char *filename,
-			  const struct open_spec *spec, int *minor)
+			  const struct open_spec *spec, bool *clustered)
 {
 	enum hashfile_kind kind;
 	int64_t app_id;
@@ -821,7 +837,7 @@ static int dbfile_prepare(sqlite3 *db, const char *filename,
 
 		if (read_config(db, &cfg) || !dbfile_check(filename, &cfg))
 			return -1;
-		*minor = cfg.minor;
+		*clustered = cfg.path_hash == PATH_HASH_CLUSTERED;
 		return 0;
 	}
 
@@ -834,7 +850,7 @@ static int dbfile_prepare(sqlite3 *db, const char *filename,
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind, minor);
+		ret = prepare_in_trans(db, filename, spec, kind, clustered);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 	/* SQLite may have rolled back by itself, on a full disk say. */
@@ -919,7 +935,7 @@ void dbfile_sqlite_config(void)
 }
 
 static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
-				     const struct open_spec *spec, int *minor)
+				     const struct open_spec *spec, bool *clustered)
 {
 	bool readonly = spec->mode == OPEN_REPORT;
 	int ret;
@@ -944,7 +960,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 	if (ret == SQLITE_CANTOPEN && !force_create && !readonly) {
 		vprintf("Cannot open an existing hashfile, retrying in create mode\n");
 		sqlite3_close(db);
-		return __dbfile_open_handle(filename, true, spec, minor);
+		return __dbfile_open_handle(filename, true, spec, clustered);
 	}
 
 	if (ret) {
@@ -995,7 +1011,7 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 
 	ret = dbfile_set_modes(db, readonly);
 	if (!ret)
-		ret = dbfile_prepare(db, filename, spec, minor);
+		ret = dbfile_prepare(db, filename, spec, clustered);
 	if (ret) {
 		if (!readonly && ret > 0)
 			/* escape-ok: oans's own --hashfile argument. */
@@ -1019,14 +1035,13 @@ static sqlite3 *__dbfile_open_handle(char *filename, bool force_create,
 static struct dbhandle *open_handle(char *filename, const struct open_spec *spec)
 {
 	struct dbhandle *result = calloc(1, sizeof(struct dbhandle));
-	int minor = 0;
 
 	result->inmem = !filename;
-	result->db = __dbfile_open_handle(filename, false, spec, &minor);
+	result->db = __dbfile_open_handle(filename, false, spec,
+					  &result->clustered_paths);
 
 	if (!result->db)
 		goto err;
-	result->clustered_paths = minor >= 1;
 
 #define COUNT_B_HASHES "select COUNT(*) from blocks;"
 	dbfile_prepare_stmt(count_b_hashes, COUNT_B_HASHES);

@@ -520,12 +520,20 @@ The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
 does not know is rebuilt, so the next scan hashes everything again. The version
 therefore changes only when an older binary could misread the new format.
 
-5.0 and 5.1 differ in one thing, the hash in `files.path_hash`
-([`csum.h`](../src/csum.h)). In 5.1 its top bits come from the directory above
-the file's own, so that the rows of a first scan go to index pages near each
-other. A 5.0 hashfile is not converted: it stays 5.0 and goes on with its own
-hash, which every handle knows from the open. An oans that knows only 5.0
-rebuilds a 5.1 hashfile when it scans; 1.16.1 and older do so for `-R` and
+A 5.1 hashfile can hold two things that an oans which knows only 5.0 would
+misread. One is the place of a stopped whole-file pass (above). The other is the
+hash in `files.path_hash` ([`csum.h`](../src/csum.h)): in a new hashfile its top
+bits come from the directory above the file's own, so that the rows of a first
+scan go to index pages near each other.
+
+The first scan makes a 5.0 hashfile a 5.1 one without touching its rows. They
+keep the old path hash, and the `config` key `path_hash_type` says so; every
+handle reads it at the open. The version and the key are written in one
+transaction. `-R`, `--prune-block-hashes` and the reports leave a 5.0 hashfile
+as it is.
+
+There is no way back: an oans that knows only 5.0 rebuilds a 5.1 hashfile when
+it scans, so every file is hashed again. 1.16.1 and older do so for `-R` and
 `--prune-block-hashes` as well, and forget the stored scan configuration.
 
 Additive changes (a new table, a new `config` key, a new column with a default)

@@ -581,23 +581,13 @@
 	if (!mark->any_group)
 >>>
 
-# a 5.0 file gets a place
-# An older oans works on it and gives new files the generations the place counts
-# as done. Caught by test_dedupe_driver_the_work_is_counted_for_each_pass.
-<<<
-	dd->keeps_place = !inmem &&
-			  dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
-===
-	dd->keeps_place = !inmem;
->>>
-
 # a hashfile in memory gets a place
-# Costs a write per batch. Caught by the same test.
+# Costs a write per batch. Caught by
+# test_dedupe_driver_the_work_is_counted_for_each_pass.
 <<<
-	dd->keeps_place = !inmem &&
-			  dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
+	dd->keeps_place = !inmem;
 ===
-	dd->keeps_place = dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
+	dd->keeps_place = true;
 >>>
 
 # a finished pass leaves its place

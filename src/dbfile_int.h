@@ -66,8 +66,9 @@ struct dbhandle {
 	 */
 	bool inmem;
 	/*
-	 * files.path_hash is csum_path_clustered(), not csum_path(): the file's
-	 * format is 5.1. Set at open; whatever binds a path hash asks it.
+	 * files.path_hash is csum_path_clustered(), not csum_path()
+	 * (dbfile_config.path_hash). Set at open; whatever binds a path hash
+	 * asks it.
 	 */
 	bool clustered_paths;
 };

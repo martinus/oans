@@ -300,7 +300,7 @@ name = 'config') or "
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind, minor);
+		ret = prepare_in_trans(db, filename, spec, kind, clustered);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 ===
@@ -308,7 +308,7 @@ name = 'config') or "
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind, minor);
+		ret = prepare_in_trans(db, filename, spec, kind, clustered);
 >>>
 
 # what the file is, is asked before the write lock only
@@ -752,7 +752,7 @@ name = 'config') or "
 "where id = ?1 and flags & ?2 <> ?2;"
 >>>
 
-# ------------------------------------------------- a 5.0 hashfile stays one
+# ------------------------------------------------- a 5.0 hashfile keeps its rows
 #
 # Not shipped: written with format 5.1.
 
@@ -777,43 +777,79 @@ name = 'config') or "
 # every hashfile has the clustered path hash
 # Caught by test_dbfile_a_hashfile_keeps_its_path_hash.
 <<<
-	result->clustered_paths = minor >= 1;
+	*clustered = cfg.path_hash == PATH_HASH_CLUSTERED;
+
+	/* May store
 ===
-	result->clustered_paths = true;
+	*clustered = true;
+
+	/* May store
 >>>
 
-# a hashfile is upgraded in name only
-# Its rows keep the old path hash, and the next run looks for the new one.
-# Caught by the same test.
+# a 5.0 hashfile stays one
+# A stopped whole-file pass then has a place in a file 1.16.1 works on. Caught by
+# the same test.
 <<<
-	*minor = cfg.minor;
-
-	/* May store
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
 ===
-	*minor = cfg.minor = DB_FILE_MINOR;
-
-	/* May store
 >>>
 
-# a rebuild keeps the old minor
+# -R upgrades a 5.0 hashfile
+# Going back to 1.16.1 then costs a full rescan, and no scan ever ran. Caught by
+# test_dbfile_only_a_scans_open_rebuilds.
+<<<
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
+===
+	cfg.minor = DB_FILE_MINOR;
+>>>
+
+# the upgrade is not in the transaction that notes the path hash
+# A kill in between leaves a 5.1 file whose rows have the plain hash and no note
+# of it. Caught by
+# test_dbfile_an_upgrade_that_fails_anywhere_leaves_the_5_0_file.
+<<<
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
+===
+	if (spec->mode == OPEN_SCAN && cfg.minor < DB_FILE_MINOR) {
+		cfg.minor = DB_FILE_MINOR;
+		ret = dbfile_exec(db, "update config set keyval = 1 where "
+				  "keyname = 'version_minor'; commit; "
+				  "begin immediate");
+		if (ret)
+			return ret;
+	}
+>>>
+
+# a rebuild keeps the old path hash
 # The new file would be as slow to fill as the old one. Caught by
-# test_dbfile_a_rebuilt_hashfile_has_the_newest_minor.
+# test_dbfile_a_rebuilt_hashfile_has_the_newest_format.
 <<<
 		dbfile_config_defaults(&cfg);
 		if (!spec->blocksize_given && blocksize_sound(old_bs))
 ===
-		int old_minor = cfg.minor;
+		enum path_hash_type old_hash = cfg.path_hash;
 
 		dbfile_config_defaults(&cfg);
-		cfg.minor = old_minor;
+		cfg.path_hash = old_hash;
 		if (!spec->blocksize_given && blocksize_sound(old_bs))
+>>>
+
+# a path hash of a later version is taken for one of the two
+# Caught by test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+	if (cfg->path_hash == PATH_HASH_UNKNOWN) {
+===
+	if (false) {
 >>>
 
 # a report's handle does not know the hashfile's path hash
 # Nothing reads it there today. Caught by
 # test_dbfile_a_hashfile_keeps_its_path_hash.
 <<<
-		*minor = cfg.minor;
+		*clustered = cfg.path_hash == PATH_HASH_CLUSTERED;
 		return 0;
 ===
 		return 0;

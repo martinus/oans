@@ -1,8 +1,9 @@
 """Path-identity semantics that the files-table uniqueness constraint enforces.
 
-path_hash is one of two hashes, by the hashfile's version (csum_path() and
-csum_path_clustered(), src/csum.h). These run on a new hashfile, so on the
-clustered one; test_hashfile_compat.py asks the same of 5.0 files.
+path_hash is one of two hashes (csum_path() and csum_path_clustered(),
+src/csum.h; which one: enum path_hash_type, src/dbfile.h). These run on a new
+hashfile, so on the clustered one; test_hashfile_compat.py asks the same of
+files that were made with the other.
 
 These pin the behavior that UNIQUE(path_hash) must preserve versus the old
 UNIQUE(filename): one row per path, path reuse evicts the stale row, and

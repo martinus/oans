@@ -186,6 +186,50 @@ out:
 ===
 >>>
 
+# an upgraded hashfile does not say which path hash it has
+# Not shipped, as the next ones. The run's own handle knows it, every other one
+# and every later run look for the clustered one. Caught by
+# test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+===
+	if (false)
+>>>
+
+# -R notes the path hash in a 5.0 hashfile
+# Which it leaves as it is. Caught by test_dbfile_only_a_scans_open_rebuilds.
+<<<
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+===
+	if (!ret && cfg->path_hash == PATH_HASH_PLAIN)
+>>>
+
+# a new hashfile notes a path hash it does not have
+# Caught by test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+===
+	if (!ret && cfg->minor > 0)
+>>>
+
+# the note of the path hash is not read
+# Every handle after the scan's first one looks for the clustered hash. Caught by
+# the same test.
+<<<
+		if (!val || strcmp(val, PATH_HASH_KEY_PLAIN))
+			cfg->path_hash = PATH_HASH_UNKNOWN;
+===
+		cfg->path_hash = PATH_HASH_CLUSTERED;
+>>>
+
+# a path hash of a later version is the plain one
+# Caught by test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+		if (!val || strcmp(val, PATH_HASH_KEY_PLAIN))
+			cfg->path_hash = PATH_HASH_UNKNOWN;
+===
+>>>
+
 # the end of a run writes back the version it read at the start
 # Not shipped: another oans may have rebuilt the file as its own version
 # meanwhile, whose rows hold the other path hash. Caught by
@@ -235,15 +279,6 @@ out:
 	if (ret && !sqlite3_get_autocommit(db->db))
 ===
 	if (false)
->>>
-
-# a 5.0 file has a place
-# An older oans may have given files the generations it counts as done. Caught by
-# test_dbfile_the_place_of_an_unfinished_pass.
-<<<
-	if (cfg->minor < DB_FILE_MINOR_UNFINISHED)
-		return 0;
-===
 >>>
 
 # a place at or below the watermark is one

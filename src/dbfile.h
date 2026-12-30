@@ -21,21 +21,14 @@ struct dbfile_config;
  * bumped to 5.0 as a deliberate clean break so oans and duperemove never share
  * a version number.
  *
- * The minor says which hash files.path_hash holds: csum_path() in a 5.0 file,
- * csum_path_clustered() in a 5.1 one. A new or rebuilt file gets
- * DB_FILE_MINOR; an existing one of a lower minor is used as it is and keeps
- * its own, for every row must have the same hash.
+ * The minor is 1 for what an oans up to 1.16.1, which works on 5.0 files only,
+ * would misread: another hash in files.path_hash (enum path_hash_type), and the
+ * place of an unfinished whole-file pass (struct dbfile_unfinished), for it
+ * gives new files generations the place counts as done. A scan's open makes a
+ * 5.0 file a 5.1 one by its config alone: the rows stay, their path hash too.
  */
 #define DB_FILE_MAJOR	5
 #define DB_FILE_MINOR	1
-
-/*
- * A file of this minor or a higher one may have the place of an unfinished
- * whole-file pass in its config (struct dbfile_unfinished). An oans up to
- * 1.16.1 works on 5.0 files, does not know it, and gives new files generations
- * the place counts as done.
- */
-#define DB_FILE_MINOR_UNFINISHED	1
 
 /*
  * The highest scan generation (files.dedupe_seq, config dedupe_sequence) a scan
@@ -124,9 +117,9 @@ void dbfile_sqlite_config(void);
  */
 struct dbhandle *dbfile_open_handle(char *filename);
 /*
- * A scan's first open of its hashfile. It alone may start the file over, when
- * this binary cannot use what is in it: another version's, duperemove's, or
- * damaged. The rebuilt file keeps the stored scan configuration and the block
+ * A scan's first open of its hashfile. It alone gives a 5.0 file the newest
+ * version, and may start one over when this binary cannot use what is in it:
+ * another version's, duperemove's, or damaged. The rebuilt file keeps the stored scan configuration and the block
  * size, or takes `blocksize` when -b set it (@blocksize_given).
  */
 struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given);
@@ -229,10 +222,22 @@ struct dbfile_unfinished {
 	struct file_group_key	last;
 };
 
+/*
+ * Which hash of the path files.path_hash holds, the same in every row (csum.h).
+ * A 5.0 file has the plain one. So has a 5.1 file that came from it, and says so
+ * in its config; one that says nothing has the clustered one.
+ */
+enum path_hash_type {
+	PATH_HASH_CLUSTERED,	/* csum_path_clustered() */
+	PATH_HASH_PLAIN,	/* csum_path() */
+	PATH_HASH_UNKNOWN,	/* a value of no version: dbfile_check() refuses it */
+};
+
 struct dbfile_config {
 	unsigned int	blocksize;
 	int		major;
 	int		minor;
+	enum path_hash_type path_hash;
 	char		hash_type[8];
 	/* Generations at or below it had their whole-file pass. */
 	unsigned int	dedupe_seq;
@@ -249,7 +254,7 @@ struct dbfile_config {
 int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
 /*
  * All of it or nothing, in the open transaction if there is one. Not the version
- * and the hash type: the open stores those (dbfile_int.h).
+ * and the two hash types: the open stores those (dbfile_int.h).
  */
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg);
 /*

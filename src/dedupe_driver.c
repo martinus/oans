@@ -901,8 +901,7 @@ static int stream_duplicates(struct dedupe_driver *dd,
 	}
 
 	dd->write_db = db;
-	dd->keeps_place = !inmem &&
-			  dd->config.minor >= DB_FILE_MINOR_UNFINISHED;
+	dd->keeps_place = !inmem;
 	/* The workers' writes go to the run's handle; the phase reads it. */
 	sink = dedupe_sink_hashfile(&hs, db);
 	hs.keep = &dd->away;

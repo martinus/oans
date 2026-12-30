@@ -56,7 +56,7 @@ struct dedupe_driver {
 	/* Taken from the config before the dedupe phase, which moves that. */
 	struct pass_starts	start;
 	/* Whether the next run can know how far a whole-file pass came: not in
-	 * memory, nor in a file an older oans would work on. */
+	 * memory. */
 	bool			keeps_place;
 	/*
 	 * The run's handle, which the watermark is written to. The streaming

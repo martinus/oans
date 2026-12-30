@@ -24,7 +24,7 @@ dedupe_seq (incremental dedupe):
   - Everything that hands out a generation starts above `dbfile_config_top_seq()`: the scan and its `rehash_lone_files()`, and the requeue below. At or below `hi`, a file whose group is before the place is never looked at.
   - The second pass does not run after a failed first one: its last batch would move the watermark past what the first did not load.
   - A split group counts with its last part (`dbfile_file_pass_done()`), a failed load up to the group before it.
-  - No place in memory, nor in a 5.0 file (`hashfile-schema.md`): `dedupe_driver.keeps_place`. That run repeats the pass.
+  - No place in memory: `dedupe_driver.keeps_place`. With a hashfile the scan's open has made it at least 5.1, which 1.16.1 does not work on (`hashfile-schema.md`).
   - A report without `-d` reads it, lists the same two passes and writes nothing.
   - Known limit, costs space only: a run stopped or killed inside a split group (over 65,536 members to load) whose target is new. The older copies are on its storage up to there. If the next run elects an old one, because the target was deleted or because a copy moved onto it got its hole (#475) and ranks higher, only new members load by generation, and the older ones stay on two storages. `read_part()` handles the same loss within a run (`target_new`); across runs it would need the group's state in the config.
   - Pinned by `test_unfinished_pass.py`, `test_file_groups_the_rest_of_a_pass`, `test_dedupe_driver_each_batch_of_the_files_moves_the_place`, `test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one`.

@@ -73,8 +73,8 @@ void checksum_block(char *buf, int len, unsigned char *digest);
  * the full path in the files table's uniqueness index (the path text itself is
  * still stored, since files must be opened by name to dedupe).
  *
- * A hashfile uses one of the two for all its rows, by its format version:
- * csum_path() up to 5.0, csum_path_clustered() from 5.1 on.
+ * A hashfile uses one of the two for all its rows: csum_path_clustered(), or
+ * csum_path() if an oans up to 1.16.1 made it (enum path_hash_type, dbfile.h).
  *
  * The clustered one takes its top 12 bits from the directory above the file's
  * own and the other 52 from the whole path, so a walk's new rows go to index

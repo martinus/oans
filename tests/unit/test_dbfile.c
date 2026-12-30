@@ -216,7 +216,8 @@ static char *db_text(sqlite3 *db)
 		"PRAGMA application_id",
 		"select type, name, sql from sqlite_master order by name",
 		"select keyname, quote(keyval) from config order by keyname",
-		"select id, filename, dedupe_seq from files order by id",
+		"select id, filename, path_hash, dedupe_seq from files "
+		"order by id",
 		"select path from scan_roots order by rowid",
 		"select pattern from scan_excludes order by rowid",
 	};
@@ -256,9 +257,9 @@ static int deny_nth(void *arg, int action, const char *a, const char *b,
 static int prepare_for_a_scan(sqlite3 *db)
 {
 	const struct open_spec spec = { .mode = OPEN_SCAN };
-	int minor;
+	bool clustered;
 
-	return dbfile_prepare(db, "h.db", &spec, &minor);
+	return dbfile_prepare(db, "h.db", &spec, &clustered);
 }
 
 /* What stepping a failure through dbfile_prepare() found. */
@@ -509,6 +510,8 @@ static void damage_make(const char *path, const char *sql)
  */
 MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 #define SET_CONFIG(k, v) "update config set keyval = " v " where keyname = '" k "'"
+#define SET_NOTE(v) "insert into config values ('path_hash_type', " v ")"
+#define NOTE_WHY "has path hashes of a kind this oans does not know\n"
 	static const char blk[] = "its block size is out of range";
 	static const char seq[] = "its dedupe sequence is out of range";
 	static const char fseq[] = "a file's dedupe sequence is out of range";
@@ -530,6 +533,10 @@ MU_TEST(test_dbfile_a_scan_rebuilds_a_damaged_hashfile) {
 		  "Hash db version mismatch (mine: 5.1, file: 5.2)" },
 		{ SET_CONFIG("version_minor", "-1"),
 		  "Hash db version mismatch (mine: 5.1, file: 5.-1)" },
+		{ SET_NOTE("'other'"), NOTE_WHY },
+		{ SET_NOTE("'plainer'"), NOTE_WHY },
+		{ SET_NOTE("null"), NOTE_WHY },
+		{ SET_NOTE("'plain'"), NULL },
 		{ SET_CONFIG("version_minor", "0"), NULL },
 		{ SET_CONFIG("block_size", "4096"), NULL },
 		{ SET_CONFIG("block_size", "5000"), NULL },
@@ -570,8 +577,10 @@ MU_TEST(test_dbfile_only_a_scans_open_rebuilds) {
 		{ "update files set dedupe_seq = -1", NULL },
 		{ "update files set dedupe_seq = 2147483648", NULL },
 		{ SET_CONFIG("version_minor", "0"), NULL },
+		{ SET_NOTE("'plain'"), NULL },
 		{ SET_CONFIG("version_minor", "2"),
 		  "is left as it is; a scan rebuilds it\n" },
+		{ SET_NOTE("'other'"), "is left as it is; a scan rebuilds it\n" },
 		{ "PRAGMA application_id = 0",
 		  "was written by duperemove or an older oans; a scan "
 		  "rebuilds it\n" },
@@ -722,6 +731,8 @@ MU_TEST(test_dbfile_a_file_another_run_rebuilt_meanwhile_stays) {
 		mu_check(!strstr(f.err, "cannot write"));
 	}
 #undef SET_CONFIG
+#undef SET_NOTE
+#undef NOTE_WHY
 }
 
 /*
@@ -884,35 +895,48 @@ static uint64_t stored_path_hash(struct dbhandle *db, const char *path)
 	return dbfile_query_u64(db->db, sql);
 }
 
+#define PLAIN_NOTE "path_hash_type\t'plain'\n"
+
 /*
- * A 5.0 hashfile holds csum_path() of every path, a 5.1 one the clustered hash.
- * Each stays what it is, and whatever writes or looks up a path hash uses the
- * file's own: with the other one, a path that gets a new inode keeps its old
- * row beside the new one, and -R finds nothing. The first row is there before
- * the open, as an earlier run left it.
+ * A 5.0 hashfile holds csum_path() of every path, a new one the clustered hash.
+ * A scan makes a 5.0 one 5.1 and notes in it that the hash is the plain one.
+ * Whatever writes or looks up a path hash, before the scan's open or after it,
+ * uses the file's own: with the other one, a path that gets a new inode keeps
+ * its old row beside the new one, and -R finds nothing. The first row is there
+ * before the open, as an earlier run left it.
  */
 MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 	static const char old[] = "/tree/d/old", new[] = "/tree/d/new";
 	static const struct {
 		const char *sql;	/* what makes it one of that minor */
-		uint64_t (*hash)(const char *path);
 		int minor;
+		bool plain;
 	} cases[] = {
 		{ "update config set keyval = 0 where keyname = "
-		  "'version_minor'", csum_path, 0 },
+		  "'version_minor'", 0, true },
 		/* A creation that died half-way, before 5.1. */
 		{ "delete from config where keyname = 'version_minor'",
-		  csum_path, 0 },
-		{ "select 1", csum_path_clustered, 1 },
+		  0, true },
+		/* 1.16.1 had it open while a scan upgraded it, and wrote its
+		 * version back at the end. */
+		{ "update config set keyval = 0 where keyname = "
+		  "'version_minor'; insert into config values "
+		  "('path_hash_type', 'plain')", 0, true },
+		{ "insert into config values ('path_hash_type', 'plain')",
+		  1, true },
+		{ "select 1", 1, false },
 	};
 
 	mu_check(csum_path(old) != csum_path_clustered(old));
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		uint64_t (*hash)(const char *path) =
+			cases[i].plain ? csum_path : csum_path_clustered;
 		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *admin = NULL;
 		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
 		_cleanup_(dbfile_close_cleanup) struct dbhandle *writer = NULL;
-		_cleanup_(dbfile_close_cleanup) struct dbhandle *report = NULL;
-		_cleanup_(freep) char *row = NULL;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *later = NULL;
+		_cleanup_(freep) char *row = NULL, *text = NULL;
 		struct dbfile_config cfg;
 
 		of_begin(&f);
@@ -920,34 +944,60 @@ MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 		row = g_strdup_printf("%s; insert into files(ino, subvol, "
 			"filename, path_hash, dedupe_seq) values "
 			"(1, 1, '%s', %" PRId64 ", 1);", cases[i].sql, old,
-			(int64_t)cases[i].hash(old));
+			(int64_t)hash(old));
 		sqlite3_close(raw_db(f.path, row));
 
-		report = of_open(&f, OPEN_REPORT, false);
-		mu_check(report != NULL);
-		mu_check(report->clustered_paths == (cases[i].minor == 1));
-		dbfile_close_handle(report);
-		report = NULL;
+		later = of_open(&f, OPEN_REPORT, false);
+		mu_check(later != NULL);
+		mu_check(later->clustered_paths == !cases[i].plain);
+		mu_check(dbfile_get_config(later, &cfg) == 0);
+		mu_assert_int_eq(cases[i].minor, cfg.minor);
+		dbfile_close_handle(later);
+		later = NULL;
+
+		/* -R, which is still at work when a scan upgrades the file. */
+		admin = of_open(&f, OPEN_WRITE, false);
+		mu_check(admin != NULL);
+		mu_check(!*f.err);
+		mu_assert_int_eq(cases[i].minor,
+				 (int)config_u64(admin, "version_minor"));
 
 		db = of_open(&f, OPEN_SCAN, false);
 		mu_check(db != NULL);
 		mu_check(!*f.err);
 		mu_check(dbfile_get_config(db, &cfg) == 0);
 		mu_assert_int_eq(DB_FILE_MAJOR, cfg.major);
-		mu_assert_int_eq(cases[i].minor, cfg.minor);
-		mu_assert_int_eq(cases[i].minor,
+		mu_assert_int_eq(DB_FILE_MINOR, cfg.minor);
+		mu_assert_int_eq(DB_FILE_MINOR,
 				 (int)config_u64(db, "version_minor"));
+		text = of_text(&f);
+		mu_check(!!strstr(text, PLAIN_NOTE) == cases[i].plain);
+		mu_check(!!strstr(text, "path_hash_type") == cases[i].plain);
+		mu_check(rows(db, "files where ino = 1") == 1);
+		mu_check(stored_path_hash(db, old) == hash(old));
 
 		put_row(db, new, 2, 1, 4096, 1);
-		mu_check(stored_path_hash(db, new) == cases[i].hash(new));
+		mu_check(stored_path_hash(db, new) == hash(new));
 		/* Another inode at the old row's path, by the scan's writer. */
 		writer = dbfile_open_scan_writer(f.path);
 		mu_check(writer != NULL);
 		put_row(writer, old, 3, 1, 4096, 1);
 		mu_check(rows(db, "files") == 2);
 		mu_check(rows(db, "files where ino = 1") == 0);
-		mu_check(stored_path_hash(db, old) == cases[i].hash(old));
+		mu_check(stored_path_hash(db, old) == hash(old));
 
+		/* The dedupe phase's own handle, the search pool's, a report. */
+		later = of_open(&f, OPEN_WRITE, false);
+		mu_check(later != NULL);
+		mu_check(later->clustered_paths == !cases[i].plain);
+		dbfile_close_handle(later);
+		later = of_open(&f, OPEN_REPORT, false);
+		mu_check(later != NULL);
+		mu_check(later->clustered_paths == !cases[i].plain);
+
+		mu_check(dbfile_remove_file(admin, old) == 0);
+		mu_check(rows(db, "files") == 1);
+		put_row(admin, old, 4, 1, 4096, 1);
 		mu_check(dbfile_remove_file(db, old) == 0);
 		mu_check(rows(db, "files") == 1);
 		mu_check(rows(db, "files where ino = 2") == 1);
@@ -956,35 +1006,81 @@ MU_TEST(test_dbfile_a_hashfile_keeps_its_path_hash) {
 		 * The end of a run writes the config back, but not what it
 		 * read of the version: the file may be another one's by then.
 		 */
-		cfg.dedupe_seq = 9;
-		cfg.minor = !cases[i].minor;
+		g_free(text);
+		text = of_text(&f);
+		cfg.minor = 0;
+		cfg.path_hash = cases[i].plain ? PATH_HASH_CLUSTERED :
+						 PATH_HASH_PLAIN;
 		cfg.major = DB_FILE_MAJOR + 1;
 		memset(cfg.hash_type, 'x', sizeof(cfg.hash_type));
 		mu_check(dbfile_sync_config(db, &cfg) == 0);
+		g_free(row);
+		row = of_text(&f);
+		mu_check(!strcmp(text, row));
+		cfg.dedupe_seq = 9;
+		mu_check(dbfile_sync_config(db, &cfg) == 0);
 		mu_check(config_u64(db, "dedupe_sequence") == 9);
-		mu_check(config_u64(db, "version_major") == DB_FILE_MAJOR);
-		mu_assert_int_eq(cases[i].minor,
-				 (int)config_u64(db, "version_minor"));
-		mu_check(dbfile_get_config(db, &cfg) == 0);
-		mu_check(!memcmp(cfg.hash_type, HASH_TYPE, sizeof(cfg.hash_type)));
 	}
 }
 
-/* Rebuilt, a 5.0 hashfile is a new one: its version and its hashes are. */
-MU_TEST(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor) {
-	_cleanup_(of_end) struct open_fixture f;
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+/*
+ * The upgrade of a 5.0 hashfile that dies or fails to write anywhere leaves the
+ * 5.0 file. Above all not a 5.1 one without the note that its path hashes are
+ * the plain ones: the next run would look for the others.
+ */
+MU_TEST(test_dbfile_an_upgrade_that_fails_anywhere_leaves_the_5_0_file) {
+	_cleanup_(freep) char *sql = g_strdup_printf(
+		"PRAGMA application_id = 1868656243;"
+		CREATE_TABLE_CONFIG CREATE_TABLE_FILES
+		"insert into config values('version_major', 5), "
+		"('version_minor', 0), ('hash_type', '" HASH_TYPE "'), "
+		"('block_size', 131072), ('dedupe_sequence', 1);"
+		"insert into files(filename, path_hash, dedupe_seq) "
+		"values('/tree/a', %" PRId64 ", 1);",
+		(int64_t)csum_path("/tree/a"));
+	struct deny_result r = deny_each_step(sql);
+	_cleanup_(freep) char *row = g_strdup_printf("1\t/tree/a\t%" PRId64
+		"\t1\n", (int64_t)csum_path("/tree/a"));
+	bool kept = strstr(r.done, row) != NULL;
+	bool minor = strstr(r.done, "version_minor\t1\n") != NULL;
+	bool note = strstr(r.done, PLAIN_NOTE) != NULL;
 
-	of_begin(&f);
-	damage_make(f.path, "update config set keyval = 0 where keyname in "
-			    "('version_minor', 'block_size')");
-	db = of_open(&f, OPEN_SCAN, false);
-	mu_check(db != NULL);
-	mu_check(rows(db, "files") == 0);
-	mu_assert_int_eq(DB_FILE_MINOR, (int)config_u64(db, "version_minor"));
-	put_row(db, "/tree/d/a", 1, 1, 4096, 1);
-	mu_check(stored_path_hash(db, "/tree/d/a") ==
-		 csum_path_clustered("/tree/d/a"));
+	g_free(r.done);
+	mu_check(kept);
+	mu_check(minor);
+	mu_check(note);
+	CHECK_DENY(r, 40);
+}
+
+/*
+ * Rebuilt, a hashfile is a new one: its version and its hashes are, also when
+ * the old one was a 5.0 file, or had been. The note of that must not stay.
+ */
+MU_TEST(test_dbfile_a_rebuilt_hashfile_has_the_newest_format) {
+	static const char *const cases[] = {
+		"update config set keyval = 0 where keyname in "
+		"('version_minor', 'block_size')",
+		"insert into config values ('path_hash_type', 'plain'); "
+		"update config set keyval = 0 where keyname = 'block_size'",
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		_cleanup_(of_end) struct open_fixture f;
+		_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+
+		of_begin(&f);
+		damage_make(f.path, cases[i]);
+		db = of_open(&f, OPEN_SCAN, false);
+		mu_check(db != NULL);
+		mu_check(rows(db, "files") == 0);
+		mu_assert_int_eq(DB_FILE_MINOR,
+				 (int)config_u64(db, "version_minor"));
+		mu_check(rows(db, "config where keyname = 'path_hash_type'")
+			 == 0);
+		put_row(db, "/tree/d/a", 1, 1, 4096, 1);
+		mu_check(stored_path_hash(db, "/tree/d/a") ==
+			 csum_path_clustered("/tree/d/a"));
+	}
 }
 
 /* A VACUUM moves the schema version, which nothing else here does. */
@@ -3185,7 +3281,6 @@ MU_TEST(test_dbfile_the_place_of_an_unfinished_pass) {
 		"delete from config where keyname = 'file_pass_sequence'",
 		"delete from config where keyname = 'file_pass_size'",
 		"delete from config where keyname = 'file_pass_digest'",
-		SET("version_minor", "0"),	/* an old oans may have run */
 	};
 	static const char *const a_place[] = {
 		SET("file_pass_sequence", "4"),
@@ -3454,6 +3549,25 @@ static char *golden_dump(const char *path, char **err)
 	}
 	g_string_append(out,
 			"\n[config: added by an unfinished whole-file pass]\n");
+	ok = ok && golden_rows(db->db, out,
+			       GOLDEN_CONFIG_SQL(GOLDEN_NEW_KEYS), err);
+
+	/* And one that was a 5.0 file. */
+	ok = ok && golden_exec(db->db, "insert into golden_keys select keyname "
+			       "from main.config where " GOLDEN_IS_NEW_KEY, err);
+	ok = ok && golden_exec(db->db, "update config set keyval = 0 where "
+			       "keyname = 'version_minor'", err);
+	if (ok) {
+		struct dbhandle *scan = dbfile_open_scan_handle((char *)path,
+								false);
+
+		if (!scan) {
+			*err = g_strdup("dbfile_open_scan_handle() failed");
+			ok = false;
+		}
+		dbfile_close_handle(scan);
+	}
+	g_string_append(out, "\n[config: added by a scan of a 5.0 file]\n");
 	ok = ok && golden_rows(db->db, out,
 			       GOLDEN_CONFIG_SQL(GOLDEN_NEW_KEYS), err);
 
