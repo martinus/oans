@@ -1055,9 +1055,10 @@ static struct filerec *fk_rec(int i)
 
 /*
  * Load fake files idx[0..n) into batch `b` as one group, idx[0] first (the
- * target): whole-file with poff 0 and of `len` bytes at the scan, as
- * the whole-file pass loads them, or an extent at offset 0 with each member's first physical address, as the scan
- * stored it. `tag` keeps groups of one length apart.
+ * target): whole-file with poff 0 and of `len` bytes at the scan, as the
+ * whole-file pass loads them, or an extent at offset 0 with each member's first
+ * physical address, as the scan stored it. `tag` keeps groups of one length
+ * apart.
  */
 static void fk_group(struct dedupe_batch *b, bool whole_file,
 		     unsigned char tag, const int *idx, unsigned int n,

@@ -314,8 +314,9 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 
 /*
  * Close the dedupe phase: drain every in-flight batch (reaping in order, so the
- * watermarks land on the last completed batch), tear down the pool, and return the figures for one summary spanning the whole phase. This
- * prints nothing; the front end prints the report (dedupe_report_print()).
+ * watermarks land on the last completed batch), tear down the pool, and return
+ * the figures for one summary spanning the whole phase. This prints nothing; the
+ * front end prints the report (dedupe_report_print()).
  */
 struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)
 {

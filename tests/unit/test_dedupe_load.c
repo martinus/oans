@@ -1698,8 +1698,9 @@ static bool sink_fails(struct dbhandle *db, int64_t id, bool whole_file)
 
 /*
  * #475: the holes files got or lost are written when the phase is over, not
- * before: they rank a group's members, which may elect again in the phase. In one transaction, the last
- * report of a file winning, and nothing else of a row changes.
+ * before: they rank a group's members, which may elect again in the phase. In
+ * one transaction, the last report of a file winning, and nothing else of a row
+ * changes.
  */
 MU_TEST(test_dedupe_sink_hashfile_writes_the_holes_at_the_end) {
 	_cleanup_(sink_fixture_end) struct dbhandle *db = memdb();

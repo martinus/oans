@@ -2405,10 +2405,11 @@ MU_TEST(test_prop_stored_extents_come_back_where_they_were_put) {
 
 /*
  * The dedupe-phase row walks (dbfile_each_dupe_*, dbfile_file_pass_next()), with
- * no model at all: the rows in the order they are handed over. That order is the target election
- * (#197, #265, #279) - dedupe_load.c appends, and the dedupe takes a group's
- * first member as its target - so a walk that sorted, or a query that lost a
- * key, would hand the dedupe a different target with every row still there.
+ * no model at all: the rows in the order they are handed over. That order is the
+ * target election (#197, #265, #279) - dedupe_load.c appends, and the dedupe
+ * takes a group's first member as its target - so a walk that sorted, or a query
+ * that lost a key, would hand the dedupe a different target with every row still
+ * there.
  *
  * Each fixture is built so that every weaker order answers differently: ids,
  * generations, rowids and offsets disagree with one another. Rows use their own

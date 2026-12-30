@@ -225,8 +225,9 @@ flow shape the transitions:
    `process_duplicates()` first loads and dedupes the identical files, then loops
    over windows of generations; each does: load extent hashes → dedupe extents →
    (partial mode) **block-level extent search** (`find_additional_dedupe` /
-   `psearch`) → dedupe what it found. That searching recurs *inside* the dedupe phase and interleaves with
-   the actual deduping, so it can't be a clean separate stage before dedupe.
+   `psearch`) → dedupe what it found. That searching recurs *inside* the dedupe
+   phase and interleaves with the actual deduping, so it can't be a clean separate
+   stage before dedupe.
    Instead it shows up as a sub-activity on the dedupe stage's **numbers** (§6) while
    the `dedupe` spinner stays lit.
 

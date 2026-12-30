@@ -258,9 +258,9 @@ class RetryFailedTest(RetryTest):
 class ChangedTargetTest(RetryTest):
     """The target of a group is not the file it was any more.
 
-    Each part of the group then settles on a target of its own, like for one that will not
-    open. The runs here scan none of the tree, so no scan rehashes the changed
-    file and takes it out of the group: the dedupe has to.
+    Each part of the group then settles on a target of its own, like for one that
+    will not open. The runs here scan none of the tree, so no scan rehashes the
+    changed file and takes it out of the group: the dedupe has to.
     """
 
     def dedupe_stale(self, env=None):

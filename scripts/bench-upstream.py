@@ -20,10 +20,11 @@ cold `-dr` rerun, and records `btrfs filesystem du` of the copy after each.
 Each run goes through scripts/rss-trace.py (wall, user, sys, peak RSS, block
 I/O, an RSS timeline). Per run it also records what the report lists (see
 report_summary(): both tools print an extent group once per window, and
-duperemove a whole-file one too, so groups are also counted once by id; the summary's group columns are those) and stderr
-grouped by message with paths and numbers masked. duperemove prints its scan
-errors on stdout, inside the report: grep the .out for them. A dedupe round
-waits for idle disks after each copy and delete (settle()). Results:
+duperemove a whole-file one too, so groups are also counted once by id; the
+summary's group columns are those) and stderr grouped by message with paths and
+numbers masked. duperemove prints its scan errors on stdout, inside the report:
+grep the .out for them. A dedupe round waits for idle disks after each copy and
+delete (settle()). Results:
 OUT/runs.jsonl, a summary table (medians) on stdout, OUT/<run>.{out,err,tsv};
 `--summary` reprints it, re-reading the reports.
 

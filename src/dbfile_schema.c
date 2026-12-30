@@ -1173,12 +1173,13 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  *
  * Stable only if every window picks the same member (#279): up to two batches
  * are in flight, and a window whose target an earlier window is still moving
- * strands its copies on storage nothing frees. The first window used to take the lowest file id and every
- * later one the older copy with the lowest rowid; rowids follow hashing order,
- * and a large file listed first is hashed last. Both now take the smallest
- * (generation, file id, rowid). The earliest generation's member is in the
- * first window that has the group, and in every later window it is an older
- * copy; a copy that arrives later, in this run or the next, never outranks it.
+ * strands its copies on storage nothing frees. The first window used to take the
+ * lowest file id and every later one the older copy with the lowest rowid;
+ * rowids follow hashing order, and a large file listed first is hashed last.
+ * Both now take the smallest (generation, file id, rowid). The earliest
+ * generation's member is in the first window that has the group, and in every
+ * later window it is an older copy; a copy that arrives later, in this run or
+ * the next, never outranks it.
  *
  * Extents whose file is a whole-file dup-group member (EXTENTS_LEFT_OUT) are
  * excluded *statically*, everywhere `extents` is read. The whole-file pass

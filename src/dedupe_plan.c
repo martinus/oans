@@ -97,7 +97,8 @@ static void add_shared_extents_post(const struct dedupe_io_ops *io,
  * why (#186).
  *
  * 0 means it is not known where the range is, or that it is in several places:
- * whole-file groups load that way (the scan stores no address for a whole file) and lean entirely on the exact check.
+ * whole-file groups load that way (the scan stores no address for a whole file)
+ * and lean entirely on the exact check.
  */
 static bool plan_cull_by_poff(const struct extent *target,
 			      const struct extent *member)

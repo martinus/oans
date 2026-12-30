@@ -467,8 +467,9 @@ static bool row_batch_has_inode(const struct scan_row_batch *b, uint64_t ino,
 
 /*
  * The dedupe generation for the next file this run hashes. Starts one above all
- * that a dedupe has been at, finished or not, and steps every --batchsize files, so a long scan is broken
- * into generations the dedupe phase can process incrementally.
+ * that a dedupe has been at, finished or not, and steps every --batchsize files,
+ * so a long scan is broken into generations the dedupe phase can process
+ * incrementally.
  *
  * Consumer thread only, hence no lock.
  */
