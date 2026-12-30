@@ -1577,7 +1577,8 @@ MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
 
 		io.ioctl = dd_ioctl;
 		dd[fails] = (struct dedupe_driver){
-			.start = { 4, 4, 4 }, .write_db = db, .sink = &hs,
+			.start = { .files = 4, .extents = 4, .blocks = 4 },
+			.write_db = db, .sink = &hs,
 		};
 		scratch_make(dir, "marks");
 		for (unsigned int i = 0; i < 4; i++) {
@@ -1802,7 +1803,8 @@ MU_TEST(test_dedupe_driver_each_window_is_done_with_its_last_batch) {
 		struct dedupe_io_ops io = dedupe_io_sys;
 		struct dedupe_phase phase = {0};
 		struct dedupe_driver dd = {
-			.start = { 7, 2, partial ? 4 : PASS_LEFT_OUT },
+			.start = { .files = 7, .extents = 2,
+				   .blocks = partial ? 4 : PASS_LEFT_OUT },
 			.write_db = db, .sink = &hs,
 		};
 		struct capture c;
