@@ -2,8 +2,8 @@
 """Hermetic tests of what sweep.py keeps between two sweeps. No build and no
 mutation run: a stand-in for mutate.py answers in a throwaway git repo.
 
-A kept result that is wrong hides a hole in the tests, so each case here is one of
-when it may be used: nothing changed, only the tests changed, anything else did.
+A kept result that is wrong hides a hole in the tests, so it may be used only when
+nothing changed that decides a verdict.
 """
 
 import contextlib
@@ -28,10 +28,9 @@ import json, os, sys
 argv = sys.argv[1:]
 open("asked", "a").write(" ".join(argv[2:4]) + "\\n")
 known = open("tests/unit/test_a.c").read()
-lines = argv[3].split(",") if argv[2] == "--lines" else ["1", "2", "3"]
 json.dump({"results": [
     {"line": int(n), "name": m, "verdict": "caught" if m + n in known else "survived"}
-    for n in lines for m in ("x", "y")]}, open(argv[argv.index("--json") + 1], "w"))
+    for n in "123" for m in ("x", "y")]}, open(argv[argv.index("--json") + 1], "w"))
 """
 
 
@@ -78,26 +77,8 @@ class Kept(unittest.TestCase):
         self.assertIn("6 mutants, 3 not noticed (as before, nothing changed)", again)
         self.assertEqual(first.splitlines()[1:], again.splitlines()[1:])
 
-    def test_new_tests_are_asked_about_the_survivors_only(self):
-        self.sweep()
-        self.write("tests/unit/test_a.c", "x1 y1 x2 y2 x3\n")
-        asked, out = self.sweep()
-        self.assertEqual(["--lines 2,3"], asked)
-        self.assertIn("6 mutants, 1 not noticed, 3 of an earlier sweep asked again", out)
-        self.assertIn("src/a.c:3  survived  y  | three", out)
-        # And that is what is kept now.
-        asked, out = self.sweep()
-        self.assertEqual([], asked)
-        self.assertIn("1 not noticed", out)
-
-    def test_a_weakened_test_shows_on_the_lines_asked(self):
-        self.sweep()
-        self.write("tests/unit/test_a.c", "x1 y1 y2\n")
-        _, out = self.sweep()
-        self.assertIn("src/a.c:2  survived  x  | two", out)
-
     def test_anything_else_sweeps_from_the_start(self):
-        for name in ("src/a.c", "src/b.h", "src/new.h", "Makefile"):
+        for name in ("src/a.c", "src/b.h", "src/new.h", "tests/unit/test_a.c", "Makefile"):
             with self.subTest(name):
                 self.sweep()
                 self.write(name, "one\ntwo\nthree\nfour\n")

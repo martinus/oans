@@ -21,6 +21,7 @@ process group, so a hung oans or test binary under make goes with it.
 """
 
 import io
+import itertools
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,7 +42,7 @@ MAKEFILE = """\
 # Only CC=clang hangs (the clang leg); DEBUG=1 fails (the debug leg).
 oans test-build lint-arch:
 \t@if [ "$(CC)" = "gcc -fPIE" ] && [ -n "$$GATES_TEST_BROKEN" ]; then \\
-\t\tsleep 1; $(MAKE) a.o COMPILE.c='echo "src/a.c:3:1: error: expected"; false'; exit; fi
+\t\tsleep 1; echo "src/a.c:3:1: error: expected"; exit 1; fi
 \t@if [ "$(CC)" = clang ]; then sleep 300 & echo $$! >> "$$GATES_TEST_PIDS"; wait; fi
 test:
 \t@[ -z "$(DEBUG)" ] || { echo 'make test: failing on purpose'; exit 3; }
@@ -72,7 +74,6 @@ class GatesBudgetTest(unittest.TestCase):
         (repo / "scripts" / "verify.sh").write_text(VERIFY)
         (repo / "scripts" / "verify.sh").chmod(0o755)
         (repo / "Makefile").write_text(MAKEFILE)
-        (repo / "a.c").touch()      # make's own rule for it: [<builtin>: a.o]
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(git[:3] + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "."], check=True)
@@ -132,11 +133,10 @@ class GatesBudgetTest(unittest.TestCase):
                           "verify": "STOPPED"},
                          {k: v[0] for k, v in self.rows(out).items()}, out)
         self.assertIn("src/a.c:3:1: error: expected", out)
-        self.assertRegex(out, r"\[<builtin>: a\.o\] Error")
         self.assertIn("gates: pie does not build, so the rest was stopped", out)
         self.assert_no_sleeper_left()
 
-        rc, out, _ = self.run_gates(*legs, "--keep-going", "--budget", str(BUDGET),
+        rc, out, _ = self.run_gates(*legs, "--keep-going", "--budget", str(KILL_GRACE + 2),
                                     GATES_TEST_BROKEN="1")
         self.assertEqual(1, rc, out)
         self.assertEqual("TIMEOUT", self.rows(out)["clang"][0], out)
@@ -152,8 +152,11 @@ if __name__ == "__main__":
     # Quiet on success, like the other self-tests, and a real exit status.
     buf = io.StringIO()
     tests = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
-    result_ = unittest.TextTestRunner(verbosity=2, stream=buf).run(tests)
-    if not result_.wasSuccessful():
+    # Side by side: nearly all of their time is waiting, and they share nothing.
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(
+            unittest.TextTestRunner(verbosity=2, stream=buf).run, itertools.chain(*tests)))
+    if not all(r.wasSuccessful() for r in results):
         sys.stderr.write(buf.getvalue())
         sys.exit(1)
-    print(f"gates-selftest: {result_.testsRun} tests, leg time limits on a fixture repo")
+    print(f"gates-selftest: {len(results)} tests, leg time limits on a fixture repo")

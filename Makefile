@@ -292,15 +292,13 @@ VGLOGDIR = $(CURDIR)/.vglogs
 # to 65 s on a CI runner, so one counts as hung later than in a plain run.
 integration-valgrind: export OANS_TEST_TIMEOUT ?= 300
 # Memcheck is bound by the CPU, unlike the suite itself: a worker per core, for
-# the extent-layout tests too (tests/run.py --serial-jobs).
-VG_JOBS ?= $(shell n=$$(nproc); [ $$n -gt 8 ] || n=8; echo $$n)
+# the extent-layout tests too.
+integration-valgrind: TEST_JOBS = $(shell n=$$(nproc); [ $$n -gt 8 ] || n=8; echo $$n)
 integration-valgrind: oans
 	@command -v valgrind >/dev/null 2>&1 || { echo "valgrind not installed"; exit 1; }
 	rm -rf $(VGLOGDIR) && mkdir -p $(VGLOGDIR)
 	OANS_VG_LOGDIR=$(VGLOGDIR) DUPEREMOVE=tests/valgrind-wrap.sh python3 tests/run.py \
-		-j $(VG_JOBS) --serial-jobs $(VG_JOBS) \
-		$(if $(TEST_DURATIONS),--durations=$(TEST_DURATIONS)) \
-		$(if $(TEST_SHARD),--shard $(TEST_SHARD))
+		$(TEST_RUN_ARGS) --pool-serial $(if $(TEST_SHARD),--shard $(TEST_SHARD))
 	@if find $(VGLOGDIR) -type f -size +0c | grep -q .; then \
 		echo "=== valgrind reported errors/leaks ==="; \
 		find $(VGLOGDIR) -type f -size +0c -exec cat {} +; \

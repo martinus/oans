@@ -1,6 +1,6 @@
 """tests/run.py's per-test timeout: a hung test is a FAIL naming it, the rest
 of the suite still runs, and the hung test's processes are gone. And
---serial-jobs: a layout test that fails beside others is asked again, alone.
+--pool-serial: a layout test that fails beside others is asked again, alone.
 
 Without it a hang wedged the whole suite: a verify run sat until the Bash
 tool's 10-minute limit cut it off, and the FAIL already in its log was read
@@ -132,8 +132,8 @@ class RunnerTimeoutTest(DuperemoveTest):
         return proc.stdout
 
     def test_a_layout_test_that_fails_beside_others_is_run_again_alone(self):
-        out = self.run_serial("--serial-jobs", "2")
-        self.assertIn("2 of 3 extent-layout tests failed side by side, once more alone", out)
+        out = self.run_serial("--pool-serial")
+        self.assertIn("2 of 3 extent-layout tests failed beside others, once more alone", out)
         self.assertRegex(out, r"test_a_fails_beside_others .*\.\.\. ok")
         self.assertIn("Ran 3 tests", out)
         self.assertIn("FAILED (failures=1, errors=0", out)
@@ -141,7 +141,7 @@ class RunnerTimeoutTest(DuperemoveTest):
 
     def test_an_ordinary_run_asks_once(self):
         out = self.run_serial()
-        self.assertNotIn("side by side", out)
+        self.assertNotIn("once more alone", out)
         self.assertIn("FAILED (failures=2, errors=0", out)
 
 

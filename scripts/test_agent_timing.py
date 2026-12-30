@@ -101,15 +101,18 @@ class Parsers(unittest.TestCase):
                       at.hand_rolled("for f in a b; do\n python3 scripts/mutate/mutate.py --file src/$f.c --diff; done"))
 
     def test_long_checks(self):
-        ran = lambda cmd: sorted(at.long_checks([call(command=cmd)]))
+        ran = lambda cmd: sorted(k for k, v in at.long_checks([call(command=cmd)]).items() if v)
         self.assertEqual(["gates.sh, all legs"], ran("scripts/gates.sh --ab 2>&1 | tail"))
         self.assertEqual([], ran("scripts/gates.sh --legs clang; scripts/gates.sh --status"))
-        self.assertEqual(["sweep.py (mutants)"], ran("python3 scripts/mutate/sweep.py --file src/a.c"))
+        self.assertEqual([], ran("sed -n 1,60p scripts/gates.sh; grep x scripts/bench.py; "
+                                 "git diff -- scripts/mutate/sweep.py; scripts/fresh-sweep.py --help"))
+        self.assertEqual(["mutant sweep"], ran("python3 scripts/mutate/sweep.py --file src/a.c"))
+        self.assertEqual(["random trees"], ran("source x\ntimeout 90 scripts/fresh-sweep.py --grow"))
         self.assertEqual(["random trees"], ran("python3 sweep.py --bins new -n 900 -j 30"))
         self.assertEqual(["gates.sh, all legs", "integration-valgrind"],
                          ran("scripts/gates.sh && make integration-valgrind"))
-        self.assertEqual(["mutate.py --bugs in a loop"],
-                         ran("for f in a b; do\n scripts/mutate/mutate.py --bugs $f.txt; done"))
+        self.assertIn("mutate --bugs in a loop", at.hand_rolled(
+            "for f in a b; do\n scripts/mutate/mutate.py --bugs $f.txt; done"))
 
     def test_fail_causes(self):
         cases = {

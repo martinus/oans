@@ -137,9 +137,12 @@ flock -n 9 || { echo "gates: another run holds $root/lock; wait for it" >&2; exi
 ignored=$(mktemp)
 trap 'rm -f "$ignored"' EXIT
 # Ctrl+C: each leg's `timeout` leads its own process group; kill those too.
-kill_legs() {
+term_legs() {
 	local f
 	for f in "$root"/*.pid; do [ -f "$f" ] && kill -TERM -- "-$(cat "$f")" 2>/dev/null; done
+}
+kill_legs() {
+	term_legs
 	echo "gates: interrupted" >&2
 	exit 130
 }
@@ -184,41 +187,26 @@ mut_count=$(wc -w <<<"$mut_files")
 mut_total=$(find scripts/mutate/bugs -name '*.txt' 2>/dev/null | wc -l)
 [ "$mut_total" -gt 0 ] || mut_total=1
 
+# A leg's build step ends it with a status of its own.
+NO_BUILD="exit 99"
 leg_cmd() {
 	case "$1" in
-	gcc) echo "$MK WERROR=1 oans test-build && make lint && LINT_ARCH_REQUIRED=1 make lint-arch && make test && $NO_REFLINK_UNIT" ;;
-	clang) echo "$MK WERROR=1 CC=clang oans test-build && make WERROR=1 CC=clang test" ;;
-	pie) echo "$MK WERROR=1 CC='gcc -fPIE' oans && LINT_ARCH_REQUIRED=1 make CC='gcc -fPIE' lint-arch" ;;
-	debug) echo "$MK WERROR=1 DEBUG=1 test" ;;
-	asan) echo "$MK SANITIZE=address,undefined CC=clang test" ;;
-	tsan) echo "$MK SANITIZE=thread CC=clang test && ! grep -q 'WARNING: ThreadSanitizer' \"\$LOG\"" ;;
-	valgrind) echo "$MK test-build && $CI_VALGRIND" ;;
+	gcc) echo "$MK WERROR=1 oans test-build || $NO_BUILD; make lint && LINT_ARCH_REQUIRED=1 make lint-arch && make test && $NO_REFLINK_UNIT" ;;
+	clang) echo "$MK WERROR=1 CC=clang oans test-build || $NO_BUILD; make WERROR=1 CC=clang test" ;;
+	pie) echo "$MK WERROR=1 CC='gcc -fPIE' oans || $NO_BUILD; LINT_ARCH_REQUIRED=1 make CC='gcc -fPIE' lint-arch" ;;
+	debug) echo "$MK WERROR=1 DEBUG=1 test-build || $NO_BUILD; make WERROR=1 DEBUG=1 test" ;;
+	asan) echo "$MK SANITIZE=address,undefined CC=clang test-build || $NO_BUILD; make SANITIZE=address,undefined CC=clang test" ;;
+	tsan) echo "$MK SANITIZE=thread CC=clang test-build || $NO_BUILD; make SANITIZE=thread CC=clang test && ! grep -q 'WARNING: ThreadSanitizer' \"\$LOG\"" ;;
+	valgrind) echo "$MK test-build || $NO_BUILD; $CI_VALGRIND" ;;
 	mutation)
 		if [ "$mut_count" = 0 ]; then echo "echo 'no bug file targets a changed source'"; return; fi
 		echo "python3 scripts/mutate/replay.py --lanes $J $mut_files" ;;
-	sweep) echo "$MK oans && make fresh-sweep" ;;
+	sweep) echo "$MK oans || $NO_BUILD; make fresh-sweep" ;;
 	verify) echo "scripts/verify.sh || { echo '=== verify failed, retrying once ==='; echo RETRIED > \"\$LOG.retry\"; scripts/verify.sh; }" ;;
-	ab) echo "$MK oans && python3 scripts/ab-compare.py --base $basebin --new ./oans" ;;
+	ab) echo "$MK oans || $NO_BUILD; python3 scripts/ab-compare.py --base $basebin --new ./oans" ;;
 	perf) echo "make -j$J oans && python3 scripts/bench.py -p realistic,many --warm -r 5 --bin base=$basebin --bin new=./oans" ;;
 	*) return 1 ;;
 	esac
-}
-
-# Is this the log of a compiler or linker error? Make names the target it could
-# not make, after Makefile:<line> or <builtin>; `test` is the suite, not a build.
-does_not_build() {
-	grep -qE '(^|[ :])(fatal )?error: |undefined reference to|multiple definition of' "$1" &&
-		grep -qE '^make.*\*\*\* \[[^]]*: ([^] ]+\.o|oans|test-build)\]' "$1"
-}
-
-# After the first leg whose build failed: end the others. Each gets a mark, for
-# what `timeout` exits with after a TERM of ours differs between machines.
-stop_others() {
-	local f
-	echo "$1" > "$root/stopped-by"
-	for f in "$root"/*.pid; do
-		[ -f "$f" ] && touch "${f%.pid}.stopped" && kill -TERM -- "-$(cat "$f")" 2>/dev/null
-	done
 }
 
 run_leg() {
@@ -244,14 +232,17 @@ run_leg() {
 	(cd "$dir" && exec timeout -k $KILL_GRACE "$limit" bash -c "$(leg_cmd "$leg")") >"$LOG" 2>&1 9>&- &
 	echo $! > "$root/$leg.pid"
 	# Stopped between the check above and the line before: nobody saw the pid.
-	[ -f "$root/stopped-by" ] && touch "$root/$leg.stopped" && kill -TERM -- "-$!" 2>/dev/null
+	[ -f "$root/stopped-by" ] && kill -TERM -- "-$!" 2>/dev/null
 	wait $!
 	rc=$?
 	rm -f "$root/$leg.pid"
-	if [ $rc != 0 ] && [ -f "$root/$leg.stopped" ]; then
+	# Not by its status: what `timeout` exits with after our TERM differs
+	# between machines.
+	if [ $rc != 0 ] && [ -f "$root/stopped-by" ]; then
 		rc=stopped
-	elif [ $rc != 0 ] && [ $keep_going = 0 ] && [ ! -f "$root/stopped-by" ] && does_not_build "$LOG"; then
-		stop_others "$leg"
+	elif [ $rc = 99 ] && [ $keep_going = 0 ]; then
+		echo "$leg" > "$root/stopped-by"
+		term_legs
 	fi
 	echo "$rc $(( $(date +%s) - t0 )) $limit" > "$root/$leg.rc"
 }
@@ -285,7 +276,7 @@ if [ $ab = 1 ] || [ $perf = 1 ]; then
 fi
 [ $ab = 1 ] && legs="$legs ab"
 [ $perf = 1 ] && legs="$legs perf"
-rm -f "$root"/*.rc "$root"/*.pid "$root"/*.stopped "$root/stopped-by"
+rm -f "$root"/*.rc "$root"/*.pid "$root/stopped-by"
 
 echo "gates: tree ${tree:0:12} = HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD && echo '' || echo ' + uncommitted'), base $(git rev-parse --short "$base"), budget ${budget}s, mirrors in $root"
 pids=()

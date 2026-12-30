@@ -13,14 +13,13 @@ You review one oans branch (a C duperemove fork: dedupes via FIDEDUPERANGE, hash
 - Read `CLAUDE.md` and every rule file whose `paths:` cover a changed file: `git diff --name-only origin/main...HEAD`, then `grep -l` each name in `.claude/rules/*.md`.
 - A base binary to compare behaviour with: `BASE=$(scripts/bench.py --print-build origin/main)`, cached per commit.
 - The implementer already ran `scripts/gates.sh`; do not rerun the full matrix. Run single legs (`scripts/gates.sh --legs asan`) or `scripts/ab-compare.py` only to test a specific suspicion. From the review worktree gates.sh uses its own mirrors (set `OANS_GATES_DIR` to a scratch dir to keep them out of `~/.cache`), but it shares the CPU with any other run.
-- CI runs `make integration-valgrind` and the xfs legs on the PR: do not run them here.
 - A large diff may be split across subagents by subject (for example one per rule file group or module); give each the same checks and merge their findings.
 
 # Random trees
 
 For a change to generations, elections, or which rows a pass reads.
 
-- Use `scripts/fresh-sweep.py` with a `--seed` of your own: default mode, `--partial --lost-ok 5`, and `--grow` for stopped runs. A shape it lacks is a new mode of it (write the patch into the report), not a script of your own: a reviewer's private one ran 45 minutes for a bug that `--grow` now finds in 12 seconds.
+- Use `scripts/fresh-sweep.py` with a `--seed` of your own: default mode, `--partial --lost-ok 5`, and `--grow` for stopped runs. A shape it lacks is a new mode of it (write the patch into the report), not a script of your own: a reviewer's private one ran 45 minutes for a bug that `--grow` now finds in 9 seconds.
 - At most 15 minutes in all, sized by a first run of 200 trees. Run the branch's binary only; `--base BIN` asks the other one about the bad trees alone. Running every tree under four binaries took four times as long.
 - Read the code first and aim the trees at what you suspect. Once a bug reproduces, stop: report the tree's number and the code path. More seeds add nothing to a finding, and the fix needs a new run anyway.
 

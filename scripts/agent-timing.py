@@ -74,7 +74,6 @@ KINDS = [
              r"\bfor [^\n]*;?\s*do\b[^\n]*\bsleep [1-9]\d"),
     ("gates", r"scripts/gates\.sh"),
     ("bench", r"scripts/(bench[-\w]*|rss-trace)\.py|/var/tmp/oans-bench/|heaptrack|/usr/bin/time|perf (record|stat)"),
-    ("valgrind", r"integration-valgrind"),
     ("mutation", r"mutate\.py|mutate/sweep\.py|mutation-replay|replay\.py"),
     # A review's own sweep.py too: 45 minutes of one read as mutation time.
     ("random trees", r"sweep\.py|make fresh-sweep"),
@@ -281,6 +280,7 @@ FAIL_CAUSES = [
 # Steps agents keep writing by hand: candidates for a script.
 HAND_ROLLED = [
     ("mutate --diff in a loop", re.compile(r"\bfor \w+ in .*mutate\.py[^\n]*--diff", re.S)),
+    ("mutate --bugs in a loop", re.compile(r"\bfor \w+ in .*mutate\.py[^\n]*--bugs", re.S)),
     ("drop_caches", r"drop_caches"),
     ("/usr/bin/time", r"/usr/bin/time\b"),
     ("DUPEREMOVE_SCAN_STATS", r"DUPEREMOVE_SCAN_STATS"),
@@ -298,23 +298,24 @@ HAND_ROLLED = [
 # ends with no report (#413).
 BRIEF_WAIT = re.compile(r"run_in_background|end your turn|completion notice|wait for the", re.I)
 
-GATES_RUN = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*(?:time\s+|timeout\s+\S+\s+|[A-Z_]+=\S*\s+)*"
-                       r"\S*scripts/gates\.sh\b([^;&|\n]*)")
+# Where a command starts, so that reading a script is not running it.
+INVOKED = (r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*"
+           r"(?:time\s+|timeout\s+\S+\s+|[A-Z_]+=\S*\s+|python3?\s+)*")
+GATES_RUN = re.compile(INVOKED + r"\S*scripts/gates\.sh\b([^;&|\n]*)")
 GATES_TREE = re.compile(r"gates: tree ([0-9a-f]{12}) = HEAD")
 GATES_DONE = re.compile(r"gates: (PASS|FAIL) \((\d+)s\)")
 CUT = re.compile(r"did not complete within|^Exit code 124\b")
 BASH_LIMIT = 590     # a foreground Bash call ends at 600 s
 
-# Checks that take minutes. One final head needs each once, and CI does the
-# first of them: five runs of it were 54 minutes of one session.
-LONG_CHECKS = [
-    ("integration-valgrind", r"\bmake\b[^\n;&|]*\bintegration-valgrind\b"),
-    ("gates.sh, all legs", r"scripts/gates\.sh\b(?![^\n;&|]*--(legs|status|help))"),
-    ("sweep.py (mutants)", r"mutate/sweep\.py\b(?![^\n;&|]*--help)"),
-    ("mutate.py --bugs in a loop", re.compile(r"\bfor \w+ in .*mutate\.py[^\n]*--bugs", re.S)),
-    ("random trees", r"(?<!mutate/)\b[\w-]*sweep\.py\b(?![^\n;&|]*--help)[^\n;&|]* -n"),
-    ("bench", r"scripts/bench[-\w]*\.py\b(?![^\n;&|]*--(help|print-build))"),
-]
+# Checks that take minutes, beside the gates (gate_runs()). One final head needs
+# each once, and CI does the first of them.
+LONG_CHECKS = [(name, re.compile(INVOKED + rx + r"(?![^\n;&|]*--(help|print-build)\b)"))
+               for name, rx in (
+    ("integration-valgrind", r"make\b[^\n;&|]*\bintegration-valgrind\b"),
+    ("mutant sweep", r"\S*(mutate/sweep\.py|mutate\.py\b[^\n;&|]*--diff)\b"),
+    ("random trees", r"((?!\S*mutate/)\S*sweep\.py|make\b[^\n;&|]*\bfresh-sweep)\b"),
+    ("bench", r"\S*scripts/bench[-\w]*\.py\b"),
+)]
 
 READ_CMD = re.compile(r"^(cat|head|sed -n)\b")
 NOTIFY_ID = re.compile(r"<task-id>(\w+)</task-id>")
@@ -647,15 +648,16 @@ def hand_rolled(cmd):
 
 
 def long_checks(calls):
-    """{check: seconds} of the calls that ran one; a call with two counts in both."""
+    """{check: [seconds]} of the calls that ran one; a call with two counts in both."""
     out = collections.defaultdict(list)
     for c in calls:
         if c["name"] != "Bash":
             continue
         code = code_of(c["inp"].get("command", ""))
         for name, rx in LONG_CHECKS:
-            if re.search(rx, code):
+            if rx.search(code):
                 out[name].append(c["end"] - c["start"])
+    out["gates.sh, all legs"] = [r["dur"] for r in gate_runs(calls) if not r["legs"]]
     return out
 
 
@@ -760,10 +762,13 @@ def churn(sdir, top):
     print(f"  full runs in the main thread: {sum(1 for r in full if r['who'] == 'main thread')}")
 
     section("long checks over the session: calls, agents that ran one, their calls' time")
-    took = {a["id"]: long_checks(a["calls"]) for a in every}
-    rows = [(name, [t[name] for t in took.values() if t.get(name)]) for name, _ in LONG_CHECKS]
+    took = collections.defaultdict(list)
+    for a in every:
+        for name, secs in long_checks(a["calls"]).items():
+            if secs:
+                took[name].append(secs)
     table([[name, sum(map(len, per_agent)), len(per_agent), fmt(sum(map(sum, per_agent)))]
-           for name, per_agent in rows], ["check", "calls", "agents", "time"])
+           for name, per_agent in took.items()], ["check", "calls", "agents", "time"])
 
     section("failed calls by cause")
     causes = collections.defaultdict(list)

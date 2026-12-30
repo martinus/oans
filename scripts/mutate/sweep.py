@@ -11,9 +11,7 @@ machine and read the timeouts as hangs.
 
 Each finished sweep is kept in ~/.cache/oans-sweep/<worktree>. The next one of the
 same source prints it again when nothing under src/, tests/unit/ or the Makefile
-changed, so a second look at the list costs nothing. When only the tests changed
-it asks about the survivors alone: a mutant that was caught stays caught, unless a
-test was weakened. Anything else, and --fresh, sweeps the source from the start.
+changed, so a second look at the list costs nothing. --fresh sweeps anyway.
 
 A Bash call ends at 10 minutes, so no file starts after --budget seconds
 (default 540) and one that runs then is stopped; the files left are named, for
@@ -37,19 +35,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 
+def git(*args):
+    return subprocess.run(["git", "-C", REPO, *args], check=True,
+                          capture_output=True, text=True).stdout
+
+
+def fork_point(base):
+    return git("merge-base", base, "HEAD").strip()
+
+
 def changed_sources(base):
-    git = ["git", "-C", REPO]
-    fork = subprocess.run(git + ["merge-base", base, "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    names = subprocess.run(git + ["diff", "--name-only", "--diff-filter=d", fork, "--", "src/*.c"],
-                           check=True, capture_output=True, text=True).stdout
-    return names.split()
+    return git("diff", "--name-only", "--diff-filter=d", fork_point(base),
+               "--", "src/*.c").split()
 
 
 def digest(*paths):
     """Of the content of every file git would take under paths, as it is now."""
-    names = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "-co", "--exclude-standard",
-                            "--", *paths], check=True, capture_output=True, text=True).stdout
+    names = git("ls-files", "-z", "-co", "--exclude-standard", "--", *paths)
     h = hashlib.sha256()
     for name in sorted(set(names.split("\0")) - {""}):
         try:
@@ -66,28 +68,6 @@ def cache_path(src):
     return os.path.join(root, key, os.path.basename(src) + ".json")
 
 
-def left_over(results):
-    return [r for r in results if r["verdict"] in ("survived", "hang", "error")]
-
-
-def lines_to_ask(old, now):
-    """What the sweep `old` leaves to do under `now`: None for all of it, else the
-    lines of the mutants to ask about again."""
-    if not old or old["key"]["code"] != now["code"] or old["key"]["how"] != now["how"]:
-        return None
-    if old["key"]["tests"] == now["tests"]:
-        return []
-    lines = {r.get("line") for r in left_over(old["results"])}
-    return None if None in lines else sorted(lines)
-
-
-def merge(old, new, asked):
-    """The results of `old`, but for the lines `new` asked about. Whole lines: two
-    mutants of one may have the same name."""
-    kept = [r for r in old if r.get("line") not in asked]
-    return sorted(kept + new, key=lambda r: r.get("line") or 0)
-
-
 def survivors(src, results):
     """One line per mutant that no test caught."""
     with open(os.path.join(REPO, src), encoding="utf-8") as f:
@@ -102,31 +82,22 @@ def survivors(src, results):
 
 def sweep(src, base, limit, extra, fresh=False):
     """(message, survivor lines, whether the sweep finished)"""
-    now = {"code": digest("src", "Makefile", "scripts/mutate/*.py"),
-           "tests": digest("tests/unit"),
-           "how": [subprocess.run(["git", "-C", REPO, "merge-base", base, "HEAD"], check=True,
-                                  capture_output=True, text=True).stdout.strip(), *extra]}
-    cache, old = cache_path(src), None
+    key = [digest("src", "tests/unit", "Makefile", "scripts/mutate/mutate.py",
+                  "scripts/mutate/mutate_core.py"), fork_point(base), *extra]
+    cache = cache_path(src)
     try:
         with open(cache, encoding="utf-8") as f:
             old = json.load(f)
     except (OSError, ValueError):
-        pass
-    ask = None if fresh else lines_to_ask(old, now)
-    note = ""
-    if ask is None:
-        what = ["--diff", base]
-    elif ask:
-        what = ["--lines", ",".join(map(str, ask))]
-        note = f", {len(left_over(old['results']))} of an earlier sweep asked again"
-    else:
+        old = {}
+    if old.get("key") == key and not fresh:
         left = survivors(src, old["results"])
-        why = "as before, nothing changed" if old["key"] == now else "as before, none was left"
-        return f"{len(old['results'])} mutants, {len(left)} not noticed ({why})", left, True
+        return (f"{len(old['results'])} mutants, {len(left)} not noticed "
+                "(as before, nothing changed)"), left, True
     with tempfile.TemporaryDirectory(prefix="oans-sweep-") as tmp:
         out = os.path.join(tmp, "r.json")
         cmd = [sys.executable, os.path.join(HERE, "mutate.py"), "--file", src,
-               *what, "--json", out] + extra
+               "--diff", base, "--json", out] + extra
         p = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True)
         try:
@@ -145,14 +116,12 @@ def sweep(src, base, limit, extra, fresh=False):
             return ("nothing to change" if nothing else "FAILED\n    " + "\n    ".join(tail)), [], nothing
         with open(out, encoding="utf-8") as f:
             results = json.load(f)["results"]
-    if ask:
-        results = merge(old["results"], results, set(ask))
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     with open(cache + ".new", "w", encoding="utf-8") as f:
-        json.dump({"key": now, "results": results}, f)
+        json.dump({"key": key, "results": results}, f)
     os.replace(cache + ".new", cache)
     left = survivors(src, results)
-    return f"{len(results)} mutants, {len(left)} not noticed{note}", left, True
+    return f"{len(results)} mutants, {len(left)} not noticed", left, True
 
 
 def main():
