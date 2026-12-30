@@ -13,6 +13,7 @@ paths:
 - Reverting the punch fails only CI's xfs leg. `punch_hole()` raises on failure, and a second test pins the raise on every filesystem.
 - CoW is needed only to reflink a file and rewrite its head in place so the tail extents survive (`ExtentDedupeCowTest`); that is all `requires_btrfs` means.
 - `serial` only for a test that counts or compares physical extents, or needs an fsync-forced extent boundary; one asserting `files_share()` or rows runs in parallel. Put the layout tests of a class in a serial class of their own (`DedupeReclaimedTest`, `StreamingDedupeLayoutTest`, `HashResumeTest`) rather than marking the whole class: the serial phase was half of each valgrind shard (#417). `tests/run.py --durations` prints each phase's wall and the slowest tests.
+- `--pool-serial` runs them beside the others, for `make integration-valgrind` only (`tests/run.py`'s docstring).
 
 ## Hangs
 

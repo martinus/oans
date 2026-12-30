@@ -263,8 +263,7 @@ test: test-build
 # override the scratch dir with DUPEREMOVE_TEST_DIR=/path.
 #
 # Worker processes for the suite - tests/run.py's -j, see `tests/run.py --help`.
-# Not make's own -j; TEST_JOBS=1 is the sequential fallback. The same value
-# sizes the valgrind leg below, where each worker is far heavier.
+# Not make's own -j; TEST_JOBS=1 is the sequential fallback.
 TEST_JOBS ?= auto
 # TEST_DURATIONS=N also prints each phase's wall time and the N slowest tests.
 TEST_DURATIONS ?=
@@ -279,6 +278,7 @@ integration: oans
 .PHONY: fresh-sweep
 fresh-sweep: oans
 	python3 scripts/fresh-sweep.py -n 400
+	python3 scripts/fresh-sweep.py -n 200 --grow
 	python3 scripts/fresh-sweep.py -n 400 --partial --lost-ok 5
 
 # Same end-to-end suite, but every oans invocation runs under valgrind memcheck
@@ -291,11 +291,14 @@ VGLOGDIR = $(CURDIR)/.vglogs
 # job's wall time) over parallel runners. Unset runs everything. A test took up
 # to 65 s on a CI runner, so one counts as hung later than in a plain run.
 integration-valgrind: export OANS_TEST_TIMEOUT ?= 300
+# Memcheck is bound by the CPU, unlike the suite itself: a worker per core, for
+# the extent-layout tests too.
+integration-valgrind: TEST_JOBS = $(shell n=$$(nproc); [ $$n -gt 8 ] || n=8; echo $$n)
 integration-valgrind: oans
 	@command -v valgrind >/dev/null 2>&1 || { echo "valgrind not installed"; exit 1; }
 	rm -rf $(VGLOGDIR) && mkdir -p $(VGLOGDIR)
 	OANS_VG_LOGDIR=$(VGLOGDIR) DUPEREMOVE=tests/valgrind-wrap.sh python3 tests/run.py \
-		$(TEST_RUN_ARGS) $(if $(TEST_SHARD),--shard $(TEST_SHARD))
+		$(TEST_RUN_ARGS) --pool-serial $(if $(TEST_SHARD),--shard $(TEST_SHARD))
 	@if find $(VGLOGDIR) -type f -size +0c | grep -q .; then \
 		echo "=== valgrind reported errors/leaks ==="; \
 		find $(VGLOGDIR) -type f -size +0c -exec cat {} +; \
@@ -341,6 +344,7 @@ lint: check-headers
 	@python3 scripts/lint-mutate-core.py
 	@python3 scripts/mutate/test_report.py
 	@python3 scripts/mutate/test_mutate.py
+	@python3 scripts/mutate/test_sweep.py
 	@python3 scripts/test_agent_timing.py
 	@python3 scripts/test_gates.py
 	@python3 scripts/lint-agent-files.py

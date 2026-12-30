@@ -12,6 +12,8 @@ Usage:
   tests/run.py -j 1                one worker, i.e. strictly sequential
   tests/run.py --durations[=N]     also list the N slowest tests (default 20)
   tests/run.py --timeout 30        fail a test after 30 s (default 120, 0 = none)
+  tests/run.py --pool-serial       the extent-layout tests on the workers too, and
+                                   those that fail once more, alone
   DUPEREMOVE=/path tests/run.py            test a specific binary
   DUPEREMOVE_TEST_DIR=/mnt/btrfs tests/run.py   choose the scratch filesystem
   OANS_TEST_TIMEOUT=300 tests/run.py       the --timeout default
@@ -22,7 +24,11 @@ gives each one its own mkdtemp scratch and its own hashfile inside it - but a
 test that reaches outside that will flake in parallel. The exception is tests
 asserting on the *physical* extent layout, which concurrent I/O perturbs no
 matter how isolated their files are; those set DuperemoveTest.serial and run one
-at a time once the pool has drained.
+at a time once the pool has drained. --pool-serial gives those to the workers
+as well and runs only the failures alone. That is for valgrind, which looks for memory
+errors in every call and leaves the layouts to the ordinary run: one at a time
+they were 9 of its 14 minutes. A test whose layout was disturbed may pass without
+reaching what it is about, so the ordinary run does not use it.
 
 A test past --timeout is hung: faulthandler dumps its Python stack, the runner
 SIGKILLs its worker and every process below it (a hung oans too), reports a
@@ -364,8 +370,8 @@ class _Worker:
         self.dump.close()
 
 
-def _dispatch(test_ids, jobs, result, times, timeout):
-    """Run test_ids across `jobs` workers, recording outcomes into `result`.
+def _dispatch(test_ids, jobs, record, times, timeout):
+    """Run test_ids across `jobs` workers, record(test_id, outcomes) for each.
 
     Appends (elapsed, test_id) for each test to `times`, a timed-out one too.
     """
@@ -401,7 +407,7 @@ def _dispatch(test_ids, jobs, result, times, timeout):
                     ended.append((worker, worker.kill(timeout)))
             for worker, (elapsed, outcomes) in ended:
                 times.append((elapsed, worker.test_id))
-                _record(result, worker.test_id, outcomes)
+                record(worker.test_id, outcomes)
                 if worker.proc.is_alive():
                     idle.append(worker)
                     continue
@@ -447,22 +453,40 @@ def _print_durations(n, phases):
     print(flush=True)
 
 
-def _run_suite(parallel_ids, serial_ids, jobs, timeout, verbosity=2, durations=None):
+def _run_suite(parallel_ids, serial_ids, jobs, timeout, verbosity=2, durations=None,
+               pool_serial=False):
     result = _ReplayResult(_Stream(), True, verbosity)
     started = time.monotonic()
+    timed = []
 
-    phases = [("parallel", parallel_ids, jobs)]
+    def phase(name, ids, workers, retry=()):
+        """Run ids; the ones of `retry` that failed are returned, not recorded."""
+        times, again = [], []
+
+        def record(test_id, outcomes):
+            if test_id in retry and any(k in ("failures", "errors") for k, _ in outcomes):
+                again.append(test_id)
+            else:
+                _record(result, test_id, outcomes)
+
+        phase_started = time.monotonic()
+        _dispatch(ids, workers, record, times, timeout)
+        timed.append((name, time.monotonic() - phase_started, times))
+        return again
+
     # DuperemoveTest.serial tests want the box to themselves: their setup builds
     # a specific physical extent layout, which concurrent I/O disturbs. Held to
     # the end so they don't serialise the rest of the run either.
-    if serial_ids:
-        phases.append(("serial", serial_ids, 1))
-    timed = []
-    for name, ids, workers in phases:
-        times = []
-        phase_started = time.monotonic()
-        _dispatch(ids, workers, result, times, timeout)
-        timed.append((name, time.monotonic() - phase_started, times))
+    alone = serial_ids
+    if pool_serial:
+        alone = phase("parallel", parallel_ids + serial_ids, jobs, retry=set(serial_ids))
+        if alone:
+            print(f"{len(alone)} of {len(serial_ids)} extent-layout tests failed beside "
+                  f"others, once more alone: {' '.join(alone)}", flush=True)
+    else:
+        phase("parallel", parallel_ids, jobs)
+    if alone:
+        phase("serial", alone, 1)
 
     if durations:
         _print_durations(durations, timed)
@@ -487,6 +511,9 @@ def main(argv):
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     parser.add_argument("-j", "--jobs", type=_jobs, default="auto",
                         help="worker processes, or 'auto' (default: auto)")
+    parser.add_argument("--pool-serial", action="store_true",
+                        help="run the extent-layout tests on the workers too, and "
+                             "only those that fail there alone")
     parser.add_argument("--shard", type=_shard, default=None, metavar="I/N",
                         help="run only shard I of N (1-based), for splitting a "
                              "slow leg across CI jobs")
@@ -535,7 +562,8 @@ def main(argv):
     if serial:
         print(f"  serial : {len(serial)} extent-layout tests held to the end\n",
               flush=True)
-    return _run_suite(parallel, serial, args.jobs, args.timeout, durations=args.durations)
+    return _run_suite(parallel, serial, args.jobs, args.timeout, durations=args.durations,
+                      pool_serial=args.pool_serial)
 
 
 def _iter_tests(suite):

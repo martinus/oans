@@ -8,6 +8,7 @@ lost, a single one finds (#469).
     scripts/fresh-sweep.py --base BIN             # is a loss new? asks BIN too
     scripts/fresh-sweep.py --seed 7 -n 5000       # other trees
     scripts/fresh-sweep.py --tree 46900012        # one tree again
+    scripts/fresh-sweep.py --grow                 # nearly every run is stopped
 
 A tree is up to eight small files. Each has one to three extents, out of six
 kinds, with holes between them, so files share single extents, or everything.
@@ -20,6 +21,13 @@ build with test hooks). Three ordinary runs settle the tree; a fourth must free
 nothing and leave the rows alone, and then the fresh hashfile must have nothing
 to free either. After each run no content may have more than two sets of kept extent rows,
 and no file extent rows it does not claim.
+
+With --grow a tree is 18 contents, and each step adds up to 17 more copies of
+them, in larger extents each time, and deletes a few: nothing is overwritten, and
+each time the target of a group is a new file. After the first run most are
+stopped within a few batches, so groups collect members of several stopped runs.
+That is what a bug in the place or the watermark of a stopped pass needs
+(numbers: hashfile-schema.md).
 
 With --base another binary gets each bad tree with the same changes, and what it
 makes of it is printed too: an older bug, or a new one.
@@ -59,13 +67,16 @@ class Lost(Bad):
     pass
 
 
-def write(path, pieces):
-    """Each piece preallocated, so that it is one extent, with a hole behind."""
+def write(path, pieces, size=64 * KIB):
+    """Each piece preallocated, with a hole behind, so that it is one extent; or
+    in extents of `size`: every second one first, then those between them."""
     fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
     try:
         at = 0
         for data in pieces:
-            os.posix_fallocate(fd, at, len(data))
+            for first in (0, size):
+                for off in range(first, len(data), 2 * size):
+                    os.posix_fallocate(fd, at + off, min(size, len(data) - off))
             os.pwrite(fd, data, at)
             at += len(data) + 64 * KIB
         os.fsync(fd)
@@ -75,6 +86,7 @@ def write(path, pieces):
 
 class Tree:
     """One binary's tree. The seed decides everything, so two are the same."""
+    WINDOWS = (1, 3, 65536)
 
     def __init__(self, args, oans, top, seed):
         self.args, self.oans, self.top = args, oans, top
@@ -106,6 +118,11 @@ class Tree:
             self.log.append(f"write {name} {kinds}")
         self.files[name] = kinds
 
+    def remove(self, name):
+        os.unlink(self.path(name))
+        del self.files[name]
+        self.log.append(f"rm {name}")
+
     def change(self):
         rng = self.rng
         name, what = str(rng.randrange(8)), rng.random()
@@ -114,10 +131,7 @@ class Tree:
         elif what < 0.55:
             self.rename()
         elif what < 0.85:
-            name = rng.choice(sorted(self.files))
-            os.unlink(self.path(name))
-            del self.files[name]
-            self.log.append(f"rm {name}")
+            self.remove(rng.choice(sorted(self.files)))
         else:
             src = rng.choice(sorted(self.files))
             if src != name:
@@ -169,13 +183,13 @@ class Tree:
     def run(self, hashfile=None, odd=False):
         """Dedupe; the bytes it freed, as the summary prints them."""
         batch = self.rng.choice((1, 2, 1024))
-        window = self.rng.choice((1, 3, 65536))
+        window = self.rng.choice(self.WINDOWS)
         # The block size belongs to the hashfile, so it is the same in all runs.
         opts = ["-b", "16K"]
         what, more, env = self.one_off() if odd else ("run", [], {})
         # A batch per group, or a run hardly ever stops between two of them.
         if "DUPEREMOVE_INTERRUPT_AFTER_BATCHES" in env:
-            window = 1
+            window = min(self.WINDOWS)
         if self.args.partial and what not in ("partial", "ordinary"):
             opts.append("--dedupe-options=partial")
         p = subprocess.run(
@@ -223,7 +237,7 @@ class Tree:
         if sets and max(sets.values()) > 2:
             raise Bad(f"{max(sets.values())} sets of kept rows")
 
-    def check(self):
+    def steps(self):
         for _ in range(5):
             self.put(str(self.rng.randrange(8)))
         for _ in range(STEPS):
@@ -233,6 +247,23 @@ class Tree:
                 self.put("0")
             self.run(odd=self.rng.random() < 0.35)
             self.check_rows()
+
+    def grow_steps(self):
+        rng, some = self.rng, GROW_CONTENTS
+        self.pool = [rng.randbytes(64 * KIB) for _ in range(some)]
+        self.contents = [(i,) for i in range(some)]
+        self.grow(some, 0)
+        self.grow(some // 2, 0)
+        self.run()
+        for step in range(1, GROW_STEPS + 1):
+            self.grow(rng.randint(1, some - 1), step)
+            if rng.random() < 0.6:
+                self.shrink(rng.randint(1, 6))
+            self.run(odd=rng.random() < 0.75)
+            self.check_rows()
+
+    def check(self):
+        self.steps()
         for _ in range(SETTLE):
             self.run()
         rows = "select id, filename, dedupe_seq, flags from files order by id"
@@ -246,10 +277,45 @@ class Tree:
             raise Lost(f"LOST: a fresh hashfile frees {freed}")
 
 
+class GrowTree(Tree):
+    """--grow: more files, none ever overwritten, and most runs stopped."""
+    WINDOWS = (9,)
+    CONTENTS, STEPS = 18, 5
+
+    def grow(self, count, step):
+        """A new copy of each of `count` contents, in larger extents than the ones
+        of the steps before: the least fragmented one is the target, so theirs
+        is no longer."""
+        size = 4 * KIB << step
+        for k in self.rng.sample(range(self.CONTENTS), count):
+            name = f"n{len(self.log)}"
+            write(self.path(name), [self.pool[k]], size)
+            self.files[name] = (k,)
+            self.log.append(f"write {name} {k} in {size // KIB}K")
+
+    def one_off(self):
+        return "run", [], {"DUPEREMOVE_INTERRUPT_AFTER_BATCHES":
+                           str(self.rng.randint(1, 5))}
+
+    def steps(self):
+        rng = self.rng
+        self.pool = [rng.randbytes(64 * KIB) for _ in range(self.CONTENTS)]
+        self.grow(self.CONTENTS, 0)
+        self.grow(self.CONTENTS // 2, 0)
+        self.run()
+        for step in range(1, self.STEPS + 1):
+            self.grow(rng.randint(1, self.CONTENTS - 1), step)
+            if rng.random() < 0.6:
+                for name in rng.sample(sorted(self.files), rng.randint(1, 6)):
+                    self.remove(name)
+            self.run(odd=rng.random() < 0.75)
+            self.check_rows()
+
+
 def outcome(args, oans, work, seed, tag):
     """What is wrong with tree `seed` under `oans`, a Bad or None; the Tree."""
     top = tempfile.mkdtemp(prefix=f"{seed}-{tag}-", dir=work)
-    tree = Tree(args, oans, top, seed)
+    tree = (GrowTree if args.grow else Tree)(args, oans, top, seed)
     try:
         tree.check()
         return None, tree
@@ -282,7 +348,10 @@ def main():
     ap.add_argument("--tree", type=int, metavar="T", action="append",
                     help="only this tree, by the number a bad one is listed "
                     "with; may be repeated")
-    ap.add_argument("-j", "--jobs", type=int, default=8)
+    ap.add_argument("-j", "--jobs", type=int, default=max(8, (os.cpu_count() or 1) // 2))
+    ap.add_argument("--grow", action="store_true",
+                    help="larger trees that only gain and lose files, with "
+                    "most runs stopped")
     ap.add_argument("--partial", action="store_true",
                     help="with --dedupe-options=partial")
     ap.add_argument("--lost-ok", type=float, default=0, metavar="PCT",
