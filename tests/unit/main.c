@@ -278,7 +278,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_a_filerec_token_is_found_by_its_filerec);
 	MU_RUN(test_whole_file_dupes_load_at_poff_zero);
 	MU_RUN(test_the_whole_file_target_prefers_readonly_then_fewest_extents);
-	MU_RUN(test_every_window_elects_the_same_whole_file_target);
+	MU_RUN(test_every_part_of_a_group_has_the_same_whole_file_target);
 	MU_RUN(test_an_inlined_file_is_never_loaded_as_a_duplicate);
 	MU_RUN(test_loading_one_filerec_treats_a_missing_id_as_success);
 	MU_RUN(test_a_loaded_file_says_whether_its_hashes_are_worth_keeping);
@@ -292,7 +292,13 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_extent_rows_come_anchor_first_in_the_elected_order);
 	MU_RUN(test_dbfile_block_rows_come_anchor_first_then_by_file);
 	MU_RUN(test_dbfile_file_rows_come_target_first_then_by_id);
-	MU_RUN(test_dbfile_a_window_does_not_read_all_of_a_group);
+	MU_RUN(test_file_groups_a_new_file_reads_no_rows_of_its_old_group);
+	MU_RUN(test_file_groups_every_way_loads_each_group_once);
+	MU_RUN(test_file_groups_a_split_group_keeps_its_target);
+	MU_RUN(test_file_groups_a_split_group_starts_over_without_its_target);
+	MU_RUN(test_file_groups_nothing_is_open_between_two_chunks);
+	MU_RUN(test_file_groups_inlined_files_cost_no_lookup);
+	MU_RUN(test_file_groups_start_from_the_new_files_when_they_are_few);
 	MU_RUN(test_the_work_estimate_counts_only_groups_with_a_new_member);
 	MU_RUN(test_the_first_scan_work_estimate_counts_every_group);
 	MU_RUN(test_the_work_estimate_cuts_a_groups_work);

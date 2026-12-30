@@ -178,29 +178,30 @@ class SignalFlushTest(DuperemoveTest):
     def test_interrupting_the_dedupe_phase_leaves_a_usable_hashfile(self):
         """Batches in flight finish; no further ones start.
 
-        The generation-ordered watermark means dedupe_seq still names only
-        fully-processed generations, so the follow-up run picks up the rest and
-        the one after that converges - reclaiming nothing, the invariant #186
-        exists to protect.
+        dedupe_seq moves with the last batch of the whole-file pass only, so the
+        follow-up run picks up the rest and the one after that converges -
+        reclaiming nothing, the invariant #186 exists to protect.
         """
         for i in range(40):
             self.mkdup(f"tree/a{i}.bin", f"tree/b{i}.bin", 128 * KiB)
         self.sync()
         tree = self.path("tree")
 
-        # Many small generations, so there are batches left to cut off.
+        # Many small batches, so there are some left to cut off.
         env = {"DUPEREMOVE_FILES_PER_PASS": "2",
                "DUPEREMOVE_INTERRUPT_AFTER_BATCHES": "1"}
         self.dm("-rd", "-B", "1", tree, env=env)
         self.assertEqual(130, self.rc, self.out)
+        self.assertEqual(0, int(self.hf_config("dedupe_sequence") or 0),
+                         "a batch before the last moved dedupe_seq")
 
-        # The generations the interrupted run never reached are still pending,
-        # so the follow-up has real work: proof the watermark did not run ahead
+        # The groups the interrupted run never reached are still pending, so
+        # the follow-up has real work: proof the watermark did not run ahead
         # of what was actually deduped.
         self.dm("-rd", tree, quiet=False)
         self.assertDmOk("run after an interrupted dedupe phase")
         self.assertReclaimed("the interrupted run advanced dedupe_seq past "
-                             "generations it never processed")
+                             "groups it never processed")
 
         # And the tree has converged.
         self.dm("-rd", tree, quiet=False)
@@ -250,6 +251,68 @@ class SignalFlushTest(DuperemoveTest):
         self.dm("-rd", tree, quiet=False)
         self.assertDmOk("convergence run")
         self.assertReclaimedNothing("the tree is already deduped")
+
+    @requires_reflink
+    def test_an_interrupt_after_the_whole_files_leaves_only_the_extents(self):
+        """The whole-file pass goes first, over all generations, and its
+        watermark stays the highest: the scan numbers its files above it."""
+        self.mkdup("tree/a.bin", "tree/b.bin", 128 * KiB)
+        tail = os.urandom(512 * KiB)
+        tails = [self.head_and_tail(f"tree/t{i}.bin", os.urandom(128 * KiB),
+                                    tail) for i in range(6)]
+        self.sync()
+        tree = self.path("tree")
+
+        # Two batches for the pair (the second finds nothing more), then two
+        # windows of the 8 that have a file.
+        self.dm("-rd", "-B", "1", tree,
+                env={"DUPEREMOVE_FILES_PER_PASS": "1",
+                     "DUPEREMOVE_INTERRUPT_AFTER_BATCHES": "4"})
+        self.assertEqual(130, self.rc, self.out)
+        top = self.hf_scalar("select max(dedupe_seq) from files")
+        self.assertEqual(top, int(self.hf_config("dedupe_sequence")))
+        self.assertLess(int(self.hf_config("extent_sequence")), top)
+        self.assertTrue(self.path_shares("tree/a.bin", "tree/b.bin"))
+
+        self.dm("-rd", tree, quiet=False)
+        self.assertDmOk("run after an interrupted dedupe phase")
+        for t in tails[1:]:
+            self.assertShared(tails[0], t)
+        self.dm("-rd", tree, quiet=False)
+        self.assertDmOk("convergence run")
+        self.assertReclaimedNothing("the tree is already deduped")
+
+    @requires_reflink
+    def test_a_copy_that_goes_after_an_interrupt_leaves_no_file_uncompared(self):
+        """#487: `c` shares its tail with `a` and `b`, which are identical. While
+        there are two of these the extent pass leaves them out. Stopped between
+        their generations, it had passed the first one, which nothing marked;
+        with the other one gone no later run compared its extents."""
+        tail = os.urandom(512 * KiB)
+        head = os.urandom(128 * KiB)
+        tree = self.path("tree")
+        for stop in range(1, 5):
+            with self.subTest(stop=stop):
+                self.drop_hashfile()
+                c = self.head_and_tail("tree/c.bin", os.urandom(128 * KiB), tail)
+                a = self.head_and_tail("tree/a.bin", head, tail)
+                b = self.head_and_tail("tree/b.bin", head, tail)
+                self.sync()
+                self.scan(tree)
+                self.assertDmOk()
+                for seq, name in enumerate((c, a, b), 1):
+                    self.hf_exec("update files set dedupe_seq = ? "
+                                 "where filename = ?", (seq, name))
+                self.dm("-rd", "-B", "1", tree,
+                        env={"DUPEREMOVE_FILES_PER_PASS": "1",
+                             "DUPEREMOVE_INTERRUPT_AFTER_BATCHES": str(stop)})
+                self.assertIn(self.rc, (0, 130), self.out)
+                os.unlink(b)
+                # The first run finds b gone, the second one a on its own.
+                for _ in range(2):
+                    self.dm("-rd", tree)
+                    self.assertDmOk()
+                self.assertShared(a, c)
 
     def path_shares(self, a, b):
         return files_share(self.path(a), self.path(b))

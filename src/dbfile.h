@@ -338,8 +338,9 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db);
 int dbfile_vacuum(struct dbhandle *db);
 
 /*
- * The dedupe-phase loaders. Each runs one GET_DUPLICATE_* query and hands its
- * rows, one at a time and in the query's order, to `fn`; building filerecs and
+ * The dedupe-phase loaders. The block and the extent one run a GET_DUPLICATE_*
+ * query each, the whole-file pass goes from group to group. All hand their rows,
+ * one at a time, to `fn`; building filerecs and
  * the hash and results trees from them is dedupe_load.c's job, not the
  * hashfile's.
  *
@@ -350,9 +351,9 @@ int dbfile_vacuum(struct dbhandle *db);
  * the loader returns it as is. Otherwise a loader returns 0, or the SQLite
  * error that ended the walk.
  *
- * All three process one dedupe pass: the groups with at least one member whose
- * generation is in (seq_lo, seq_hi]. The block and extent loaders hand over
- * those new members plus one older member per group, the anchor (from a
+ * The block and extent loaders process one generation window: the groups with at
+ * least one member whose generation is in (seq_lo, seq_hi]. They hand over those
+ * new members plus one older member per group, the anchor (from a
  * generation <= seq_lo, the same one in every window, #265/#279), first, so it
  * is the dedupe target; older members other than the anchor are not read.
  */
@@ -371,10 +372,10 @@ struct dbfile_extent_row {
 };
 
 /*
- * A files row. GET_DUPLICATE_FILES fills every field; dbfile_get_file_row()
- * reads no digest and leaves it NULL. The query's is_target column is left out on
- * purpose: the target is the group's first row, and a reader of a flag would
- * restore the per-window election #197 removed (#237).
+ * A files row. The whole-file pass fills every field; dbfile_get_file_row()
+ * reads no digest and leaves it NULL. No field says which row is the target, on
+ * purpose: it is the group's first, and a reader of a flag would elect again
+ * where #197 made one election (#237).
  */
 struct dbfile_file_row {
 	int64_t			fileid;
@@ -401,14 +402,34 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 			    unsigned int seq_hi, dbfile_extent_row_fn fn,
 			    void *priv);
 /*
- * The whole-file groups with a member in generations (seq_lo, seq_hi], each
- * group's elected target first. The whole-file pass of this run started at
- * phase_lo: a group whose target is newer also brings its members up to it
- * (#272).
+ * The whole-file pass (dbfile_groups.c): every whole-file group with a member in
+ * generations (seq_lo, seq_hi], once, in the order of (digest, size), in chunks
+ * of about max_members (1 or more).
+ *
+ * A group comes whole: its elected target (FILES_TARGET_ORDER) first, then by id
+ * the members of those generations, and if the target is one of them, those up
+ * to seq_lo too: an earlier run deduped them onto another target (#272). A
+ * group with more than max_members beside the target comes in several chunks,
+ * the target first in each. dbfile_count_dupe_work() counts the same rows.
+ *
+ * begin and next return errors as the loaders do (begin: NULL; end takes it).
+ * After a failed chunk the pass is over. No transaction and no statement is
+ * open between two calls, so the writer's checkpoints get through (#261); a
+ * row another connection changes meanwhile is read as it is then. The pass is
+ * its handle's user, so in memory each call needs the dbfile_lock().
  */
-int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
-			  unsigned int seq_hi, unsigned int phase_lo,
-			  dbfile_file_row_fn fn, void *priv);
+struct dbfile_file_pass;
+struct dbfile_file_pass *dbfile_file_pass_begin(struct dbhandle *db,
+						unsigned int seq_lo,
+						unsigned int seq_hi,
+						unsigned int max_members);
+/* The next chunk, which can be empty. *more: there may be another one. */
+int dbfile_file_pass_next(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
+			  void *priv, bool *more);
+/* The last group all of whose members were handed over; false: none yet. */
+bool dbfile_file_pass_done(const struct dbfile_file_pass *p,
+			   struct file_group_key *last);
+void dbfile_file_pass_end(struct dbfile_file_pass *p);
 /*
  * The files row with this id, handed to `fn` (no digest). An id with no row is
  * not an error: `fn` is not called and this returns 0. The dedupe phase asks
@@ -647,7 +668,7 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  *
  * *groups is approximate (identical-file groups, and unless whole_file_only the
  * larger of that and the duplicate-extent group count, since the two overlap).
- * *bytes is exact and matches what the loaders (GET_DUPLICATE_FILES /
+ * *bytes is exact and matches what the loaders (dbfile_file_pass_next(),
  * GET_DUPLICATE_EXTENTS) will hand the workers: de_len * (de_num_dupes - 1)
  * summed over every group, with the extent part excluding extents owned by
  * whole-file dup-group members (the whole-file pass sees to those files).

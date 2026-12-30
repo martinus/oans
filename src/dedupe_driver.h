@@ -63,11 +63,12 @@ struct dedupe_driver {
 	 */
 	struct dbhandle		*write_db;
 	/*
-	 * The lower bound of the first generation window whose load failed,
-	 * when one did. A batch whose loader stopped partway still reaps, and
-	 * moving the watermark past it would leave its groups unloaded until
-	 * their files change (#288): the watermark stops at the failed window,
-	 * and the next run loads it again. Producer thread only, like the
+	 * The lowest generation bound a failed load left undone, when one did:
+	 * where its window began, or the whole-file pass. A batch whose loader
+	 * stopped partway still reaps, and moving a watermark past it would
+	 * leave its groups unloaded until their files change (#288): extents
+	 * and blocks stop here, a failed whole-file pass moves nothing, and the
+	 * next run loads that again. Producer thread only, like the
 	 * watermark callback. A flag beside the value, because on a first scan
 	 * the bound is generation 0.
 	 */
@@ -112,7 +113,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 
 /*
  * After the scan: prune deleted files, build the search indexes, then dedupe
- * (-d) or print the duplicates, a window of generations at a time. A run
+ * (-d) or print the duplicates: first the identical files, then what the others
+ * have in common, a window of generations at a time. A run
  * that would print none of it (-q without -d or -v) stops after the prune. *report
  * is filled only when the dedupe phase ran. Answers 0, or -1 when a load or a
  * write of the dedupe phase failed.

@@ -65,8 +65,9 @@ DEPENDS := $(CFILES:.c=.d)
 # or every symbol in them is defined twice. Everything else the suite needs is
 # an ordinary object it shares with the binary.
 TEST_INLINED := filerec.c file_scan.c progress.c find_dupes.c dbfile_core.c \
-		dbfile_schema.c dbfile_store.c dbfile_load.c dbfile_history.c \
-		dbfile_maint.c dbfile_report.c dbfile_scan.c dedupe_load.c \
+		dbfile_schema.c dbfile_store.c dbfile_load.c dbfile_groups.c \
+		dbfile_history.c dbfile_maint.c dbfile_report.c dbfile_scan.c \
+		dedupe_load.c \
 		hash-tree.c results-tree.c fiemap.c \
 		glob.c csum.c interrupt.c longpath.c storage.c prune.c scan_roots.c u128set.c \
 		range_set.c row_state.c \

@@ -32,7 +32,6 @@ struct stmts {
 	sqlite3_stmt *load_filerec;
 	sqlite3_stmt *get_duplicate_blocks;
 	sqlite3_stmt *get_duplicate_extents;
-	sqlite3_stmt *get_duplicate_files;
 	sqlite3_stmt *get_nondupe_extents;
 	sqlite3_stmt *delete_file;
 	sqlite3_stmt *delete_file_by_id;
@@ -85,7 +84,7 @@ struct dbhandle {
 
 /*
  * True when file F is a member of a whole-file dup group (scanned, same
- * digest+size, >1 member) - the same membership GET_DUPLICATE_FILES tests.
+ * digest+size, >1 member), which the whole-file pass loads (dbfile_groups.c).
  * Whole-file dedupe remaps their extents, and leaves the rows of some of them
  * in place for the day they have no copy (FILE_EXTENTS_KEPT), so both the extent
  * loader (GET_DUPLICATE_EXTENTS) and the pending-work byte count
@@ -144,7 +143,7 @@ _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
 
 /*
  * Column COL (not null) of the target of the group that row G is in; an inlined
- * file is no member. For the loader (GET_DUPLICATE_FILES) and the estimate.
+ * file is no member. For the loader (dbfile_groups.c) and the estimate.
  *
  * Two lookups in the order of FILES_TARGET_ORDER, each the first row of an index
  * (dbfile_maint.c): the read-only files and those with a hole, few or none, in

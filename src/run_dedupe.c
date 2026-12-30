@@ -244,9 +244,14 @@ void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b,
 
 /* run_dedupe.h's batch calls, on the phase's one queue (dedupe_queue.c). */
 struct dedupe_batch *dedupe_begin_batch(struct dedupe_phase *ph,
-				       unsigned int seq_hi)
+				       struct dedupe_mark mark)
 {
-	return dedupe_queue_begin_batch(&ph->queue, seq_hi);
+	return dedupe_queue_begin_batch(&ph->queue, mark);
+}
+
+void dedupe_batch_set_mark(struct dedupe_batch *b, struct dedupe_mark mark)
+{
+	b->mark = mark;
 }
 
 void dedupe_seal_batch(struct dedupe_phase *ph, struct dedupe_batch *b)
@@ -266,11 +271,11 @@ void dedupe_drain(struct dedupe_phase *ph)
 
 /*
  * Open the streaming dedupe phase: one pool for the whole phase. on_complete is
- * invoked (producer thread) as each batch is reaped, in generation order, to
- * advance the durable dedupe_seq watermark.
+ * invoked (producer thread) as each batch is reaped, in the order they were
+ * sealed, to advance the durable watermarks.
  */
 void dedupe_phase_begin(struct dedupe_phase *ph,
-			void (*on_complete)(void *ctx, unsigned int seq_hi),
+			dedupe_complete_fn on_complete,
 			void *on_complete_ctx,
 			const struct dedupe_io_ops *io,
 			const struct dedupe_sink_ops *sink,
@@ -308,9 +313,8 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 }
 
 /*
- * Close the dedupe phase: drain every in-flight batch (reaping in generation
- * order so the watermark lands on the last completed generation), tear down the
- * pool, and return the figures for one summary spanning the whole phase. This
+ * Close the dedupe phase: drain every in-flight batch (reaping in order, so the
+ * watermarks land on the last completed batch), tear down the pool, and return the figures for one summary spanning the whole phase. This
  * prints nothing; the front end prints the report (dedupe_report_print()).
  */
 struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)

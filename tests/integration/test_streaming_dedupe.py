@@ -1,17 +1,19 @@
 """Streaming dedupe pipeline (Stage 2).
 
 The dedupe phase runs one persistent thread pool while a bounded producer loads
-the next generation batch as the current one dedupes (at most two batches in
-flight). dedupe_seq advances in generation order as batches complete, so an
-interrupt leaves only fully-processed generations marked. These tests drive many
-groups across many generations (small DUPEREMOVE_FILES_PER_PASS), and check that
-everything still converges, the durable watermark lands on the last generation,
-a rerun is a no-op, and the in-memory (no-hashfile) path works too.
+the next batch as the current one dedupes (at most two batches in flight): the
+whole-file groups first, then the extents by window of generations. The
+watermarks advance in order as batches complete, so an interrupt leaves only
+fully-processed generations marked. These tests drive many groups across many
+batches (small DUPEREMOVE_FILES_PER_PASS), and check that everything still
+converges, the durable watermark lands on the last generation, a group is
+dispatched once however its files are scattered, a rerun is a no-op, and the
+in-memory (no-hashfile) path works too.
 """
 
 import os
 from harness import (DuperemoveTest, requires_reflink, phys_extents,
-                     files_share)
+                     files_share, summary_rows)
 
 MiB = 1 << 20
 
@@ -19,8 +21,9 @@ MiB = 1 << 20
 class _Streaming(DuperemoveTest):
     """The settings and queries both classes below use; holds no test."""
 
-    # tiny passes + small batchsize => work spans many generation batches, so
-    # the producer/watermark and cross-batch anchor paths are all exercised.
+    # tiny passes + small batchsize => work spans many batches, so the
+    # producer/watermark, split group and cross-batch anchor paths are all
+    # exercised.
     ENV = {"DUPEREMOVE_FILES_PER_PASS": "8"}
     BOPT = ("-B", "4")
 
@@ -61,6 +64,25 @@ class StreamingDedupeTest(_Streaming):
         self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV)
         self.assertDmOk()
         self.assertNoNewSharing()
+
+    def test_scattered_groups_are_dispatched_once(self):
+        """Every group has a copy in every quarter of the scan, and the batches
+        hold two groups: each is loaded and deduped once, not once per window of
+        generations with a file of it."""
+        groups = 8
+        data = [os.urandom(20000 + i) for i in range(groups)]
+        copies = [[self.write(f"tree/{c}/f{i}", data[i]) for c in range(4)]
+                  for i in range(groups)]
+        self.sync()
+        self.dm("-rd", *self.BOPT, self.path("tree"), env=self.ENV, quiet=False)
+        self.assertDmOk()
+        self.assertGreater(self._max_file_seq(), 4)
+        rows = summary_rows(self.out)
+        self.assertEqual([str(groups)], rows["Duplicate groups"], self.out)
+        self.sync()
+        for paths in copies:
+            for p in paths[1:]:
+                self.assertTrue(files_share(paths[0], p), p)
 
     def test_partial_search_waits_for_its_workers(self):
         """--dedupe-options=partial streams too, and find_additional_dedupe()
@@ -138,10 +160,10 @@ class StreamingDedupeLayoutTest(_Streaming):
     # dedupe a shared tail: see DuperemoveTest.serial.
     serial = True
 
-    def test_cross_window_group_converges_to_one_extent(self):
-        # 120 identical copies whose members land in many different generation
-        # windows must still converge onto a single physical extent (the
-        # cross-batch anchor path), not one cluster per batch.
+    def test_a_group_of_many_batches_converges_to_one_extent(self):
+        # 120 identical copies in many different generations, loaded in many
+        # batches, must still converge onto a single physical extent, not one
+        # cluster per batch.
         data = os.urandom(96 * 1024)
         paths = [self.write(f"tree/c{i:03d}", data) for i in range(120)]
         self.sync()

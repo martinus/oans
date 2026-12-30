@@ -351,7 +351,7 @@ void pdedupe_begin(unsigned int batches, unsigned int workers)
 	dd->pushed_bytes = 0;
 	dd->shown_pct = 0;
 	dd->batches = batches;
-	dd->batch = batches ? 1 : 0;
+	dd->batch = 0;			/* set later via pdedupe_set_batch() */
 	dd->workers = workers;		/* the block covers the pool, not the scan's slots */
 	dd->activity = "analyzing duplicates";
 	dd->start_us = g_get_monotonic_time();

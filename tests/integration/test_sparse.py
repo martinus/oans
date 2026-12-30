@@ -306,7 +306,7 @@ class SparseTargetTest(DuperemoveTest):
         self.assertReclaimedNothing("looking at every file again")
 
     def test_every_pass_and_run_takes_the_sparse_file(self):
-        """Each file in a window of its own, then a dense copy in a later run,
+        """Each copy in a batch of its own, then a dense copy in a later run,
         and a sparse file that itself arrives after its dense copies (#272)."""
         early = [self.dense("a"), self.dense("z")]
         late = os.path.join(self.work, "late")

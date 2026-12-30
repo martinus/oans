@@ -1161,16 +1161,19 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
  * result of only one extent.
  */
 /*
- * Same generation-pass reduction as GET_DUPLICATE_FILES, and the same query
- * shape as GET_DUPLICATE_BLOCKS, keyed on (digest, len): the extents new this
- * pass plus one already-deduped copy per group (the anchor), rather than every
- * member. Extent dedupe takes the first list entry as target, so ordering the
- * anchor first keeps a stable target across passes without a per-group flag.
+ * A group whose copies span many scan generations was reprocessed once per
+ * pass, dragging every already-deduped copy along each time (loaded and
+ * re-fiemap-checked, only to be skipped). A pass only needs the copies new in
+ * its generation range (?1, ?2] plus one already-deduped copy to act as the
+ * dedupe target (the anchor); the new copies converge on it.
  *
- * Stable only if every window picks the same member (#279), as #199 made every
- * window do for whole files: up to two batches are in flight, and a window
- * whose target an earlier window is still moving strands its copies on storage
- * nothing frees. The first window used to take the lowest file id and every
+ * The same query shape as GET_DUPLICATE_BLOCKS, keyed on (digest, len). Extent
+ * dedupe takes the first list entry as target, so ordering the anchor first
+ * keeps a stable target across passes without a per-group flag.
+ *
+ * Stable only if every window picks the same member (#279): up to two batches
+ * are in flight, and a window whose target an earlier window is still moving
+ * strands its copies on storage nothing frees. The first window used to take the lowest file id and every
  * later one the older copy with the lowest rowid; rowids follow hashing order,
  * and a large file listed first is hashed last. Both now take the smallest
  * (generation, file id, rowid). The earliest generation's member is in the
@@ -1207,109 +1210,6 @@ static struct dbhandle *open_handle(char *filename, const struct open_spec *spec
 "	from grp join extents e on e.rowid = grp.anchor) "		\
 "order by n, s, fileid, r;"
 	dbfile_prepare_stmt(get_duplicate_extents, GET_DUPLICATE_EXTENTS);
-
-/*
- * Select duplicates, excluding future files.
- * Then, only keep duplicates if at least one entry is related to the
- * current pass: the (?1, ?2] range of dedupe generations. Loading many
- * generations per pass keeps the dedupe thread pool full instead of
- * draining it at every 1024-file scan batch.
- */
-/*
- * A group whose copies span many scan generations was reprocessed once per
- * pass, dragging every already-deduped copy along each time (loaded and
- * re-fiemap-checked, only to be skipped). A pass only needs the copies new in
- * its generation range (?1, ?2] plus ONE already-deduped copy to act as the
- * dedupe target; the new copies converge on it, and the old copies - already
- * mutually shared from their own pass - never need reloading. A group qualifies
- * with a member in range and more than one member overall.
- */
-/*
- * A generation window's whole-file duplicates: the members new this pass, plus
- * the group's *target*.
- *
- * The target is computed here rather than chosen by the worker, from columns
- * fixed at scan time, over every member of the group - not just this window's.
- * That is what makes it the same file in every window (#197). It was previously
- * min(id) among earlier members, with the first window free to elect someone
- * else by live fiemap; the two disagreed, so a window could dedupe into a file
- * that an overlapping earlier window was still relocating, stranding a cluster.
- *
- * The ranking is FILES_TARGET_ORDER. Every window sees the same rows, so every
- * window reaches the same answer, and since the target is never a destination it
- * never moves underneath anyone.
- *
- * A group counts every member too, not only those up to ?2. The target can sit
- * in a later window, and a member alone in an earlier one used to see a group
- * of one there; the target's window did not load it either, so it was never
- * deduped - 27% of the duplicate bytes of a first scan of a synthetic 600k-file
- * hashfile.
- *
- * Every window of *one run*, that is. A copy that arrives in a later run can
- * outrank every older one, and the older copies were deduped onto the previous
- * target in an earlier run (#272). So the window holding a target that is new
- * this run (its generation in (?1, ?2], and so above ?3, where this run's
- * whole-file pass started) also loads every member at or below ?3, and they move onto it.
- * Members of earlier windows of this run are not reloaded: every window of the
- * run elected the same target, so they are on it already.
- *
- * So a window can hold the target and no copy to move onto it: the target is
- * this window's only member and the rest sit in later windows, or in earlier
- * windows of this run. On a first scan that is every group whose target is
- * alone in its generation: 69,395 of them on bench-queries.py's `manyfiles`,
- * each printed as a skipped group. `tgt` keeps a group whose target is in the
- * window only if another member would load with it (in the window, or at or
- * below ?3); when the target is outside the window, any other member will do.
- * A group of one can do nothing (dext_work() is 0, and COUNT_FILES_WORK never
- * counted it), and the election still ranks every member, so no other group or
- * row changes.
- *
- * A window must not read all members of its groups, or a group is read again in
- * every window that holds one of its members: on 15M files, 1.8M groups of up
- * to 1,034, that was most of a report's 10 minutes. A group's target is the
- * first row of its idx_files_first or, if that has none, of its
- * idx_files_groups (FILES_ELECTED()), and the rest is read from the window's
- * files. Two things keep SQLite to that: `limit -1`, which stops it from merging
- * `e` and `tgt` into the outer query and electing once per member and use, and
- * the cross joins, which keep it from looking a window's files up by group. The
- * three parts of `r`: the window's members, the target among them if it is one;
- * a target outside the window; the older copies that a target new this run takes
- * with it (#272).
- */
-#define GET_DUPLICATE_FILES							\
-"with win(digest, size) as ( "						\
-"	select distinct digest, size from files "			\
-"	where dedupe_seq > ?1 and dedupe_seq <= ?2 "			\
-"	and digest is not null and not (flags & 1)), "			\
-"e(digest, size, fileid, seq) as ( "					\
-"	select w.digest, w.size, " FILES_ELECTED("id", "w") ", "	\
-	FILES_ELECTED("dedupe_seq", "w") " from win w limit -1), "	\
-"tgt(digest, size, fileid, seq) as ( "					\
-"	select digest, size, fileid, seq from e where exists ( "	\
-"		select 1 from files m "					\
-"		where m.digest = e.digest and m.size = e.size "		\
-"		and m.id <> e.fileid and not (m.flags & 1) "		\
-"		and (e.seq <= ?1 or e.seq > ?2 or m.dedupe_seq <= ?3 "	\
-"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))) "	\
-"	limit -1) "							\
-"select f.id, f.size, f.digest, f.filename, f.dedupe_seq, "		\
-"       r.is_target, f.ino, f.flags from ( "				\
-"	select w.id as id, w.id = t.fileid as is_target "		\
-"	from files w cross join tgt t "					\
-"	on t.digest = w.digest and t.size = w.size "			\
-"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
-"	and not (w.flags & 1) "						\
-"	union all "							\
-"	select fileid, 1 from tgt where seq <= ?1 or seq > ?2 "	\
-"	union all "							\
-"	select o.id, 0 from tgt t cross join files o "			\
-"	on o.digest = t.digest and o.size = t.size "			\
-"	where t.seq > ?1 and t.seq <= ?2 "				\
-"	and o.dedupe_seq <= ?3 and not (o.flags & 1) "			\
-"	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
-"cross join files f on f.id = r.id "					\
-"order by r.is_target desc, f.id;"
-	dbfile_prepare_stmt(get_duplicate_files, GET_DUPLICATE_FILES);
 
 /*
  * The extents of file ?1, if it is newer than generation ?2, in no extent

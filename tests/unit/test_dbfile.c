@@ -2404,8 +2404,8 @@ MU_TEST(test_prop_stored_extents_come_back_where_they_were_put) {
 }
 
 /*
- * The dedupe-phase row walks (dbfile_each_dupe_*), with no model at all: the
- * rows in the order the query gives them. That order is the target election
+ * The dedupe-phase row walks (dbfile_each_dupe_*, dbfile_file_pass_next()), with
+ * no model at all: the rows in the order they are handed over. That order is the target election
  * (#197, #265, #279) - dedupe_load.c appends, and the dedupe takes a group's
  * first member as its target - so a walk that sorted, or a query that lost a
  * key, would hand the dedupe a different target with every row still there.
@@ -2443,6 +2443,24 @@ static int log_extent_row(const struct dbfile_extent_row *row, void *priv)
 {
 	row_logf(priv, row->fileid, row->loff);
 	return log_row_stop(priv);
+}
+
+/* The whole-file pass (dbfile_groups.c) over generations (lo, hi], its groups
+ * from the new files or from the walk, whatever it would choose itself. */
+static struct dbfile_file_pass *groups_open(struct dbhandle *db, unsigned int lo,
+					    unsigned int hi, unsigned int max,
+					    bool few)
+{
+	struct dbfile_file_pass *p = new_pass(db, lo, hi, max);
+
+	if (open_pass(p, few))
+		abort();
+	return p;
+}
+
+static void groups_end(struct dbfile_file_pass **p)
+{
+	dbfile_file_pass_end(*p);
 }
 
 /* id:size=name, then `+` when the row has a digest and `-` when not. */
@@ -2570,7 +2588,7 @@ MU_TEST(test_dbfile_block_rows_come_anchor_first_then_by_file) {
 }
 
 /*
- * Whole files, window (3300, 3301]: the elected target, then the rest by id.
+ * Whole files of generation 3301: the elected target, then the rest by id.
  * c is stored last (highest id) but has the fewest extents, so it leads; a
  * and b follow in id order, not by extent count (b has fewer than a).
  * The row carries the file's name, size and digest, and a lookup by id reads
@@ -2586,25 +2604,34 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 	b = put_dupe(db, "/rows/b", 3302, 3300, 12288, 3301, 0, 3);
 	c = put_dupe(db, "/rows/c", 3303, 3300, 12288, 3301, 0, 1);
 
-	mu_check(dbfile_each_dupe_file(db, 3300, 3301, 3300, log_file_row,
-				       &log) == 0);
-	snprintf(want, sizeof(want),
-		 "%lld:12288=/rows/c+ %lld:12288=/rows/a+ %lld:12288=/rows/b+",
-		 (long long)c, (long long)a, (long long)b);
-	mu_assert_string_eq(want, log.buf);
+	for (int few = 0; few < 2; few++) {
+		_cleanup_(groups_end) struct dbfile_file_pass *p =
+			groups_open(db, 3300, 3301, 1024, few);
+		bool more = true;
 
-	/* Each row once, also when "older" reaches into the window. */
-	memset(&log, 0, sizeof(log));
-	mu_check(dbfile_each_dupe_file(db, 3300, 3301, 3301, log_file_row,
-				       &log) == 0);
-	mu_assert_string_eq(want, log.buf);
+		memset(&log, 0, sizeof(log));
+		mu_check(dbfile_file_pass_next(p, log_file_row, &log,
+					       &more) == 0);
+		mu_check(!more);
+		snprintf(want, sizeof(want), "%lld:12288=/rows/c+ "
+			 "%lld:12288=/rows/a+ %lld:12288=/rows/b+",
+			 (long long)c, (long long)a, (long long)b);
+		mu_assert_string_eq(want, log.buf);
+	}
+	{
+		_cleanup_(groups_end) struct dbfile_file_pass *p =
+			groups_open(db, 3300, 3301, 1024, false);
+		struct file_group_key done;
+		bool more = true;
 
-	memset(&log, 0, sizeof(log));
-	log.stop_at = 1;
-	log.stop_ret = 79;
-	mu_check(dbfile_each_dupe_file(db, 3300, 3301, 3300, log_file_row,
-				       &log) == 79);
-	mu_check(log.n == 1);
+		memset(&log, 0, sizeof(log));
+		log.stop_at = 1;
+		log.stop_ret = 79;
+		mu_check(dbfile_file_pass_next(p, log_file_row, &log,
+					       &more) == 79);
+		mu_check(log.n == 1 && !more);
+		mu_check(!dbfile_file_pass_done(p, &done));
+	}
 	log.stop_at = 2;
 	log.stop_ret = 80;
 	mu_check(dbfile_get_file_row(db, a, log_file_row, &log) == 80);
@@ -2619,58 +2646,6 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 	mu_check(log.n == 1);
 
 	exec(db, "delete from files where filename like '/rows/%'");
-}
-
-/*
- * SQLite's steps for the window that holds one member of a group of @members,
- * all with @flags; 0 if it did not load that one and the target.
- */
-static int steps_of_a_window(struct dbhandle *db, unsigned int group,
-			     unsigned int members, unsigned int flags)
-{
-	struct row_log log = {0};
-	char name[64];
-
-	for (unsigned int i = 0; i < members; i++) {
-		snprintf(name, sizeof(name), "/steps/%u/%u", group, i);
-		/* The last one stored is the target, the first one is new. */
-		put_dupe(db, name, 100000 + group * 10000 + i, group, 12288,
-			 i ? 3400 : group, flags, i + 1 == members ? 1 : 2);
-	}
-	sqlite3_stmt_status(db->stmts.get_duplicate_files,
-			    SQLITE_STMTSTATUS_VM_STEP, 1);
-	if (dbfile_each_dupe_file(db, group - 1, group, 0, log_file_row,
-				  &log) || log.n != 2)
-		return 0;
-	return sqlite3_stmt_status(db->stmts.get_duplicate_files,
-				   SQLITE_STMTSTATUS_VM_STEP, 1);
-}
-
-/*
- * A window costs what it loads, not what its groups hold: a group is read again
- * by every window with a member of it, so reading all of it each time made the
- * report of a large tree quadratic in its groups. Read-only members are elected
- * through an index of their own.
- */
-MU_TEST(test_dbfile_a_window_does_not_read_all_of_a_group) {
-	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	static const unsigned int flags[] = { 0, FILE_RO_SUBVOL };
-
-	mu_check(dbfile_create_search_indexes(db) == 0);
-	for (unsigned int i = 0; i < ARRAY_SIZE(flags); i++) {
-		int small = steps_of_a_window(db, 3401 + 2 * i, 10, flags[i]);
-		int large = steps_of_a_window(db, 3402 + 2 * i, 1000, flags[i]);
-
-		mu_check(small > 0);
-		mu_check(large > 0);
-		if (large > small + 100)
-			printf("a window's steps: %d of 10 members, %d of "
-			       "1000, flags %u\n", small, large, flags[i]);
-		mu_check(large <= small + 100);
-	}
-
-	exec(db, "delete from files where filename like '/steps/%'");
-	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 }
 
 /*

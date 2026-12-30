@@ -15,11 +15,25 @@ static const char *target_of(struct dupe_extents *d)
 		->e_file->filename;
 }
 
+/* All the whole-file groups of generations (lo, hi], in one tree. */
+static int load_same_files(struct dbhandle *db, struct results_tree *res,
+			   unsigned int lo, unsigned int hi)
+{
+	struct dbfile_file_pass *p = dbfile_file_pass_begin(db, lo, hi, 1024);
+	bool more = true;
+	int ret = p ? 0 : -1;
+
+	while (!ret && more)
+		ret = dedupe_load_same_files(p, res, &more);
+	dbfile_file_pass_end(p);
+	return ret;
+}
+
 /*
- * A whole-file duplicate group loads every member of the window at poff 0.
+ * A whole-file duplicate group loads every new member at poff 0.
  *
- * That zero is not incidental. GET_DUPLICATE_FILES has no fiemap to draw on,
- * so whole-file members carry no physical offset - which is exactly why they
+ * That zero is not incidental. The scan stores no address for a whole file, so
+ * whole-file members carry no physical offset - which is exactly why they
  * skip the poff cull (plan_cull_by_poff()) and why `--dedupe-options=only_whole_files` converged
  * while the extent path did not (#186). A loader that invented a poff here
  * would put them back on the path that failed to converge.
@@ -46,7 +60,7 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	/* ...and neither is one of the same digest at a different size. */
 	put_dupe(db, "/tree/e", 5, 7, 4096, 1, 0, 1);
 
-	mu_check(dedupe_load_same_files(db, &res, 0, 1, 0) == 0);
+	mu_check(load_same_files(db, &res, 0, 1) == 0);
 
 	mu_check(res.num_dupes == 1);
 	d = only_group(&res);
@@ -69,8 +83,8 @@ MU_TEST(test_whole_file_dupes_load_at_poff_zero) {
 	mu_check(n == 3);
 }
 
-/* Load one window over three same-size copies with the given per-file
- * (flags, nr_extents), and report which one the query elected. Names are
+/* Load three same-size copies with the given per-file
+ * (flags, nr_extents), and report which one was elected. Names are
  * assigned in the order given, so a caller can put a low id anywhere. */
 static const char *elected_target(const char *const names[3],
 				  const unsigned int flags[3],
@@ -85,7 +99,7 @@ static const char *elected_target(const char *const names[3],
 	for (unsigned int i = 0; i < 3; i++)
 		put_dupe(db, names[i], i + 1, 7, 8192, 1, flags[i],
 			 nr_extents[i]);
-	if (dedupe_load_same_files(db, &res, 0, 1, 0))
+	if (load_same_files(db, &res, 0, 1))
 		abort();
 	snprintf(winner, sizeof(winner), "%s", target_of(only_group(&res)));
 	free_results_tree(&res);
@@ -101,7 +115,8 @@ static const char *elected_target(const char *const names[3],
  * which its copies store as zeroes. Below that the
  * least-fragmented member wins, because every copy inherits the target's
  * fragmentation. Both are read from columns fixed at scan time rather than
- * probed live, so every generation window reaches the same answer (#197).
+ * probed live, so every run, and every part of a group that is loaded in several,
+ * reaches the same answer (#197).
  */
 MU_TEST(test_the_whole_file_target_prefers_readonly_then_fewest_extents) {
 	static const char *const abc[3] = { "/tree/a", "/tree/b", "/tree/c" };
@@ -158,23 +173,21 @@ MU_TEST(test_the_whole_file_target_prefers_readonly_then_fewest_extents) {
 }
 
 /*
- * #197 itself: two overlapping generation windows must elect the *same*
- * target, and the election ranges over every member of the group rather than
- * the window's.
+ * #197 itself: two parts of one group must have the *same* target, and the
+ * election ranges over every member of the group rather than the new ones.
  *
  * The fixture is built so that weaker elections give different answers. The
- * winner (`old2`) is neither the lowest id nor a member of either window, so
- * an election reduced to min(id) - roughly the pre-#197 behaviour - answers
- * `old1`, and a window-local one answers a member of the window. A fixture
- * whose winner happened to be lowest-id *and* tidiest *and* oldest would pass
- * against all three, which is what the first draft of this test did.
+ * winner (`old2`) is neither the lowest id nor in a part of its own, so an
+ * election reduced to min(id) - roughly the pre-#197 behaviour - answers `old1`,
+ * and one among the part's members answers one of these. A fixture whose winner
+ * happened to be lowest-id *and* tidiest *and* oldest would pass against all
+ * three, which is what the first draft of this test did.
  */
-MU_TEST(test_every_window_elects_the_same_whole_file_target) {
+MU_TEST(test_every_part_of_a_group_has_the_same_whole_file_target) {
+	static const char *const others[2] = { "/tree/mid", "/tree/new" };
 	FILERECS_FREED_ON_RETURN;
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
-	_cleanup_(free_results_tree) struct results_tree first = {0},
-						      second = {0};
-	const char *t1, *t2;
+	_cleanup_(groups_end) struct dbfile_file_pass *p = NULL;
 
 	free_all_filerecs();
 
@@ -184,28 +197,31 @@ MU_TEST(test_every_window_elects_the_same_whole_file_target) {
 	put_dupe(db, "/tree/mid", 3, 7, 8192, 2, 0, 5);
 	put_dupe(db, "/tree/new", 4, 7, 8192, 3, 0, 4);
 
-	init_results_tree(&first);
-	mu_check(dedupe_load_same_files(db, &first, 1, 2, 1) == 0);
-	t1 = target_of(only_group(&first));
+	p = dbfile_file_pass_begin(db, 1, 3, 1);
+	mu_check(p != NULL);
+	for (int i = 0; i < 2; i++) {
+		_cleanup_(free_results_tree) struct results_tree res = {0};
+		struct dupe_extents *d;
+		bool more;
 
-	init_results_tree(&second);
-	mu_check(dedupe_load_same_files(db, &second, 2, 3, 1) == 0);
-	t2 = target_of(only_group(&second));
-
-	/*
-	 * These two are the #197 guard in full: target_of() is
-	 * list_first_entry(), so naming the same file from both windows says
-	 * the query ranked the whole group and the loader preserved that order.
-	 * There is no separate flag to check - there was one, and it had no
-	 * reader (#237).
-	 */
-	mu_assert_string_eq("/tree/old2", t1);
-	mu_assert_string_eq("/tree/old2", t2);
-
-	/* Each window loads its own new member plus that target, and nothing
-	 * else: two members, not four. */
-	mu_check(only_group(&first)->de_num_dupes == 2);
-	mu_check(only_group(&second)->de_num_dupes == 2);
+		init_results_tree(&res);
+		mu_check(dedupe_load_same_files(p, &res, &more) == 0);
+		mu_check(more);
+		d = only_group(&res);
+		/*
+		 * target_of() is list_first_entry(), so naming the same file
+		 * from both parts says that the election ranged over the whole
+		 * group and the loader preserved that order. There is no
+		 * separate flag to check - there was one, and it had no reader
+		 * (#237).
+		 */
+		mu_assert_string_eq("/tree/old2", target_of(d));
+		/* The target and one new member, and nothing else. */
+		mu_check(d->de_num_dupes == 2);
+		mu_assert_string_eq(others[i],
+				    list_last_entry(&d->de_extents, struct extent,
+						    e_list)->e_file->filename);
+	}
 }
 
 /*
@@ -245,7 +261,7 @@ MU_TEST(test_an_inlined_file_is_never_loaded_as_a_duplicate) {
 	put_dupe(db, "/tree/solo-hole", 6, 9, 4096, 1,
 		 FILE_INLINED | FILE_HAS_HOLE, 0);
 
-	mu_check(dedupe_load_same_files(db, &res, 0, 1, 0) == 0);
+	mu_check(load_same_files(db, &res, 0, 1) == 0);
 
 	mu_check(res.num_dupes == 1);		/* the digest-7 group, only */
 	mu_check(find_dupe_extents(&res, solo, 4096) == NULL);
@@ -537,12 +553,12 @@ MU_TEST(test_block_groups_spanning_passes_load_with_their_older_member) {
  * #272: a copy that arrives in a later run and outranks every older one - fewer
  * extents, or read-only - wins the election, which ranges over every member
  * (#197). The older copies were deduped onto the *previous* target in an
- * earlier run, so the window holding the new target has to load them too, or
- * nothing ever moves them: they were loaded as nothing but the new target, a
- * group of one, and the next run had nothing new to load at all.
+ * earlier run, so this one has to load them too, or nothing ever moves them:
+ * they were loaded as nothing but the new target, a group of one, and the next
+ * run had nothing new to load at all.
  *
- * Each case is one group with its own generations; the dedupe phase starts at
- * `phase`, so members at or below it are from an earlier run.
+ * Each case is one group with its own generations; the whole-file pass starts at
+ * `lo`, so members at or below it are from an earlier run.
  */
 struct t272 { const char *name; unsigned int seq, flags, nr; };
 
@@ -554,9 +570,9 @@ static void t272_put(struct dbhandle *db, const struct t272 *f, unsigned int n)
 			 f[i].flags, f[i].nr);
 }
 
-/* The window's group, as "target:member,member,..." in load order. */
+/* The group's members to load, as "target:member,member,..." in load order. */
 static const char *t272_load(struct dbhandle *db, unsigned int lo,
-			     unsigned int hi, unsigned int phase)
+			     unsigned int hi)
 {
 	static char out[256];
 	struct results_tree res;
@@ -564,7 +580,7 @@ static const char *t272_load(struct dbhandle *db, unsigned int lo,
 	size_t len = 0;
 
 	init_results_tree(&res);
-	if (dedupe_load_same_files(db, &res, lo, hi, phase))
+	if (load_same_files(db, &res, lo, hi))
 		abort();
 	out[0] = 0;
 	if (res.num_dupes) {
@@ -577,11 +593,11 @@ static const char *t272_load(struct dbhandle *db, unsigned int lo,
 	return out;
 }
 
-static uint64_t t272_work(struct dbhandle *db, unsigned int phase)
+static uint64_t t272_work(struct dbhandle *db, unsigned int lo)
 {
 	uint64_t groups, bytes;
 
-	dbfile_count_dupe_work(db, phase, phase, true, &groups, &bytes);
+	dbfile_count_dupe_work(db, lo, lo, true, &groups, &bytes);
 	return bytes / 8192;			/* in copies */
 }
 
@@ -596,10 +612,10 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		};
 
 		t272_put(db, f, 3);
-		mu_assert_string_eq("c,a,b", t272_load(db, 610, 611, 610));
+		mu_assert_string_eq("c,a,b", t272_load(db, 610, 611));
 		mu_check(t272_work(db, 610) == 2);
 		/* The next run has nothing new, and nothing is left behind. */
-		mu_assert_string_eq("", t272_load(db, 611, 612, 611));
+		mu_assert_string_eq("", t272_load(db, 611, 612));
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
 
@@ -611,7 +627,7 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		};
 
 		t272_put(db, f, 3);
-		mu_assert_string_eq("c,a,b", t272_load(db, 620, 621, 620));
+		mu_assert_string_eq("c,a,b", t272_load(db, 620, 621));
 		mu_check(t272_work(db, 620) == 2);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
@@ -624,7 +640,7 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		};
 
 		t272_put(db, f, 3);
-		mu_assert_string_eq("c,a,b", t272_load(db, 660, 661, 660));
+		mu_assert_string_eq("c,a,b", t272_load(db, 660, 661));
 		mu_check(t272_work(db, 660) == 2);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
@@ -637,17 +653,12 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		};
 
 		t272_put(db, f, 3);
-		mu_assert_string_eq("a,c", t272_load(db, 630, 631, 630));
+		mu_assert_string_eq("a,c", t272_load(db, 630, 631));
 		mu_check(t272_work(db, 630) == 1);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
 
-	/*
-	 * Two windows in one run, the target in the second. The first window
-	 * already moves d onto c - every window elects c - so the second loads
-	 * the older copies and not d, and the work adds up across the windows:
-	 * one copy, then two.
-	 */
+	/* Of two that are new, the target takes the other one too. */
 	{
 		static const struct t272 f[] = {
 			{ "/t272/a", 640, 0, 3 }, { "/t272/b", 640, 0, 3 },
@@ -655,33 +666,20 @@ MU_TEST(test_a_new_whole_file_target_takes_the_older_copies_with_it) {
 		};
 
 		t272_put(db, f, 4);
-		mu_assert_string_eq("c,d", t272_load(db, 640, 641, 640));
-		mu_assert_string_eq("c,a,b", t272_load(db, 641, 642, 640));
+		mu_assert_string_eq("c,a,b,d", t272_load(db, 640, 642));
 		mu_check(t272_work(db, 640) == 3);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}
 
-	/*
-	 * The same inside one run, even a first one: d is alone in its window
-	 * and the target comes later. The group used to count only members up
-	 * to the window's end, so d's window saw a group of one and skipped it,
-	 * and c's window did not load d either - d was never deduped. On a
-	 * synthetic 600k-file hashfile that was 27% of the duplicate bytes of
-	 * a first scan.
-	 */
+	/* The same with no older copy. The target last and in a generation of
+	 * its own used to be loaded without d. */
 	{
 		static const struct t272 f[] = {
 			{ "/t272/d", 651, 0, 5 }, { "/t272/c", 652, 0, 1 },
 		};
 
 		t272_put(db, f, 2);
-		mu_assert_string_eq("c,d", t272_load(db, 650, 651, 650));
-		/*
-		 * d moved already, so c's window has nothing to move onto it
-		 * and loads nothing: it used to load c alone, a group of one
-		 * that push_results() skipped with a line on every run.
-		 */
-		mu_assert_string_eq("", t272_load(db, 651, 652, 650));
+		mu_assert_string_eq("c,d", t272_load(db, 650, 652));
 		mu_check(t272_work(db, 650) == 1);
 		exec(db, "delete from files where filename like '/t272/%'");
 	}

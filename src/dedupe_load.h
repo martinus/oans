@@ -7,6 +7,7 @@
 #include <glib.h>
 
 struct dbfile_config;
+struct dbfile_file_pass;
 struct dbhandle;
 struct filerec;
 struct hash_tree;
@@ -19,8 +20,9 @@ struct dedupe_sink_ops;
  * The hashfile hands over rows; turning them into the model is this module's
  * job, so neither layer includes the other.
  *
- * Each loads one dedupe pass: the groups with a member whose generation is in
- * (seq_lo, seq_hi]. Rows are inserted in the order the query gives them, and
+ * Extents and blocks are loaded by generation window: the groups with a member
+ * whose generation is in (seq_lo, seq_hi]. Whole files come chunk by chunk
+ * (dbfile_file_pass_begin()). Rows are inserted in the order they come in, and
  * that order is the target election (#197, #265, #279): the results tree
  * appends, and the dedupe takes a group's first member as its target.
  *
@@ -30,12 +32,10 @@ struct dedupe_sink_ops;
  * an error stays inserted.
  */
 
-/* Whole-file groups, members at poff 0. A group whose target is new this run
- * also brings its members up to phase_lo, where this pass began: the watermark
- * of the whole-file pass, which can be above the phase's first window (#272). */
-int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
-			   unsigned int seq_lo, unsigned int seq_hi,
-			   unsigned int phase_lo);
+/* The next chunk of whole-file groups, members at poff 0. *more: there may be
+ * another one. A group that fills more than a chunk is in several. */
+int dedupe_load_same_files(struct dbfile_file_pass *pass,
+			   struct results_tree *res, bool *more);
 /* Duplicate extents, grouped on (digest, len), each with its stored poff. */
 int dedupe_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
 			      unsigned int seq_lo, unsigned int seq_hi);

@@ -1,16 +1,16 @@
-"""A generation window must not load a whole-file group it cannot dedupe.
+"""The loaders must not load a group of one, which cannot be deduped.
 
-GET_DUPLICATE_FILES loads a window's new members plus the group's target. When
-the target is the window's only member and its copies sit in other windows, the
-window loaded a group of one, and push_results() printed "Skipping extent -
-insufficient duplicates (1)" for it at default verbosity: on a first scan of a
-large tree, once per group, thousands of lines in a timer's journal. The loader
-now drops such a group from the window, and the per-group line is --debug only,
-with one -v summary line if any group is still skipped.
+The whole files were loaded by window of generations: a window's new members
+plus the group's target. When the target was the window's only member and its
+copies sat in other windows, the window loaded a group of one, and
+push_results() printed "Skipping extent - insufficient duplicates (1)" for it at
+default verbosity: on a first scan of a large tree, once per group, thousands of
+lines in a timer's journal. The per-group line is --debug only now, with one -v
+summary line if any group is still skipped.
 
-One generation and one pass per file (-B 1, DUPEREMOVE_FILES_PER_PASS=1) puts
-every copy in a window of its own, so every group's target is alone in one.
-Requires a reflink-capable fs.
+One generation and one batch per file (-B 1, DUPEREMOVE_FILES_PER_PASS=1) puts
+every copy in a part of its group of its own, where the target must not be alone
+in one. Requires a reflink-capable fs.
 """
 
 import os
@@ -54,12 +54,12 @@ class SingleMemberGroupTest(DuperemoveTest):
         self.assertAllDeduped(groups)
 
     def test_the_loader_loads_no_group_of_one(self):
-        # Under -v a skipped group would be counted in one summary line; the
-        # loader fix means there is nothing to count.
+        # Under -v a skipped group would be counted in one summary line, and
+        # there is nothing to count.
         groups = self.make_tree()
         out = self.run_dedupe("-v")
         self.assertEqual(out.count(b"insufficient duplicates"), 0,
                          "per-group skip line under -v")
         self.assertEqual(out.count(b"groups skipped"), 0,
-                         "a window loaded a group of one")
+                         "a group of one was loaded")
         self.assertAllDeduped(groups)

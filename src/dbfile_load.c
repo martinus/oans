@@ -1,7 +1,8 @@
 /*
- * The dedupe phase's reads: the pass loaders hand their rows to a callback
- * (dedupe_load.c builds the model from them), and the work estimate behind
- * the progress bar.
+ * The dedupe phase's reads by generation window: the loaders of duplicate
+ * extents and blocks hand their rows to a callback (dedupe_load.c builds the
+ * model from them). And the work estimate behind the progress bar. Whole files
+ * are dbfile_groups.c's.
  */
 
 #include <stdlib.h>
@@ -175,46 +176,6 @@ out:
 	*ret_extents = extents;
 	*num_extents = count;
 	return ret;
-}
-
-int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
-			  unsigned int seq_hi, unsigned int phase_lo,
-			  dbfile_file_row_fn fn, void *priv)
-{
-	int ret;
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_duplicate_files;
-	struct dbfile_file_row row;
-
-	ret = sqlite3_bind_int64(stmt, 1, seq_lo);
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 2, seq_hi);
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 3, phase_lo);
-	if (ret) {
-		perror_sqlite(ret, "binding value");
-		return ret;
-	}
-
-	/* Row order is the target election (#197, dedupe_load.c): hand the
-	 * rows over as they come. */
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		row.fileid = sqlite3_column_int64(stmt, 0);
-		row.size = sqlite3_column_int64(stmt, 1);
-		row.digest = sqlite3_column_blob(stmt, 2);
-		row.filename = (const char *)sqlite3_column_text(stmt, 3);
-		row.ino = sqlite3_column_int64(stmt, 6);
-		row.flags = sqlite3_column_int(stmt, 7);
-
-		ret = fn(&row, priv);
-		if (ret)
-			return ret;
-	}
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "looking up hash");
-		return ret;
-	}
-
-	return 0;
 }
 
 int dbfile_max_dedupe_seq(struct dbhandle *db, unsigned int *max)

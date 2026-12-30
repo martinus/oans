@@ -19,6 +19,7 @@
 
 #include <glib.h>
 
+#include "csum.h"
 #include "list.h"
 #include "results-tree.h"
 
@@ -28,18 +29,35 @@ struct dedupe_queue;
 /*
  * Streaming dedupe pipeline (Stage 2). One thread pool serves the whole phase;
  * the main thread is a bounded producer that loads batch i+1 while batch i
- * dedupes, so the pool never drains between generation batches or between the
- * whole-file and extent passes.
+ * dedupes, so the pool never drains between batches or between the whole-file
+ * and extent passes.
  *
- * A batch owns its two results trees (whole-file + extent; disjoint filerec
- * sets thanks to the static whole-file exclusion in GET_DUPLICATE_EXTENTS) and
- * holds one lifetime ref on every filerec it loaded, released at completion.
- * The producer admits at most DEDUPE_MAX_INFLIGHT batches (RAM double buffer)
- * and reaps them strictly in generation order, so the durable dedupe_seq
- * watermark only advances past a generation once that batch and all earlier
- * ones are done - preserving the Ctrl+C invariant.
+ * A batch owns its two results trees (whole-file + extent; the two passes'
+ * filerec sets are disjoint thanks to the static whole-file exclusion in
+ * GET_DUPLICATE_EXTENTS) and holds one lifetime ref on every filerec it loaded,
+ * released at completion. The producer admits at most DEDUPE_MAX_INFLIGHT
+ * batches (RAM double buffer) and reaps them strictly in the order it sealed
+ * them, so a durable watermark only moves to a batch's mark once that batch and
+ * all earlier ones are done - preserving the Ctrl+C invariant.
  */
 #define DEDUPE_MAX_INFLIGHT	2
+
+/*
+ * How far the phase is once a batch and all before it are done: handed to the
+ * phase's on_complete, by which the front end moves its watermarks.
+ */
+enum dedupe_pass {
+	DEDUPE_PASS_FILES,	/* whole-file groups, by (digest, size) */
+	DEDUPE_PASS_WINDOWS,	/* extents and blocks, by generation */
+};
+struct dedupe_mark {
+	enum dedupe_pass	pass;
+	/* The pass is done with every generation up to this one. */
+	unsigned int		seq_hi;
+	/* Whole-file pass: it is done with every group up to `group`, if any. */
+	bool			any_group;
+	struct file_group_key	group;
+};
 
 /*
  * A batch's life, one way only: LOADING from dedupe_begin_batch() while the
@@ -54,18 +72,20 @@ enum batch_state {
 	BATCH_SEALED,
 };
 
+typedef void (*dedupe_complete_fn)(void *ctx, const struct dedupe_mark *mark);
+
 struct dedupe_batch {
 	struct results_tree	res_files;	/* whole-file groups */
 	struct results_tree	res_extents;	/* extent groups */
 	GPtrArray		*held;		/* filerecs to put at completion */
-	unsigned int		seq_hi;		/* generation watermark on completion */
+	struct dedupe_mark	mark;		/* for on_complete at the reap */
 	_Atomic int		outstanding;	/* work items not yet finished */
 	/* LOADING from the calloc; dedupe_seal_batch() sets SEALED under
 	 * producer_mutex, and workers read it there
 	 * (batch_maybe_complete_locked()). */
 	enum batch_state	state;
 	bool			cut_short;	/* a group was skipped on a signal */
-	struct list_head	list;		/* in-flight FIFO, generation order */
+	struct list_head	list;		/* in-flight FIFO, seal order */
 	struct dedupe_queue	*queue;		/* the queue that made it */
 };
 
@@ -93,7 +113,7 @@ struct dedupe_queue {
 	char			dedupe_pool_token;
 	GMutex			producer_mutex;	/* guards the in-flight list + counts */
 	GCond			producer_cond;	/* producer waits; workers/seal signal */
-	/* Every batch from its seal to its reap, in generation order. */
+	/* Every batch from its seal to its reap, in seal order. */
 	struct list_head	inflight_batches;
 	unsigned int		inflight_count;
 	/*
@@ -105,8 +125,8 @@ struct dedupe_queue {
 	/*
 	 * Set when a reaped batch was cut short by a signal: from then on no
 	 * batch moves the watermark, not even a later one that did finish,
-	 * because the watermark names a prefix of generations and this one has
-	 * groups left. Producer thread only.
+	 * because a mark covers all batches before it and this one has groups
+	 * left. Producer thread only.
 	 */
 	bool			watermark_frozen;
 	/*
@@ -120,10 +140,9 @@ struct dedupe_queue {
 	 */
 	useconds_t		dedupe_delay_us;
 	/* Called on the producer thread when a batch (and all earlier ones)
-	 * complete, to advance the durable dedupe_seq. Provided by the caller
+	 * complete, to advance the durable watermarks. Provided by the caller
 	 * of the phase, with its context. */
-	void			(*batch_complete_cb)(void *ctx,
-						     unsigned int seq_hi);
+	dedupe_complete_fn	batch_complete_cb;
 	void			*batch_complete_ctx;
 	/* What the workers hand each group's dedupe (dedupe_plan.h). */
 	struct dedupe_env	*env;
@@ -131,14 +150,14 @@ struct dedupe_queue {
 
 /* Reset the queue and start its pool of `nthreads` workers. */
 void dedupe_queue_open(struct dedupe_queue *q,
-		       void (*on_complete)(void *ctx, unsigned int seq_hi),
+		       dedupe_complete_fn on_complete,
 		       void *on_complete_ctx,
 		       struct dedupe_env *env, unsigned int nthreads);
 /* Drain every in-flight batch, then tear the pool down. */
 void dedupe_queue_close(struct dedupe_queue *q);
 
 struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
-					      unsigned int seq_hi);
+					      struct dedupe_mark mark);
 void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b);
 void dedupe_queue_await_slot(struct dedupe_queue *q);
 void dedupe_queue_drain(struct dedupe_queue *q);

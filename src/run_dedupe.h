@@ -21,23 +21,23 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
  *   struct dedupe_phase ph = {0};
  *   sink = dedupe_sink_hashfile(&hs, db);
  *   dedupe_phase_begin(&ph, on_complete, ctx, &dedupe_io_sys, &sink, dedupe_threads);
- *   for each generation window (lo, hi]:
+ *   for each chunk of whole-file groups, then each generation window (lo, hi]:
  *       dedupe_await_slot(&ph);              // block until an in-flight slot frees
- *       batch = dedupe_begin_batch(&ph, hi);
+ *       batch = dedupe_begin_batch(&ph, mark);
  *       // load whole-file groups into dedupe_batch_files(batch), then:
  *       dedupe_push(&ph, batch, true);
- *       // load extent groups into dedupe_batch_extents(batch), then:
+ *       // or extent groups into dedupe_batch_extents(batch), then:
  *       dedupe_push(&ph, batch, false);
+ *       // dedupe_batch_set_mark() if the load decides how far it got
  *       dedupe_seal_batch(&ph, batch);       // enqueue + reap completed batches
  *   report = dedupe_phase_end(&ph);          // drain, tear down
  *   dedupe_sink_hashfile_end(&hs);           // commit, stop the sink's timer
  *   dedupe_report_print(&report, ...);       // the front end prints it
  *
- * on_complete(ctx, seq_hi) is called on the producer thread as each batch is reaped,
- * in generation order, to advance the durable dedupe_seq. All the batch calls
- * must happen on the single producer thread.
+ * on_complete(ctx, mark) is called on the producer thread as each batch is
+ * reaped, in the order they were sealed, to advance the durable watermarks. All
+ * the batch calls must happen on the single producer thread.
  */
-struct dedupe_batch;
 
 /*
  * Everything one dedupe phase keeps between dedupe_phase_begin() and
@@ -53,7 +53,7 @@ struct dedupe_phase {
 	 * Groups push_results() found with fewer than two members, over the
 	 * phase. Producer thread only. One -v line at the end instead of one
 	 * line per group: the loaders are not meant to produce them, and when
-	 * GET_DUPLICATE_FILES did (a window holding only a group's target) a
+	 * the whole-file one did (a window holding only a group's target) a
 	 * first scan printed thousands.
 	 */
 	unsigned long long	single_groups_skipped;
@@ -92,7 +92,7 @@ struct dedupe_report {
  * (--dedupe-threads, resolved by the front end before the config froze).
  */
 void dedupe_phase_begin(struct dedupe_phase *ph,
-			void (*on_complete)(void *ctx, unsigned int seq_hi),
+			dedupe_complete_fn on_complete,
 			void *on_complete_ctx,
 			const struct dedupe_io_ops *io,
 			const struct dedupe_sink_ops *sink,
@@ -104,7 +104,10 @@ void dedupe_await_slot(struct dedupe_phase *ph);
  * search, whose sources must not move meanwhile; see dedupe_queue.c. */
 void dedupe_drain(struct dedupe_phase *ph);
 struct dedupe_batch *dedupe_begin_batch(struct dedupe_phase *ph,
-				       unsigned int seq_hi);
+				       struct dedupe_mark mark);
+/* Before the seal: how far the phase is with this batch, when only its load
+ * told. */
+void dedupe_batch_set_mark(struct dedupe_batch *b, struct dedupe_mark mark);
 struct results_tree *dedupe_batch_files(struct dedupe_batch *b);
 struct results_tree *dedupe_batch_extents(struct dedupe_batch *b);
 void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b,

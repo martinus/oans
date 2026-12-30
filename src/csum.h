@@ -45,6 +45,12 @@ struct extent_csum {
 	unsigned char	digest[DIGEST_LEN];
 };
 
+/* What the members of a whole-file group have in common, and no other file. */
+struct file_group_key {
+	unsigned char	digest[DIGEST_LEN];
+	uint64_t	size;
+};
+
 /* The hash block size: -b, or the one an existing hashfile was built with. */
 extern unsigned int blocksize;
 
