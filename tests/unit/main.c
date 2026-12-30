@@ -297,7 +297,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_file_groups_a_split_group_keeps_its_target);
 	MU_RUN(test_file_groups_a_split_group_starts_over_without_its_target);
 	MU_RUN(test_file_groups_nothing_is_open_between_two_chunks);
-	MU_RUN(test_file_groups_inlined_files_cost_no_lookup);
+	MU_RUN(test_file_groups_only_groups_with_work_cost_a_lookup);
 	MU_RUN(test_file_groups_start_from_the_new_files_when_they_are_few);
 	MU_RUN(test_the_work_estimate_counts_only_groups_with_a_new_member);
 	MU_RUN(test_the_first_scan_work_estimate_counts_every_group);
@@ -730,6 +730,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
 	MU_RUN(test_dedupe_driver_a_pass_left_out_keeps_its_watermark);
 	MU_RUN(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left);
+	MU_RUN(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark);
 	MU_RUN(test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
 	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);

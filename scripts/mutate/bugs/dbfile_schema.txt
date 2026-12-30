@@ -119,40 +119,6 @@
 
 # ---------------------------------------------------------------- loaders
 
-# an inlined file is loaded as a duplicate member
-# oans stores no extents for an inlined file and the kernel declines to
-# deduplicate it, so every group formed around one is work that can only fail.
-<<<
-"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
-"	and not (w.flags & 1) "						\
-===
-"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
->>>
-
-# an inlined file makes another one a group
-<<<
-"		and m.id <> e.fileid and not (m.flags & 1) "		\
-===
-"		and m.id <> e.fileid "					\
->>>
-
-# the elected target is no longer loaded first
-# Row order *is* the target election (#197). The `e` CTE elects, but
-# `order by r.is_target desc` is what carries it out of the query, and
-# insert_extent_list_free() appends - so dropping it leaves the group's first
-# member, and therefore dedupe_extent_list()'s target, up to whatever order
-# SQLite felt like returning. Every pass may then pick a different one and the
-# copies never converge on one physical extent.
-#
-# This block replaces one that broke the de_anchored flag, which had no reader
-# and was removed with #237. The ordering is the mechanism the flag was mistaken
-# for, and unlike the flag it is load-bearing.
-<<<
-"order by r.is_target desc, f.id;"
-===
-"order by f.id;"
->>>
-
 # the nondupe scan keeps extents another file also has
 # --dedupe-options=partial searches these block by block for matches the
 # extent pass missed. Include the shared ones and every one of them is
@@ -174,33 +140,7 @@
 "where files.id = ?1 and ?2 = ?2 "			\
 >>>
 
-# ---------------------------------------------------------------- #272, #279
-
-# a target outside the window is not loaded with the window's members
-<<<
-"	select fileid, 1 from tgt where seq <= ?1 or seq > ?2 "	\
-===
-"	select fileid, 1 from tgt where seq <= ?1 "			\
->>>
-
-# a whole-file target new this run leaves the older copies where they are
-# The older copies were deduped onto the previous target in an earlier run.
-# Loaded as the new target alone - a group of one - nothing moves them, and no
-# later run loads the group again.
-<<<
-"	and o.dedupe_seq <= ?3 and not (o.flags & 1) "			\
-===
-"	and 0 "								\
->>>
-
-# the older copies of a new target include the window's own members
-# Not shipped, and no caller passes such a window: each member's row
-# comes twice. Caught by test_dbfile_file_rows_come_target_first_then_by_id.
-<<<
-"	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
-===
-"	) r "								\
->>>
+# ---------------------------------------------------------------- #279
 
 # later windows anchor an extent group on the older copy with the lowest rowid
 # Rowids follow hashing order, not listing order, so this is often not the
@@ -252,31 +192,6 @@
 ===
 "	from grp join extents e on e.rowid = grp.anchor) "		\
 "order by fileid, r;"
->>>
-
-# ---------------------------------------------------------------- single-member groups
-
-# a window loads a whole-file group whose target has nothing to move onto it
-# The target is the window's only member and its copies are in other windows:
-# a group of one, which push_results() skips. On a first scan that is every
-# group whose target is alone in its generation, one skip line each.
-<<<
-"		and (e.seq <= ?1 or e.seq > ?2 or m.dedupe_seq <= ?3 "	\
-"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))) "	\
-===
-"		) "							\
->>>
-
-# ---------------------------------------------------------------- the cost of a window
-
-# a window looks its own files up by group
-# Not shipped. Caught by test_dbfile_a_window_does_not_read_all_of_a_group.
-<<<
-"	from files w cross join tgt t "					\
-"	on t.digest = w.digest and t.size = w.size "			\
-===
-"	from tgt t cross join files w "					\
-"	on t.digest = w.digest and t.size = w.size "			\
 >>>
 
 # ---------------------------------------------------------------- #357

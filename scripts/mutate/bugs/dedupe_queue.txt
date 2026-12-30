@@ -177,14 +177,14 @@
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 ===
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 	q->env->sink->flush(q->env->sink->arg);
 >>>
 
@@ -200,7 +200,7 @@
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 ===
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
@@ -209,7 +209,7 @@
 	if (!q->watermark_frozen)
 		q->env->sink->flush(q->env->sink->arg);
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 >>>
 
 # ------------------------------------------------- extent rows that stay

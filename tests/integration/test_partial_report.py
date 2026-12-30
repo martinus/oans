@@ -1,7 +1,7 @@
 """The print-only path in partial mode: --dedupe-options=partial without -d.
 
 The harness runs -q by default, and a -q run without -d stops after the prune
-(dedupe-pipeline.md), so without this test nothing runs report_duplicates()
+(dedupe-pipeline.md), so without this test nothing runs report_window()
 with the block search: dedupe_load_block_hashes() and find_additional_dedupe()
 outside the dedupe phase, whose printed groups are what a user feeds to -R.
 

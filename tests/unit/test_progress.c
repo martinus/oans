@@ -402,6 +402,19 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 	mu_check(ps.dd.shown_pct == 99);
 	g_free(out);
 	g_free(err);
+
+	/* The whole-file pass has no window, and one alone is no count. */
+	for (int i = 0; i < 2; i++) {
+		dedupe_state(&ps, slots, &slot);
+		ps.dd.batch = i;
+		ps.dd.batches = i ? 1 : 3;
+		capture_start(&cap);
+		progress_tty_render(&ps);
+		capture_stop(&cap, &out, &err);
+		mu_check(strstr(out, "5 / ~9 groups · reclaimed 4.0 KiB\n"));
+		g_free(out);
+		g_free(err);
+	}
 }
 
 /*

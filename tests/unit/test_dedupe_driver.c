@@ -158,9 +158,12 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 		  PASS_LEFT_OUT, 8, 0, { 8, 6, 0 } },
 		{ false, true, { 8, 6, 0 }, 0, 8, 8, { 8, 8, 8 } },
 		{ false, true, { 8, 8, 8 }, 8, 9, 9, { 9, 9, 9 } },
+		/* no run has these two together (cli_parse()) */
+		{ true, true, { 9, PASS_LEFT_OUT, 9 }, 9, 10, 10,
+		  { 10, 9, 10 } },
 		/* cut short in the whole-file pass: its batches before the
 		 * last name where it started */
-		{ false, true, { 9, 9, 9 }, 9, 9, 9, { 9, 9, 9 } },
+		{ false, true, { 10, 9, 10 }, 9, 10, 9, { 10, 9, 10 } },
 	};
 	struct pass_starts at[ARRAY_SIZE(run)];
 	struct dbfile_config mem[ARRAY_SIZE(run)], stored[ARRAY_SIZE(run)], old,
@@ -189,7 +192,7 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 	dd.config.extent_seq = 2;
 	dd.start.blocks = PASS_LEFT_OUT;
 	load_failed(&dd, 5);
-	dd_mark(&dd, DEDUPE_PASS_WINDOWS, 9);
+	dd_mark(&dd, DEDUPE_PASS_WINDOWS, 10);
 	failed = dd.config;
 	/* An older oans has moved its one watermark, and wrote no other. */
 	exec(db, "delete from config where keyname in ('extent_sequence', "
@@ -211,11 +214,11 @@ MU_TEST(test_dedupe_driver_a_pass_left_out_keeps_its_watermark) {
 		mu_assert_int_eq((int)run[i].seq[1], (int)stored[i].extent_seq);
 		mu_assert_int_eq((int)run[i].seq[2], (int)stored[i].block_seq);
 	}
-	mu_assert_int_eq(9, (int)failed.dedupe_seq);
+	mu_assert_int_eq(10, (int)failed.dedupe_seq);
 	mu_assert_int_eq(5, (int)failed.extent_seq);
-	mu_assert_int_eq(9, (int)failed.block_seq);
-	mu_assert_int_eq(9, (int)old.extent_seq);
-	mu_assert_int_eq(9, (int)old.block_seq);
+	mu_assert_int_eq(10, (int)failed.block_seq);
+	mu_assert_int_eq(10, (int)old.extent_seq);
+	mu_assert_int_eq(10, (int)old.block_seq);
 }
 
 /*
@@ -1366,6 +1369,98 @@ MU_TEST(test_dedupe_driver_no_search_behind_a_transaction_left_open) {
 	mu_assert_int_eq(0, (int)stored);
 	g_free(out);
 	g_free(err);
+}
+
+/* The marks of a phase's batches, in the order they are done. */
+struct dd_marks {
+	unsigned int		n;
+	struct dedupe_mark	m[8];
+};
+
+static void dd_log_mark(void *ctx, const struct dedupe_mark *mark)
+{
+	struct dd_marks *log = ctx;
+
+	if (log->n == ARRAY_SIZE(log->m))
+		abort();
+	log->m[log->n++] = *mark;
+}
+
+/*
+ * A group has its members in any generation, so the whole-file pass is done
+ * with all of them at its end and with none before: its batches name where it
+ * started until the last one. A load that fails is no last one, and holds the
+ * windows at that place too, as no pass may be ahead of the whole files.
+ */
+MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
+	struct dd_marks log[2] = {0};
+	bool done[2];
+	struct dedupe_driver dd[2];
+	char *err[2];
+
+	for (int fails = 0; fails < 2; fails++) {
+		char dir[PATH_MAX], f[PATH_MAX], *out;
+		struct dbhandle *db = memdb();
+		struct dedupe_sink_hashfile hs;
+		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
+		struct dedupe_io_ops io = dedupe_io_sys;
+		struct dedupe_phase phase = {0};
+		struct capture c;
+
+		io.ioctl = dd_ioctl;
+		dd[fails] = (struct dedupe_driver){
+			.start = { 4, 4, 4 }, .write_db = db, .sink = &hs,
+		};
+		scratch_make(dir, "marks");
+		for (unsigned int i = 0; i < 4; i++) {
+			g_autofree char *name = g_strdup_printf("f%u", i);
+			struct stat st;
+
+			scratch_file(dir, name, 8192, 1, f);
+			if (stat(f, &st))
+				abort();
+			put_dupe(db, f, st.st_ino, i / 2, 8192, 5 + i, 0, 1);
+		}
+		capture_start(&c);
+		dedupe_phase_begin(&phase, dd_log_mark, &log[fails], &io,
+				   &sink, 1);
+		/* No chunk can begin its transaction in another. */
+		if (fails) {
+			db->inmem = false;
+			exec(db, "begin");
+		}
+		done[fails] = stream_file_groups(&dd[fails], db, true, &phase,
+						 8, 1);
+		dedupe_phase_end(&phase);
+		dedupe_sink_hashfile_end(&hs);
+		if (fails && dbfile_group_open(db))
+			exec(db, "rollback");
+		db->inmem = true;
+		capture_stop(&c, &out, &err[fails]);
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(out);
+	}
+
+	/* A group each, and one that finds no more. */
+	mu_check(done[0] && !dd[0].load_failed_any);
+	mu_assert_int_eq(3, (int)log[0].n);
+	for (unsigned int i = 0; i < 3; i++) {
+		mu_check(log[0].m[i].pass == DEDUPE_PASS_FILES);
+		mu_check(log[0].m[i].any_group);
+		mu_assert_int_eq(i < 2 ? 4 : 8, (int)log[0].m[i].seq_hi);
+	}
+	mu_check(memcmp(&log[0].m[0].group, &log[0].m[1].group,
+			sizeof(struct file_group_key)) != 0);
+
+	mu_check(done[1] && dd[1].load_failed_any);
+	mu_assert_int_eq(4, (int)dd[1].load_failed_at);
+	mu_assert_int_eq(1, (int)log[1].n);
+	mu_assert_int_eq(4, (int)log[1].m[0].seq_hi);
+	mu_check(strstr(err[1], "Error loading whole-file duplicates"));
+	g_free(err[0]);
+	g_free(err[1]);
 }
 
 /*

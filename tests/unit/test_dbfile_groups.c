@@ -171,7 +171,9 @@ static void gp_run(struct dbhandle *db, unsigned int lo, unsigned int hi,
 		g->rows = 0;
 		if (dbfile_file_pass_next(p, gp_row, g, &more))
 			abort();
-		g->chunks++;
+		/* One that never ends is as wrong as one that ends early. */
+		if (++g->chunks > 2 * GP_FILES)
+			break;
 		g->largest = MAX(g->largest, g->rows);
 	}
 	dbfile_file_pass_end(p);
@@ -181,6 +183,9 @@ static void gp_run(struct dbhandle *db, unsigned int lo, unsigned int hi,
  * From the new files or from the walk, in one chunk or in many: every group with
  * a new file comes once, whole, with its target and in the order of its key, and
  * the work is what dbfile_count_dupe_work() counted.
+ *
+ * With the indexes of a real run: without them SQLite sorts, so the walk has
+ * read all rows before the first one is asked for.
  */
 MU_TEST(test_file_groups_every_way_loads_each_group_once) {
 	static const struct { unsigned int lo, hi; } gens[] = {
@@ -192,6 +197,7 @@ MU_TEST(test_file_groups_every_way_loads_each_group_once) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	struct gp_file f[GP_FILES];
 
+	mu_check(dbfile_create_search_indexes(db) == 0);
 	gp_fill(db, f);
 	for (unsigned int i = 0; i < ARRAY_SIZE(gens); i++) {
 		unsigned int lo = gens[i].lo, hi = gens[i].hi;
@@ -217,6 +223,8 @@ MU_TEST(test_file_groups_every_way_loads_each_group_once) {
 			mu_check(n < 1000 || got.chunks == 1);
 		}
 	}
+	exec(db, "delete from files");
+	mu_check(dbfile_exec(db->db, DROP_SEARCH_INDEXES) == 0);
 }
 
 /* A chunk's rows, and the last group that is done ("-": none) after it. */
@@ -383,9 +391,10 @@ MU_TEST(test_file_groups_nothing_is_open_between_two_chunks) {
 /*
  * The index of the groups does not say which files are inlined. The walk knows
  * without looking at their rows, or a tree of small files would cost a lookup
- * for each. An id beyond the bitmap costs that lookup and no memory.
+ * for each. An id beyond the bitmap costs that lookup and no memory. Nor does it
+ * ask for a group without a new file, whatever was new before it.
  */
-MU_TEST(test_file_groups_inlined_files_cost_no_lookup) {
+MU_TEST(test_file_groups_only_groups_with_work_cost_a_lookup) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	_cleanup_(groups_end) struct dbfile_file_pass *p = NULL;
 	bool more;
@@ -395,26 +404,36 @@ MU_TEST(test_file_groups_inlined_files_cost_no_lookup) {
 
 		put_dupe(db, name, 1 + i, i / 4, 100, 2, FILE_INLINED, 1);
 	}
-	p = groups_open(db, 0, 2, 1000, false);
+	put_dupe(db, "alone", 300, 0, 200, 2, 0, 1);
+	for (unsigned int i = 0; i < 20; i++) {
+		g_autofree char *name = g_strdup_printf("old %u", i);
+
+		put_dupe(db, name, 400 + i, i / 4, 300, 1, 0, 1);
+	}
+	p = groups_open(db, 1, 2, 1000, false);
 	mu_assert_string_eq("|-", gp_chunk(p, &more));
 	mu_assert_int_eq(0, sqlite3_stmt_status(p->target,
 						SQLITE_STMTSTATUS_VM_STEP, 0));
 	dbfile_file_pass_end(p);
 
-	exec(db, "update files set id = id + 1000000000000");
-	p = groups_open(db, 0, 2, 1000, false);
+	exec(db, "update files set id = id + 268435456");
+	mu_check(MAX_INLINED_ID == 268435456);
+	p = groups_open(db, 1, 2, 1000, false);
 	mu_assert_int_eq(0, (int)p->inlined->len);
 	mu_assert_string_eq("|100", gp_chunk(p, &more));
 	mu_check(sqlite3_stmt_status(p->target, SQLITE_STMTSTATUS_VM_STEP, 0));
 }
 
-/*
- * What a run costs that finds one new file of a group of @members older ones,
- * all with @flags: the pages it asks SQLite for. 0 if it did not load that file
- * and the target.
- */
-static int gp_pages(struct dbhandle *db, unsigned int group,
-		    unsigned int members, unsigned int flags)
+/* What a run costs that finds one new file in a group. */
+struct gp_cost {
+	int	pages;		/* asked of SQLite in all */
+	int	election;	/* steps to the target */
+};
+
+/* For a group of @members older ones, all with @flags. Zeros if it did not load
+ * that file and the target. */
+static struct gp_cost gp_cost(struct dbhandle *db, unsigned int group,
+			      unsigned int members, unsigned int flags)
 {
 	_cleanup_(groups_end) struct dbfile_file_pass *p = NULL;
 	struct row_log log = {0};
@@ -424,18 +443,25 @@ static int gp_pages(struct dbhandle *db, unsigned int group,
 	for (unsigned int i = 0; i < members; i++) {
 		g_autofree char *name = g_strdup_printf("%u/%u", group, i);
 
-		/* The last one stored is the target, the first one is new. */
+		/* The last one stored is the target, the first one is new. The
+		 * others are not in the order of the index, or one page would
+		 * lead to the next. */
 		put_dupe(db, name, group * 10000 + i, group, 12288,
-			 i ? 3400 : group, flags, i + 1 == members ? 1 : 2);
+			 i ? 3400 : group, flags,
+			 i + 1 == members ? 1 : 2 + i * 7919 % 1009);
 	}
 	p = dbfile_file_pass_begin(db, group - 1, group, 1024);
 	if (!p || !p->new_groups)
-		return 0;
+		return (struct gp_cost){0};
 	sqlite3_db_status(db->db, SQLITE_DBSTATUS_CACHE_HIT, &hits, &high, 1);
 	if (dbfile_file_pass_next(p, log_file_row, &log, &more) || log.n != 2)
-		return 0;
+		return (struct gp_cost){0};
 	sqlite3_db_status(db->db, SQLITE_DBSTATUS_CACHE_HIT, &hits, &high, 0);
-	return hits;
+	return (struct gp_cost){
+		.pages = hits,
+		.election = sqlite3_stmt_status(p->target,
+						SQLITE_STMTSTATUS_VM_STEP, 0),
+	};
 }
 
 /*
@@ -450,15 +476,19 @@ MU_TEST(test_file_groups_a_new_file_reads_no_rows_of_its_old_group) {
 
 	mu_check(dbfile_create_search_indexes(db) == 0);
 	for (unsigned int i = 0; i < ARRAY_SIZE(flags); i++) {
-		int small = gp_pages(db, 3401 + 2 * i, 10, flags[i]);
-		int large = gp_pages(db, 3402 + 2 * i, 1000, flags[i]);
+		struct gp_cost small = gp_cost(db, 3401 + 2 * i, 10, flags[i]);
+		struct gp_cost large = gp_cost(db, 3402 + 2 * i, 1000, flags[i]);
 
-		mu_check(small > 0);
-		mu_check(large > 0);
-		if (large > small + 200)
-			printf("a new file's pages: %d of 10 members, %d of "
-			       "1000, flags %u\n", small, large, flags[i]);
-		mu_check(large <= small + 200);
+		mu_check(small.pages > 0 && small.election > 0);
+		mu_check(large.pages > 0);
+		if (large.pages > small.pages + 200 ||
+		    large.election > small.election + 100)
+			printf("a new file of 10 members: %d pages, %d steps to "
+			       "the target; of 1000: %d, %d; flags %u\n",
+			       small.pages, small.election, large.pages,
+			       large.election, flags[i]);
+		mu_check(large.pages <= small.pages + 200);
+		mu_check(large.election <= small.election + 100);
 	}
 
 	exec(db, "delete from files");
