@@ -19,8 +19,9 @@ unlike the others: without -d, with other --dedupe-options, with a file excluded
 or below the minimum size, stopped in the scan or the dedupe, or both (needs a
 build with test hooks). Three ordinary runs settle the tree; a fourth must free
 nothing and leave the rows alone, and then the fresh hashfile must have nothing
-to free either. After each run no content may have more than two sets of kept extent rows,
-and no file extent rows it does not claim.
+to free either. After each run no content may have more than two sets of kept
+extent rows (but for a group the next run loads, Tree.pending()), and no file
+extent rows it does not claim.
 
 With --grow a tree is 18 contents, and each step adds up to 17 more copies of
 them, in larger extents each time, and deletes a few: nothing is overwritten, and
@@ -224,6 +225,22 @@ class Tree:
         finally:
             db.close()
 
+    def pending(self):
+        """The groups the rest of a stopped whole-file pass will load. Between
+        the two passes of a run (dedupe-seq.md) such a group can have a set too
+        many: the first gives it a target scanned since, but does not load the
+        other files scanned since, which can have rows a stopped run kept. The
+        second drops them."""
+        config = dict(self.query("select keyname, keyval from config"))
+        if "file_pass_sequence" not in config:
+            return set()
+        place = config["file_pass_digest"], config["file_pass_size"]
+        return {(digest, size) for digest, size in self.query(
+            "select distinct digest, size from files where digest is not null "
+            f"and dedupe_seq > {config['dedupe_sequence']} "
+            f"and dedupe_seq <= {config['file_pass_sequence']}")
+            if (digest, size) > place}
+
     def check_rows(self):
         sets = collections.Counter()
         for name, flags, digest, size, rows in self.query(
@@ -235,7 +252,11 @@ class Tree:
             if flags & KEPT:
                 sets[digest, size] += 1
         if sets and max(sets.values()) > 2:
-            raise Bad(f"{max(sets.values())} sets of kept rows")
+            pending = self.pending()
+            most = max((n for group, n in sets.items() if group not in pending),
+                       default=0)
+            if most > 2:
+                raise Bad(f"{most} sets of kept rows")
 
     def steps(self):
         for _ in range(5):
