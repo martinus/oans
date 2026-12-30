@@ -36,6 +36,8 @@ the session, main thread included, whatever `--main` and `--agent` say:
 - gate runs: reruns on an unchanged tree (`gates: tree <hash>`), a FAIL
   followed by a pass with fewer flags and no full rerun, runs over 300 s or
   cut off at the Bash limit, full runs in the main thread;
+- long checks (LONG_CHECKS): calls, agents and time, over the session: one
+  repeated by each agent in turn shows nowhere else;
 - failed calls by cause (FAIL_CAUSES), with one example each;
 - main-thread idle by what resumed it (user, agent or background-job notice,
   PR/CI update, T3 delegated task, compaction), and the idle spent after an
@@ -72,7 +74,10 @@ KINDS = [
              r"\bfor [^\n]*;?\s*do\b[^\n]*\bsleep [1-9]\d"),
     ("gates", r"scripts/gates\.sh"),
     ("bench", r"scripts/(bench[-\w]*|rss-trace)\.py|/var/tmp/oans-bench/|heaptrack|/usr/bin/time|perf (record|stat)"),
-    ("mutation", r"mutate\.py|sweep\.py|mutation-replay|replay\.py"),
+    ("valgrind", r"integration-valgrind"),
+    ("mutation", r"mutate\.py|mutate/sweep\.py|mutation-replay|replay\.py"),
+    # A review's own sweep.py too: 45 minutes of one read as mutation time.
+    ("random trees", r"sweep\.py|make fresh-sweep"),
     ("valgrind", r"valgrind"),
     ("tests", r"tests/run\.py|make (check|integration|test)\b|\./test\b|repeat\.py"),
     ("build", r"\bmake\b"),
@@ -299,6 +304,17 @@ GATES_TREE = re.compile(r"gates: tree ([0-9a-f]{12}) = HEAD")
 GATES_DONE = re.compile(r"gates: (PASS|FAIL) \((\d+)s\)")
 CUT = re.compile(r"did not complete within|^Exit code 124\b")
 BASH_LIMIT = 590     # a foreground Bash call ends at 600 s
+
+# Checks that take minutes. One final head needs each once, and CI does the
+# first of them: five runs of it were 54 minutes of one session.
+LONG_CHECKS = [
+    ("integration-valgrind", r"\bmake\b[^\n;&|]*\bintegration-valgrind\b"),
+    ("gates.sh, all legs", r"scripts/gates\.sh\b(?![^\n;&|]*--(legs|status|help))"),
+    ("sweep.py (mutants)", r"mutate/sweep\.py\b(?![^\n;&|]*--help)"),
+    ("mutate.py --bugs in a loop", re.compile(r"\bfor \w+ in .*mutate\.py[^\n]*--bugs", re.S)),
+    ("random trees", r"(?<!mutate/)\b[\w-]*sweep\.py\b(?![^\n;&|]*--help)[^\n;&|]* -n"),
+    ("bench", r"scripts/bench[-\w]*\.py\b(?![^\n;&|]*--(help|print-build))"),
+]
 
 READ_CMD = re.compile(r"^(cat|head|sed -n)\b")
 NOTIFY_ID = re.compile(r"<task-id>(\w+)</task-id>")
@@ -630,6 +646,19 @@ def hand_rolled(cmd):
     return [name for name, rx in HAND_ROLLED if re.search(rx, code)]
 
 
+def long_checks(calls):
+    """{check: seconds} of the calls that ran one; a call with two counts in both."""
+    out = collections.defaultdict(list)
+    for c in calls:
+        if c["name"] != "Bash":
+            continue
+        code = code_of(c["inp"].get("command", ""))
+        for name, rx in LONG_CHECKS:
+            if re.search(rx, code):
+                out[name].append(c["end"] - c["start"])
+    return out
+
+
 def load_session(sdir):
     """The main thread (or None) and every subagent and T3 delegate, each a
     load() dict plus id, type, desc, branch, no_report and rounds (a delegate's
@@ -729,6 +758,12 @@ def churn(sdir, top):
     for r in slow[:top]:
         print(f"    {r['who'][:30]:<30}  {label(r)} {verdict(r)}")
     print(f"  full runs in the main thread: {sum(1 for r in full if r['who'] == 'main thread')}")
+
+    section("long checks over the session: calls, agents that ran one, their calls' time")
+    took = {a["id"]: long_checks(a["calls"]) for a in every}
+    rows = [(name, [t[name] for t in took.values() if t.get(name)]) for name, _ in LONG_CHECKS]
+    table([[name, sum(map(len, per_agent)), len(per_agent), fmt(sum(map(sum, per_agent)))]
+           for name, per_agent in rows], ["check", "calls", "agents", "time"])
 
     section("failed calls by cause")
     causes = collections.defaultdict(list)

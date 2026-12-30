@@ -94,8 +94,22 @@ class Parsers(unittest.TestCase):
         self.assertEqual("wait", k("for i in $(seq 50); do grep -q done log && break; sleep 10; done"))
         self.assertEqual("wait", k("tail --pid=123 -f /dev/null"))
         self.assertEqual("mutation", k("scripts/mutate/sweep.py"))
+        self.assertEqual("random trees", k("timeout 590 python3 sweep.py --bins new,fix -n 900"))
+        self.assertEqual("random trees", k("scripts/fresh-sweep.py -n 1500 --partial"))
+        self.assertEqual("valgrind", k("make integration-valgrind 2>&1 | tail"))
         self.assertIn("mutate --diff in a loop",
                       at.hand_rolled("for f in a b; do\n python3 scripts/mutate/mutate.py --file src/$f.c --diff; done"))
+
+    def test_long_checks(self):
+        ran = lambda cmd: sorted(at.long_checks([call(command=cmd)]))
+        self.assertEqual(["gates.sh, all legs"], ran("scripts/gates.sh --ab 2>&1 | tail"))
+        self.assertEqual([], ran("scripts/gates.sh --legs clang; scripts/gates.sh --status"))
+        self.assertEqual(["sweep.py (mutants)"], ran("python3 scripts/mutate/sweep.py --file src/a.c"))
+        self.assertEqual(["random trees"], ran("python3 sweep.py --bins new -n 900 -j 30"))
+        self.assertEqual(["gates.sh, all legs", "integration-valgrind"],
+                         ran("scripts/gates.sh && make integration-valgrind"))
+        self.assertEqual(["mutate.py --bugs in a loop"],
+                         ran("for f in a b; do\n scripts/mutate/mutate.py --bugs $f.txt; done"))
 
     def test_fail_causes(self):
         cases = {
@@ -340,6 +354,9 @@ class Session(unittest.TestCase):
     def test_compactions_and_reads(self):
         self.assertRegex(self.section("compactions"), r"main thread\s+main\s+1x\s+/r/src/a.c")
         self.assertRegex(self.section("repeated reads"), r"3x\s+Implement feat\s+src/a.c")
+
+    def test_long_checks_over_all_agents(self):
+        self.assertRegex(self.section("long checks"), r"gates.sh, all legs +4 +2 +7m")
 
     def test_hand_rolled_briefs_blind_spot(self):
         self.assertRegex(self.section("hand-rolled"), r"drop_caches\s+1\s+1")
