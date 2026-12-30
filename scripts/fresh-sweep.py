@@ -226,20 +226,20 @@ class Tree:
             db.close()
 
     def pending(self):
-        """The groups the rest of a stopped whole-file pass will load. Between
-        the two passes of a run (dedupe-seq.md) such a group can have a set too
-        many: the first gives it a target scanned since, but does not load the
-        other files scanned since, which can have rows a stopped run kept. The
-        second drops them."""
+        """The groups the next run will load: with a file above what the
+        whole-file passes are done with, or behind the place of a stopped one.
+        Between the two passes of a run (dedupe-seq.md) such a group can have a
+        set too many: the first gives it a target scanned since, but does not
+        load the other files scanned since, which can have rows a stopped run
+        kept. The second drops them."""
         config = dict(self.query("select keyname, keyval from config"))
-        if "file_pass_sequence" not in config:
-            return set()
-        place = config["file_pass_digest"], config["file_pass_size"]
-        return {(digest, size) for digest, size in self.query(
-            "select distinct digest, size from files where digest is not null "
-            f"and dedupe_seq > {config['dedupe_sequence']} "
-            f"and dedupe_seq <= {config['file_pass_sequence']}")
-            if (digest, size) > place}
+        done = config["dedupe_sequence"]
+        top = config.get("file_pass_sequence", done)
+        place = config.get("file_pass_digest"), config.get("file_pass_size")
+        return {(digest, size) for digest, size, newest in self.query(
+            "select digest, size, max(dedupe_seq) from files where digest is "
+            f"not null and dedupe_seq > {done} group by digest, size")
+            if newest > top or (digest, size) > place}
 
     def check_rows(self):
         sets = collections.Counter()
