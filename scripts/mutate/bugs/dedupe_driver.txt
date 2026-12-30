@@ -531,7 +531,8 @@
 >>>
 
 # the stopped pass is done up to the newest file
-# A new copy before the place is then never looked at. Caught by the same tests.
+# Costs time only: the second pass has the newer files' groups again. Caught by
+# the same tests.
 <<<
 			.lo = lo, .hi = s->unfinished.hi,
 ===
