@@ -16,14 +16,15 @@
  * Authors: Mark Fasheh <mfasheh@suse.de>
  */
 
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+/* After a libc header, which is what defines __GLIBC__. */
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "dbfile.h"
 #include "debug.h"
