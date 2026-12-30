@@ -29,13 +29,9 @@
 # physical extent. Caught by test_dbfile_file_rows_come_target_first_then_by_id
 # and others.
 <<<
-	if (!ret && p->group->len > 2)
-		qsort(&g_array_index(p->group, struct file_member, 1),
-		      p->group->len - 1, sizeof(struct file_member), cmp_member);
+		qsort(to->data + size, to->len - 1, size, cmp_id);
 ===
-	if (!ret && p->group->len > 2)
-		qsort(&g_array_index(p->group, struct file_member, 0),
-		      p->group->len, sizeof(struct file_member), cmp_member);
+		qsort(to->data, to->len, size, cmp_id);
 >>>
 
 # a whole-file target new this run leaves the older copies where they are
@@ -54,10 +50,10 @@
 # first scan, for every group whose target was alone in its window. Caught by
 # test_file_groups_a_split_group_starts_over_without_its_target.
 <<<
-	if (members->len < 2)
+	if (p->group->len < 2)
 		return 0;
 ===
-	if (members->len < 1)
+	if (p->group->len < 1)
 		return 0;
 >>>
 
@@ -69,9 +65,7 @@
 # The report lists them so, and it changed with the number of extents. Caught by
 # test_dbfile_file_rows_come_target_first_then_by_id.
 <<<
-	if (!ret && p->group->len > 2)
-		qsort(&g_array_index(p->group, struct file_member, 1),
-		      p->group->len - 1, sizeof(struct file_member), cmp_member);
+		qsort(to->data + size, to->len - 1, size, cmp_id);
 ===
 >>>
 
@@ -167,21 +161,21 @@
 
 # a split group forgets its target in the second part
 <<<
-	ret = dbfile_get_file_row(p->db, m[0].fileid, add_part_row, p);
-	if (!ret && !p->part->len) {
+	ret = dbfile_get_file_row(p->db, id[0], add_member, p);
+	if (!ret && !p->group->len) {
 ===
 	if (p->split == 1)
-		ret = dbfile_get_file_row(p->db, m[0].fileid, add_part_row, p);
+		ret = dbfile_get_file_row(p->db, id[0], add_member, p);
 	else
 		ret = 0;
-	if (!ret && !p->part->len && p->split == 1) {
+	if (!ret && !p->group->len && p->split == 1) {
 >>>
 
 # a split group goes on without a target that was deleted
 # Its last parts then settle on members of their own. Caught by
 # test_file_groups_a_split_group_starts_over_without_its_target.
 <<<
-	if (!ret && !p->part->len) {
+	if (!ret && !p->group->len) {
 ===
 	if (false) {
 >>>
@@ -222,9 +216,9 @@
 # a group that just fits is split
 # Caught by test_file_groups_a_split_group_keeps_its_target.
 <<<
-			if (rows - 1 > p->max_members && p->group->len > 1)
+			ret = read_group(p, rows - 1 > p->max_members);
 ===
-			if (rows > p->max_members && p->group->len > 1)
+			ret = read_group(p, rows > p->max_members);
 >>>
 
 # a full chunk is the last one
@@ -265,19 +259,15 @@
 	return 0;
 >>>
 
-# a large old group with one new member loses the names
-# Split by its number of rows, though only two load. Caught by
-# test_file_groups_a_split_group_keeps_its_target.
+# a large old group with one new member is not loaded
+# It goes by its number of rows, though only two load, so it has ids and no part
+# yet. Caught by test_file_groups_a_split_group_keeps_its_target.
 <<<
-			ret = read_group(p, rows - 1 <= p->max_members);
-			if (ret)
-				return ret;
-			if (rows - 1 > p->max_members && p->group->len > 1)
+			p->split = p->ids->len > 1;
+		}
 ===
-			ret = read_group(p, rows - 1 <= p->max_members);
-			if (ret)
-				return ret;
-			if (rows - 1 > p->max_members && p->group->len > 2)
+			p->split = p->ids->len > 2;
+		}
 >>>
 
 # ------------------------------------------- the rest of a stopped pass, not shipped

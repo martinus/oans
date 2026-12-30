@@ -1,7 +1,8 @@
 /*
  * The dedupe phase's whole-file pass: the groups of identical files, one after
  * the other in the order of (digest, size), each whole, in chunks a caller can
- * hold in memory (dedupe_load.c builds the model from them).
+ * hold in memory (dedupe_load.c builds the model from them). What is kept here
+ * beside a chunk grows with a group larger than one: 8 bytes per member to load.
  *
  * It was one query per window of generations, which loaded a group again for
  * every window with a member of it: 1.47M rows in 14.6 s instead of 1.0M in 2.6
@@ -127,13 +128,15 @@ struct dbfile_file_pass {
 	GArray			*new_groups;
 	unsigned int		next_new;
 	/*
-	 * A group's members to load (struct file_member), the target first, the
-	 * others by id. Of one that has more than max_members the ids only: it
-	 * goes out in parts, `split` is its first member not handed over (0: no
-	 * group is split), and `part` gets the part's rows.
+	 * A group's members to load, or those of the part that is next (struct
+	 * file_member), the target first, the others by id.
+	 *
+	 * One with more than max_members goes out in parts: `ids` (int64_t) has
+	 * all its members to load, in the same order, and `split` is the first
+	 * one of them not handed over (0: no group is split).
 	 */
 	GArray			*group;
-	GArray			*part;
+	GArray			*ids;
 	unsigned int		split;
 	/* The group's target is new in this pass, or one it had before that was
 	 * deleted between two parts was. */
@@ -256,31 +259,33 @@ static int next_group(struct dbfile_file_pass *p, uint64_t *rows)
 	return 0;
 }
 
-static void add_member(GArray *to, GString *names,
-		       const struct dbfile_file_row *row)
+static int add_member(const struct dbfile_file_row *row, void *priv)
 {
+	struct dbfile_file_pass *p = priv;
 	struct file_member m = {
 		.fileid = row->fileid, .ino = row->ino, .flags = row->flags,
-		.name = names->len,
+		.name = p->names->len,
 	};
 
 	if (row->filename)
-		g_string_append_len(names, row->filename,
+		g_string_append_len(p->names, row->filename,
 				    (gssize)strlen(row->filename) + 1);
-	g_array_append_val(to, m);
+	g_array_append_val(p->group, m);
+	return 0;
 }
 
-static int cmp_member(const void *a, const void *b)
+/* Of p->ids or, as its fileid comes first, p->group. */
+static int cmp_id(const void *a, const void *b)
 {
-	const struct file_member *x = a, *y = b;
+	const int64_t *x = a, *y = b;
 
-	return (x->fileid > y->fileid) - (x->fileid < y->fileid);
+	return (*x > *y) - (*x < *y);
 }
 
-/* The rows of FILE_GROUP_TARGET or _OTHERS, added to p->group. The last one's
- * generation goes to *seq. */
+/* The rows of FILE_GROUP_TARGET or _OTHERS, added to p->group, or to p->ids. The
+ * last one's generation goes to *seq. */
 static int read_members(struct dbfile_file_pass *p, sqlite3_stmt *stmt,
-			bool with_names, int64_t *seq)
+			bool ids_only, int64_t *seq)
 {
 	int ret;
 
@@ -292,9 +297,12 @@ static int read_members(struct dbfile_file_pass *p, sqlite3_stmt *stmt,
 		};
 
 		*seq = sqlite3_column_int64(stmt, 1);
-		if (with_names)
-			row.filename = (const char *)sqlite3_column_text(stmt, 4);
-		add_member(p->group, p->names, &row);
+		if (ids_only) {
+			g_array_append_val(p->ids, row.fileid);
+			continue;
+		}
+		row.filename = (const char *)sqlite3_column_text(stmt, 4);
+		add_member(&row, p);
 	}
 	if (ret == SQLITE_DONE)
 		return 0;
@@ -303,25 +311,27 @@ static int read_members(struct dbfile_file_pass *p, sqlite3_stmt *stmt,
 }
 
 /*
- * The members of group p->at to load, into p->group: the target, then by id
- * those that are new. The older ones were deduped onto the target by an earlier
- * run, unless that is new too: then they were deduped onto another one, and
- * move (#272). They also do if a target before this one was new (read_part()):
- * some are on its storage by now, and the others have to follow, whatever the
- * generation of the one elected next.
+ * The members of group p->at to load, into p->group or p->ids: the target, then
+ * by id those that are new. The older ones were deduped onto the target by an
+ * earlier run, unless that is new too: then they were deduped onto another one,
+ * and move (#272). They also do if a target before this one was new
+ * (read_part()): some are on its storage by now, and the others have to follow,
+ * whatever the generation of the one elected next.
  */
-static int read_group(struct dbfile_file_pass *p, bool with_names)
+static int read_group(struct dbfile_file_pass *p, bool ids_only)
 {
+	GArray *to = ids_only ? p->ids : p->group;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *target = p->target;
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *others = p->others;
 	int64_t seq = 0;
 	int ret = bind_key(target, &p->at);
 
 	g_array_set_size(p->group, 0);
+	g_array_set_size(p->ids, 0);
 	g_string_truncate(p->names, 0);
 	if (!ret)
-		ret = read_members(p, target, with_names, &seq);
-	if (ret || !p->group->len)
+		ret = read_members(p, target, ids_only, &seq);
+	if (ret || !to->len)
 		return ret;
 	ret = bind_key(others, &p->at);
 	if (ret)
@@ -329,25 +339,26 @@ static int read_group(struct dbfile_file_pass *p, bool with_names)
 	p->target_new |= is_new(p, seq);
 	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
 	sqlite3_bind_int64(others, 4, p->seq_hi);
-	sqlite3_bind_int64(others, 5, g_array_index(p->group,
-						    struct file_member, 0).fileid);
-	ret = read_members(p, others, with_names, &seq);
-	if (!ret && p->group->len > 2)
-		qsort(&g_array_index(p->group, struct file_member, 1),
-		      p->group->len - 1, sizeof(struct file_member), cmp_member);
+	sqlite3_bind_int64(others, 5, *(const int64_t *)to->data);
+	ret = read_members(p, others, ids_only, &seq);
+	if (!ret && to->len > 2) {
+		guint size = g_array_get_element_size(to);
+
+		qsort(to->data + size, to->len - 1, size, cmp_id);
+	}
 	return ret;
 }
 
 /* One member alone is no group: nothing could be deduped (#323). */
-static int hand_over(const struct dbfile_file_pass *p, const GArray *members,
-		     dbfile_file_row_fn fn, void *priv, uint64_t *loaded)
+static int hand_over(const struct dbfile_file_pass *p, dbfile_file_row_fn fn,
+		     void *priv, uint64_t *loaded)
 {
-	if (members->len < 2)
+	if (p->group->len < 2)
 		return 0;
-	*loaded += members->len;
-	for (unsigned int i = 0; i < members->len; i++) {
+	*loaded += p->group->len;
+	for (unsigned int i = 0; i < p->group->len; i++) {
 		const struct file_member *m =
-			&g_array_index(members, struct file_member, i);
+			&g_array_index(p->group, struct file_member, i);
 		struct dbfile_file_row row = {
 			.fileid = m->fileid, .size = p->at.size, .ino = m->ino,
 			.flags = m->flags, .digest = p->at.digest,
@@ -358,14 +369,6 @@ static int hand_over(const struct dbfile_file_pass *p, const GArray *members,
 		if (ret)
 			return ret;
 	}
-	return 0;
-}
-
-static int add_part_row(const struct dbfile_file_row *row, void *priv)
-{
-	struct dbfile_file_pass *p = priv;
-
-	add_member(p->part, p->names, row);
 	return 0;
 }
 
@@ -380,24 +383,22 @@ static int add_part_row(const struct dbfile_file_row *row, void *priv)
  */
 static int read_part(struct dbfile_file_pass *p)
 {
-	const struct file_member *m =
-		&g_array_index(p->group, struct file_member, 0);
+	const int64_t *id = &g_array_index(p->ids, int64_t, 0);
 	unsigned int end;
 	int ret;
 
-	g_array_set_size(p->part, 0);
+	g_array_set_size(p->group, 0);
 	g_string_truncate(p->names, 0);
-	ret = dbfile_get_file_row(p->db, m[0].fileid, add_part_row, p);
-	if (!ret && !p->part->len) {
-		ret = read_group(p, false);
-		p->split = p->group->len > 1;
+	ret = dbfile_get_file_row(p->db, id[0], add_member, p);
+	if (!ret && !p->group->len) {
+		ret = read_group(p, true);
+		p->split = p->ids->len > 1;
 		return ret;
 	}
-	end = p->split + MIN(p->max_members, p->group->len - p->split);
+	end = p->split + MIN(p->max_members, p->ids->len - p->split);
 	while (!ret && p->split < end)
-		ret = dbfile_get_file_row(p->db, m[p->split++].fileid,
-					  add_part_row, p);
-	if (p->split == p->group->len)
+		ret = dbfile_get_file_row(p->db, id[p->split++], add_member, p);
+	if (p->split == p->ids->len)
 		p->split = 0;
 	return ret;
 }
@@ -406,7 +407,6 @@ static int load_chunk(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
 		      void *priv, uint64_t *loaded)
 {
 	while (*loaded < p->max_members) {
-		const GArray *members = p->group;
 		uint64_t rows;
 		int ret;
 
@@ -415,19 +415,17 @@ static int load_chunk(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
 			if (ret || !rows)
 				return ret;
 			p->target_new = false;
-			ret = read_group(p, rows - 1 <= p->max_members);
+			ret = read_group(p, rows - 1 > p->max_members);
 			if (ret)
 				return ret;
-			if (rows - 1 > p->max_members && p->group->len > 1)
-				p->split = 1;
+			p->split = p->ids->len > 1;
 		}
 		if (p->split) {
-			members = p->part;
 			ret = read_part(p);
 			if (ret)
 				return ret;
 		}
-		ret = hand_over(p, members, fn, priv, loaded);
+		ret = hand_over(p, fn, priv, loaded);
 		if (ret)
 			return ret;
 		if (!p->split) {
@@ -594,7 +592,7 @@ static struct dbfile_file_pass *new_pass(struct dbhandle *db,
 		.db = db, .seq_lo = seq_lo, .seq_hi = seq_hi,
 		.max_members = max_members,
 		.group = g_array_new(FALSE, FALSE, sizeof(struct file_member)),
-		.part = g_array_new(FALSE, FALSE, sizeof(struct file_member)),
+		.ids = g_array_new(FALSE, FALSE, sizeof(int64_t)),
 		.names = g_string_new(NULL),
 		.inlined = g_array_new(FALSE, TRUE, sizeof(uint64_t)),
 	};
@@ -630,7 +628,7 @@ void dbfile_file_pass_end(struct dbfile_file_pass *p)
 	if (p->new_groups)
 		g_array_free(p->new_groups, TRUE);
 	g_array_free(p->group, TRUE);
-	g_array_free(p->part, TRUE);
+	g_array_free(p->ids, TRUE);
 	g_array_free(p->inlined, TRUE);
 	g_string_free(p->names, TRUE);
 	g_free(p);

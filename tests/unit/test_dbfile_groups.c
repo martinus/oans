@@ -353,7 +353,7 @@ MU_TEST(test_file_groups_a_split_group_keeps_its_target) {
 		bool more;
 
 		mu_assert_string_eq(want[0], gp_chunk(p, &more));
-		mu_check(!p->split && p->part->len == 0 && more);
+		mu_check(!p->split && p->ids->len == 0 && more);
 		mu_assert_string_eq("|4096", gp_chunk(p, &more));
 		mu_check(!more);
 	}
