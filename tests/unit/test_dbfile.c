@@ -3287,6 +3287,27 @@ MU_TEST(test_dbfile_the_config_is_stored_all_or_nothing) {
 		mu_check(got.unfinished.last.size == 4096);
 	}
 	sqlite3_commit_hook(db->db, NULL, NULL);
+
+	/* And with the transaction, without a word, when it works. */
+	exec(db, "drop trigger t; begin");
+	{
+		char *out, *err;
+		struct capture c;
+		bool silent;
+		int ret;
+
+		capture_start(&c);
+		ret = dbfile_sync_config(db, &cfg);
+		capture_stop(&c, &out, &err);
+		silent = !*out && !*err;
+		g_free(out);
+		g_free(err);
+		mu_check(ret == 0 && silent);
+	}
+	mu_check(!sqlite3_get_autocommit(db->db));
+	exec(db, "commit");
+	mu_check(dbfile_get_config(db, &got) == 0);
+	mu_assert_int_eq(8, (int)got.unfinished.hi);
 }
 
 /*

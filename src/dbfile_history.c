@@ -635,16 +635,16 @@ static int find_config_number(sqlite3_stmt *stmt, const char *name, int64_t *val
 }
 
 /*
- * Anything but a whole and possible one reads as none: then the pass is done
- * over from cfg->dedupe_seq, which costs time and nothing else.
+ * Into cfg->unfinished, which is none before. Anything but a whole and possible
+ * one stays none: then the pass is done over from cfg->dedupe_seq, which costs
+ * time and nothing else.
  */
 static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 {
-	struct dbfile_unfinished u;
+	struct dbfile_unfinished *u = &cfg->unfinished;
 	int64_t hi, size;
 	int ret;
 
-	cfg->unfinished = (struct dbfile_unfinished){0};
 	if (cfg->minor < DB_FILE_MINOR_UNFINISHED)
 		return 0;
 	ret = find_config_number(stmt, UNFINISHED_SEQ, &hi);
@@ -654,16 +654,12 @@ static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 	if (ret || size < 0)
 		goto out;
 	ret = find_config(stmt, UNFINISHED_DIGEST);
-	if (ret != SQLITE_ROW) {
-		ret = ret == SQLITE_DONE ? 0 : ret;
-		goto out;
+	if (ret == SQLITE_ROW && sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
+		u->hi = hi;
+		u->last.size = size;
+		memcpy(u->last.digest, sqlite3_column_blob(stmt, 0), DIGEST_LEN);
 	}
-	ret = 0;
-	if (sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
-		u = (struct dbfile_unfinished){ .hi = hi, .last.size = size };
-		memcpy(u.last.digest, sqlite3_column_blob(stmt, 0), DIGEST_LEN);
-		cfg->unfinished = u;
-	}
+	ret = ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
 out:
 	sqlite3_reset(stmt);
 	return ret;

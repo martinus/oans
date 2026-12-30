@@ -265,9 +265,9 @@ out:
 # a digest of another length is a place
 # Reads past the blob's end. Caught by the same test.
 <<<
-	if (sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
+	if (ret == SQLITE_ROW && sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
 ===
-	if (sqlite3_column_bytes(stmt, 0) <= DIGEST_LEN) {
+	if (ret == SQLITE_ROW && sqlite3_column_bytes(stmt, 0) <= DIGEST_LEN) {
 >>>
 
 # a size that is no number is a place
@@ -285,4 +285,13 @@ out:
 	    sqlite3_column_type(stmt, 0) == SQLITE_INTEGER)
 ===
 	if (ret == SQLITE_ROW)
+>>>
+
+# a config stored in an open transaction rolls back to a savepoint that is gone
+# Prints an error in every run. Caught by
+# test_dbfile_the_config_is_stored_all_or_nothing.
+<<<
+	if (ret && !sqlite3_get_autocommit(db->db))
+===
+	if (!sqlite3_get_autocommit(db->db))
 >>>

@@ -296,3 +296,23 @@
 ===
 "and (+f.digest, f.size) >= (?1, ?2) "					\
 >>>
+
+# a split group whose second target is new too forgets the first one's older members
+# Not shipped. Caught by
+# test_file_groups_the_older_members_follow_a_target_that_went.
+<<<
+	p->target_new |= is_new(p, seq);
+===
+	p->target_new ^= is_new(p, seq);
+>>>
+
+# a split group that starts over with two members loses them
+# Not shipped. Caught by
+# test_file_groups_a_split_group_starts_over_without_its_target.
+<<<
+		ret = read_group(p, true);
+		p->split = p->ids->len > 1;
+===
+		ret = read_group(p, true);
+		p->split = p->ids->len > 2;
+>>>

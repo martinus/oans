@@ -404,8 +404,16 @@ MU_TEST(test_file_groups_a_split_group_starts_over_without_its_target) {
 	mu_assert_string_eq("|4096", gp_chunk(p, &more));
 	mu_check(!more);
 
-	/* Nor does it start over with nobody left. */
+	/* It starts over for two, and not with nobody left. */
 	dbfile_file_pass_end(p);
+	p = groups_open(db, 1, 2, 1, false);
+	mu_check(strstr(gp_chunk(p, &more), "=3+ ") != NULL && more);
+	exec(db, "delete from files where filename = '3'");
+	snprintf(want, sizeof(want), "%lld:4096=1+ %lld:4096=0+|4096",
+		 (long long)id[1], (long long)id[0]);
+	mu_assert_string_eq(want, gp_chunk(p, &more));
+	dbfile_file_pass_end(p);
+	put_dupe(db, "3", 4, 7, 4096, 2, 0, 2);
 	p = groups_open(db, 1, 2, 1, false);
 	mu_check(strstr(gp_chunk(p, &more), "=3+ ") != NULL && more);
 	exec(db, "delete from files where filename <> '1'");
@@ -416,47 +424,48 @@ MU_TEST(test_file_groups_a_split_group_starts_over_without_its_target) {
 /*
  * Nor do the older members stay behind, which moved because the first target was
  * new (#272): some of them are on its storage and the others still on that of
- * the target before it. The one elected next is old, and all are below the
- * watermark, so this pass is the last to see them. The group after it is old
- * too, and only its new member moves.
+ * the target before it. The one elected next is old, or new too, and all are
+ * below the watermark, so this pass is the last to see them. The group after it
+ * is old too, and only its new member moves.
  */
 MU_TEST(test_file_groups_the_older_members_follow_a_target_that_went) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 
-	for (int few = 0; few < 2; few++) {
+	for (int n = 0; n < 4; n++) {
 		_cleanup_(groups_end) struct dbfile_file_pass *p = NULL;
 		char want[4][256];
 		int64_t id[8];
-		bool more;
+		bool few = n & 1, more;
 
-		/* The new file 4 is the target, then the old 3. */
+		/* The new file 4 is the target, then the 3, old or new. */
 		for (unsigned int i = 0; i < ARRAY_SIZE(id); i++) {
-			g_autofree char *name = g_strdup_printf("%d/%u", few, i);
+			g_autofree char *name = g_strdup_printf("%d/%u", n, i);
 
-			id[i] = put_dupe(db, name, 10 * few + i, 7 + i / 5, 4096,
-					 i == 4 || i == 7 ? 2 : 1, 0,
+			id[i] = put_dupe(db, name, 10 * n + i, 7 + i / 5, 4096,
+					 i == 4 || i == 7 ||
+					 (i == 3 && n > 1) ? 2 : 1, 0,
 					 i == 7 ? 9 : 9 - i);
 		}
 		p = groups_open(db, 1, 2, 2, few);
 		snprintf(want[0], sizeof(want[0]), "%lld:4096=%d/4+ "
 			 "%lld:4096=%d/0+ %lld:4096=%d/1+|-",
-			 (long long)id[4], few, (long long)id[0], few,
-			 (long long)id[1], few);
+			 (long long)id[4], n, (long long)id[0], n,
+			 (long long)id[1], n);
 		mu_assert_string_eq(want[0], gp_chunk(p, &more));
 		exec(db, "delete from files where dedupe_seq = 2 and nr_extents = 5");
 
 		snprintf(want[1], sizeof(want[1]), "%lld:4096=%d/3+ "
 			 "%lld:4096=%d/0+ %lld:4096=%d/1+|-",
-			 (long long)id[3], few, (long long)id[0], few,
-			 (long long)id[1], few);
+			 (long long)id[3], n, (long long)id[0], n,
+			 (long long)id[1], n);
 		mu_assert_string_eq(want[1], gp_chunk(p, &more));
 		snprintf(want[2], sizeof(want[2]), "%lld:4096=%d/3+ "
 			 "%lld:4096=%d/2+|4096",
-			 (long long)id[3], few, (long long)id[2], few);
+			 (long long)id[3], n, (long long)id[2], n);
 		mu_assert_string_eq(want[2], gp_chunk(p, &more));
 		snprintf(want[3], sizeof(want[3]), "%lld:4096=%d/6+ "
 			 "%lld:4096=%d/7+|4096",
-			 (long long)id[6], few, (long long)id[7], few);
+			 (long long)id[6], n, (long long)id[7], n);
 		mu_assert_string_eq(want[3], gp_chunk(p, &more));
 		exec(db, "delete from files");
 	}
