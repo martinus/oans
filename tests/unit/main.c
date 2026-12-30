@@ -296,6 +296,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_file_groups_every_way_loads_each_group_once);
 	MU_RUN(test_file_groups_a_split_group_keeps_its_target);
 	MU_RUN(test_file_groups_a_split_group_starts_over_without_its_target);
+	MU_RUN(test_file_groups_the_older_members_follow_a_target_that_went);
 	MU_RUN(test_file_groups_nothing_is_open_between_two_chunks);
 	MU_RUN(test_file_groups_only_groups_with_work_cost_a_lookup);
 	MU_RUN(test_file_groups_start_from_the_new_files_when_they_are_few);

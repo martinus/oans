@@ -44,7 +44,7 @@
 # the group again. Caught by
 # test_a_new_whole_file_target_takes_the_older_copies_with_it too.
 <<<
-	sqlite3_bind_int64(others, 3, is_new(p, seq) ? -1 : (int64_t)p->seq_lo);
+	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
 ===
 	sqlite3_bind_int64(others, 3, (int64_t)p->seq_lo);
 >>>
@@ -78,7 +78,7 @@
 # the older copies are always loaded
 # Each run then goes over all that is deduped already.
 <<<
-	sqlite3_bind_int64(others, 3, is_new(p, seq) ? -1 : (int64_t)p->seq_lo);
+	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
 ===
 	sqlite3_bind_int64(others, 3, -1);
 >>>
@@ -184,6 +184,26 @@
 	if (!ret && !p->part->len) {
 ===
 	if (false) {
+>>>
+
+# a split group starts over without the older members that were on their way
+# The first target was new, so some of them are on its storage and the others not
+# yet. The next one is old: by its generation alone only new members load, and
+# the older ones stay on two storages for good. Caught by
+# test_file_groups_the_older_members_follow_a_target_that_went.
+<<<
+	p->target_new |= is_new(p, seq);
+===
+	p->target_new = is_new(p, seq);
+>>>
+
+# a group after one with a new target loads its older members too
+# They are FIEMAPed again on every run that meets the group. Caught by the same
+# test.
+<<<
+			p->target_new = false;
+===
+			;
 >>>
 
 # a split group is done with its first part

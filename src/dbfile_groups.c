@@ -134,6 +134,9 @@ struct dbfile_file_pass {
 	GArray			*group;
 	GArray			*part;
 	unsigned int		split;
+	/* The group's target is new in this pass, or one it had before that was
+	 * deleted between two parts was. */
+	bool			target_new;
 	GString			*names;
 };
 
@@ -302,7 +305,9 @@ static int read_members(struct dbfile_file_pass *p, sqlite3_stmt *stmt,
  * The members of group p->at to load, into p->group: the target, then by id
  * those that are new. The older ones were deduped onto the target by an earlier
  * run, unless that is new too: then they were deduped onto another one, and
- * move (#272).
+ * move (#272). They also do if a target before this one was new (read_part()):
+ * some are on its storage by now, and the others have to follow, whatever the
+ * generation of the one elected next.
  */
 static int read_group(struct dbfile_file_pass *p, bool with_names)
 {
@@ -320,7 +325,8 @@ static int read_group(struct dbfile_file_pass *p, bool with_names)
 	ret = bind_key(others, &p->at);
 	if (ret)
 		return ret;
-	sqlite3_bind_int64(others, 3, is_new(p, seq) ? -1 : (int64_t)p->seq_lo);
+	p->target_new |= is_new(p, seq);
+	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
 	sqlite3_bind_int64(others, 4, p->seq_hi);
 	sqlite3_bind_int64(others, 5, g_array_index(p->group,
 						    struct file_member, 0).fileid);
@@ -407,6 +413,7 @@ static int load_chunk(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
 			ret = next_group(p, &rows);
 			if (ret || !rows)
 				return ret;
+			p->target_new = false;
 			ret = read_group(p, rows - 1 <= p->max_members);
 			if (ret)
 				return ret;

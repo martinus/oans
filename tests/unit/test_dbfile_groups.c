@@ -358,6 +358,55 @@ MU_TEST(test_file_groups_a_split_group_starts_over_without_its_target) {
 }
 
 /*
+ * Nor do the older members stay behind, which moved because the first target was
+ * new (#272): some of them are on its storage and the others still on that of
+ * the target before it. The one elected next is old, and all are below the
+ * watermark, so this pass is the last to see them. The group after it is old
+ * too, and only its new member moves.
+ */
+MU_TEST(test_file_groups_the_older_members_follow_a_target_that_went) {
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+
+	for (int few = 0; few < 2; few++) {
+		_cleanup_(groups_end) struct dbfile_file_pass *p = NULL;
+		char want[4][256];
+		int64_t id[8];
+		bool more;
+
+		/* The new file 4 is the target, then the old 3. */
+		for (unsigned int i = 0; i < ARRAY_SIZE(id); i++) {
+			g_autofree char *name = g_strdup_printf("%d/%u", few, i);
+
+			id[i] = put_dupe(db, name, 10 * few + i, 7 + i / 5, 4096,
+					 i == 4 || i == 7 ? 2 : 1, 0,
+					 i == 7 ? 9 : 9 - i);
+		}
+		p = groups_open(db, 1, 2, 2, few);
+		snprintf(want[0], sizeof(want[0]), "%lld:4096=%d/4+ "
+			 "%lld:4096=%d/0+ %lld:4096=%d/1+|-",
+			 (long long)id[4], few, (long long)id[0], few,
+			 (long long)id[1], few);
+		mu_assert_string_eq(want[0], gp_chunk(p, &more));
+		exec(db, "delete from files where dedupe_seq = 2 and nr_extents = 5");
+
+		snprintf(want[1], sizeof(want[1]), "%lld:4096=%d/3+ "
+			 "%lld:4096=%d/0+ %lld:4096=%d/1+|-",
+			 (long long)id[3], few, (long long)id[0], few,
+			 (long long)id[1], few);
+		mu_assert_string_eq(want[1], gp_chunk(p, &more));
+		snprintf(want[2], sizeof(want[2]), "%lld:4096=%d/3+ "
+			 "%lld:4096=%d/2+|4096",
+			 (long long)id[3], few, (long long)id[2], few);
+		mu_assert_string_eq(want[2], gp_chunk(p, &more));
+		snprintf(want[3], sizeof(want[3]), "%lld:4096=%d/6+ "
+			 "%lld:4096=%d/7+|4096",
+			 (long long)id[6], few, (long long)id[7], few);
+		mu_assert_string_eq(want[3], gp_chunk(p, &more));
+		exec(db, "delete from files");
+	}
+}
+
+/*
  * No snapshot is held from one chunk to the next: a reader's keeps every page
  * written since in the WAL (#261). Neither by a transaction nor by a statement
  * that was not reset.
