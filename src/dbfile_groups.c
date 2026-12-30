@@ -138,7 +138,7 @@ struct dbfile_file_pass {
 	GArray			*group;
 	GArray			*ids;
 	unsigned int		split;
-	/* The group's target is new in this pass, or one it had before that was
+	/* The group's target is newer than seq_lo, or one it had before that was
 	 * deleted between two parts was. */
 	bool			target_new;
 	GString			*names;
@@ -317,6 +317,11 @@ static int read_members(struct dbfile_file_pass *p, sqlite3_stmt *stmt,
  * and move (#272). They also do if a target before this one was new
  * (read_part()): some are on its storage by now, and the others have to follow,
  * whatever the generation of the one elected next.
+ *
+ * In the rest of a stopped pass the target can be a file scanned since, above
+ * seq_hi. They follow it at once, too, though the pass after this one would see
+ * to it: a run stopped before that leaves the new ones on its storage, and the
+ * next run can elect one of those, which is new in no pass any more.
  */
 static int read_group(struct dbfile_file_pass *p, bool ids_only)
 {
@@ -336,7 +341,7 @@ static int read_group(struct dbfile_file_pass *p, bool ids_only)
 	ret = bind_key(others, &p->at);
 	if (ret)
 		return ret;
-	p->target_new |= is_new(p, seq);
+	p->target_new |= seq > p->seq_lo;
 	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
 	sqlite3_bind_int64(others, 4, p->seq_hi);
 	sqlite3_bind_int64(others, 5, *(const int64_t *)to->data);

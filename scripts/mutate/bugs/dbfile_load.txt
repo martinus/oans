@@ -212,11 +212,11 @@
 "    and (?3 is not null or ?4) "					\
 >>>
 
-# a target scanned after a stopped pass counts for its new one
-# Not shipped. The older copies stay where they are in the rest of the pass.
+# a target scanned after a stopped pass counts as one of its files
+# Not shipped. It is not among the new members counted, so it takes nothing off.
 # Caught by test_file_groups_the_rest_of_a_pass.
 <<<
-	FILES_ELECTED("dedupe_seq between ?1 + 1 and ?2", "g")		\
+"      then o - " FILES_ELECTED("dedupe_seq <= ?2", "g")		\
 ===
-	FILES_ELECTED("dedupe_seq > ?1", "g")				\
+"      then o - 1 "							\
 >>>

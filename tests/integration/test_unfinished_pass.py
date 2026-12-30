@@ -171,6 +171,23 @@ class UnfinishedPassTest(PlaceTest):
         self.run_tree()
         self.assertAllDone()
 
+    def test_the_files_of_earlier_runs_follow_a_target_scanned_since(self):
+        """Two stopped runs in a row. The rest of the first pass moves its files
+        onto a target scanned after it, and one of them, which has got that
+        one's hole and is older, is the target from then on. The files of the
+        first run, which is complete, are not new in any pass after that."""
+        self.run_tree()
+        for i, ((head, tail), files) in enumerate(self.groups.items()):
+            files.append(self.write(f"tree/{i}n", head + bytes(64 * KiB) + tail))
+        self.run_tree(stop=5)
+        hi, _ = self.place()
+        for i, ((head, tail), files) in enumerate(self.groups.items()):
+            files.append(self.make_sparse(f"tree/{i}t", head, 64 * KiB, tail))
+        self.run_tree(stop=10)
+        self.assertEqual(hi, self.place()[0], "stopped in the first pass")
+        self.run_tree()
+        self.assertAllDone()
+
     def test_a_run_of_whole_files_only_goes_on_too(self):
         self.run_tree(stop=8)
         place = self.place()

@@ -186,9 +186,9 @@
 # the older ones stay on two storages for good. Caught by
 # test_file_groups_the_older_members_follow_a_target_that_went.
 <<<
-	p->target_new |= is_new(p, seq);
+	p->target_new |= seq > p->seq_lo;
 ===
-	p->target_new = is_new(p, seq);
+	p->target_new = seq > p->seq_lo;
 >>>
 
 # a group after one with a new target loads its older members too
@@ -301,9 +301,20 @@
 # Not shipped. Caught by
 # test_file_groups_the_older_members_follow_a_target_that_went.
 <<<
-	p->target_new |= is_new(p, seq);
+	p->target_new |= seq > p->seq_lo;
 ===
-	p->target_new ^= is_new(p, seq);
+	p->target_new ^= seq > p->seq_lo;
+>>>
+
+# the older members do not follow a target scanned after the stopped pass
+# Not shipped. Stopped again before the pass after it, the new ones are on that
+# target, one of them is elected next, and the older ones stay where they are for
+# good. Caught by test_file_groups_the_rest_of_a_pass and
+# test_unfinished_pass.py::test_the_files_of_earlier_runs_follow_a_target_scanned_since.
+<<<
+	p->target_new |= seq > p->seq_lo;
+===
+	p->target_new |= is_new(p, seq);
 >>>
 
 # a split group that starts over with two members loses them

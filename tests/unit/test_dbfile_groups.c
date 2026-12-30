@@ -99,7 +99,7 @@ static GString *gp_want(const struct gp_file *f, unsigned int lo,
 	for (unsigned int k = 0; k < nkeys; k++) {
 		const struct gp_file *target = NULL;
 		unsigned int n = 0;
-		bool move;
+		bool move, any = false;
 
 		if ((k && same_key(&keys[k], &keys[k - 1])) ||
 		    (after && gp_cmp_key(&keys[k], after) <= 0))
@@ -110,8 +110,14 @@ static GString *gp_want(const struct gp_file *f, unsigned int lo,
 				target = &f[i];
 		if (!target)
 			continue;
-		/* A new target takes the older ones along (#272). */
-		move = target->seq > lo && target->seq <= hi;
+		for (unsigned int i = 0; i < GP_FILES; i++)
+			any |= gp_in(&f[i], &keys[k]) && f[i].seq > lo &&
+			       f[i].seq <= hi;
+		if (!any)
+			continue;
+		/* A new target takes the older ones along (#272), also one that
+		 * the pass itself does not cover. */
+		move = target->seq > lo;
 		for (unsigned int i = 0; i < GP_FILES; i++) {
 			if (!gp_in(&f[i], &keys[k]) || &f[i] == target ||
 			    f[i].seq > hi || (f[i].seq <= lo && !move))

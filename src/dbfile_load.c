@@ -280,8 +280,8 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 /*
  * The same for the rest of an unfinished pass: the groups behind the key
  * (?3, ?4), for the generations (?1, ?2]. The target can be a file above them,
- * which is not moved here but has all new members moved onto it. A group whose
- * only new member is its target is none.
+ * which is not moved here but has all others moved onto it, the older ones
+ * too. A group whose only new member is its target, with no older one, is none.
  *
  * One form for every seq_lo: in the order of the index it was as slow, since the
  * lookups per group are the cost (2M files all left: 5.3 s, once in the run
@@ -289,9 +289,9 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  */
 #define COUNT_FILES_REST						\
 "select count(w), " SUM_OF_WORK " from ( "				\
-"  select nullif(size * (c + case when "				\
-	FILES_ELECTED("dedupe_seq between ?1 + 1 and ?2", "g")		\
-"                                 then o - 1 else 0 end), 0) as w "	\
+"  select nullif(size * (c + case when " FILES_TARGET_IS_NEW		\
+"      then o - " FILES_ELECTED("dedupe_seq <= ?2", "g")		\
+"      else 0 end), 0) as w "						\
 "  from ( "								\
 "    select f.digest as digest, f.size as size, count(*) as c, "	\
 "           " FILES_OLD_MEMBERS " as o "				\
