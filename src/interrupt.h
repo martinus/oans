@@ -51,7 +51,8 @@ void interrupt_report(void);
  * the kill that #159 exists to survive.
  *
  *   DUPEREMOVE_INTERRUPT_AFTER=N          after N files have finished hashing
- *   DUPEREMOVE_INTERRUPT_AFTER_BATCHES=N  after N dedupe generation batches
+ *   DUPEREMOVE_INTERRUPT_AFTER_BATCHES=N  after N batches of the dedupe phase:
+ *                                         chunks of whole files, then windows
  *   DUPEREMOVE_INTERRUPT_SIGNAL=TERM      raise SIGTERM instead of SIGINT
  *   DUPEREMOVE_INTERRUPT_HOLD=1           a file being read waits mid-file
  *                                         until the signal has landed

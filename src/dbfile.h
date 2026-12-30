@@ -340,9 +340,8 @@ int dbfile_vacuum(struct dbhandle *db);
 /*
  * The dedupe-phase loaders. The block and the extent one run a GET_DUPLICATE_*
  * query each, the whole-file pass goes from group to group. All hand their rows,
- * one at a time, to `fn`; building filerecs and
- * the hash and results trees from them is dedupe_load.c's job, not the
- * hashfile's.
+ * one at a time, to `fn`; building filerecs and the hash and results trees from
+ * them is dedupe_load.c's job, not the hashfile's.
  *
  * Row order is part of the contract: the first member of a group is its dedupe
  * target (#197, #265, #279), and nothing after the query re-sorts. A row's
@@ -602,8 +601,8 @@ struct dbfile_requeue {
  *
  * A generation is what the next run loads and finishes at a time, so they get
  * several: the next one starts once `per_generation` files are in the last. It
- * starts between two groups, never inside one, since the windows of a group
- * whose target fails again each settle on another. A file repeated, in one
+ * starts between two groups, never inside one, since the windows of an extent
+ * group whose target fails again each settle on another. A file repeated, in one
  * group or in several, goes with the first, refused if any of them says so.
  * Sorts and compacts `files`.
  */

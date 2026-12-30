@@ -204,11 +204,14 @@ Most users never need to change this.
 Group newly scanned files into \f[I]generations\f[R] of \f[I]N\f[R]
 files.
 Default \f[B]1024\f[R]; \f[I]N\f[R] is from 1 to 2\(ha31.
-The dedupe phase always runs once the scan is over, and works through
-the generations in passes of about 65,536 files, so up to that number
-\f[B]\-B\f[R] changes neither the passes nor the memory they use.
-Above it, each pass is one generation of \f[I]N\f[R] files, which takes
-more memory.
+The dedupe phase always runs once the scan is over: first over the
+identical files, about 65,536 at a time, then over the parts that files
+have in common, through the generations in passes of about as many
+files.
+So up to that number \f[B]\-B\f[R] changes neither the passes nor the
+memory they use.
+Above it, each pass over the generations is one of \f[I]N\f[R] files,
+which takes more memory.
 .TP
 \f[B]\-m\f[R] \f[I]SIZE\f[R], \f[B]\-\-min\-filesize\f[R]=\f[I]SIZE\f[R]
 Skip regular files smaller than \f[I]SIZE\f[R] bytes (suffixes

@@ -79,12 +79,12 @@ int dedupe_load_one_filerec(struct dbhandle *db, int64_t fileid,
  * them sorted by file id, in transactions of this many (of small files, 0.02 s
  * each on average) or DEDUPE_COMMIT_AGE_NS, and lets go of the write lock
  * between two. A group's members are far apart in
- * the files table, so written group by group they dirtied most pages of a window
+ * the files table, so written group by group they dirtied most pages of a batch
  * many times over, under the lock. 200k small files in groups of 4, already
  * shared, 32 threads: phase 5.0 -> 3.5 s, lock held 2.6 -> 1.0 s, lock-wait
  * 13 -> 0 s. Nothing reads the rows before the flush: the extent loaders leave
  * members out (EXTENTS_LEFT_OUT). A kill loses them before the watermark names
- * their generations, so the next run loads the groups again.
+ * the pass as done, so the next run loads the groups again.
  */
 #define	DEDUPE_COMMIT_FILES	4096U
 
@@ -145,7 +145,7 @@ struct dedupe_sink_hashfile {
  * up here and must outlive the ops; end it with dedupe_sink_hashfile_end().
  *
  * Files to try again are only collected here: their generation decides what
- * the phase's own windows load, so it may not change before the last of them.
+ * the phase itself still loads, so it may not change before the last batch.
  * dedupe_sink_hashfile_retries() says whether there are any yet, and once the
  * phase is over dedupe_sink_hashfile_requeue() writes them: generations just
  * above cfg->dedupe_seq, of about `per_generation` files
@@ -154,10 +154,10 @@ struct dedupe_sink_hashfile {
  * neither was written.
  *
  * Which files have a hole now is also only collected: the order of a group's
- * targets goes by it (FILES_TARGET_ORDER), and every window has to elect the
- * same one (#197). dedupe_sink_hashfile_end() writes it, in one transaction. A
- * run killed before that loses it, and the generations it finished are not
- * loaded again. The rows then say what the scan found, as they did before
+ * targets goes by it (FILES_TARGET_ORDER), and a group must not get another one
+ * between two of its parts (#197). dedupe_sink_hashfile_end() writes it, in one
+ * transaction. A run killed before that loses it, and the groups it finished
+ * are not loaded again. The rows then say what the scan found, as they did before
  * anything was reported: a dense copy that comes later can become the target
  * and fill the holes. That costs their space, never data.
  */

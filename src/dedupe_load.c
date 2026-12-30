@@ -257,7 +257,7 @@ struct sink_member {
 /*
  * By file, but each group's one of SINK_HASHES_KEEP_ONE after everything else:
  * whether another member has kept its rows is only known once those that lose
- * them have. A file two windows report is dropped if one of them says so, in
+ * them have. A file two batches report is dropped if one of them says so, in
  * either order: rows that are gone match no layout.
  */
 static int cmp_sink_member(const void *a, const void *b)

@@ -106,13 +106,14 @@ class RetryFailedTest(RetryTest):
         self.assertAllShared(files)
         self.assertNothingLeft()
 
-    def test_nor_do_the_windows_it_was_elected_in(self):
-        """Each window elects the same target, and without it one of its own."""
+    def test_nor_do_the_parts_of_a_split_group(self):
+        """Each part of the group has the same target, without it one of its
+        own."""
         files = self.copies(8)
         opts = ("-B", "1")
         self.scan_tree(*opts, env=WINDOWS)
         self.assertGreater(len(set(self.seqs().values())), 2,
-                           "one window only, so the test proves nothing")
+                           "one generation only, where a run spreads them")
         bad = self.target()
         self.fail_on(bad, *opts, env=WINDOWS)
 
@@ -255,9 +256,9 @@ class RetryFailedTest(RetryTest):
 
 @requires_reflink
 class ChangedTargetTest(RetryTest):
-    """The target every window elects is not the file it was any more.
+    """The target of a group is not the file it was any more.
 
-    Each window then settles on a target of its own, like for one that will not
+    Each part of the group then settles on a target of its own, like for one that will not
     open. The runs here scan none of the tree, so no scan rehashes the changed
     file and takes it out of the group: the dedupe has to.
     """
@@ -275,7 +276,7 @@ class ChangedTargetTest(RetryTest):
         change(target)
         rest = [f for f in files if f != target]
 
-        # Loads run ahead of the group's work, so both windows meet it.
+        # Loads run ahead of the group's work, so several parts meet it.
         self.dedupe_stale(
             env=dict(WINDOWS, DUPEREMOVE_DEDUPE_DELAY_MS="100"))
         self.assertIn("changed since scan", self.out)

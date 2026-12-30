@@ -1287,7 +1287,7 @@ MU_TEST(test_dedupe_io_counts_members_a_target_reopen_failure_drops) {
  * A target that is gone, or another file, when it is opened for the second call
  * is counted as that, not as a failure with "Stale file handle". The members
  * left are deduped with one of those already on its storage, so the group still
- * ends on one copy; the next run gets it all, for the other windows.
+ * ends on one copy; the next run gets it all, for the other batches.
  */
 MU_TEST(test_dedupe_io_goes_on_when_the_target_is_replaced) {
 	enum { N = FK_PER_CALL + 3 };
@@ -1798,7 +1798,7 @@ MU_TEST(test_dedupe_io_batches_the_refused_members_too) {
 /*
  * What the next run tries again though it does not change: each member an
  * error kept from being deduped, and the whole group when its target failed -
- * the members then went to another one than those of other windows, and only a
+ * the members then went to another one than those of other batches, and only a
  * run that loads them all brings them together. So too when the target changed,
  * is gone, or is another file now; any other member like that is left to the
  * next scan. The sink hears it once, before the group's rows.

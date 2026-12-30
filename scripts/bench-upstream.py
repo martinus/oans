@@ -19,8 +19,8 @@ cold `-dr` rerun, and records `btrfs filesystem du` of the copy after each.
 
 Each run goes through scripts/rss-trace.py (wall, user, sys, peak RSS, block
 I/O, an RSS timeline). Per run it also records what the report lists (see
-report_summary(): both tools print a group once per window, so groups are
-also counted once by id; the summary's group columns are those) and stderr
+report_summary(): both tools print an extent group once per window, and
+duperemove a whole-file one too, so groups are also counted once by id; the summary's group columns are those) and stderr
 grouped by message with paths and numbers masked. duperemove prints its scan
 errors on stdout, inside the report: grep the .out for them. A dedupe round
 waits for idle disks after each copy and delete (settle()). Results:
@@ -119,9 +119,10 @@ def report_summary(out: Path) -> dict:
     extents"), two ways:
 
       * as printed: groups, and the bytes a dedupe could free, sum of
-        (n-1) x length. Both tools print a group once per window (batch of
-        1024 scanned files) it has members in, duperemove up to 410 times on
-        a 5.4M-file tree, so these sums count bytes many times over.
+        (n-1) x length. duperemove prints a group once per window (batch of
+        1024 scanned files) it has members in, up to 410 times on a 5.4M-file
+        tree, and so does oans with extent groups (up to 1.16.1 with all), so
+        these sums count bytes many times over.
       * once (`*_once`): groups by (kind, id, length), each member (offset,
         file) once, then (members-1) x length. Compare tools on these.
 

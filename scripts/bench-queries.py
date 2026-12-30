@@ -22,7 +22,7 @@ against the working tree - and checks that both give the same result:
     loaded a group at a time since dbfile_groups.c, and by window of generations
     before: their members count as one set for all windows, with one target.
     That pass is C around its SQL, repeated here in Python (measure_file_pass()),
-    which makes it slower: about 0.5 s per million files the walk goes over.
+    which makes it slower than oans: 8.7 instead of 2.7 s on `scattered`.
 
     scripts/bench-queries.py                       # all profiles, all cases
     scripts/bench-queries.py -p fragmented -q count-extents

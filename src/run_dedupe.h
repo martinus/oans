@@ -53,7 +53,7 @@ struct dedupe_phase {
 	 * Groups push_results() found with fewer than two members, over the
 	 * phase. Producer thread only. One -v line at the end instead of one
 	 * line per group: the loaders are not meant to produce them, and when
-	 * the whole-file one did (a window holding only a group's target) a
+	 * the whole-file one did (for a group with only its target new) a
 	 * first scan printed thousands.
 	 */
 	unsigned long long	single_groups_skipped;

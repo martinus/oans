@@ -19,7 +19,7 @@ paths:
   - The second one counts per area, not per file: per file, files where every second block is zeroes freed 1 MiB instead of 32.
   - `-b 4K`, against the search that matched pairs and ended at the first gap: 300 versions of a 1 MiB file, 5% of the blocks random in each, freed 284 instead of 19 MiB; four 16 MiB files, nine blocks in ten zeroes, took 0.4 instead of 7.4 s to report, and `-d` 1.3 s where it was not done after 80.
 - The trees hold only blocks with a duplicate, so a changed block is a gap: a run goes on only to the block directly behind (`adjacent_block()`). `FIDEDUPERANGE` refuses a range with a differing byte whole.
-- Left as more than one copy, on purpose: a run that two groups of duplicated extents or whole files have in common (both are fixed; #474, `dead-ends.md`); a member whose better-ranked whole-file target is in a later window and moves it then; copies past the two limits.
+- Left as more than one copy, on purpose: a run that two groups of duplicated extents or whole files have in common (both are fixed; #474, `dead-ends.md`); copies past the two limits.
 - Fixtures must be asymmetric: `record_match()` fills `recs[]`, `soff[]`, `eoff[]` per file, so identical layouts hide side mix-ups (47/72 mutants survived). Same trap as the #197 election fixture.
 - `mark_blocks()`, `settle_blocks()` and `record_match()` are unit-reachable because the manifest `#include`s the file (`tu_scan.c`); `find_additional_dedupe`, `search_file_extents` and the pool helpers need pool, progress and hashfile, which `test_the_extent_search_driven_by_its_pool` sets up.
 - `test_block_len` covers `block_len()` fully; do not add another.

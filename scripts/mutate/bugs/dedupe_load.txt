@@ -498,8 +498,8 @@
 # Not shipped: written with the fix.
 
 # the holes files got are written at every flush
-# A flush is each batch's reap, so the next window elects another target than the
-# last one did (#197). Caught by
+# A flush is each batch's reap, so a group that elects again in the same phase
+# gets another target than its first parts did (#197). Caught by
 # test_dedupe_sink_hashfile_writes_the_holes_at_the_end.
 <<<
 static void sink_flush(void *arg)

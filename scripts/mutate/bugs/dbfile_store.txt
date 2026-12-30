@@ -100,7 +100,7 @@
 >>>
 
 # every file to try again gets one generation
-# One window of the next run loads them all, however many, and Ctrl+C loses its
+# One window of the next run loads all their extents, however many, and Ctrl+C loses its
 # work. Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
 			seq++;

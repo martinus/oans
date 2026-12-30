@@ -459,7 +459,7 @@ static int create_tables(sqlite3 *db)
 	/*
 	 * Extent count as of the scan that recorded the file. The dedupe phase
 	 * ranks a group's members on it to choose a target, and that ranking has
-	 * to give the same answer in every generation window - a live fiemap
+	 * to give the same answer whenever it is asked - a live fiemap
 	 * does not, which is #197. Additive, so per
 	 * .claude/rules/hashfile-schema.md no DB_FILE_MINOR bump: an old
 	 * hashfile gets the column with 0 everywhere, which ranks purely by

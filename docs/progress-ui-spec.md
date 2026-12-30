@@ -222,10 +222,10 @@ flow shape the transitions:
    csummed. So early on, **both `scanning` and `hashing` spin** (in their own
    colours); then `scanning` ticks while `hashing` keeps spinning.
 2. **the block-level extent search is part of dedupe, not a stage of its own.**
-   `process_duplicates()` loops over generation passes; each pass does: load
-   identical files → dedupe whole-file dups → (optionally) load extent hashes +
-   **block-level extent search** (`find_additional_dedupe` / `psearch`) → dedupe
-   extents. That searching recurs *inside* the dedupe phase and interleaves with
+   `process_duplicates()` first loads and dedupes the identical files, then loops
+   over windows of generations; each does: load extent hashes → dedupe extents →
+   (partial mode) **block-level extent search** (`find_additional_dedupe` /
+   `psearch`) → dedupe what it found. That searching recurs *inside* the dedupe phase and interleaves with
    the actual deduping, so it can't be a clean separate stage before dedupe.
    Instead it shows up as a sub-activity on the dedupe stage's **numbers** (§6) while
    the `dedupe` spinner stays lit.
@@ -316,7 +316,8 @@ no line of their own. In every phase, the scan's closing frame included:
 - **scanning** (before listing done): `48,120 files · 12,340 need hashing · 210.0 MiB/s`
   (the throughput appears once hashing, which overlaps the walk, has moved >1 s of data)
 - **hashing**: `12,340 / 20,000 files · 6.1 GiB / 9.8 GiB · 210.0 MiB/s`
-- **dedupe**: `512 / ~1,900 groups · batch 2/5 · reclaimed 3.4 GiB`
+- **dedupe**: `512 / ~1,900 groups · batch 2/5 · reclaimed 3.4 GiB`; the batch
+  only while extents and blocks are loaded by window, not for the whole files
   - before the first group is done, what the phase is doing instead
     (`analyzing duplicates`, `checking for deleted files`, …);
   - while the per-pass block-level extent search runs, it appends here so the work

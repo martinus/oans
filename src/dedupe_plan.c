@@ -279,7 +279,7 @@ struct group_plan {
 	 * repeats allowed): every member an error kept from being deduped,
 	 * refused ones included. retry_all adds the whole group: its target
 	 * failed, or is not the file it was, so its members may now sit on
-	 * another one than the group's members of other windows, and only a run
+	 * another one than the group's members of other batches, and only a run
 	 * that loads them all together merges them. That ends once the target
 	 * opens again or is out of the group, which a changed one is at once:
 	 * its row is dropped.
@@ -308,7 +308,7 @@ struct group_plan {
 #endif
 
 /*
- * Whether the target is the one every window elects for the group. Another one
+ * Whether the target is the one the loader elected for the group. Another one
  * (that one failed, or was refused for some members) is on trial for this run
  * only: the next target moves it.
  */
@@ -576,7 +576,7 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 		return;
 	}
 
-	/* The group's target, which every window elects. */
+	/* The group's target, the same in every batch with a part of it. */
 	if (member == list_first_entry(&member->e_parent->de_extents,
 				       struct extent, e_list))
 		plan->retry_all = true;

@@ -3,6 +3,7 @@ paths:
   - "src/dbfile.h"
   - "src/dbfile_*.c"
   - "tests/unit/test_dbfile.c"
+  - "tests/unit/test_dbfile_groups.c"
   - "tests/unit/test_dbfile_report.c"
   - "tests/unit/test_dbfile_scan.c"
   - "tests/unit/test_dedupe_load.c"
@@ -28,10 +29,11 @@ paths:
 
 # Dedupe-phase loaders
 
-Two levels: `test_dbfile.c`'s `*_rows_come_*` tests log the bare row stream of `dbfile_each_dupe_*` (no model), with fixtures where ids, generations, rowids and offsets disagree so every weaker `order by` fails. The tree-building tests are in `test_dedupe_load.c`; they need `memdb()` and `mkfilerec()`/`free_all_filerecs()` together.
+Two levels: `test_dbfile.c`'s `*_rows_come_*` tests log the bare row stream of the loaders (no model), with fixtures where ids, generations, rowids and offsets disagree so every weaker `order by` fails. The tree-building tests are in `test_dedupe_load.c`; they need `memdb()` and `mkfilerec()`/`free_all_filerecs()` together.
 
-- `GET_DUPLICATE_FILES` elects the target by `FILES_TARGET_ORDER` (#197, `dedupe-seq.md`), from scan-time columns so every window elects the same target. Members load at `poff = 0` and skip `plan_cull_by_poff()` (#186).
+- `test_dbfile_groups.c` holds the whole-file pass against a model in C on a random hashfile, from both sources of groups (`groups_open(..., few)`) and with several chunk sizes; create the search indexes, or the walk is a sort and its bugs hide (`hashfile-sqlite.md`). A lookup saved shows in no row: count `SQLITE_STMTSTATUS_VM_STEP` of the statement, or the cache hits (`gp_cost()`).
+- The whole-file pass elects the target by `FILES_TARGET_ORDER` (#197, `dedupe-seq.md`), from scan-time columns so every run elects the same target. Members load at `poff = 0` and skip `plan_cull_by_poff()` (#186).
 - The winner must be one only the real ranking picks. A lowest-id, tidiest, oldest winner also passes a pre-#197 `min(id)` election; in the tie-break case, names, inos and ids ascending together pass a comparator with no tie-break.
-- Row order is the election: `order by is_target desc, f.id`, `insert_extent_list_free()` appends, `dedupe_extent_list()` takes `list_first_entry()`. Guard that, not a marker: `de_anchored` was written, never read, and removed (#237); a reader for it would restore the per-pass re-election #197 removed. `test_whole_file_dupes_load_at_poff_zero` and `test_the_whole_file_target_prefers_readonly_then_fewest_extents` catch a dropped `order by`.
-- String literals are not mutated, so `GET_DUPLICATE_*` SQL is guarded only by `bugs/dbfile_schema.txt` (`open_handle()` prepares every statement) and `bugs/dbfile_int.txt` (the shared `EXTENTS_OLDER_COPY` and `FILES_TARGET_ORDER`). Dropping the anchor-first `n` from `GET_DUPLICATE_BLOCKS`' `order by` was caught by no test until the row test. What a window costs is pinned in SQLite's steps, not in time (`test_dbfile_a_window_does_not_read_all_of_a_group`): the rows are the same for a plan that reads every group whole.
+- Row order is the election: the target, then the others by id (`read_group()`), `insert_extent_list_free()` appends, `dedupe_extent_list()` takes `list_first_entry()`. Guard that, not a marker: `de_anchored` was written, never read, and removed (#237); a reader for it would restore the per-pass re-election #197 removed. `test_whole_file_dupes_load_at_poff_zero` and `test_the_whole_file_target_prefers_readonly_then_fewest_extents` catch a lost order.
+- String literals are not mutated, so `GET_DUPLICATE_*` SQL is guarded only by `bugs/dbfile_schema.txt` (`open_handle()` prepares every statement) and `bugs/dbfile_int.txt` (the shared `EXTENTS_OLDER_COPY` and `FILES_TARGET_ORDER`). Dropping the anchor-first `n` from `GET_DUPLICATE_BLOCKS`' `order by` was caught by no test until the row test.
 - A helper must be able to fail: `target_of()` wrapped `list_first_entry()`, which never returns NULL (an empty list gives a head-derived pointer), so `mu_check(t != NULL)` held whatever the loader did.

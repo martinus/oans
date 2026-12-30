@@ -166,10 +166,11 @@ file is recorded once.
 **-B** *N*, **\--batchsize**=*N*
   ~ Group newly scanned files into *generations* of *N* files. Default
     **1024**; *N* is from 1 to 2^31. The dedupe phase always runs once the scan
-    is over, and works through the generations in passes of about 65,536 files,
-    so up to that number **-B** changes neither the passes nor the memory they
-    use. Above it, each pass is one generation of *N* files, which takes more
-    memory.
+    is over: first over the identical files, about 65,536 at a time, then over
+    the parts that files have in common, through the generations in passes of
+    about as many files. So up to that number **-B** changes neither the passes
+    nor the memory they use. Above it, each pass over the generations is one of
+    *N* files, which takes more memory.
 
 **-m** *SIZE*, **\--min-filesize**=*SIZE*
   ~ Skip regular files smaller than *SIZE* bytes (suffixes `K`/`M`/`G`

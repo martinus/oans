@@ -242,8 +242,8 @@
 >>>
 
 # a group whose target would not open is tried again without the rest of it
-# The members of this window went to the next member instead, those of another
-# window to the one it met first; with only the target loaded again the two
+# The members of this batch went to the next member instead, those of another
+# batch to the one it met first; with only the target loaded again the two
 # never come together. Caught by test_dedupe_io_reports_the_files_to_try_again.
 <<<
 				       struct extent, e_list))
@@ -263,8 +263,8 @@
 >>>
 
 # only a target that will not open has its group tried again
-# One that changed, is gone or is another file strands the copies of each window
-# on a target of that window's own just the same, and no run brought them
+# One that changed, is gone or is another file strands the copies of each batch
+# on a target of that batch's own just the same, and no run brought them
 # together. Caught by test_dedupe_io_reports_the_files_to_try_again.
 <<<
 	if (member == list_first_entry(&member->e_parent->de_extents,
