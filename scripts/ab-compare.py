@@ -99,6 +99,8 @@ TIME_RES = [
     (re.compile(r"\b\d+(\.\d+)?\s?(ms|s|us|µs|min|h|m)\b"), "<DUR>"),
     (re.compile(r"\b\d+(\.\d+)?\s?[KMGT]?i?B/s\b"), "<RATE>"),
     (re.compile(r"(?m)\t\d+\t(\d+)$"), r"\t<INO>\t\1"),
+    # --debug: SQLite's heap, with every statement in it.
+    (re.compile(r"Sqlite3 used: \d+  highwater: \d+"), "Sqlite3 used: <N>"),
     (re.compile(r"\[0x[0-9a-f]+\]"), "[<TID>]"),
     (re.compile(r"\bfd: \d+"), "fd: <FD>"),
     (re.compile(r"\(\d+/(\d+)\) Try to dedupe"), r"(<i>/\1) Try to dedupe"),
