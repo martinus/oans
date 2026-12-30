@@ -409,7 +409,7 @@ reclaimed number; wording unchanged from today.
 ## 11. Implementation map (for later, not part of this review)
 
 All in `src/progress*.{c,h}` (map in `progress_int.h`); call sites in `oans.c`,
-`dedupe_driver.c`, `find_dupes.c`, `run_dedupe.c` already exist and mostly
+`scan_phase.c`, `dedupe_driver.c`, `dedupe_stream.c`, `find_dupes.c`, `run_dedupe.c` already exist and mostly
 stay put.
 
 - Add a single `enum stage { STAGE_SCAN, STAGE_HASH, STAGE_DEDUPE, STAGE_DONE }`

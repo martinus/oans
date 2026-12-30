@@ -44,6 +44,7 @@
 #include "hashfile_admin.h"
 #include "report.h"
 #include "scan_config.h"
+#include "scan_phase.h"
 
 /*
  * Exit status for a run that completed but covered less than it was asked to:

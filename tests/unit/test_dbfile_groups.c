@@ -259,8 +259,7 @@ MU_TEST(test_file_groups_the_rest_of_a_pass) {
 	mu_check(dbfile_create_search_indexes(db) == 0);
 	gp_fill(db, f);
 	for (unsigned int i = 0; i < ARRAY_SIZE(gens) * GP_FILES; i += 3) {
-		/* As file_passes() gives them, which is static in another
-		 * translation unit. */
+		/* As file_passes() (dedupe_marks.c) gives them. */
 		const struct file_pass pass[2] = {
 			{ .lo = gens[i % ARRAY_SIZE(gens)].lo,
 			  .hi = gens[i % ARRAY_SIZE(gens)].hi,

@@ -1,0 +1,69 @@
+# file: src/dupes_list.c
+#
+# The report of a run without -d.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dupes_list.txt
+#
+# The tests are in tests/unit/test_dupes_list.c, test_dedupe_stream.c (those that
+# compare it with the dedupe phase) and test_dedupe_driver.c.
+
+# ---------------------------------------------------------------- failed loads
+
+# a run without -d exits 0 with an incomplete list
+# Shipped: a failed load or search ended the window's report with nothing said
+# of what is missing. Caught by
+# test_dedupe_driver_a_report_with_a_failed_load_fails.
+<<<
+	return failed ? -1 : 0;
+===
+	return 0;
+>>>
+
+# a failed load of the identical files is not reported
+# Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
+<<<
+		if (report_file_groups(db, &pass[i], max_files))
+			ret = -1;
+===
+		report_file_groups(db, &pass[i], max_files);
+>>>
+
+# a failed load of the extents is not reported
+# Caught by test_dedupe_driver_a_report_with_a_failed_load_fails.
+<<<
+		failed = dedupe_load_extent_hashes(db, &res, extents_lo, seq_hi);
+===
+		dedupe_load_extent_hashes(db, &res, extents_lo, seq_hi);
+>>>
+
+# a failed block search is not reported without -d
+# Caught by test_dedupe_driver_a_failed_search_is_a_failed_window.
+<<<
+			failed |= find_additional_dedupe(&dups_tree, &res,
+===
+			find_additional_dedupe(&dups_tree, &res,
+>>>
+
+# the report does not fail for a window that cannot be looked up
+# Never shipped. Caught by test_dedupe_driver_a_lost_window_fails_the_run.
+<<<
+	while ((ret = next_window(db, max, stride, &lo, &hi)) > 0) {
+===
+	while ((ret = next_window(db, max, stride, &lo, &hi) > 0)) {
+>>>
+
+# ---------------------------------------------------------------- a watermark per pass, not shipped
+
+# a pass that catches up takes the others along
+# Not a shipped bug: the first version of the watermark per pass. A report
+# without -d listed whole-file groups that were deduped long ago, and a partial
+# run over one directory loaded every group of the hashfile. Caught by
+# test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left, and with a real
+# dedupe by test_the_pass_that_catches_up_leaves_the_done_ones_alone.
+<<<
+	unsigned int extents_lo = MAX(seq_lo, start->extents);
+	unsigned int blocks_lo = MAX(seq_lo, start->blocks);
+===
+	unsigned int extents_lo = seq_lo;
+	unsigned int blocks_lo = seq_lo;
+>>>

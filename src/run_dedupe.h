@@ -39,7 +39,7 @@ void print_dupes_table(struct results_tree *res, bool whole_file);
 /*
  * Everything one dedupe phase keeps between dedupe_phase_begin() and
  * dedupe_phase_end(), owned by the caller (stream_duplicates() in
- * dedupe_driver.c) and passed to every call below. Only run_dedupe.c touches
+ * dedupe_stream.c) and passed to every call below. Only run_dedupe.c touches
  * the fields. begin resets every field, so a second phase on one struct starts
  * from zero.
  */

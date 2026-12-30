@@ -4,9 +4,10 @@ paths:
   - "src/dedupe_sink.h"
   - "src/dedupe_report.{c,h}"
   - "src/oans.c"
-  - "src/dedupe_driver.{c,h}"
-  - "tests/unit/test_dedupe_driver.c"
-  - "scripts/mutate/bugs/dedupe_driver.txt"
+  - "src/{dedupe_driver,dedupe_stream,dedupe_marks,dupes_list}.{c,h}"
+  - "src/dedupe_state.h"
+  - "tests/unit/test_{dedupe_driver,dedupe_stream,dedupe_marks,dupes_list,scan_phase}.c"
+  - "scripts/mutate/bugs/{dedupe_driver,dedupe_stream,dedupe_marks,dupes_list,scan_phase}.txt"
   - "src/dbfile_groups.c"
   - "src/filerec.{c,h}"
   - "src/find_dupes.c"
@@ -33,7 +34,7 @@ paths:
 
 # Streaming dedupe pipeline (Stage 2)
 
-`-d` runs one persistent pool for the whole phase; the main thread is a bounded producer loading batch i+1 while i dedupes, with no drain between batches or passes: the whole-file groups in chunks (`stream_file_groups()`), then extents and blocks by window (`stream_windows()`). API in `run_dedupe.h` (`dedupe_phase_begin/end`, `dedupe_begin_batch`, `dedupe_push`, `dedupe_seal_batch`), driven by `stream_duplicates()` (`dedupe_driver.c`). Without `-d`: sequential `report_file_groups()` and `report_window()`, the same loaders, so a whole-file group is printed once (in parts past 65,536 members).
+`-d` runs one persistent pool for the whole phase; the main thread is a bounded producer loading batch i+1 while i dedupes, with no drain between batches or passes: the whole-file groups in chunks (`stream_file_groups()`), then extents and blocks by window (`stream_windows()`). API in `run_dedupe.h` (`dedupe_phase_begin/end`, `dedupe_begin_batch`, `dedupe_push`, `dedupe_seal_batch`), driven by `stream_duplicates()` (`dedupe_stream.c`). Without `-d`: sequential `report_file_groups()` and `report_window()` (`report_duplicates()`, `dupes_list.c`), the same loaders, so a whole-file group is printed once (in parts past 65,536 members).
 
 - `-q` without `-d` or `-v` stops `process_duplicates()` after the prune (`finds_duplicates()`): the report path prints nothing then (the table returns on `quiet`, its load lines are `-v`, the search's notice `qprintf()`) and feeds no counter, `run_history` row or JSON record, yet loaded every group (0.7 s of a 1.2 s warm rescan of 223k files) and built the search indexes. Keep the prune (hashfile upkeep, the systemd unit runs `-q`) and `-q -v`'s loads. Lost with it: a load error's `eprintf()` on a broken hashfile, which nothing then reads. Pinned by `test_dedupe_driver_quiet_report_mode_loads_nothing` and `..._quiet_verbose_report_mode_still_loads`.
   - Such a hashfile has no search indexes until a run that looks builds them in one sort (`dbfile_maint.c`); its scans skip their upkeep. So the first `-d` run on a hashfile kept warm by hash-only `-q` scans (the scheduled job `scan_config.c` suggests) builds them first. `--stats` sorts `files` instead of reading the index of groups: 0.08 vs 0.09 s on 100k files.
@@ -153,5 +154,5 @@ paths:
     - Pinned by `test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction`, `..._no_search_behind_a_transaction_left_open` and `test_partial_commits.py` (a removed drain shows there as a test timeout; it needs `DUPEREMOVE_SEARCH_DELAY_MS`, else the threads open their handles before the first transaction).
     - It used to commit each group. 12,000 pairs of 6,000-byte files, `-b 4K`, medians of 5: phase 0.97 -> 0.71 s, commits 12,000 (0.50 s) -> 47 (0.11 s), contended takes of the lock 10,930 -> 2,683 of 12,012, lock-wait 3.9 -> 0.8 s. 300 versions of a 1 MiB file, where the search is the work: 3.67 vs 3.68 s.
   - In-memory, the producer loads on the same handle and sees the open transaction's rows, as it saw the committed ones.
-- `DUPEREMOVE_SCAN_STATS` prints one `scan-stats: dedupe` line after the phase (`dedupe_stats_*()`, `dedupe_driver.c`): wall, the sink's groups and commits (and their time), and the write lock's takes, contention, wait and hold time between the phase's begin and end (the counters are process-wide, so the scan's are subtracted; hold timing is on only for the phase). Pinned by `test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes`.
+- `DUPEREMOVE_SCAN_STATS` prints one `scan-stats: dedupe` line after the phase (`dedupe_stats_*()`, `dedupe_stream.c`): wall, the sink's groups and commits (and their time), and the write lock's takes, contention, wait and hold time between the phase's begin and end (the counters are process-wide, so the scan's are subtracted; hold timing is on only for the phase). Pinned by `test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes`.
 - Tests: phase tests pass a recorder (`rs`, `test_run_dedupe.c`; `test_dedupe_sink_*`); `test_dedupe_sink_hashfile_*` (`test_dedupe_load.c`) pins the SQL side. Bugs: reports in `bugs/dedupe_queue.txt` (a gone member's in `bugs/dedupe_plan.txt`), writes in `bugs/dedupe_load.txt`.

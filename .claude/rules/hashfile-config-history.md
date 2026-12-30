@@ -4,7 +4,7 @@ paths:
   - "src/report.{c,h}"
   - "src/scan_config.{c,h}"
   - "src/hashfile_admin.{c,h}"
-  - "src/dedupe_driver.c"
+  - "src/{dedupe_driver,scan_phase}.c"
   - "src/cli.{c,h}"
   - "src/opt.h"
   - "src/dbfile_history.c"
