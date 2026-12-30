@@ -147,6 +147,81 @@
 		mark.seq_hi = hi;
 >>>
 
+# an interrupted run loads all the rest of the whole files
+# Not a shipped bug. The workers skip the groups, but each batch is still read
+# and its files looked up. Caught by
+# test_dedupe_driver_an_interrupt_ends_the_loads, as are the next two.
+<<<
+	while (!ret && more && !stop_loading()) {
+===
+	while (!ret && more) {
+>>>
+
+# it begins the next pass over them
+<<<
+		if (s->dd->load_failed_any || stop_loading())
+===
+		if (s->dd->load_failed_any)
+>>>
+
+# it loads the windows left
+<<<
+		if (more <= 0 || stop_loading())
+===
+		if (more <= 0)
+>>>
+
+# a failed load of a window's extents counts as done
+# The class of #288. Caught by
+# test_dedupe_driver_each_window_is_done_with_its_last_batch, as is the next one.
+<<<
+			"(%u, %u]; deduping what was loaded\n", extents_lo,
+			seq_hi);
+		load_failed(s->dd, extents_lo);
+===
+			"(%u, %u]; deduping what was loaded\n", extents_lo,
+			seq_hi);
+>>>
+
+# the windows end with the first one that is searched
+# Not a shipped bug.
+<<<
+		if (search && !stream_search_blocks(s, blocks_lo, hi))
+===
+		if (search && stream_search_blocks(s, blocks_lo, hi))
+>>>
+
+# the loads do not wait for the workers
+# Not a shipped bug. All groups are then in memory at once. Caught by
+# test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark, as is the next
+# one.
+<<<
+		dedupe_await_slot(s->ph);	/* bound to 2 batches in flight */
+		batch = dedupe_begin_batch(s->ph, true);
+===
+		batch = dedupe_begin_batch(s->ph, true);
+>>>
+
+# a batch of the whole files is one of extents
+# Not a shipped bug. Its members keep their extent rows, so later runs dedupe
+# the extents of the files that are copies as a whole.
+<<<
+		batch = dedupe_begin_batch(s->ph, true);
+===
+		batch = dedupe_begin_batch(s->ph, false);
+>>>
+
+# the groups of the block search are ones of whole files
+# Not a shipped bug. Their files lose extent rows. Caught by
+# test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction.
+<<<
+	batch = dedupe_begin_batch(s->ph, false);
+	init_hash_tree(&dups_tree);
+===
+	batch = dedupe_begin_batch(s->ph, true);
+	init_hash_tree(&dups_tree);
+>>>
+
 # a run with whole files only has no work to show
 # Not shipped: the windows are none then. Caught by
 # test_dedupe_driver_the_work_is_counted_for_each_pass.

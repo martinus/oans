@@ -742,6 +742,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark);
 	MU_RUN(test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one);
 	MU_RUN(test_dedupe_driver_each_window_is_done_with_its_last_batch);
+	MU_RUN(test_dedupe_driver_an_interrupt_ends_the_loads);
 	MU_RUN(test_dedupe_driver_the_work_is_counted_for_each_pass);
 	MU_RUN(test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);

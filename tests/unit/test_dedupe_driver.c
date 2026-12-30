@@ -1456,6 +1456,7 @@ MU_TEST(test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction) {
 	uint64_t before = 0;
 	bool open_before = false, searched, open_after;
 	unsigned int stored;
+	uint64_t extents;
 
 	dd_partial_begin(&p, NULL);
 	p.phase.queue.dedupe_delay_us = 100 * 1000;
@@ -1482,6 +1483,7 @@ MU_TEST(test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction) {
 	searched = stream_search_blocks(&p.s, 0, 1);
 	dedupe_drain(&p.phase);
 	open_after = dbfile_group_open(p.db);
+	extents = rows(p.db, "extents");
 	stored = dd_partial_end(&p);
 	capture_stop(&c, &out, &err);
 
@@ -1490,6 +1492,8 @@ MU_TEST(test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction) {
 	/* The two groups in one transaction, the search's in one of its own. */
 	mu_check(p.hs.groups == 3 && p.hs.commits == 2 && !open_after);
 	mu_assert_int_eq(1, (int)stored);
+	/* None is a group of whole files, which loses such rows. */
+	mu_assert_int_eq(6, (int)extents);
 	mu_check(!strstr(err, "locked") && !strstr(err, "Couldn't open"));
 	g_free(out);
 	g_free(err);
@@ -1531,19 +1535,87 @@ MU_TEST(test_dedupe_driver_no_search_behind_a_transaction_left_open) {
 	g_free(err);
 }
 
-/* The marks of a phase's batches, in the order they are done. */
-struct dd_marks {
-	unsigned int		n;
-	struct dedupe_mark	m[8];
+/*
+ * A phase whose marks are logged instead of stored, on the in-memory hashfile:
+ * the test begins it, puts files in dir and hashfile, runs one of the passes
+ * and looks at the rest once it ended.
+ */
+struct dd_run {
+	char			dir[PATH_MAX];
+	struct dbhandle		*db;
+	struct dedupe_driver	dd;
+	struct dedupe_sink_hashfile hs;
+	struct dedupe_phase	phase;
+	struct stream		s;
+	char			*err;		/* what it printed */
+	unsigned int		whole;		/* of hs.groups, whole files */
+	unsigned int		waiting;	/* most batches behind a mark */
+	unsigned int		n;		/* its marks, in order */
+	struct dedupe_mark	mark[8];
 };
 
 static void dd_log_mark(void *ctx, const struct dedupe_mark *mark)
 {
-	struct dd_marks *log = ctx;
+	struct dd_run *t = ctx;
 
-	if (log->n == ARRAY_SIZE(log->m))
+	if (t->n == ARRAY_SIZE(t->mark))
 		abort();
-	log->m[log->n++] = *mark;
+	t->mark[t->n++] = *mark;
+	t->waiting = MAX(t->waiting, t->phase.queue.inflight_count);
+}
+
+/* The sink's commit_group(), and the run of the phase that counts its calls. */
+static struct dd_run *dd_counting;
+static void (*dd_commit)(void *arg, const struct dedupe_sink_group *g);
+
+static void dd_count_group(void *arg, const struct dedupe_sink_group *g)
+{
+	dd_counting->whole += g->whole_file;	/* one worker */
+	dd_commit(arg, g);
+}
+
+static void dd_run_begin(struct dd_run *t, struct pass_starts start,
+			 unsigned int max)
+{
+	*t = (struct dd_run){ .dd.start = start };
+	scratch_make(t->dir, "run");
+	t->db = memdb();
+	t->dd.write_db = t->db;
+	t->dd.sink = &t->hs;
+	t->s = (struct stream){
+		.dd = &t->dd, .ph = &t->phase, .db = t->db, .max = max,
+		.files_per_pass = 1, .stride = 2,
+	};
+}
+
+/* Each group takes a while, so that the loads are ahead of the worker. */
+static void dd_run_pass(struct dd_run *t, void (*pass)(const struct stream *))
+{
+	struct dedupe_sink_ops sink = dedupe_sink_hashfile(&t->hs, t->db);
+	struct dedupe_io_ops io = dedupe_io_sys;
+	struct capture c;
+	char *out;
+
+	io.ioctl = dd_ioctl;
+	dd_counting = t;
+	dd_commit = sink.commit_group;
+	sink.commit_group = dd_count_group;
+	capture_start(&c);
+	dedupe_phase_begin(&t->phase, dd_log_mark, t, &io, &sink, 1);
+	t->phase.queue.dedupe_delay_us = 10 * 1000;
+	pass(&t->s);
+	dedupe_phase_end(&t->phase);
+	dedupe_sink_hashfile_end(&t->hs);
+	capture_stop(&c, &out, &t->err);
+	g_free(out);
+}
+
+static void dd_run_end(struct dd_run *t)
+{
+	sqlite3_set_authorizer(t->db->db, NULL, NULL);
+	free_all_filerecs();
+	dbfile_close_handle(t->db);
+	scratch_remove(t->dir);
 }
 
 /*
@@ -1554,82 +1626,57 @@ static void dd_log_mark(void *ctx, const struct dedupe_mark *mark)
  * pass that cannot begin.
  */
 MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
-	struct dd_marks log[3] = {0};
-	struct dedupe_driver dd[3];
-	char *err[3];
+	const struct pass_starts start = { 4, 4, 4, {0} };
+	struct dd_run t[3];
 
 	for (int fails = 0; fails < 3; fails++) {
-		char dir[PATH_MAX], *out;
-		struct dbhandle *db = memdb();
-		struct dedupe_sink_hashfile hs;
-		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
-		struct dedupe_io_ops io = dedupe_io_sys;
-		struct dedupe_phase phase = {0};
-		const struct stream s = {
-			.dd = &dd[fails], .ph = &phase, .db = db, .max = 8,
-			.files_per_pass = 1,
-		};
-		struct capture c;
-
-		io.ioctl = dd_ioctl;
-		dd[fails] = (struct dedupe_driver){
-			.start = { .files = 4, .extents = 4, .blocks = 4 },
-			.write_db = db, .sink = &hs,
-		};
-		scratch_make(dir, "marks");
-		for (unsigned int i = 0; i < 4; i++) {
+		dd_run_begin(&t[fails], start, 11);
+		for (unsigned int i = 0; i < 8; i++) {
 			g_autofree char *name = g_strdup_printf("f%u", i);
 
-			dd_dupe(db, dir, name, i / 2, 5 + i, 1);
+			dd_dupe(t[fails].db, t[fails].dir, name, i / 2, 5 + i % 7,
+				1);
 		}
-		capture_start(&c);
-		dedupe_phase_begin(&phase, dd_log_mark, &log[fails], &io,
-				   &sink, 1);
 		/* No chunk can begin its transaction in another. */
 		if (fails == 1) {
-			db->inmem = false;
-			exec(db, "begin");
+			t[fails].db->inmem = false;
+			exec(t[fails].db, "begin");
 		}
 		/* No target can be elected. */
 		if (fails == 2)
-			sqlite3_set_authorizer(db->db, deny_function,
+			sqlite3_set_authorizer(t[fails].db->db, deny_function,
 					       "coalesce");
-		stream_whole_files(&s);
-		dedupe_phase_end(&phase);
-		dedupe_sink_hashfile_end(&hs);
-		sqlite3_set_authorizer(db->db, NULL, NULL);
-		if (fails == 1 && dbfile_group_open(db))
-			exec(db, "rollback");
-		db->inmem = true;
-		capture_stop(&c, &out, &err[fails]);
-		free_all_filerecs();
-		dbfile_close_handle(db);
-		scratch_remove(dir);
-		g_free(out);
+		dd_run_pass(&t[fails], stream_whole_files);
+		if (fails == 1 && dbfile_group_open(t[fails].db))
+			exec(t[fails].db, "rollback");
+		t[fails].db->inmem = true;
+		dd_run_end(&t[fails]);
 	}
 
 	/* A group each, and one that finds no more. */
-	mu_check(!dd[0].load_failed_any);
-	mu_assert_int_eq(3, (int)log[0].n);
-	for (unsigned int i = 0; i < 3; i++) {
-		mu_check(log[0].m[i].done == (i < 2 ? DEDUPE_DONE_GROUPS :
-						      DEDUPE_DONE_FILES));
-		mu_check(log[0].m[i].any_group);
-		mu_assert_int_eq(8, (int)log[0].m[i].seq_hi);
+	mu_check(!t[0].dd.load_failed_any);
+	mu_assert_int_eq(4, (int)t[0].hs.groups);
+	mu_assert_int_eq(4, (int)t[0].whole);
+	mu_assert_int_eq(5, (int)t[0].n);
+	mu_check(t[0].waiting < DEDUPE_MAX_INFLIGHT);
+	for (unsigned int i = 0; i < 5; i++) {
+		mu_check(t[0].mark[i].done == (i < 4 ? DEDUPE_DONE_GROUPS :
+						       DEDUPE_DONE_FILES));
+		mu_check(t[0].mark[i].any_group);
+		mu_assert_int_eq(11, (int)t[0].mark[i].seq_hi);
 	}
-	mu_check(memcmp(&log[0].m[0].group, &log[0].m[1].group,
-			sizeof(struct file_group_key)) != 0);
+	mu_check(!file_group_key_eq(&t[0].mark[0].group, &t[0].mark[1].group));
 
 	for (int i = 1; i < 3; i++) {
-		mu_check(dd[i].load_failed_any);
-		mu_assert_int_eq(4, (int)dd[i].load_failed_at);
-		mu_check(strstr(err[i], "Error loading whole-file duplicates"));
+		mu_check(t[i].dd.load_failed_any);
+		mu_assert_int_eq(4, (int)t[i].dd.load_failed_at);
+		mu_check(strstr(t[i].err, "Error loading whole-file duplicates"));
 	}
-	mu_assert_int_eq(1, (int)log[1].n);
-	mu_check(log[1].m[0].done == DEDUPE_DONE_GROUPS);
-	mu_assert_int_eq(0, (int)log[2].n);
+	mu_assert_int_eq(1, (int)t[1].n);
+	mu_check(t[1].mark[0].done == DEDUPE_DONE_GROUPS);
+	mu_assert_int_eq(0, (int)t[2].n);
 	for (int i = 0; i < 3; i++)
-		g_free(err[i]);
+		g_free(t[i].err);
 }
 
 /* Deny the function only once: *once is false from then on. */
@@ -1652,68 +1699,43 @@ static int dd_deny_once(void *once, int action, const char *a, const char *name,
  * generations and say so for those before.
  */
 MU_TEST(test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one) {
-	struct dd_marks log[2] = {0};
-	struct dedupe_driver dd[2];
-	unsigned char digest[DIGEST_LEN];
+	struct pass_starts start = {
+		.files = 4, .extents = 4, .blocks = 4,
+		.unfinished = { .hi = 6, .last.size = 8192 },
+	};
+	struct dd_run t[2];
 	int report[2];
 	char *listed[2];
 
-	digest_of(digest, 1);
+	digest_of(start.unfinished.last.digest, 1);
 	for (int fails = 0; fails < 2; fails++) {
-		char dir[PATH_MAX], *out, *err;
-		struct dbhandle *db = memdb();
-		struct dedupe_sink_hashfile hs;
-		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
-		struct dedupe_io_ops io = dedupe_io_sys;
-		struct dedupe_phase phase = {0};
-		const struct stream s = {
-			.dd = &dd[fails], .ph = &phase, .db = db, .max = 7,
-			.files_per_pass = 1,
-		};
+		char *err;
 		struct capture c;
 		int saved_q = quiet;
 		bool once = fails;
 
-		io.ioctl = dd_ioctl;
-		dd[fails] = (struct dedupe_driver){
-			.start = { .files = 4, .extents = 4, .blocks = 4,
-				   .unfinished = { .hi = 6,
-						   .last.size = 8192 } },
-			.write_db = db, .sink = &hs,
-		};
-		memcpy(dd[fails].start.unfinished.last.digest, digest,
-		       sizeof(digest));
-		scratch_make(dir, "rest");
+		dd_run_begin(&t[fails], start, 7);
 		/* Groups 0 to 3 of two files; group 1 is the last one done.
 		 * Groups 0 and 3 have a third since. */
 		for (unsigned int i = 0; i < 10; i++) {
 			g_autofree char *name = g_strdup_printf("g%u", i);
 
-			dd_dupe(db, dir, name, i < 8 ? i / 2 : (i - 8) * 3,
+			dd_dupe(t[fails].db, t[fails].dir, name,
+				i < 8 ? i / 2 : (i - 8) * 3,
 				i < 8 ? 5 + i % 2 : 7, 1);
 		}
-		sqlite3_set_authorizer(db->db, dd_deny_once, &once);
+		sqlite3_set_authorizer(t[fails].db->db, dd_deny_once, &once);
 		capture_start(&c);
 		quiet = 0;
-		report[fails] = report_whole_files(db, &dd[fails].start, 7, 1);
+		report[fails] = report_whole_files(t[fails].db, &start, 7, 1);
 		quiet = saved_q;
 		capture_stop(&c, &listed[fails], &err);
 		g_free(err);
+		free_all_filerecs();
 		once = fails;
-		capture_start(&c);
-		free_all_filerecs();
-		dedupe_phase_begin(&phase, dd_log_mark, &log[fails], &io,
-				   &sink, 1);
-		stream_whole_files(&s);
-		dedupe_phase_end(&phase);
-		dedupe_sink_hashfile_end(&hs);
-		sqlite3_set_authorizer(db->db, NULL, NULL);
-		capture_stop(&c, &out, &err);
-		free_all_filerecs();
-		dbfile_close_handle(db);
-		scratch_remove(dir);
-		g_free(out);
-		g_free(err);
+		dd_run_pass(&t[fails], stream_whole_files);
+		dd_run_end(&t[fails]);
+		g_free(t[fails].err);
 	}
 
 	for (unsigned int i = 0; i < 10; i++) {
@@ -1731,86 +1753,134 @@ MU_TEST(test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one) {
 	mu_assert_int_eq(0, report[0]);
 	mu_assert_int_eq(-1, report[1]);
 	/* Groups 2, 3 and the end; 0, 3 and the end. */
-	mu_check(!dd[0].load_failed_any);
-	mu_assert_int_eq(6, (int)log[0].n);
+	mu_check(!t[0].dd.load_failed_any);
+	mu_assert_int_eq(6, (int)t[0].n);
 	for (unsigned int i = 0; i < 6; i++) {
-		mu_check(log[0].m[i].done == (i % 3 < 2 ? DEDUPE_DONE_GROUPS :
-							  DEDUPE_DONE_FILES));
-		mu_assert_int_eq(i < 3 ? 6 : 7, (int)log[0].m[i].seq_hi);
+		mu_check(t[0].mark[i].done == (i % 3 < 2 ? DEDUPE_DONE_GROUPS :
+							   DEDUPE_DONE_FILES));
+		mu_assert_int_eq(i < 3 ? 6 : 7, (int)t[0].mark[i].seq_hi);
 	}
-	mu_check(dd[1].load_failed_any);
-	mu_assert_int_eq(4, (int)dd[1].load_failed_at);
-	mu_assert_int_eq(0, (int)log[1].n);
+	mu_check(t[1].dd.load_failed_any);
+	mu_assert_int_eq(4, (int)t[1].dd.load_failed_at);
+	mu_assert_int_eq(0, (int)t[1].n);
+}
+
+/* Four pairs with an extent each, in the generations 3 and 4, 7, 9 and 11: none
+ * in (4, 6], the second window of a run that starts at 2. */
+static void dd_put_windows(struct dd_run *t)
+{
+	static const unsigned int seq[] = { 3, 4, 7, 7, 9, 9, 11, 11 };
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(seq); i++)
+		dd_extent_file(t->db, t->dir, i, 1 + i / 2, 200 + i, seq[i]);
 }
 
 /*
  * The windows of a run whose extents are due from generation 2 on, its blocks
- * from 4: (2, 4], (4, 6] without a file, and (6, 7]. Each is done with its last
- * batch, which is the search's where that has work.
+ * from 4: (2, 4], (6, 8], (8, 10] and (10, 11]. Each is done with its last
+ * batch, which is the search's where that has work. With extents that cannot be
+ * loaded they are passed over, and count as failed from where the first began.
  */
 MU_TEST(test_dedupe_driver_each_window_is_done_with_its_last_batch) {
-	static const unsigned int want[2][4] = { { 4, 7 }, { 4, 6, 7 } };
-	struct dd_marks log[2] = {0};
-	unsigned int batch[2];
-	uint64_t groups[2];
-	bool failed[2];
+	static const unsigned int want[3][7] = {
+		{ 4, 8, 10, 11 }, { 4, 6, 8, 8, 10, 10, 11 }, { 4, 8, 10, 11 },
+	};
+	static const unsigned int marks[3] = { 4, 7, 4 };
+	enum { EXTENTS, PARTIAL, BROKEN };
+	const struct search_params sp = { .nthreads = 1 };
+	unsigned int batch[3];
 	int saved_q = quiet;
+	struct dd_run t[3];
 
-	for (int partial = 0; partial < 2; partial++) {
-		const struct search_params sp = { .nthreads = 1 };
-		char dir[PATH_MAX], *out, *err;
-		struct dbhandle *db = memdb();
-		struct dedupe_sink_hashfile hs;
-		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
-		struct dedupe_io_ops io = dedupe_io_sys;
-		struct dedupe_phase phase = {0};
-		struct dedupe_driver dd = {
-			.start = { .files = 7, .extents = 2,
-				   .blocks = partial ? 4 : PASS_LEFT_OUT },
-			.write_db = db, .sink = &hs,
-		};
-		const struct stream s = {
-			.dd = &dd, .ph = &phase, .db = db, .max = 7,
-			.stride = 2,
-		};
-		struct capture c;
-
-		io.ioctl = dd_ioctl;
-		scratch_make(dir, "windows");
-		dd_extent_file(db, dir, 0, 1, 200, 3);
-		dd_extent_file(db, dir, 1, 1, 201, 4);
-		dd_extent_file(db, dir, 2, 2, 202, 7);
-		dd_extent_file(db, dir, 3, 2, 203, 7);
+	for (int i = 0; i < 3; i++) {
+		dd_run_begin(&t[i], (struct pass_starts){
+			.files = 11, .extents = 2,
+			.blocks = i == PARTIAL ? 4 : PASS_LEFT_OUT }, 11);
+		dd_put_windows(&t[i]);
+		if (i == BROKEN)
+			exec(t[i].db, "alter table extents rename to kept;"
+				      "create table extents (x integer)");
 		extents_search_init(&sp);
-		capture_start(&c);
 		quiet = 1;	/* no printer thread */
-		pdedupe_begin(3, 1);
-		dedupe_phase_begin(&phase, dd_log_mark, &log[partial], &io,
-				   &sink, 1);
-		stream_windows(&s);
-		groups[partial] = dedupe_phase_end(&phase).groups;
+		pdedupe_begin(4, 1);
+		dd_run_pass(&t[i], stream_windows);
 		quiet = saved_q;
-		batch[partial] = pstate.dd.batch;
-		dedupe_sink_hashfile_end(&hs);
-		capture_stop(&c, &out, &err);
-		failed[partial] = dd.load_failed_any;
+		batch[i] = pstate.dd.batch;
 		extents_search_free();
-		free_all_filerecs();
-		dbfile_close_handle(db);
-		scratch_remove(dir);
-		g_free(out);
-		g_free(err);
+		dd_run_end(&t[i]);
+		g_free(t[i].err);
 	}
-	for (int i = 0; i < 2; i++) {
-		mu_check(!failed[i]);
-		mu_assert_int_eq(2, (int)groups[i]);
-		mu_assert_int_eq(3, (int)batch[i]);
-		mu_assert_int_eq(2 + i, (int)log[i].n);
-		for (unsigned int k = 0; k < log[i].n; k++) {
-			mu_check(log[i].m[k].done == DEDUPE_DONE_WINDOWS);
+	for (int i = 0; i < 3; i++) {
+		mu_check(t[i].dd.load_failed_any == (i == BROKEN));
+		mu_assert_int_eq(i == BROKEN ? 2 : 0,
+				 (int)t[i].dd.load_failed_at);
+		mu_assert_int_eq(i == BROKEN ? 0 : 4, (int)t[i].hs.groups);
+		mu_assert_int_eq(0, (int)t[i].whole);
+		mu_check(t[i].waiting < DEDUPE_MAX_INFLIGHT);
+		mu_assert_int_eq(5, (int)batch[i]);
+		mu_assert_int_eq((int)marks[i], (int)t[i].n);
+		for (unsigned int k = 0; k < t[i].n; k++) {
+			mu_check(t[i].mark[k].done == DEDUPE_DONE_WINDOWS);
 			mu_assert_int_eq((int)want[i][k],
-					 (int)log[i].m[k].seq_hi);
+					 (int)t[i].mark[k].seq_hi);
 		}
+	}
+}
+
+/*
+ * Ctrl+C: no batch is loaded after it, whichever pass it comes in, and nothing
+ * is done that was not loaded. The workers skip what is queued, but a pass that
+ * went on would still read all of the hashfile.
+ */
+MU_TEST(test_dedupe_driver_an_interrupt_ends_the_loads) {
+	static const struct {
+		void		(*pass)(const struct stream *);
+		unsigned int	blocks;
+		int		ask;		/* is told of it this time */
+		unsigned int	marks;		/* batches loaded before */
+	} at[] = {
+		{ stream_whole_files, 4, 1, 0 },	/* before the pass */
+		{ stream_whole_files, 4, 2, 0 },	/* and its batches */
+		{ stream_whole_files, 4, 4, 2 },
+		{ stream_windows, PASS_LEFT_OUT, 1, 0 },
+		{ stream_windows, PASS_LEFT_OUT, 3, 2 },
+		/* The third window's extents, not its search. */
+		{ stream_windows, 4, 5, 4 },
+	};
+	const struct search_params sp = { .nthreads = 1 };
+	int saved_q = quiet;
+	struct dd_run t[ARRAY_SIZE(at)];
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(at); i++) {
+		bool whole = at[i].pass == stream_whole_files;
+
+		dd_run_begin(&t[i], (struct pass_starts){
+			.files = whole ? 2 : 11, .extents = 2,
+			.blocks = at[i].blocks }, 11);
+		dd_put_windows(&t[i]);
+		if (whole)
+			for (int k = 0; k < 6; k++) {
+				g_autofree char *name =
+					g_strdup_printf("w%d", k);
+
+				dd_dupe(t[i].db, t[i].dir, name, k / 2, 5, 1);
+			}
+		extents_search_init(&sp);
+		quiet = 1;	/* no printer thread */
+		pdedupe_begin(4, 1);
+		dd_interrupt_in = at[i].ask;
+		dd_run_pass(&t[i], at[i].pass);
+		dd_interrupt_in = 0;
+		quiet = saved_q;
+		extents_search_free();
+		dd_run_end(&t[i]);
+		g_free(t[i].err);
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(at); i++) {
+		mu_assert_int_eq((int)at[i].marks, (int)t[i].n);
+		mu_check(!t[i].dd.load_failed_any);
+		for (unsigned int k = 0; k < t[i].n; k++)
+			mu_check(t[i].mark[k].done != DEDUPE_DONE_FILES);
 	}
 }
 
