@@ -115,8 +115,9 @@ rules) says which file and bullet.
 - `/simplify` after a pass that added much code, or a third spelling of
   something the codebase already names.
 
-Send findings back to the implementer before the PR goes up. Say which
-review ran. An agent's completion without its agent file's report is not a
+Open the PR (step 7) when the implementer has reported and start the review
+in the same turn, so that CI runs beside it. Send findings back to the
+implementer; merge only after the review. Say in the PR which review ran. An agent's completion without its agent file's report is not a
 result: `SendMessage` it to finish and report (`CLAUDE.md`, Agents).
 
 ### 7. Checks, push, watch CI
@@ -125,9 +126,11 @@ Before the push run `scripts/gates.sh` (about 2 minutes, foreground, every
 local leg in parallel); write the scar and PR text meanwhile. Add for the
 code you touched:
 
-- dedupe phase or lifetime change: `make integration-valgrind`;
 - SQL: `scripts/bench-queries.py` against `origin/main` must say `same`;
 - a refactor: `scripts/gates.sh --ab`.
+
+`make integration-valgrind` is CI's (`CLAUDE.md`, Agents: who runs which long
+check).
 
 CI is the gate, not local green: it alone caught #267's thread race,
 #199's target race and a clang + `-O2` build. A red CI on your PR is work now:

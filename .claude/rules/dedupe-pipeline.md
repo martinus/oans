@@ -70,7 +70,7 @@ paths:
   - `filerec_free_unreferenced()` after the push frees block-loader filerecs in no group; else they pile up for the whole run (`test_partial_stale_filerecs.py`).
 - `find_additional_dedupe()` waits for its own workers (counter/cond in `find_dupes.c`) before the caller reaps, not via `psearch_join()`, which no-ops in this phase (#123). `free_batch()` asserts `extents_search_idle()`; `DUPEREMOVE_SEARCH_DELAY_MS` forces the race (`test_partial_search_waits_for_its_workers`).
 - #277: `g_thread_pool_push()` errors only on a failed thread start and still queues the item (reading it as "not queued" freed a held item and double-counted). Push only via `pool_push()` (`src/threads.c`): warns once, fatal only if the pool has no thread. `DUPEREMOVE_POOL_SPAWN_FAIL` injects it; `test_pool_spawn_fail.py` uses `dm(..., timeout=120)` because the old bug hangs. Real triggers: `oans@` TasksMax, `RLIMIT_NPROC`.
-- Run `make integration-valgrind` before a PR here (`valgrind.md`, PR #105). It missed the pushed-dext race; review lifetimes by hand.
+- A change here merges only with CI's `make integration-valgrind` shards green (`valgrind.md`, PR #105). It missed the pushed-dext race; review lifetimes by hand.
 
 ## Ownership rules and their checks (step 4.7)
 

@@ -36,11 +36,13 @@ scripts/mutate/mutate.py --bugs scripts/mutate/bugs/fiemap.txt   # one bug file:
 scripts/gates.sh --legs mutation                        # bug files affected vs the base
 make mutation-replay                                    # every bug file: under a minute on 32 cores
 make mutation-replay MUTATE_SHARD=2/2                   # one CI shard (scripts/mutate/replay.py)
+scripts/mutate/replay.py scripts/mutate/bugs/{glob,util}.txt  # several bug files: one call, never a loop
 scripts/mutate/sweep.py                                 # sweep every src/*.c the branch changed, survivors only
 scripts/mutate/mutate.py --file src/glob.c --diff       # only what is uncommitted, one file
 scripts/mutate/mutate.py --file src/util.c --dry-run    # how many, and how long
 ```
 
+- `sweep.py` keeps each source's result (`~/.cache/oans-sweep`): nothing changed, it prints it again (2:38 -> 0.1 s); only `tests/unit/` changed, it asks about the lines with survivors alone (158 -> 116 s for `dbfile_groups.c`: a survivor costs a run of the whole suite, a caught mutant less); anything else, or `--fresh`, from the start. A mutant caught before is not asked again, so a sweep after weakening a test needs `--fresh`. Pinned by `scripts/mutate/test_sweep.py`.
 - Pass `--file`; the default `src/csum.c` is rarely the question.
 - `scripts/gates.sh`'s `mutation` leg replays only the bug files whose `# file:` target (or the bug file itself) changed versus the base; `--full-mutation` replays all. CI's `mutation` jobs replay all, two shards of `make mutation-replay MUTATE_SHARD=I/2`.
 - `scripts/mutate/replay.py` is the replay: one queue of every block of every bug file (plus one participation probe per target) over one set of lanes, one baseline. Lanes are copied from one built seed tree (`mutate.py seed DIR`, `OANS_MUTATE_SEED`). Verdicts are `mutate_core`'s own (`evaluate`, `baseline`, `report`); only the scheduling is oans's. On 4 pinned cores, 50 blocks went 104 s → 19 s against `mutate.py --bugs` per file.
