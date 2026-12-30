@@ -216,8 +216,7 @@ static char *db_text(sqlite3 *db)
 		"PRAGMA application_id",
 		"select type, name, sql from sqlite_master order by name",
 		"select keyname, quote(keyval) from config order by keyname",
-		"select id, filename, path_hash, dedupe_seq from files "
-		"order by id",
+		"select id, filename, path_hash, dedupe_seq from files order by id",
 		"select path from scan_roots order by rowid",
 		"select pattern from scan_excludes order by rowid",
 	};
