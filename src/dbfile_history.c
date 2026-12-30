@@ -25,44 +25,67 @@ void dbfile_config_defaults(struct dbfile_config *cfg)
 	cfg->minor = DB_FILE_MINOR;
 }
 
-static int sync_config_text(sqlite3_stmt *stmt, const char *key, char *val,
-			    int len)
+/* Store the value of `key`; `ret` is what binding it to ?2 returned. */
+static int store_config(sqlite3_stmt *stmt, const char *key, int ret)
 {
-	int ret;
+	if (!ret)
+		ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+	if (!ret)
+		ret = sqlite3_step(stmt);
+	return ret == SQLITE_DONE ? sqlite3_reset(stmt) : ret;
+}
 
-	ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
-	if (ret)
-		goto out;
-	ret = sqlite3_bind_text(stmt, 2, val, len, SQLITE_TRANSIENT);
-	if (ret)
-		goto out;
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_DONE)
-		goto out;
-	sqlite3_reset(stmt);
+static int sync_config_text(sqlite3_stmt *stmt, const char *key,
+			    const char *val, int len)
+{
+	return store_config(stmt, key, sqlite3_bind_text(stmt, 2, val, len,
+							 SQLITE_TRANSIENT));
+}
 
-	ret = 0;
-out:
-	return ret;
+static int sync_config_blob(sqlite3_stmt *stmt, const char *key,
+			    const unsigned char *val, int len)
+{
+	return store_config(stmt, key, sqlite3_bind_blob(stmt, 2, val, len,
+							 SQLITE_TRANSIENT));
 }
 
 static int sync_config_int(sqlite3_stmt *stmt, const char *key, int64_t val)
 {
+	return store_config(stmt, key, sqlite3_bind_int64(stmt, 2, val));
+}
+
+/*
+ * How a 5.1 file that was a 5.0 one says that its path hashes are csum_path()
+ * (enum path_hash_type). A file with the clustered ones has no such key.
+ */
+#define PATH_HASH_KEY		"path_hash_type"
+#define PATH_HASH_KEY_PLAIN	"plain"
+
+/*
+ * The three keys of an unfinished whole-file pass, or none of them. No version
+ * that does not know them works on a 5.1 file.
+ */
+#define UNFINISHED_SEQ		"file_pass_sequence"
+#define UNFINISHED_DIGEST	"file_pass_digest"
+#define UNFINISHED_SIZE		"file_pass_size"
+
+static int sync_unfinished(sqlite3 *db, sqlite3_stmt *stmt,
+			   const struct dbfile_unfinished *u)
+{
 	int ret;
 
-	ret = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
-	if (ret)
-		goto out;
-	ret = sqlite3_bind_int64(stmt, 2, val);
-	if (ret)
-		goto out;
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_DONE)
-		goto out;
-	sqlite3_reset(stmt);
-
-	ret = 0;
-out:
+	if (!u->hi)
+		return sqlite3_exec(db, "delete from config where keyname in ('"
+				    UNFINISHED_SEQ "', '" UNFINISHED_DIGEST
+				    "', '" UNFINISHED_SIZE "');", NULL, NULL,
+				    NULL);
+	ret = sync_config_int(stmt, UNFINISHED_SEQ, u->hi);
+	if (!ret)
+		ret = sync_config_int(stmt, UNFINISHED_SIZE,
+				      (int64_t)u->last.size);
+	if (!ret)
+		ret = sync_config_blob(stmt, UNFINISHED_DIGEST, u->last.digest,
+				       sizeof(u->last.digest));
 	return ret;
 }
 
@@ -76,6 +99,7 @@ static int prepare_config_store(sqlite3 *db, sqlite3_stmt **stmt)
 	return ret;
 }
 
+/* A rebuild dropped the table, and with it the path hash's key of the old file. */
 int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
@@ -84,6 +108,9 @@ int dbfile_store_format(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		return ret;
 	ret = sync_config_text(stmt, "hash_type", cfg->hash_type, 8);
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+		ret = sync_config_text(stmt, PATH_HASH_KEY, PATH_HASH_KEY_PLAIN,
+				       -1);
 	if (!ret)
 		ret = sync_config_int(stmt, "version_minor", cfg->minor);
 	if (!ret)
@@ -119,6 +146,10 @@ int __dbfile_sync_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
+	ret = sync_unfinished(db, stmt, &cfg->unfinished);
+	if (ret)
+		goto out;
+
 	uuid_unparse(cfg->fs_uuid, uuid);
 	ret = sync_config_text(stmt, "fs_uuid", uuid, 36);
 out:
@@ -127,14 +158,30 @@ out:
 	return ret;
 }
 
+/*
+ * The keys belong together: with a watermark that moved and an unfinished pass
+ * that was not taken back, or a place with half its key, a killed run would
+ * leave one that never was. A savepoint, as the dedupe's sink may have a
+ * transaction open on this handle.
+ */
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg)
 {
-	return __dbfile_sync_config(db->db, cfg);
+	int ret = dbfile_exec(db->db, "savepoint sync_config");
+
+	if (ret)
+		return ret;
+	ret = __dbfile_sync_config(db->db, cfg);
+	if (!ret)
+		ret = dbfile_exec(db->db, "release sync_config");
+	/* Not if SQLite rolled everything back by itself: then there is none. */
+	if (ret && !sqlite3_get_autocommit(db->db))
+		dbfile_exec(db->db, "rollback to sync_config; "
+				    "release sync_config");
+	return ret;
 }
 
 static int get_config_int(sqlite3_stmt *stmt, const char *name, int *val);
 static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val);
-static int sync_config_int(sqlite3_stmt *stmt, const char *key, int64_t val);
 
 /* Delete every row of `table`, then insert each of `n` strings in order. */
 static int replace_string_rows(sqlite3 *db, const char *insert_sql,
@@ -455,26 +502,39 @@ int dbfile_get_run_summary(struct dbhandle *dbh, struct run_summary *s)
 	return 0;
 }
 
-static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
+/* The row of one config key: SQLITE_ROW, SQLITE_DONE for none, or an error. */
+static int find_config(sqlite3_stmt *stmt, const char *name)
 {
 	int ret;
 
-	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
-	if (ret) {
-		perror_sqlite(ret, "retrieving row from config table (bind)");
-		return ret;
-	}
-
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW)
-		*val = sqlite3_column_int64(stmt, 0);
-
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "retrieving row from config table (step)");
-		return ret;
-	}
-
 	sqlite3_reset(stmt);
-	return 0;
+	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	return ret ? ret : sqlite3_step(stmt);
+}
+
+/* What find_config() answered, as 0 or an error. */
+static int config_error(int ret)
+{
+	return ret == SQLITE_ROW || ret == SQLITE_DONE ? 0 : ret;
+}
+
+/* The same at the end of a read that prints its error. */
+static int config_read(sqlite3_stmt *stmt, int ret)
+{
+	sqlite3_reset(stmt);
+	ret = config_error(ret);
+	if (ret)
+		perror_sqlite(ret, "retrieving row from config table (step)");
+	return ret;
+}
+
+static int get_config_int64(sqlite3_stmt *stmt, const char *name, int64_t *val)
+{
+	int ret = find_config(stmt, name);
+
+	if (ret == SQLITE_ROW)
+		*val = sqlite3_column_int64(stmt, 0);
+	return config_read(stmt, ret);
 }
 
 /*
@@ -514,37 +574,87 @@ static int get_config_uint(sqlite3_stmt *stmt, const char *name,
 
 static int get_config_text(sqlite3_stmt *stmt, const char *name, char *val, int len)
 {
-	int ret;
-	const unsigned char *local;
+	int ret = find_config(stmt, name);
 
-	if (!val)
-		return 0;
-
-	ret = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
-	if (ret) {
-		perror_sqlite(ret, "retrieving row from config table (bind)");
-		return ret;
-	}
-
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		int have;
-
+	if (ret == SQLITE_ROW) {
 		/* A foreign or damaged config can hold a shorter value, or NULL
 		 * (#288): copy only what is there. */
-		local = sqlite3_column_text(stmt, 0);
-		have = local ? sqlite3_column_bytes(stmt, 0) : 0;
+		const void *local = sqlite3_column_text(stmt, 0);
+		int have = local ? sqlite3_column_bytes(stmt, 0) : 0;
+
 		memset(val, 0, len);
-		memcpy(val, local ? (const void *)local : "", have < len ? have : len);
+		memcpy(val, local ? local : "", have < len ? have : len);
 	}
+	return config_read(stmt, ret);
+}
 
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "retrieving row from config table (step)");
-		return ret;
+/* A key's number, -1 when it has none, or one below 0. */
+static int find_config_number(sqlite3_stmt *stmt, const char *name, int64_t *val)
+{
+	int ret = find_config(stmt, name);
+
+	*val = -1;
+	if (ret == SQLITE_ROW &&
+	    sqlite3_column_type(stmt, 0) == SQLITE_INTEGER)
+		*val = sqlite3_column_int64(stmt, 0);
+	return config_error(ret);
+}
+
+/* Into cfg->path_hash, by the version in cfg and what the file says of it. */
+static int get_path_hash(sqlite3_stmt *stmt, struct dbfile_config *cfg)
+{
+	const char *val;
+	int ret;
+
+	cfg->path_hash = PATH_HASH_PLAIN;
+	if (cfg->minor < 1)
+		return 0;
+	ret = find_config(stmt, PATH_HASH_KEY);
+	if (ret == SQLITE_DONE) {
+		cfg->path_hash = PATH_HASH_CLUSTERED;
+	} else if (ret == SQLITE_ROW) {
+		val = (const char *)sqlite3_column_text(stmt, 0);
+		if (!val || strcmp(val, PATH_HASH_KEY_PLAIN))
+			cfg->path_hash = PATH_HASH_UNKNOWN;
 	}
-
 	sqlite3_reset(stmt);
+	return config_error(ret);
+}
 
-	return 0;
+/*
+ * Into cfg->unfinished, which is none before. Anything but a whole and possible
+ * one stays none: then the pass is done over from cfg->dedupe_seq, which costs
+ * time and nothing else.
+ *
+ * Nor is there one in a 5.0 file. Up to 1.16.1 a run can be at work while a scan
+ * upgrades the file, and writes its own version back when it is done. The runs
+ * after it number their files from cfg->dedupe_seq + 1, not from above the place,
+ * which would count them as deduped.
+ */
+static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
+{
+	struct dbfile_unfinished *u = &cfg->unfinished;
+	int64_t hi, size;
+	int ret;
+
+	if (cfg->minor < 1)
+		return 0;
+	ret = find_config_number(stmt, UNFINISHED_SEQ, &hi);
+	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
+		goto out;
+	ret = find_config_number(stmt, UNFINISHED_SIZE, &size);
+	if (ret || size < 0)
+		goto out;
+	ret = find_config(stmt, UNFINISHED_DIGEST);
+	if (ret == SQLITE_ROW && sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
+		u->hi = hi;
+		u->last.size = size;
+		memcpy(u->last.digest, sqlite3_column_blob(stmt, 0), DIGEST_LEN);
+	}
+	ret = config_error(ret);
+out:
+	sqlite3_reset(stmt);
+	return ret;
 }
 
 static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
@@ -585,6 +695,10 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 	if (ret)
 		goto out;
 
+	ret = get_path_hash(stmt, cfg);
+	if (ret)
+		goto out;
+
 	ret = get_config_uint(stmt, "dedupe_sequence", &cfg->dedupe_seq);
 	if (ret)
 		goto out;
@@ -600,6 +714,10 @@ static int __dbfile_get_config(sqlite3 *db, struct dbfile_config *cfg)
 		goto out;
 	cfg->extent_seq = MIN(cfg->extent_seq, cfg->dedupe_seq);
 	cfg->block_seq = MIN(cfg->block_seq, cfg->dedupe_seq);
+
+	ret = get_unfinished(stmt, cfg);
+	if (ret)
+		goto out;
 
 	ret = get_config_text(stmt, "fs_uuid", uuid, 36);
 	if (ret)

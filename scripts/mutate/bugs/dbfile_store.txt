@@ -100,7 +100,7 @@
 >>>
 
 # every file to try again gets one generation
-# One window of the next run loads them all, however many, and Ctrl+C loses its
+# One window of the next run loads all their extents, however many, and Ctrl+C loses its
 # work. Caught by test_dedupe_driver_files_to_retry_fill_several_generations.
 <<<
 			seq++;
@@ -148,9 +148,9 @@
 # The next run starts above it, so it would not load the file. Caught by
 # test_dedupe_driver_files_to_retry_move_above_the_watermark.
 <<<
-	uint64_t seq = (uint64_t)cfg->dedupe_seq + 1;
+	uint64_t seq = top + 1;
 ===
-	uint64_t seq = cfg->dedupe_seq;
+	uint64_t seq = top;
 >>>
 
 # a file reported twice keeps only its first report's refusal
@@ -283,4 +283,14 @@ files[i].has_hole || files[i].fileid ?
 	ret = sqlite3_bind_int64(stmt, 1, path_hash(db, filename));
 ===
 	ret = sqlite3_bind_int64(stmt, 1, csum_path(filename));
+>>>
+
+# files to try again are numbered from the watermark, not from a stopped pass's end
+# Not shipped. The next run counts them as done if their group is before the
+# pass's place. Caught by
+# test_dedupe_driver_each_batch_of_the_files_moves_the_place.
+<<<
+	const uint64_t top = dbfile_config_top_seq(cfg);
+===
+	const uint64_t top = cfg->dedupe_seq;
 >>>

@@ -53,7 +53,7 @@ are known problems waiting to be fixed (there are none today).
 flowchart TD
     L_front["<b>front</b><br/>cli, dedupe_driver, dedupe_report,<br/>hashfile_admin, oans, opt, report,<br/>scan_config"]
     L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_roots, scan_seen,<br/>scan_stats, scan_walk, subvol_cache"]
-    L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_history,<br/>dbfile_int, dbfile_load, dbfile_maint,<br/>dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
+    L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_groups,<br/>dbfile_history, dbfile_int, dbfile_load,<br/>dbfile_maint, dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
     L_model["<b>model</b><br/>filerec, hash-tree, results-tree"]
     L_platform["<b>platform</b><br/>btrfs-util, csum, dedupe_io, fiemap,<br/>file_flags, glob, hash_core, interrupt,<br/>ioctl, kernel, list, longpath, priority,<br/>range_set, rbtree, rbtree_augmented,<br/>row_state, storage, threads, u128set"]
     L_base["<b>base</b><br/>debug, log, memstats, ownership,<br/>progress, progress_int, progress_json,<br/>progress_printer, progress_tty, term,<br/>test_hooks, tsan, util"]
@@ -128,11 +128,11 @@ flowchart TD
 
     writer --> db[("hashfile<br/>SQLite in WAL mode")]
     db --> prep["prune deleted and left-out files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
-    prep -- "without -d" --> print["print the duplicate groups<br/>report_duplicates()<br/>(-q without -v: nothing, the run ends)"]
+    prep -- "without -d" --> print["print the duplicate groups<br/>report_file_groups(), report_window()<br/>(-q without -v: nothing, the run ends)"]
     prep -- "with -d" --> producer
 
     subgraph dedupe["dedupe phase: stream_duplicates() in dedupe_driver.c"]
-        producer["producer, the main thread<br/>dbfile_load.c rows to dedupe_load.c groups<br/>find_dupes.c in partial mode"] -- "batches of groups, at most 2 in flight" --> workers["dedupe workers<br/>dedupe_queue.c, dedupe_plan.c, dedupe.c"]
+        producer["producer, the main thread<br/>dbfile_groups.c and dbfile_load.c rows to dedupe_load.c groups<br/>find_dupes.c in partial mode"] -- "batches of groups, at most 2 in flight" --> workers["dedupe workers<br/>dedupe_queue.c, dedupe_plan.c, dedupe.c"]
         workers -- "FIDEDUPERANGE, FIEMAP<br/>through struct dedupe_io_ops" --> kernel[["kernel"]]
         workers -- "struct dedupe_sink_ops" --> sink["dedupe_sink_hashfile(&hs, db)<br/>dedupe_load.c"]
     end
@@ -172,16 +172,18 @@ flowchart TD
    [`scan_roots.c`](../src/scan_roots.c); a replay keeps those of a stored
    root that looks unmounted), builds the search indexes,
    and estimates the work for the progress bar. Without `-d`, `-q` (and no
-   `-v`) leaves nothing to print, so such a run stops after the prune. The SQL that groups
-   identical files and extents is in [`dbfile_load.c`](../src/dbfile_load.c).
-   It hands out plain rows; [`dedupe_load.c`](../src/dedupe_load.c) builds
+   `-v`) leaves nothing to print, so such a run stops after the prune. The SQL that finds
+   identical files is in [`dbfile_groups.c`](../src/dbfile_groups.c), that for
+   extents and blocks in [`dbfile_load.c`](../src/dbfile_load.c).
+   They hand out plain rows; [`dedupe_load.c`](../src/dedupe_load.c) builds
    filerecs (a *filerec*, `struct filerec` in [`filerec.h`](../src/filerec.h),
    is the in-memory record of one file: its name, size and open descriptor)
    and results trees (groups of identical extents) from them. With
    `--dedupe-options=partial`, [`find_dupes.c`](../src/find_dupes.c) also
    matches runs of identical blocks into extra groups; `-d` dedupes those after
    the window's other groups.
-5. **Dedupe** (`-d`). The main thread loads the groups window by window and
+5. **Dedupe** (`-d`). The main thread loads the groups in batches, all
+   whole-file groups first, then the extent groups by window of generations, and
    hands each group to a pool of dedupe workers. A worker handles one group in
    [`dedupe_plan.c`](../src/dedupe_plan.c): it culls members whose extent is
    already shared with the group's first member, elects the target, plans
@@ -266,15 +268,15 @@ that wrote on every empty queue wrote about 2 files at a time.
 
 ### Dedupe phase
 
-A batch holds the two results trees of one window (whole-file groups and
-extent groups) and one reference on every filerec they use. The producer
+A batch holds the groups of one load (a chunk of whole-file groups, or the
+extent groups of one window) and one reference on every filerec they use. The producer
 *seals* a batch once every one of its groups is pushed, so no more work can
 join it; it *reaps* a sealed batch once its workers are done, dropping its
 filerec references and freeing it. At most two batches are in flight: the
-producer loads the next window while the workers dedupe the current one.
-Batches are reaped strictly in order, and only then
-does the stored `dedupe_seq` watermark move past their generations, so after a
-Ctrl+C the hashfile still says exactly which generations are done. The workers'
+producer loads the next one while the workers dedupe the current one.
+Batches are reaped strictly in order, and only then do the stored watermarks
+move past what they cover, so after a Ctrl+C the hashfile still says exactly
+which generations are done. The workers'
 rows for extent groups share a transaction across groups; the members of
 whole-file groups are collected in memory. The reap writes and commits both
 before the watermark moves. Once one of those writes fails, the watermark stays where it is
@@ -299,12 +301,12 @@ flowchart TD
     search -. "extra groups" .-> producer
     workers -- "commit_group()" --> sink["hashfile sink<br/>extent groups: write lock, a transaction per 256<br/>or 100 ms (timer); whole files: at the reap"]
     workers -- "batch finished" --> producer
-    producer -- "reap in generation order" --> seq["advance dedupe_seq"]
+    producer -- "reap in the order sealed" --> seq["advance the watermarks"]
 ```
 
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
-| producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a window of generations on its own read connection, fills the batch's results trees, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
+| producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a chunk of whole-file groups or a window of generations on its own read connection, fills the batch's results tree, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
 | dedupe worker ([`dedupe_queue.c`](../src/dedupe_queue.c)) | `--dedupe-threads` | runs one group: plan, `FIDEDUPERANGE` rounds, report to the sink | the group it was handed; reads filerec fields, and opens and closes a member's descriptor under `filerec_fd_mutex` ([`filerec.c`](../src/filerec.c)) |
 | search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--search-threads`, partial mode only | marks the blocks that may move, each on its own read connection; the producer then matches them into groups | its slice of the search |
 | progress printer | 1 | draws the display | its own state |
@@ -426,10 +428,12 @@ erDiagram
 - **`scan_checkpoints`**: where hashing of a very large file stopped, so an
   interrupted run resumes instead of starting over.
 - **`config`**: key/value settings: format version, block size, hash type,
-  filesystem UUID, the dedupe watermarks (`dedupe_sequence`,
-  `extent_sequence`, `block_sequence`), and the stored scan options. **`scan_roots`** and **`scan_excludes`** hold the rest of the
-  stored scan configuration; **`run_history`** one row per completed run, for
-  `--history` and `--json`.
+  which path hash an upgraded file has (`path_hash_type`), filesystem UUID, the dedupe watermarks (`dedupe_sequence`,
+  `extent_sequence`, `block_sequence`), where a whole-file pass was stopped
+  (`file_pass_sequence`, `file_pass_digest`, `file_pass_size`, only while one
+  is unfinished), and the stored scan options. **`scan_roots`** and
+  **`scan_excludes`** hold the rest of the stored scan configuration;
+  **`run_history`** one row per completed run, for `--history` and `--json`.
 
 The full schema, as a fresh hashfile has it, is in
 [`tests/unit/golden/hashfile-schema.txt`](../tests/unit/golden/hashfile-schema.txt).
@@ -438,19 +442,36 @@ The full schema, as a fresh hashfile has it, is in
 
 The scan numbers files in *generations*: every `--batchsize` files (1024 by
 default) the generation counter goes up by one, starting above the stored
-watermark `dedupe_sequence`. The dedupe phase walks the generations above the
-watermark in windows. For each window it loads the groups with a member in the
-window, plus one member from an earlier generation, which becomes the
-target. Every window must elect the same target for a group, or the
-group would end up as two separately shared clusters. As batches finish, in
-order, the watermark moves up. A second run over an unchanged tree therefore
-has nothing above the watermark and dedupes nothing, and a run stopped
-half-way resumes at the first unfinished generation.
+watermark `dedupe_sequence` and above `file_pass_sequence`, if there is one. The
+dedupe phase looks at what is above the watermark.
 
-The extent pass and the block search have watermarks of their own
-(`extent_sequence`, `block_sequence`), because `--dedupe-options` can leave
-either out. A run moves those of the passes it does. It starts its windows above
-the lowest of them, and each pass skips what is below its own.
+The whole files come first, in one pass over the groups of identical files in
+the order of their digest ([`dbfile_groups.c`](../src/dbfile_groups.c)). It loads
+each group with a new member once, in chunks of about 65,536 files: the new
+members, and one from an earlier generation if that is the target. When many
+files are new it reads the index of all groups from end to end, otherwise it
+looks up the groups of the new files. A group's members can be in any
+generation, so the watermark moves only at the end of the pass, past all of them.
+
+Until then each finished batch stores the key of its last group and the pass's
+last generation. If the run is stopped, the next one begins with the groups
+behind that key, for the generations of the stopped pass, and then does a pass of
+its own over the files scanned since. They are two passes because a group before
+the key is done with the older files and not with the newer ones.
+
+Extents, and blocks in partial mode, follow by *windows* of generations. For each
+window the phase loads the groups with a member in the window, plus one member
+from an earlier generation, which becomes the target. As windows finish, in
+order, their watermarks (`extent_sequence`, `block_sequence`) move up. There are
+two, because `--dedupe-options` can leave either out: a run moves those of the
+passes it does, starts its windows above the lower of them, and each pass skips
+what is below its own. A run stopped half-way resumes at the first unfinished
+window.
+
+Every run, every part of a group too large for one chunk, and every window must
+elect the same target for a group, or the group would end up as two separately
+shared clusters. A second run over an unchanged tree has nothing above the
+watermarks and dedupes nothing.
 
 Extent groups leave out every file that has a whole-file copy, so the dedupe
 deletes the extent rows of the members it moved: their addresses are out of
@@ -475,8 +496,8 @@ next run loads them as if they were new. They fill generations of about
 `--batchsize` files, as a scan does, so the next run can work through any number
 of them in windows, but the files of one group stay together. If the target of a
 group failed, or is no longer the file that was scanned, the whole group goes
-back: its windows went on with targets of their own, and only a run that loads
-all members again brings them together. A file the kernel refused also gets the
+back: its other batches went on with targets of their own, and only a run that
+loads all members again brings them together. A file the kernel refused also gets the
 bit `FILE_DEDUPE_REFUSED` in `files.flags`; the next run asks the kernel about
 one block of it before it reads any of its data.
 
@@ -499,12 +520,20 @@ The version is `DB_FILE_MAJOR`.`DB_FILE_MINOR` in
 does not know is rebuilt, so the next scan hashes everything again. The version
 therefore changes only when an older binary could misread the new format.
 
-5.0 and 5.1 differ in one thing, the hash in `files.path_hash`
-([`csum.h`](../src/csum.h)). In 5.1 its top bits come from the directory above
-the file's own, so that the rows of a first scan go to index pages near each
-other. A 5.0 hashfile is not converted: it stays 5.0 and goes on with its own
-hash, which every handle knows from the open. An oans that knows only 5.0
-rebuilds a 5.1 hashfile when it scans; 1.16.1 and older do so for `-R` and
+A 5.1 hashfile can hold two things that an oans which knows only 5.0 would
+misread. One is the place of a stopped whole-file pass (above). The other is the
+hash in `files.path_hash` ([`csum.h`](../src/csum.h)): in a new hashfile its top
+bits come from the directory above the file's own, so that the rows of a first
+scan go to index pages near each other.
+
+The first scan makes a 5.0 hashfile a 5.1 one without touching its rows. They
+keep the old path hash, and the `config` key `path_hash_type` says so; every
+handle reads it at the open. The version and the key are written in one
+transaction. `-R`, `--prune-block-hashes` and the reports leave a 5.0 hashfile
+as it is.
+
+There is no way back: an oans that knows only 5.0 rebuilds a 5.1 hashfile when
+it scans, so every file is hashed again. 1.16.1 and older do so for `-R` and
 `--prune-block-hashes` as well, and forget the stored scan configuration.
 
 Additive changes (a new table, a new `config` key, a new column with a default)
@@ -527,7 +556,7 @@ unchanged, and that a scan upgrades them to exactly the golden schema.
 | Change which files are scanned | [`scan_roots.c`](../src/scan_roots.c) (roots, per-entry checks), [`exclude.c`](../src/exclude.c) and [`glob.c`](../src/glob.c) (`--exclude`), [`fs_lock.c`](../src/fs_lock.c) (which filesystems are accepted). |
 | Change how files are hashed | [`hash_core.c`](../src/hash_core.c) (one file, no I/O of its own), [`scan_hash.c`](../src/scan_hash.c) (the workers around it), [`csum.c`](../src/csum.c) (the hash functions). |
 | Change what the scan stores | [`dbfile_store.c`](../src/dbfile_store.c), [`dbfile_scan.c`](../src/dbfile_scan.c), the schema in [`dbfile_schema.c`](../src/dbfile_schema.c); read [Why the format is stable](#why-the-format-is-stable) first. |
-| Change how duplicates are grouped | the loader SQL in [`dbfile_load.c`](../src/dbfile_load.c), the model building in [`dedupe_load.c`](../src/dedupe_load.c), partial mode in [`find_dupes.c`](../src/find_dupes.c). |
+| Change how duplicates are grouped | the loader SQL in [`dbfile_groups.c`](../src/dbfile_groups.c) (whole files) and [`dbfile_load.c`](../src/dbfile_load.c), the model building in [`dedupe_load.c`](../src/dedupe_load.c), partial mode in [`find_dupes.c`](../src/find_dupes.c). |
 | Change how one group is deduped | [`dedupe_plan.c`](../src/dedupe_plan.c) (target, members, batches), [`dedupe.c`](../src/dedupe.c) (the `FIDEDUPERANGE` rounds); test against the fake filesystem in [`test_run_dedupe.c`](../tests/unit/test_run_dedupe.c). |
 | Change the dedupe pipeline | [`run_dedupe.c`](../src/run_dedupe.c) (the phase), [`dedupe_queue.c`](../src/dedupe_queue.c) (pool and batches), `stream_duplicates()` in [`dedupe_driver.c`](../src/dedupe_driver.c); keep the [ownership rules](#ownership-rules). |
 | Change the progress display | [`progress.c`](../src/progress.c) (state), [`progress_tty.c`](../src/progress_tty.c) and [`progress_json.c`](../src/progress_json.c) (the two renderers), [`progress_printer.c`](../src/progress_printer.c) (the thread and the log sink). |

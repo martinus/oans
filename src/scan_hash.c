@@ -1508,7 +1508,7 @@ static void csum_whole_file(struct csum_worker *wk, struct file_to_scan *file,
 	bool inlined = hash_core_inlined(&hc);
 	/*
 	 * Recorded now, while the fd is open, because the dedupe phase needs a
-	 * value that cannot change between its generation windows (#197). The
+	 * value that cannot change while it elects targets by it (#197). The
 	 * probe is cached per device, so this is a hash lookup per file.
 	 */
 	bool rdonly_subvol = cfg->readonly_subvol(cfg->readonly_subvol_ctx,

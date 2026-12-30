@@ -466,16 +466,17 @@ static bool row_batch_has_inode(const struct scan_row_batch *b, uint64_t ino,
 }
 
 /*
- * The dedupe generation for the next file this run hashes. Starts one above the
- * stored watermark and steps every --batchsize files, so a long scan is broken
- * into generations the dedupe phase can process incrementally.
+ * The dedupe generation for the next file this run hashes. Starts one above all
+ * that a dedupe has been at, finished or not, and steps every --batchsize files,
+ * so a long scan is broken into generations the dedupe phase can process
+ * incrementally.
  *
  * Consumer thread only, hence no lock.
  */
 static unsigned int scan_next_seq(struct filescan *fs)
 {
 	if (fs->seq == 0)
-		fs->seq = fs->watermark + 1;
+		fs->seq = fs->top_seq + 1;
 
 	if (fs->params.batch_size != 0 &&
 	    ++fs->counter >= fs->params.batch_size) {
@@ -924,8 +925,8 @@ static int __scan_file(struct filescan *fs, const char *path,
 	 * Resuming keeps the existing row - replacing it would cascade away the
 	 * checkpoint and the hashes the resume is built on - but moves it into
 	 * this run's generation. The one it carries is the interrupted run's,
-	 * which a dedupe phase since then may have drawn level with, and a file
-	 * at or below that watermark is one dedupe never looks at.
+	 * which a dedupe phase since then may have drawn level with, and at or
+	 * below top_seq a file can be one dedupe never looks at.
 	 *
 	 * The batch's rows first, so the hashing queue keeps the listing's
 	 * order. Nothing else needs them written: no waiting row is this
@@ -1034,11 +1035,11 @@ static bool fd_in_readonly_subvol(const void *ctx, int fd)
 }
 
 int filescan_init(struct filescan *fs, const struct filescan_params *p,
-		  unsigned int dedupe_seq)
+		  unsigned int top_seq)
 {
 	*fs = (struct filescan){
 		.params = *p,
-		.watermark = dedupe_seq,
+		.top_seq = top_seq,
 		.roots = {
 			.min_filesize = p->min_filesize,
 			.max_filesize = p->max_filesize,

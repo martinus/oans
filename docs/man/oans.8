@@ -188,6 +188,14 @@ more after all its copies are gone, to compare its extents with those of
 other files.
 Files of which only snapshots go are not, except once with a hashfile
 last written by version 1.16.1 or older.
+.PP
+A scan gives a hashfile of version 1.16.1 or older the newer format 5.1
+(\f[B]\-\-stats\f[R] shows it) and keeps everything in it: no file is
+hashed again.
+There is no way back.
+Version 1.16.1 or older starts such a hashfile over, also with
+\f[B]\-R\f[R]: it hashes every file again and forgets the stored paths
+and options.
 .RE
 .SS Scan tuning
 .TP
@@ -204,11 +212,14 @@ Most users never need to change this.
 Group newly scanned files into \f[I]generations\f[R] of \f[I]N\f[R]
 files.
 Default \f[B]1024\f[R]; \f[I]N\f[R] is from 1 to 2\(ha31.
-The dedupe phase always runs once the scan is over, and works through
-the generations in passes of about 65,536 files, so up to that number
-\f[B]\-B\f[R] changes neither the passes nor the memory they use.
-Above it, each pass is one generation of \f[I]N\f[R] files, which takes
-more memory.
+The dedupe phase always runs once the scan is over: first over the
+identical files, about 65,536 at a time, then over the parts that files
+have in common, through the generations in passes of about as many
+files.
+So up to that number \f[B]\-B\f[R] changes neither the passes nor the
+memory they use.
+Above it, each pass over the generations is one of \f[I]N\f[R] files,
+which takes more memory.
 .TP
 \f[B]\-m\f[R] \f[I]SIZE\f[R], \f[B]\-\-min\-filesize\f[R]=\f[I]SIZE\f[R]
 Skip regular files smaller than \f[I]SIZE\f[R] bytes (suffixes
@@ -1003,13 +1014,16 @@ your data.
 Re\-running after an interruption resumes rather than starting over, so
 a scan too long to finish in one sitting still converges if you keep
 running it.
-Two things carry over: files that were fully hashed keep their hashes
-and are skipped next time, and a very large file that was in the middle
-of being hashed \(em a disk image, a backup archive \(em is checkpointed
-as it goes, so the next run picks it up where the last one stopped
-instead of reading it again from the start.
-Checkpoints need a \f[B]\-\-hashfile\f[R] to live in, and are dropped
-automatically once the file is fully hashed.
+Three things carry over.
+Files that were fully hashed keep their hashes and are skipped next
+time.
+A very large file that was in the middle of being hashed \(em a disk
+image, a backup archive \(em is checkpointed as it goes, so the next run
+picks it up where the last one stopped instead of reading it again from
+the start; the checkpoint is dropped once the file is fully hashed.
+And the dedupe phase goes on behind the last batch of duplicate groups
+it finished, also when files were added in between.
+All of it needs a \f[B]\-\-hashfile\f[R] to live in.
 .PP
 A file left partly hashed is picked up at the very start of the next
 run, before the directory walk begins, rather than when the walk happens

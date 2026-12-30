@@ -177,14 +177,14 @@
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 ===
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 	q->env->sink->flush(q->env->sink->arg);
 >>>
 
@@ -200,7 +200,7 @@
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 ===
 	/* cut_short was written under producer_mutex before the worker's
 	 * last decrement, which the reap observed under the same lock. */
@@ -209,7 +209,7 @@
 	if (!q->watermark_frozen)
 		q->env->sink->flush(q->env->sink->arg);
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 >>>
 
 # ------------------------------------------------- extent rows that stay
@@ -235,4 +235,23 @@
 				    keep.second.layout);
 ===
 			;
+>>>
+
+# a batch is sealed without its mark
+# Not shipped: written with the mark at the seal. No watermark then moves.
+# Caught by test_dedupe_phase_counts_a_lone_member_and_reaps_in_order.
+<<<
+	b->mark = mark;
+===
+	(void)mark;
+>>>
+
+# a batch forgets that it is one of whole files
+# Not shipped: written with one results tree per batch. The members' extent
+# hashes then stay, and no address of theirs is asked for. Caught by
+# test_dedupe_sink_drops_every_whole_file_members_hashes.
+<<<
+	b->whole_file = whole_file;
+===
+	(void)whole_file;
 >>>

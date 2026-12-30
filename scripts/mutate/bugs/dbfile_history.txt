@@ -114,9 +114,9 @@
 # a short config value is copied at the field's full length
 <<<
 		memset(val, 0, len);
-		memcpy(val, local ? (const void *)local : "", have < len ? have : len);
+		memcpy(val, local ? local : "", have < len ? have : len);
 ===
-		memcpy(val, local ? (const void *)local : "", len);
+		memcpy(val, local ? local : "", len);
 >>>
 
 # a damaged number is read as its low 32 bits
@@ -186,14 +186,170 @@ out:
 ===
 >>>
 
+# an upgraded hashfile does not say which path hash it has
+# Not shipped, as the next ones. The run's own handle knows it, every other one
+# and every later run look for the clustered one. Caught by
+# test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+===
+	if (false)
+>>>
+
+# -R notes the path hash in a 5.0 hashfile
+# Which it leaves as it is. Caught by test_dbfile_only_a_scans_open_rebuilds.
+<<<
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+===
+	if (!ret && cfg->path_hash == PATH_HASH_PLAIN)
+>>>
+
+# a new hashfile notes a path hash it does not have
+# Caught by test_dbfile_a_hashfile_keeps_its_path_hash.
+<<<
+	if (!ret && cfg->minor > 0 && cfg->path_hash == PATH_HASH_PLAIN)
+===
+	if (!ret && cfg->minor > 0)
+>>>
+
+# the note of the path hash is not read
+# Every handle after the scan's first one looks for the clustered hash. Caught by
+# the same test.
+<<<
+		if (!val || strcmp(val, PATH_HASH_KEY_PLAIN))
+			cfg->path_hash = PATH_HASH_UNKNOWN;
+===
+		cfg->path_hash = PATH_HASH_CLUSTERED;
+>>>
+
+# a note that could not be read is none
+# The run then goes on with a hash the rows may not have. Caught by
+# test_dbfile_a_config_that_cannot_be_read_is_an_error.
+<<<
+	ret = get_path_hash(stmt, cfg);
+	if (ret)
+		goto out;
+===
+	ret = get_path_hash(stmt, cfg);
+>>>
+
+# a path hash of a later version is the plain one
+# Caught by test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+		if (!val || strcmp(val, PATH_HASH_KEY_PLAIN))
+			cfg->path_hash = PATH_HASH_UNKNOWN;
+===
+>>>
+
 # the end of a run writes back the version it read at the start
 # Not shipped: another oans may have rebuilt the file as its own version
 # meanwhile, whose rows hold the other path hash. Caught by
 # test_dbfile_a_hashfile_keeps_its_path_hash.
-<<<
-	return __dbfile_sync_config(db->db, cfg);
+<<< additive
+	ret = __dbfile_sync_config(db->db, cfg);
+	if (!ret)
 ===
-	int ret = dbfile_store_format(db->db, cfg);
+	ret = dbfile_store_format(db->db, cfg);
+	if (!ret)
+		ret = __dbfile_sync_config(db->db, cfg);
+	if (!ret)
+>>>
 
-	return ret ? ret : __dbfile_sync_config(db->db, cfg);
+# ---------------------------------- the place of a stopped whole-file pass, not shipped
+
+# a finished pass leaves its place in the file
+# Caught by test_dbfile_the_place_of_an_unfinished_pass.
+<<<
+	if (!u->hi)
+		return sqlite3_exec(
+===
+	if (!u->hi)
+		return 0;
+	if (false)
+		return sqlite3_exec(
+>>>
+
+# a place is stored in pieces
+# A killed run leaves a key of two groups, or a watermark with the place of the
+# pass before it. Caught by test_dbfile_the_config_is_stored_all_or_nothing.
+<<<
+	int ret = dbfile_exec(db->db, "savepoint sync_config");
+
+	if (ret)
+		return ret;
+	ret = __dbfile_sync_config(db->db, cfg);
+===
+	int ret = __dbfile_sync_config(db->db, cfg);
+
+	return ret;
+>>>
+
+# a config that cannot be stored leaves its savepoint open
+# The write lock then stays taken. Caught by the same test.
+<<<
+	if (ret && !sqlite3_get_autocommit(db->db))
+===
+	if (false)
+>>>
+
+# a place in a 5.0 file is one
+# 1.16.1 writes 5.0 back when it is done, and later runs number files below the
+# place. Caught by the same test and
+# test_dbfile_an_upgrade_removes_the_place_of_a_pass.
+<<<
+	if (cfg->minor < 1)
+		return 0;
+	ret = find_config_number(
+===
+	ret = find_config_number(
+>>>
+
+# a place at or below the watermark is one
+# Caught by the same test.
+<<<
+	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
+===
+	if (ret || hi < 0 || hi > DEDUPE_SEQ_MAX)
+>>>
+
+# a damaged generation of the place is taken
+# The scan numbers its files from there. Caught by the same test.
+<<<
+	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
+===
+	if (ret || hi <= (int64_t)cfg->dedupe_seq)
+>>>
+
+# a digest of another length is a place
+# Reads past the blob's end. Caught by the same test.
+<<<
+	if (ret == SQLITE_ROW && sqlite3_column_bytes(stmt, 0) == DIGEST_LEN) {
+===
+	if (ret == SQLITE_ROW && sqlite3_column_bytes(stmt, 0) <= DIGEST_LEN) {
+>>>
+
+# a size that is no number is a place
+# Caught by the same test.
+<<<
+	if (ret || size < 0)
+===
+	if (ret)
+>>>
+
+# text is a number
+# Caught by the same test.
+<<<
+	if (ret == SQLITE_ROW &&
+	    sqlite3_column_type(stmt, 0) == SQLITE_INTEGER)
+===
+	if (ret == SQLITE_ROW)
+>>>
+
+# a config stored in an open transaction rolls back to a savepoint that is gone
+# Prints an error in every run. Caught by
+# test_dbfile_the_config_is_stored_all_or_nothing.
+<<<
+	if (ret && !sqlite3_get_autocommit(db->db))
+===
+	if (!sqlite3_get_autocommit(db->db))
 >>>

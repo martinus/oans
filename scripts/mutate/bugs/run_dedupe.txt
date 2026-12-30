@@ -28,7 +28,6 @@
 		abort_on(!item);	/* OOM */
 		item->dext = sorted[i];
 		item->batch = batch;
-		item->whole_file = whole_file;
 
 		/*
 		 * Reserve the slot before the push so a fast worker can't drive
@@ -50,7 +49,6 @@
 		abort_on(!item);	/* OOM */
 		item->dext = sorted[i];
 		item->batch = batch;
-		item->whole_file = whole_file;
 
 		atomic_fetch_add(&batch->outstanding, 1);
 #ifdef OANS_OWNERSHIP_CHECKS
@@ -97,30 +95,12 @@
 # and is freed under it. Caught by
 # test_dedupe_push_reaps_no_batch_while_one_loads (the L2 check aborts the
 # reap; without it, push_results() refs a freed filerec).
-<<<
-	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
-
-	pdedupe_set_activity(whole_file ? "deduplicating identical files"
+<<< additive
+	pdedupe_set_activity(b->whole_file ? "deduplicating identical files"
 ===
-	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
-
 	dedupe_await_slot(ph);	/* reap what finished while this one loaded */
-	pdedupe_set_activity(whole_file ? "deduplicating identical files"
+	pdedupe_set_activity(b->whole_file ? "deduplicating identical files"
 >>>
-
-# the whole-file tree is pushed twice (L1)
-# Every group in it reaches a second worker, and the walk reads groups the
-# first ones may have freed; the extent groups are never deduped. Caught
-# first by test_dedupe_phase_counts_a_lone_member_and_reaps_in_order, whose
-# lone member takes the batch's ref twice (refs 2, not 1); a later test that
-# pushes a whole-file group then aborts on the L1 check (the producer reads
-# no group it pushed).
-<<<
-	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
-===
-	struct results_tree *res = &b->res_files;
->>>
-
 
 # a batch takes refs it never records, so its reap drops none
 # Every filerec the phase loaded outlives it, and the registry grows by every

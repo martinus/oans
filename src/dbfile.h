@@ -21,10 +21,11 @@ struct dbfile_config;
  * bumped to 5.0 as a deliberate clean break so oans and duperemove never share
  * a version number.
  *
- * The minor says which hash files.path_hash holds: csum_path() in a 5.0 file,
- * csum_path_clustered() in a 5.1 one. A new or rebuilt file gets
- * DB_FILE_MINOR; an existing one of a lower minor is used as it is and keeps
- * its own, for every row must have the same hash.
+ * The minor is 1 for what an oans up to 1.16.1, which works on 5.0 files only,
+ * would misread: another hash in files.path_hash (enum path_hash_type), and the
+ * place of an unfinished whole-file pass (struct dbfile_unfinished), for it
+ * gives new files generations the place counts as done. A scan's open makes a
+ * 5.0 file a 5.1 one by its config alone: the rows stay, their path hash too.
  */
 #define DB_FILE_MAJOR	5
 #define DB_FILE_MINOR	1
@@ -116,10 +117,11 @@ void dbfile_sqlite_config(void);
  */
 struct dbhandle *dbfile_open_handle(char *filename);
 /*
- * A scan's first open of its hashfile. It alone may start the file over, when
- * this binary cannot use what is in it: another version's, duperemove's, or
- * damaged. The rebuilt file keeps the stored scan configuration and the block
- * size, or takes `blocksize` when -b set it (@blocksize_given).
+ * A scan's first open of its hashfile. It alone gives a 5.0 file the newest
+ * version, and may start one over when this binary cannot use what is in it:
+ * another version's, duperemove's, or damaged. The rebuilt file keeps the stored
+ * scan configuration and the block size, or takes `blocksize` when -b set it
+ * (@blocksize_given).
  */
 struct dbhandle *dbfile_open_scan_handle(char *filename, bool blocksize_given);
 /* Read-only open for report modes: no writes, safe to run while another oans
@@ -135,6 +137,11 @@ struct dbhandle *dbfile_open_handle_ro(char *filename);
  */
 int dbfile_has_scan_config(char *filename);
 void dbfile_close_handle(struct dbhandle *db);
+/*
+ * Opened without a file name: the shared-cache database in memory. It has no
+ * WAL, so who loads from it holds dbfile_lock() against the writers.
+ */
+bool dbfile_in_memory(const struct dbhandle *db);
 
 /*
  * Replace f->filename with a heap copy of `name` (freeing the previous one);
@@ -211,10 +218,32 @@ struct dbfile_lock_holds {
 /* Takes the lock: not from a thread that holds it. */
 void dbfile_get_lock_holds(struct dbfile_lock_holds *out);
 
+/*
+ * How far a whole-file pass came that was stopped: it is done with every group
+ * up to `last` in the order of the keys, for the generations up to `hi`. The
+ * groups behind it are done up to dbfile_config.dedupe_seq, as any.
+ */
+struct dbfile_unfinished {
+	unsigned int		hi;		/* 0: no pass is unfinished */
+	struct file_group_key	last;
+};
+
+/*
+ * Which hash of the path files.path_hash holds, the same in every row (csum.h).
+ * A 5.0 file has the plain one. So has a 5.1 file that came from it, and says so
+ * in its config; one that says nothing has the clustered one.
+ */
+enum path_hash_type {
+	PATH_HASH_CLUSTERED,	/* csum_path_clustered() */
+	PATH_HASH_PLAIN,	/* csum_path() */
+	PATH_HASH_UNKNOWN,	/* a value of no version: dbfile_check() refuses it */
+};
+
 struct dbfile_config {
 	unsigned int	blocksize;
 	int		major;
 	int		minor;
+	enum path_hash_type path_hash;
 	char		hash_type[8];
 	/* Generations at or below it had their whole-file pass. */
 	unsigned int	dedupe_seq;
@@ -225,11 +254,25 @@ struct dbfile_config {
 	 */
 	unsigned int	extent_seq;
 	unsigned int	block_seq;
+	struct dbfile_unfinished unfinished;
 	uuid_t		fs_uuid;
 };
 int dbfile_get_config(struct dbhandle *db, struct dbfile_config *cfg);
-/* Not the version and the hash type: the open stores those (dbfile_int.h). */
+/*
+ * All of it or nothing, in the open transaction if there is one. Not the version
+ * and the two hash types: the open stores those (dbfile_int.h).
+ */
 int dbfile_sync_config(struct dbhandle *db, struct dbfile_config *cfg);
+/*
+ * The highest generation a dedupe is done with, for all groups or for some. A
+ * file to be looked at by the next one needs a higher one: at or below it, an
+ * unfinished pass may have been past the file's group.
+ */
+static inline unsigned int dbfile_config_top_seq(const struct dbfile_config *cfg)
+{
+	return cfg->unfinished.hi > cfg->dedupe_seq ? cfg->unfinished.hi :
+						      cfg->dedupe_seq;
+}
 
 /*
  * Self-describing hashfile: the scan-shaping options plus the roots and
@@ -338,10 +381,10 @@ int64_t dbfile_drop_block_hashes(struct dbhandle *db);
 int dbfile_vacuum(struct dbhandle *db);
 
 /*
- * The dedupe-phase loaders. Each runs one GET_DUPLICATE_* query and hands its
- * rows, one at a time and in the query's order, to `fn`; building filerecs and
- * the hash and results trees from them is dedupe_load.c's job, not the
- * hashfile's.
+ * The dedupe-phase loaders. The block and the extent one run a GET_DUPLICATE_*
+ * query each, the whole-file pass goes from group to group. All hand their rows,
+ * one at a time, to `fn`; building filerecs and the hash and results trees from
+ * them is dedupe_load.c's job, not the hashfile's.
  *
  * Row order is part of the contract: the first member of a group is its dedupe
  * target (#197, #265, #279), and nothing after the query re-sorts. A row's
@@ -350,9 +393,9 @@ int dbfile_vacuum(struct dbhandle *db);
  * the loader returns it as is. Otherwise a loader returns 0, or the SQLite
  * error that ended the walk.
  *
- * All three process one dedupe pass: the groups with at least one member whose
- * generation is in (seq_lo, seq_hi]. The block and extent loaders hand over
- * those new members plus one older member per group, the anchor (from a
+ * The block and extent loaders process one generation window: the groups with at
+ * least one member whose generation is in (seq_lo, seq_hi]. They hand over those
+ * new members plus one older member per group, the anchor (from a
  * generation <= seq_lo, the same one in every window, #265/#279), first, so it
  * is the dedupe target; older members other than the anchor are not read.
  */
@@ -371,10 +414,10 @@ struct dbfile_extent_row {
 };
 
 /*
- * A files row. GET_DUPLICATE_FILES fills every field; dbfile_get_file_row()
- * reads no digest and leaves it NULL. The query's is_target column is left out on
- * purpose: the target is the group's first row, and a reader of a flag would
- * restore the per-window election #197 removed (#237).
+ * A files row. The whole-file pass fills every field; dbfile_get_file_row()
+ * reads no digest and leaves it NULL. No field says which row is the target, on
+ * purpose: it is the group's first, and a reader of a flag would elect again
+ * where #197 made one election (#237).
  */
 struct dbfile_file_row {
 	int64_t			fileid;
@@ -401,14 +444,44 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 			    unsigned int seq_hi, dbfile_extent_row_fn fn,
 			    void *priv);
 /*
- * The whole-file groups with a member in generations (seq_lo, seq_hi], each
- * group's elected target first. The whole-file pass of this run started at
- * phase_lo: a group whose target is newer also brings its members up to it
- * (#272).
+ * The whole-file groups a pass goes over: those with a member in generations
+ * (lo, hi] and, when it goes on where another was stopped, only those behind the
+ * key `after` (else all zero, a key no file has).
  */
-int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
-			  unsigned int seq_hi, unsigned int phase_lo,
-			  dbfile_file_row_fn fn, void *priv);
+struct file_pass {
+	unsigned int		lo, hi;
+	struct file_group_key	after;
+};
+/*
+ * The whole-file pass (dbfile_groups.c): every group of `fp`, once, in the order
+ * of (digest, size), in chunks of about max_members (1 or more).
+ *
+ * A group comes whole: its elected target (FILES_TARGET_ORDER) first, then by id
+ * the members of generations (lo, hi], and if the target is newer than lo, those
+ * up to lo too (#272; read_group() on why hi does not matter there). A group
+ * with more than max_members beside the target comes in several chunks, the
+ * target first in each. dbfile_count_dupe_work() counts the same rows.
+ *
+ * begin and next return errors as the loaders do (begin: NULL; end takes it).
+ * After a failed chunk the pass is over. No transaction and no statement is
+ * open between two calls, so the writer's checkpoints get through (#261); a
+ * row another connection changes meanwhile is read as it is then. The pass is
+ * its handle's user, so in memory each call needs the dbfile_lock().
+ */
+struct dbfile_file_pass;
+struct dbfile_file_pass *dbfile_file_pass_begin(struct dbhandle *db,
+						const struct file_pass *fp,
+						unsigned int max_members);
+/* The next chunk, which can be empty. *more: there may be another one. */
+int dbfile_file_pass_next(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
+			  void *priv, bool *more);
+/*
+ * The last group all of whose members were handed over; false: none yet. A pass
+ * begun `after` it, over the same generations, hands over the rest.
+ */
+bool dbfile_file_pass_done(const struct dbfile_file_pass *p,
+			   struct file_group_key *last);
+void dbfile_file_pass_end(struct dbfile_file_pass *p);
 /*
  * The files row with this id, handed to `fn` (no digest). An id with no row is
  * not an error: `fn` is not called and this returns 0. The dedupe phase asks
@@ -573,16 +646,16 @@ struct dbfile_requeue {
 	bool		refused;	/* set FILE_DEDUPE_REFUSED */
 };
 /*
- * At the end of a dedupe phase: give each file that is at or below the
- * watermark cfg->dedupe_seq a generation above it, so the next run loads it as
+ * At the end of a dedupe phase: give each file that is at or below
+ * dbfile_config_top_seq(cfg) a generation above it, so the next run loads it as
  * new, and store cfg. One transaction, rolled back on an error, which is
- * returned. A file already above the watermark keeps its generation. The caller
+ * returned. A file already above it keeps its generation. The caller
  * holds dbfile_lock(), with no transaction open.
  *
  * A generation is what the next run loads and finishes at a time, so they get
  * several: the next one starts once `per_generation` files are in the last. It
- * starts between two groups, never inside one, since the windows of a group
- * whose target fails again each settle on another. A file repeated, in one
+ * starts between two groups, never inside one, since the windows of an extent
+ * group whose target fails again each settle on another. A file repeated, in one
  * group or in several, goes with the first, refused if any of them says so.
  * Sorts and compacts `files`.
  */
@@ -640,19 +713,21 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 			   unsigned int *next);
 
 /*
- * What the dedupe phase is about to do, for the progress bar and ETA, counting
- * only generations above where each pass starts (files_lo, extents_lo) - the
- * ones this run can touch. Both figures come
- * from one query per pass, so they cannot drift.
+ * What the dedupe phase is about to do, for the progress bar and ETA: its n
+ * whole-file passes (a group two of them load counts for each), and the extents
+ * of generations above extents_lo. Both figures come from one query per pass, so
+ * they cannot drift. A pass without `after` has to run to the highest
+ * generation: its `hi` is not looked at.
  *
  * *groups is approximate (identical-file groups, and unless whole_file_only the
  * larger of that and the duplicate-extent group count, since the two overlap).
- * *bytes is exact and matches what the loaders (GET_DUPLICATE_FILES /
+ * *bytes is exact and matches what the loaders (dbfile_file_pass_next(),
  * GET_DUPLICATE_EXTENTS) will hand the workers: de_len * (de_num_dupes - 1)
  * summed over every group, with the extent part excluding extents owned by
  * whole-file dup-group members (the whole-file pass sees to those files).
  */
-void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
+void dbfile_count_dupe_work(struct dbhandle *db,
+			    const struct file_pass *pass, unsigned int n,
 			    unsigned int extents_lo, bool whole_file_only,
 			    uint64_t *groups, uint64_t *bytes);
 int dbfile_prune_unscanned_files(struct dbhandle *db);

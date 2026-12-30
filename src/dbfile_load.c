@@ -1,7 +1,8 @@
 /*
- * The dedupe phase's reads: the pass loaders hand their rows to a callback
- * (dedupe_load.c builds the model from them), and the work estimate behind
- * the progress bar.
+ * The dedupe phase's reads by generation window: the loaders of duplicate
+ * extents and blocks hand their rows to a callback (dedupe_load.c builds the
+ * model from them). And the work estimate behind the progress bar. Whole files
+ * are dbfile_groups.c's.
  */
 
 #include <stdlib.h>
@@ -177,46 +178,6 @@ out:
 	return ret;
 }
 
-int dbfile_each_dupe_file(struct dbhandle *db, unsigned int seq_lo,
-			  unsigned int seq_hi, unsigned int phase_lo,
-			  dbfile_file_row_fn fn, void *priv)
-{
-	int ret;
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_duplicate_files;
-	struct dbfile_file_row row;
-
-	ret = sqlite3_bind_int64(stmt, 1, seq_lo);
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 2, seq_hi);
-	if (!ret)
-		ret = sqlite3_bind_int64(stmt, 3, phase_lo);
-	if (ret) {
-		perror_sqlite(ret, "binding value");
-		return ret;
-	}
-
-	/* Row order is the target election (#197, dedupe_load.c): hand the
-	 * rows over as they come. */
-	while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-		row.fileid = sqlite3_column_int64(stmt, 0);
-		row.size = sqlite3_column_int64(stmt, 1);
-		row.digest = sqlite3_column_blob(stmt, 2);
-		row.filename = (const char *)sqlite3_column_text(stmt, 3);
-		row.ino = sqlite3_column_int64(stmt, 6);
-		row.flags = sqlite3_column_int(stmt, 7);
-
-		ret = fn(&row, priv);
-		if (ret)
-			return ret;
-	}
-	if (ret != SQLITE_DONE) {
-		perror_sqlite(ret, "looking up hash");
-		return ret;
-	}
-
-	return 0;
-}
-
 int dbfile_max_dedupe_seq(struct dbhandle *db, unsigned int *max)
 {
 	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_max_dedupe_seq;
@@ -277,22 +238,29 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  *   *_ALL (seq_lo == 0, a first scan or a run without --hashfile) has no
  *   window, since every generation is at least 1, and no older member to ask
  *   for. The files query then reads the (digest, size) index in order. `?1 > 0`
- *   stands in for the probe: it is false here, and it keeps ?1 in the
- *   statement for the caller to bind.
+ *   is false here: in place of the extents' probe, which also keeps ?1 in the
+ *   statement for the caller to bind, and in the files' one, where it costs
+ *   nothing.
  *
  * The extent query takes the window's files first (cross join) and reads
  * their extents by fileid, so FILEDUP_MEMBER runs once per file.
  */
-#define FILES_OLD_MEMBERS						\
-"(select count(*) from files o "					\
-"	where o.digest = f.digest and o.size = f.size "			\
-"	and o.dedupe_seq <= ?1 and not (o.flags & 1))"
+/*
+ * The members of row G's whole-file group that an earlier run had. Without one
+ * (?1 is 0) it does not look.
+ */
+#define FILES_OLD_MEMBERS(G)						\
+"from files o where ?1 > 0 and o.dedupe_seq <= ?1 "			\
+"and o.digest = " G ".digest and o.size = " G ".size "			\
+"and not (o.flags & 1) "
 
 /*
- * Whether the group's target is new this run. If so, its window also moves the
- * o older copies onto it (#272), so the group is c - 1 + o copies instead of c.
+ * Whether the group's target is new this run. If so, the run also moves the
+ * older copies onto it (#272). Only then are they counted: a group can have a
+ * million of them and one new file, whose run asked for the row of each (0.1 s).
  */
 #define FILES_TARGET_IS_NEW	FILES_ELECTED("dedupe_seq > ?1", "g")
+#define FILES_OLD_COUNT	"(select count(*) " FILES_OLD_MEMBERS("g") ")"
 
 #define EXTENTS_OLD_MEMBER						\
 "exists (select 1 " EXTENTS_OLDER_COPY("e") ")"
@@ -304,17 +272,44 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 #define SUM_OF_WORK							\
 "cast(total(min(w, " G_STRINGIFY(PDEDUPE_GROUP_WORK_MAX) ")) as integer)"
 
-#define COUNT_FILES_WORK(OLD, WINDOW, KEY)				\
-"select count(w), " SUM_OF_WORK " from ( "				\
-"  select case when o > 0 then size * (c + "				\
-"                  case when " FILES_TARGET_IS_NEW " then o - 1 else 0 end) " \
-"              when c > 1 then size * (c - 1) end as w "		\
-"  from ( "								\
-"    select f.digest as digest, f.size as size, count(*) as c, "	\
-"           " OLD " as o "						\
+/* WORK, from each group's c new files and the column COL. */
+#define COUNT_FILES_GROUPS(WORK, COL, WINDOW, KEY)			\
+"select count(w), " SUM_OF_WORK " from ( select " WORK " as w from ( "	\
+"    select f.digest as digest, f.size as size, count(*) as c, " COL	\
 "    from files f "							\
 "    where f.digest is not null and not (f.flags & 1) " WINDOW		\
 "    group by " KEY ", f.size) g)"
+
+#define COUNT_FILES_WORK(WINDOW, KEY)					\
+	COUNT_FILES_GROUPS(						\
+"case when o then size * (c + "						\
+"     case when " FILES_TARGET_IS_NEW " then " FILES_OLD_COUNT " - 1 "	\
+"          else 0 end) "						\
+"     when c > 1 then size * (c - 1) end",				\
+"exists (select 1 " FILES_OLD_MEMBERS("f") ") as o ", WINDOW, KEY)
+
+/*
+ * The same for the rest of an unfinished pass: the groups behind the key
+ * (?3, ?4), for the generations (?1, ?2]. The target can be a file above them,
+ * which is not moved here but has all others moved onto it, the older ones
+ * too. A group whose only new member is its target, with no older one, is none.
+ *
+ * Most files are alone with their digest, so whether file i is, is asked before
+ * the elections: 4 instead of 10 s for 2M files that are all left, where *_ALL
+ * takes 2.4 s. Going in the order of the index was no faster.
+ */
+#define COUNT_FILES_REST						\
+	COUNT_FILES_GROUPS(						\
+"case when c > 1 or exists (select 1 from files x "			\
+"	where x.digest = g.digest and x.size = g.size "			\
+"	and x.id <> g.i and not (x.flags & 1)) "			\
+"then nullif(size * (c + case when " FILES_TARGET_IS_NEW		\
+"      then " FILES_OLD_COUNT " - "					\
+	      FILES_ELECTED("dedupe_seq <= ?2", "g")			\
+"      else 0 end), 0) end",						\
+"min(f.id) as i ",							\
+"and f.dedupe_seq > ?1 and f.dedupe_seq <= ?2 "				\
+"and (+f.digest, f.size) > (?3, ?4) ", "+f.digest")
 
 #define COUNT_EXTENTS_WORK(OLD, WINDOW)					\
 "select count(w), " SUM_OF_WORK " from ( "				\
@@ -325,26 +320,33 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 "  group by e.digest, e.len)"
 
 #define COUNT_FILES_WORK_SINCE						\
-	COUNT_FILES_WORK(FILES_OLD_MEMBERS, "and f.dedupe_seq > ?1 ", "+f.digest")
-#define COUNT_FILES_WORK_ALL						\
-	COUNT_FILES_WORK("(?1 > 0)", "", "f.digest")
+	COUNT_FILES_WORK("and f.dedupe_seq > ?1 ", "+f.digest")
+#define COUNT_FILES_WORK_ALL	COUNT_FILES_WORK("", "f.digest")
 #define COUNT_EXTENTS_WORK_SINCE					\
 	COUNT_EXTENTS_WORK(EXTENTS_OLD_MEMBER, "and f.dedupe_seq > ?1 ")
 #define COUNT_EXTENTS_WORK_ALL						\
 	COUNT_EXTENTS_WORK("?1 > 0", "")
 
-/* Run `sql` with seq_lo bound to ?1 and read the first two columns. */
-static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
-				  uint64_t *a, uint64_t *b)
+/*
+ * Run `sql` with seq_lo bound to ?1, and of `rest`, if any, the others, and add
+ * the first two columns to *a and *b.
+ */
+static void add_2u64(sqlite3 *db, const char *sql, unsigned int seq_lo,
+		     const struct file_pass *rest,
+		     uint64_t *a, uint64_t *b)
 {
 	_cleanup_(sqlite3_stmt_cleanup) sqlite3_stmt *stmt = NULL;
-
 	int ret;
 
-	*a = *b = 0;
 	ret = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
 	if (ret == SQLITE_OK)
-		ret = sqlite3_bind_int64(stmt, 1, arg);
+		ret = sqlite3_bind_int64(stmt, 1, seq_lo);
+	if (ret == SQLITE_OK && rest) {
+		sqlite3_bind_int64(stmt, 2, rest->hi);
+		sqlite3_bind_blob(stmt, 3, rest->after.digest,
+				  sizeof(rest->after.digest), SQLITE_STATIC);
+		ret = sqlite3_bind_int64(stmt, 4, (int64_t)rest->after.size);
+	}
 	if (ret == SQLITE_OK)
 		ret = sqlite3_step(stmt);
 	if (ret != SQLITE_ROW) {
@@ -352,26 +354,28 @@ static void dbfile_query_2u64_arg(sqlite3 *db, const char *sql, uint64_t arg,
 		perror_sqlite(ret, "estimating the dedupe work");
 		return;
 	}
-	*a = sqlite3_column_int64(stmt, 0);
-	*b = sqlite3_column_int64(stmt, 1);
+	*a += sqlite3_column_int64(stmt, 0);
+	*b += sqlite3_column_int64(stmt, 1);
 }
 
 /*
  * How much the dedupe phase is about to do, for the progress bar: the number of
  * duplicate groups and the exact kernel byte-verify volume, both counting only
- * generations above where each pass starts. Pure display - nothing here decides what gets
- * deduplicated.
+ * generations above where each pass starts. Pure display - nothing here decides
+ * what gets deduplicated.
  *
  * One query per pass yields both figures, rather than one per figure: they group
  * over the identical row set, so counting and summing separately scanned it
  * twice (measured 5.10 s vs 10.00 s at 100% new) and left two copies of a
  * predicate that must not drift.
  */
-void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
-			    unsigned int extents_lo, bool whole_file_only, uint64_t *groups,
-			    uint64_t *bytes)
+void dbfile_count_dupe_work(struct dbhandle *db,
+			    const struct file_pass *pass, unsigned int n,
+			    unsigned int extents_lo, bool whole_file_only,
+			    uint64_t *groups, uint64_t *bytes)
 {
-	uint64_t fgroups, fbytes, egroups = 0, ebytes = 0;
+	static const struct file_group_key none = {0};
+	uint64_t fgroups = 0, fbytes = 0, egroups = 0, ebytes = 0;
 
 	/*
 	 * Whole-file work: a group with an older member counts all its new
@@ -382,9 +386,13 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
 	 * target is new this run counts its older members too, as the loader
 	 * moves them onto it (FILES_TARGET_IS_NEW, #272).
 	 */
-	dbfile_query_2u64_arg(db->db, files_lo ?
-		COUNT_FILES_WORK_SINCE : COUNT_FILES_WORK_ALL,
-		files_lo, &fgroups, &fbytes);
+	for (const struct file_pass *fp = pass; fp < pass + n; fp++) {
+		bool rest = !file_group_key_eq(&fp->after, &none);
+
+		add_2u64(db->db, rest ? COUNT_FILES_REST : fp->lo ?
+			 COUNT_FILES_WORK_SINCE : COUNT_FILES_WORK_ALL,
+			 fp->lo, rest ? fp : NULL, &fgroups, &fbytes);
+	}
 
 	/*
 	 * Extent work, excluding extents whose file is a whole-file dup-group
@@ -394,9 +402,9 @@ void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
 	 * over-count them (400k vs 200k groups on a 2M-extent hashfile).
 	 */
 	if (!whole_file_only)
-		dbfile_query_2u64_arg(db->db, extents_lo ?
-			COUNT_EXTENTS_WORK_SINCE : COUNT_EXTENTS_WORK_ALL,
-			extents_lo, &egroups, &ebytes);
+		add_2u64(db->db, extents_lo ?
+			 COUNT_EXTENTS_WORK_SINCE : COUNT_EXTENTS_WORK_ALL,
+			 extents_lo, NULL, &egroups, &ebytes);
 
 	/*
 	 * The whole-file and extent groups overlap heavily (a duplicate file is

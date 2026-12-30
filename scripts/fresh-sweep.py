@@ -84,7 +84,8 @@ class Tree:
         os.makedirs(self.dir)
         self.pool = [self.rng.randbytes(64 * KIB) for _ in range(6)]
         self.files, self.log = {}, []
-        self.stopped = self.freed = 0       # runs
+        # Runs. `placed`: stopped in a whole-file pass the next one goes on with.
+        self.stopped = self.freed = self.placed = 0
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -172,6 +173,9 @@ class Tree:
         # The block size belongs to the hashfile, so it is the same in all runs.
         opts = ["-b", "16K"]
         what, more, env = self.one_off() if odd else ("run", [], {})
+        # A batch per group, or a run hardly ever stops between two of them.
+        if "DUPEREMOVE_INTERRUPT_AFTER_BATCHES" in env:
+            window = 1
         if self.args.partial and what not in ("partial", "ordinary"):
             opts.append("--dedupe-options=partial")
         p = subprocess.run(
@@ -183,7 +187,10 @@ class Tree:
         # A run with less to do than its hook counts to ends as any other.
         if p.returncode and not (env and p.returncode == 130):
             raise Bad(f"{what} exited {p.returncode}: {p.stdout[-300:]}")
-        self.stopped += p.returncode == 130
+        if p.returncode == 130:
+            self.stopped += 1
+            self.placed += bool(self.query(
+                "select 1 from config where keyname = 'file_pass_sequence'"))
         self.log.append(" ".join([what, *more, *(
             f"{k.replace('DUPEREMOVE_', '')}={v}"
             for k, v in env.items())]) + (f" = {p.returncode}" if env else ""))
@@ -254,14 +261,15 @@ def outcome(args, oans, work, seed, tag):
 
 def one_tree(args, work, seed):
     """What is wrong with it, whether the base has it too, and how many runs
-    freed something and were stopped. Not the Tree: it holds its contents."""
+    freed something, were stopped, and left a place. Not the Tree: it holds its
+    contents."""
     bad, tree = outcome(args, args.oans, work, seed, "new")
     if not bad:
-        return None, False, tree.freed, tree.stopped
+        return None, False, tree.freed, tree.stopped, tree.placed
     base = args.base and outcome(args, args.base, work, seed, "base")[0]
     print(f"{seed}: {bad}{f' (base: {base or "ok"})' if args.base else ''}\n"
           f"    {'; '.join(tree.log)}", flush=True)
-    return bad, bool(base), tree.freed, tree.stopped
+    return bad, bool(base), tree.freed, tree.stopped, tree.placed
 
 
 def main():
@@ -296,16 +304,17 @@ def main():
         pool.shutdown(cancel_futures=True)
         shutil.rmtree(work, ignore_errors=True)
     bad, both = [g[0] for g in got if g[0]], sum(g[1] for g in got)
-    freed, stopped = sum(g[2] for g in got), sum(g[3] for g in got)
+    freed, stopped, placed = (sum(g[i] for g in got) for i in (2, 3, 4))
     lost = sum(isinstance(b, Lost) for b in bad)
     print(f"{len(bad)} of {len(trees)} trees bad" +
           (f", {both} of them with the base too" if args.base else "") +
           (f"; {args.lost_ok:g}% may lose something" if args.lost_ok else ""))
-    print(f"{freed} runs freed something, {stopped} were interrupted")
-    # A few trees can do without either.
-    if len(trees) >= 50 and not (freed and stopped):
-        print("nothing deduped or nothing interrupted: this checked nothing "
-              "(a build without test hooks?)")
+    print(f"{freed} runs freed something, {stopped} were interrupted, {placed} "
+          "of them inside the whole-file pass")
+    # A few trees can do without any.
+    if len(trees) >= 50 and not (freed and stopped and placed):
+        print("nothing deduped, or nothing interrupted or not where the next run "
+              "goes on: this checked nothing (a build without test hooks?)")
         return 1
     return int(len(bad) > lost or lost * 100 > args.lost_ok * len(trees))
 

@@ -154,6 +154,12 @@ file is recorded once.
     files. Files of which only snapshots go are not, except once with a hashfile
     last written by version 1.16.1 or older.
 
+    A scan gives a hashfile of version 1.16.1 or older the newer format 5.1
+    (**\--stats** shows it) and keeps everything in it: no file is hashed again.
+    There is no way back. Version 1.16.1 or older starts such a hashfile over,
+    also with **-R**: it hashes every file again and forgets the stored paths and
+    options.
+
 ## Scan tuning
 
 **-b** *SIZE*
@@ -166,10 +172,11 @@ file is recorded once.
 **-B** *N*, **\--batchsize**=*N*
   ~ Group newly scanned files into *generations* of *N* files. Default
     **1024**; *N* is from 1 to 2^31. The dedupe phase always runs once the scan
-    is over, and works through the generations in passes of about 65,536 files,
-    so up to that number **-B** changes neither the passes nor the memory they
-    use. Above it, each pass is one generation of *N* files, which takes more
-    memory.
+    is over: first over the identical files, about 65,536 at a time, then over
+    the parts that files have in common, through the generations in passes of
+    about as many files. So up to that number **-B** changes neither the passes
+    nor the memory they use. Above it, each pass over the generations is one of
+    *N* files, which takes more memory.
 
 **-m** *SIZE*, **\--min-filesize**=*SIZE*
   ~ Skip regular files smaller than *SIZE* bytes (suffixes `K`/`M`/`G`
@@ -862,13 +869,15 @@ corrupting either. Only a power loss can, in principle, damage a hashfile — an
 never your data.
 
 Re-running after an interruption resumes rather than starting over, so a scan
-too long to finish in one sitting still converges if you keep running it. Two
-things carry over: files that were fully hashed keep their hashes and are
-skipped next time, and a very large file that was in the middle of being
+too long to finish in one sitting still converges if you keep running it. Three
+things carry over. Files that were fully hashed keep their hashes and are
+skipped next time. A very large file that was in the middle of being
 hashed — a disk image, a backup archive — is checkpointed as it goes, so the
 next run picks it up where the last one stopped instead of reading it again
-from the start. Checkpoints need a **\--hashfile** to live in, and are dropped
-automatically once the file is fully hashed.
+from the start; the checkpoint is dropped once the file is fully hashed. And
+the dedupe phase goes on behind the last batch of duplicate groups it finished,
+also when files were added in between. All of it needs a **\--hashfile** to live
+in.
 
 A file left partly hashed is picked up at the very start of the next run,
 before the directory walk begins, rather than when the walk happens to reach

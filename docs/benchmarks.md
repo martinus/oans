@@ -155,11 +155,11 @@ the files already in whole-file groups, oans lists extents only of files
 outside them. On the `~/gra` copy, where both deduped, the space freed matches
 to 0.3 %.
 
-oans also prints a group once per window it has members in (up to 25 times
-here). Which window a file falls in follows the order the 16 walkers deliver
-files, so the number of printed groups varies between runs (662,004 and
-732,610 in the two first runs); the groups, files and bytes counted once are
-identical.
+The oans measured here also printed a group once per window it has members in
+(up to 25 times; since then a whole-file group is printed once). Which window a
+file falls in follows the order the 16 walkers deliver files, so the number of
+printed groups varies between runs (662,004 and 732,610 in the two first runs);
+the groups, files and bytes counted once are identical.
 
 ### Errors and warnings
 

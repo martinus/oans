@@ -121,14 +121,14 @@ static inline struct dupe_extents *producer_dext(struct dupe_extents *dext)
 }
 
 /*
- * Hold one lifetime ref on every filerec this tree references (released when the
- * batch is reaped), then LPT-sort the groups and push one work item each. The
+ * Hold one lifetime ref on every filerec the batch's tree references (released
+ * when it is reaped), then LPT-sort the groups and push one work item each. The
  * tree is stable here: this runs on the producer thread before any of this
  * batch's items can be dequeued. Errors are fatal.
  */
-static void push_results(struct dedupe_phase *ph, struct dedupe_batch *batch,
-			 struct results_tree *res, bool whole_file)
+static void push_results(struct dedupe_phase *ph, struct dedupe_batch *batch)
 {
+	struct results_tree *res = &batch->res;
 	struct rb_node *node;
 	struct dupe_extents *dext;
 	struct extent *extent;
@@ -186,7 +186,6 @@ static void push_results(struct dedupe_phase *ph, struct dedupe_batch *batch,
 		abort_on(!item);	/* OOM */
 		item->dext = sorted[i];
 		item->batch = batch;
-		item->whole_file = whole_file;
 
 		/*
 		 * Reserve the slot before the push so a fast worker can't drive
@@ -207,27 +206,16 @@ static void push_results(struct dedupe_phase *ph, struct dedupe_batch *batch,
 	}
 }
 
-struct results_tree *dedupe_batch_files(struct dedupe_batch *b)
+void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b)
 {
-	return &b->res_files;
-}
+	struct results_tree *res = &b->res;
 
-struct results_tree *dedupe_batch_extents(struct dedupe_batch *b)
-{
-	return &b->res_extents;
-}
-
-void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b,
-		 bool whole_file)
-{
-	struct results_tree *res = whole_file ? &b->res_files : &b->res_extents;
-
-	pdedupe_set_activity(whole_file ? "deduplicating identical files"
-					: "deduplicating duplicate extents");
+	pdedupe_set_activity(b->whole_file ? "deduplicating identical files"
+					   : "deduplicating duplicate extents");
 
 	/* The pre-dedupe listing is a wall of text; show it only with -v. */
 	if (verbose)
-		print_dupes_table(res, whole_file);
+		print_dupes_table(res, b->whole_file);
 
 	if (RB_EMPTY_ROOT(&res->root))
 		return;
@@ -239,19 +227,20 @@ void dedupe_push(struct dedupe_phase *ph, struct dedupe_batch *b,
 				      memory_order_relaxed) + res->num_dupes),
 			      memory_order_relaxed);
 
-	push_results(ph, b, res, whole_file);
+	push_results(ph, b);
 }
 
 /* run_dedupe.h's batch calls, on the phase's one queue (dedupe_queue.c). */
 struct dedupe_batch *dedupe_begin_batch(struct dedupe_phase *ph,
-				       unsigned int seq_hi)
+				       bool whole_file)
 {
-	return dedupe_queue_begin_batch(&ph->queue, seq_hi);
+	return dedupe_queue_begin_batch(&ph->queue, whole_file);
 }
 
-void dedupe_seal_batch(struct dedupe_phase *ph, struct dedupe_batch *b)
+void dedupe_seal_batch(struct dedupe_phase *ph, struct dedupe_batch *b,
+		       struct dedupe_mark mark)
 {
-	dedupe_queue_seal_batch(&ph->queue, b);
+	dedupe_queue_seal_batch(&ph->queue, b, mark);
 }
 
 void dedupe_await_slot(struct dedupe_phase *ph)
@@ -266,11 +255,11 @@ void dedupe_drain(struct dedupe_phase *ph)
 
 /*
  * Open the streaming dedupe phase: one pool for the whole phase. on_complete is
- * invoked (producer thread) as each batch is reaped, in generation order, to
- * advance the durable dedupe_seq watermark.
+ * invoked (producer thread) as each batch is reaped, in the order they were
+ * sealed, to advance the durable watermarks.
  */
 void dedupe_phase_begin(struct dedupe_phase *ph,
-			void (*on_complete)(void *ctx, unsigned int seq_hi),
+			dedupe_complete_fn on_complete,
 			void *on_complete_ctx,
 			const struct dedupe_io_ops *io,
 			const struct dedupe_sink_ops *sink,
@@ -308,10 +297,10 @@ void dedupe_phase_begin(struct dedupe_phase *ph,
 }
 
 /*
- * Close the dedupe phase: drain every in-flight batch (reaping in generation
- * order so the watermark lands on the last completed generation), tear down the
- * pool, and return the figures for one summary spanning the whole phase. This
- * prints nothing; the front end prints the report (dedupe_report_print()).
+ * Close the dedupe phase: drain every in-flight batch (reaping in order, so the
+ * watermarks land on the last completed batch), tear down the pool, and return
+ * the figures for one summary spanning the whole phase. This prints nothing; the
+ * front end prints the report (dedupe_report_print()).
  */
 struct dedupe_report dedupe_phase_end(struct dedupe_phase *ph)
 {

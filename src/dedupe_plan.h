@@ -92,7 +92,7 @@ struct dedupe_env {
 	 * The storage this run freed: the addresses (struct storage_piece)
 	 * destinations were moved off, but for those a file of the same group
 	 * is still on. "Reclaimed" is its size, so nothing counts twice,
-	 * whichever groups, windows and threads come across it: in partial
+	 * whichever groups, batches and threads come across it: in partial
 	 * mode groups overlap, and each credited the bytes they had in common.
 	 * dedupe_phase_end() frees it. The lock is held for no I/O.
 	 */
@@ -127,7 +127,7 @@ const char *dext_first_path(struct dupe_extents *dext);
  * The members of a whole-file group that the dedupe left where they were, and
  * whose extent hashes may therefore stay (enum dedupe_sink_hashes), each with
  * the digest of its extent map: the target, if it is the group's first member,
- * the one every window elects, and the first member found on its storage.
+ * the one the loader elected, and the first member found on its storage.
  */
 struct dedupe_kept {
 	const struct extent	*member;	/* NULL: none */

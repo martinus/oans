@@ -189,7 +189,8 @@ void progress_abandon(void);
  */
 void pdedupe_set_estimate(uint64_t estimated_groups);
 
-/* Starting duplicate-batch cur (1-based) of the batches passed to begin. */
+/* Starting generation window cur (1-based) of the batches passed to begin; the
+ * whole-file pass before the first has none, and shows no "batch x/y". */
 void pdedupe_set_batch(unsigned int cur);
 
 /*

@@ -529,7 +529,8 @@ int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 			 unsigned int n, unsigned int per_generation,
 			 struct dbfile_config *cfg)
 {
-	uint64_t seq = (uint64_t)cfg->dedupe_seq + 1;
+	const uint64_t top = dbfile_config_top_seq(cfg);
+	uint64_t seq = top + 1;
 	unsigned int in_seq = 0;
 	int ret = dbfile_begin_trans(db->db);
 
@@ -542,7 +543,7 @@ int dbfile_requeue_files(struct dbhandle *db, struct dbfile_requeue *files,
 			seq++;
 			in_seq = 0;
 		}
-		ret = requeue_file(db, &files[i], seq, cfg->dedupe_seq);
+		ret = requeue_file(db, &files[i], seq, top);
 		in_seq++;
 	}
 	if (!ret)

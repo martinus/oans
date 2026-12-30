@@ -119,40 +119,6 @@
 
 # ---------------------------------------------------------------- loaders
 
-# an inlined file is loaded as a duplicate member
-# oans stores no extents for an inlined file and the kernel declines to
-# deduplicate it, so every group formed around one is work that can only fail.
-<<<
-"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
-"	and not (w.flags & 1) "						\
-===
-"	where w.dedupe_seq > ?1 and w.dedupe_seq <= ?2 "		\
->>>
-
-# an inlined file makes another one a group
-<<<
-"		and m.id <> e.fileid and not (m.flags & 1) "		\
-===
-"		and m.id <> e.fileid "					\
->>>
-
-# the elected target is no longer loaded first
-# Row order *is* the target election (#197). The `e` CTE elects, but
-# `order by r.is_target desc` is what carries it out of the query, and
-# insert_extent_list_free() appends - so dropping it leaves the group's first
-# member, and therefore dedupe_extent_list()'s target, up to whatever order
-# SQLite felt like returning. Every pass may then pick a different one and the
-# copies never converge on one physical extent.
-#
-# This block replaces one that broke the de_anchored flag, which had no reader
-# and was removed with #237. The ordering is the mechanism the flag was mistaken
-# for, and unlike the flag it is load-bearing.
-<<<
-"order by r.is_target desc, f.id;"
-===
-"order by f.id;"
->>>
-
 # the nondupe scan keeps extents another file also has
 # --dedupe-options=partial searches these block by block for matches the
 # extent pass missed. Include the shared ones and every one of them is
@@ -174,33 +140,7 @@
 "where files.id = ?1 and ?2 = ?2 "			\
 >>>
 
-# ---------------------------------------------------------------- #272, #279
-
-# a target outside the window is not loaded with the window's members
-<<<
-"	select fileid, 1 from tgt where seq <= ?1 or seq > ?2 "	\
-===
-"	select fileid, 1 from tgt where seq <= ?1 "			\
->>>
-
-# a whole-file target new this run leaves the older copies where they are
-# The older copies were deduped onto the previous target in an earlier run.
-# Loaded as the new target alone - a group of one - nothing moves them, and no
-# later run loads the group again.
-<<<
-"	and o.dedupe_seq <= ?3 and not (o.flags & 1) "			\
-===
-"	and 0 "								\
->>>
-
-# the older copies of a new target include the window's own members
-# Not shipped, and no caller passes such a window: each member's row
-# comes twice. Caught by test_dbfile_file_rows_come_target_first_then_by_id.
-<<<
-"	and (o.dedupe_seq <= ?1 or o.dedupe_seq > ?2)) r "		\
-===
-"	) r "								\
->>>
+# ---------------------------------------------------------------- #279
 
 # later windows anchor an extent group on the older copy with the lowest rowid
 # Rowids follow hashing order, not listing order, so this is often not the
@@ -252,31 +192,6 @@
 ===
 "	from grp join extents e on e.rowid = grp.anchor) "		\
 "order by fileid, r;"
->>>
-
-# ---------------------------------------------------------------- single-member groups
-
-# a window loads a whole-file group whose target has nothing to move onto it
-# The target is the window's only member and its copies are in other windows:
-# a group of one, which push_results() skips. On a first scan that is every
-# group whose target is alone in its generation, one skip line each.
-<<<
-"		and (e.seq <= ?1 or e.seq > ?2 or m.dedupe_seq <= ?3 "	\
-"		or (m.dedupe_seq > ?1 and m.dedupe_seq <= ?2))) "	\
-===
-"		) "							\
->>>
-
-# ---------------------------------------------------------------- the cost of a window
-
-# a window looks its own files up by group
-# Not shipped. Caught by test_dbfile_a_window_does_not_read_all_of_a_group.
-<<<
-"	from files w cross join tgt t "					\
-"	on t.digest = w.digest and t.size = w.size "			\
-===
-"	from tgt t cross join files w "					\
-"	on t.digest = w.digest and t.size = w.size "			\
 >>>
 
 # ---------------------------------------------------------------- #357
@@ -385,7 +300,7 @@ name = 'config') or "
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind, minor);
+		ret = prepare_in_trans(db, filename, spec, kind, clustered);
 	if (!ret)
 		ret = dbfile_commit_trans(db);
 ===
@@ -393,7 +308,7 @@ name = 'config') or "
 	if (!ret && !kind_usable(filename, kind, app_id, spec->mode))
 		ret = -1;
 	if (!ret)
-		ret = prepare_in_trans(db, filename, spec, kind, minor);
+		ret = prepare_in_trans(db, filename, spec, kind, clustered);
 >>>
 
 # what the file is, is asked before the write lock only
@@ -837,7 +752,7 @@ name = 'config') or "
 "where id = ?1 and flags & ?2 <> ?2;"
 >>>
 
-# ------------------------------------------------- a 5.0 hashfile stays one
+# ------------------------------------------------- a 5.0 hashfile keeps its rows
 #
 # Not shipped: written with format 5.1.
 
@@ -862,43 +777,79 @@ name = 'config') or "
 # every hashfile has the clustered path hash
 # Caught by test_dbfile_a_hashfile_keeps_its_path_hash.
 <<<
-	result->clustered_paths = minor >= 1;
+	*clustered = cfg.path_hash == PATH_HASH_CLUSTERED;
+
+	/* May store
 ===
-	result->clustered_paths = true;
+	*clustered = true;
+
+	/* May store
 >>>
 
-# a hashfile is upgraded in name only
-# Its rows keep the old path hash, and the next run looks for the new one.
-# Caught by the same test.
+# a 5.0 hashfile stays one
+# A stopped whole-file pass then has a place in a file 1.16.1 works on. Caught by
+# the same test.
 <<<
-	*minor = cfg.minor;
-
-	/* May store
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
 ===
-	*minor = cfg.minor = DB_FILE_MINOR;
-
-	/* May store
 >>>
 
-# a rebuild keeps the old minor
+# -R upgrades a 5.0 hashfile
+# Going back to 1.16.1 then costs a full rescan, and no scan ever ran. Caught by
+# test_dbfile_only_a_scans_open_rebuilds.
+<<<
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
+===
+	cfg.minor = DB_FILE_MINOR;
+>>>
+
+# the upgrade is not in the transaction that notes the path hash
+# A kill in between leaves a 5.1 file whose rows have the plain hash and no note
+# of it. Caught by
+# test_dbfile_an_upgrade_that_fails_anywhere_leaves_the_5_0_file.
+<<<
+	if (spec->mode == OPEN_SCAN)
+		cfg.minor = DB_FILE_MINOR;
+===
+	if (spec->mode == OPEN_SCAN && cfg.minor < DB_FILE_MINOR) {
+		cfg.minor = DB_FILE_MINOR;
+		ret = dbfile_exec(db, "update config set keyval = 1 where "
+				  "keyname = 'version_minor'; commit; "
+				  "begin immediate");
+		if (ret)
+			return ret;
+	}
+>>>
+
+# a rebuild keeps the old path hash
 # The new file would be as slow to fill as the old one. Caught by
-# test_dbfile_a_rebuilt_hashfile_has_the_newest_minor.
+# test_dbfile_a_rebuilt_hashfile_has_the_newest_format.
 <<<
 		dbfile_config_defaults(&cfg);
 		if (!spec->blocksize_given && blocksize_sound(old_bs))
 ===
-		int old_minor = cfg.minor;
+		enum path_hash_type old_hash = cfg.path_hash;
 
 		dbfile_config_defaults(&cfg);
-		cfg.minor = old_minor;
+		cfg.path_hash = old_hash;
 		if (!spec->blocksize_given && blocksize_sound(old_bs))
+>>>
+
+# a path hash of a later version is taken for one of the two
+# Caught by test_dbfile_a_scan_rebuilds_a_damaged_hashfile.
+<<<
+	if (cfg->path_hash == PATH_HASH_UNKNOWN) {
+===
+	if (false) {
 >>>
 
 # a report's handle does not know the hashfile's path hash
 # Nothing reads it there today. Caught by
 # test_dbfile_a_hashfile_keeps_its_path_hash.
 <<<
-		*minor = cfg.minor;
+		*clustered = cfg.path_hash == PATH_HASH_CLUSTERED;
 		return 0;
 ===
 		return 0;

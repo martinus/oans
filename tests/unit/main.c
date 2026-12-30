@@ -278,7 +278,7 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_prop_a_filerec_token_is_found_by_its_filerec);
 	MU_RUN(test_whole_file_dupes_load_at_poff_zero);
 	MU_RUN(test_the_whole_file_target_prefers_readonly_then_fewest_extents);
-	MU_RUN(test_every_window_elects_the_same_whole_file_target);
+	MU_RUN(test_every_part_of_a_group_has_the_same_whole_file_target);
 	MU_RUN(test_an_inlined_file_is_never_loaded_as_a_duplicate);
 	MU_RUN(test_loading_one_filerec_treats_a_missing_id_as_success);
 	MU_RUN(test_a_loaded_file_says_whether_its_hashes_are_worth_keeping);
@@ -292,7 +292,16 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_extent_rows_come_anchor_first_in_the_elected_order);
 	MU_RUN(test_dbfile_block_rows_come_anchor_first_then_by_file);
 	MU_RUN(test_dbfile_file_rows_come_target_first_then_by_id);
-	MU_RUN(test_dbfile_a_window_does_not_read_all_of_a_group);
+	MU_RUN(test_file_groups_a_new_file_reads_no_rows_of_its_old_group);
+	MU_RUN(test_file_groups_every_way_loads_each_group_once);
+	MU_RUN(test_file_groups_the_rest_of_a_pass);
+	MU_RUN(test_file_groups_a_split_group_keeps_its_target);
+	MU_RUN(test_file_groups_a_split_group_starts_over_without_its_target);
+	MU_RUN(test_file_groups_the_older_members_follow_a_target_that_went);
+	MU_RUN(test_file_groups_nothing_is_open_between_two_chunks);
+	MU_RUN(test_file_groups_only_groups_with_work_cost_a_lookup);
+	MU_RUN(test_file_groups_start_from_the_new_files_when_they_are_few);
+	MU_RUN(test_file_groups_a_failed_query_fails_the_pass);
 	MU_RUN(test_the_work_estimate_counts_only_groups_with_a_new_member);
 	MU_RUN(test_the_first_scan_work_estimate_counts_every_group);
 	MU_RUN(test_the_work_estimate_cuts_a_groups_work);
@@ -341,6 +350,10 @@ MU_TEST_SUITE(test_suite) {
 	 * without --hashfile takes, so none of this is a test-only seam. The
 	 * golden-format test opens a private file instead, so it runs first
 	 * here only to be read beside the format it pins. */
+	MU_RUN(test_dbfile_the_place_of_an_unfinished_pass);
+	MU_RUN(test_dbfile_an_upgrade_removes_the_place_of_a_pass);
+	MU_RUN(test_dbfile_a_config_that_cannot_be_read_is_an_error);
+	MU_RUN(test_dbfile_the_config_is_stored_all_or_nothing);
 	MU_RUN(test_dbfile_the_format_matches_the_golden_file);
 	MU_RUN(test_dbfile_identify_touches_only_what_is_ours);
 	MU_RUN(test_dbfile_identify_knows_what_a_killed_first_run_left);
@@ -357,7 +370,8 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dbfile_has_scan_config_asks_without_writing);
 	MU_RUN(test_dbfile_freed_pages_are_not_overwritten);
 	MU_RUN(test_dbfile_a_hashfile_keeps_its_path_hash);
-	MU_RUN(test_dbfile_a_rebuilt_hashfile_has_the_newest_minor);
+	MU_RUN(test_dbfile_an_upgrade_that_fails_anywhere_leaves_the_5_0_file);
+	MU_RUN(test_dbfile_a_rebuilt_hashfile_has_the_newest_format);
 	MU_RUN(test_dbfile_a_vacuum_needs_a_quarter_of_the_file_free);
 	MU_RUN(test_dbfile_a_version_past_32_bits_is_another_version);
 	MU_RUN(test_dbfile_a_short_config_value_is_not_overread);
@@ -723,7 +737,14 @@ MU_TEST_SUITE(test_suite) {
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_window);
 	MU_RUN(test_dedupe_driver_the_rows_of_a_root_that_is_away_stay);
 	MU_RUN(test_dedupe_driver_a_pass_left_out_keeps_its_watermark);
+	MU_RUN(test_dedupe_driver_each_batch_of_the_files_moves_the_place);
+	MU_RUN(test_dedupe_driver_a_stopped_pass_comes_before_the_next);
 	MU_RUN(test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left);
+	MU_RUN(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark);
+	MU_RUN(test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one);
+	MU_RUN(test_dedupe_driver_each_window_is_done_with_its_last_batch);
+	MU_RUN(test_dedupe_driver_an_interrupt_ends_the_loads);
+	MU_RUN(test_dedupe_driver_the_work_is_counted_for_each_pass);
 	MU_RUN(test_dedupe_driver_no_pass_is_ahead_of_the_whole_file_one);
 	MU_RUN(test_dedupe_driver_the_watermark_stops_at_a_failed_write);
 	MU_RUN(test_dedupe_driver_the_next_window_is_one_with_a_file);

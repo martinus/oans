@@ -595,3 +595,12 @@
 ===
 	return "→";
 >>>
+
+# the whole-file pass shows a batch 0
+# Not shipped: written with the pass, which goes before the windows that the
+# batches count. Caught by test_progress_tty_dedupe_block_from_a_fixed_state.
+<<<
+		if (ps->dd.batch && ps->dd.batches > 1)
+===
+		if (ps->dd.batches > 1)
+>>>

@@ -1,7 +1,7 @@
 /*
  * The dedupe phase's side of the hashfile (dedupe_load.h). The loaders: the
- * hashfile walks the GET_DUPLICATE_* rows (dbfile_each_dupe_*); this builds
- * filerecs, the hash tree and the results trees from them. Moved here from
+ * hashfile walks the rows (dbfile_each_dupe_*, dbfile_file_pass_next()); this
+ * builds filerecs, the hash tree and the results trees from them. Moved here from
  * dbfile.c so the hashfile and the model do not use each other. And the sink
  * the workers report to (dedupe_sink_hashfile), so they make no SQL call.
  */
@@ -129,13 +129,11 @@ static int load_file_row(const struct dbfile_file_row *row, void *priv)
 		return ENOMEM;
 
 	/*
-	 * The order of these calls *is* the target election (#197).
-	 * GET_DUPLICATE_FILES ranks each group and sorts `is_target desc`
-	 * first, insert_extent_list_free() appends, and dedupe_extent_list()
-	 * takes list_first_entry() - so the target arrives first and stays
-	 * first. Nothing reads the is_target column; loading in the query's
-	 * order is what carries it. Do not add an ORDER BY of your own here,
-	 * and do not sort de_extents afterwards.
+	 * The order of these calls *is* the target election (#197). The
+	 * whole-file pass hands over a group's target first,
+	 * insert_extent_list_free() appends, and dedupe_extent_list() takes
+	 * list_first_entry(), so the target arrives first and stays first. Do
+	 * not sort de_extents afterwards.
 	 */
 	if (insert_one_result(l->res, (unsigned char *)row->digest, file, 0,
 			      row->size, 0))
@@ -143,14 +141,12 @@ static int load_file_row(const struct dbfile_file_row *row, void *priv)
 	return 0;
 }
 
-int dedupe_load_same_files(struct dbhandle *db, struct results_tree *res,
-			   unsigned int seq_lo, unsigned int seq_hi,
-			   unsigned int phase_lo)
+int dedupe_load_same_files(struct dbfile_file_pass *pass,
+			   struct results_tree *res, bool *more)
 {
-	struct result_load l = { .db = db, .res = res };
+	struct result_load l = { .res = res };
 
-	return dbfile_each_dupe_file(db, seq_lo, seq_hi, phase_lo,
-				     load_file_row, &l);
+	return dbfile_file_pass_next(pass, load_file_row, &l, more);
 }
 
 /*
@@ -261,7 +257,7 @@ struct sink_member {
 /*
  * By file, but each group's one of SINK_HASHES_KEEP_ONE after everything else:
  * whether another member has kept its rows is only known once those that lose
- * them have. A file two windows report is dropped if one of them says so, in
+ * them have. A file two batches report is dropped if one of them says so, in
  * either order: rows that are gone match no layout.
  */
 static int cmp_sink_member(const void *a, const void *b)

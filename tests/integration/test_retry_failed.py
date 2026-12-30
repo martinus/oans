@@ -11,17 +11,14 @@ after a run without failures the next one has nothing to do.
 """
 
 import os
-import signal
-import subprocess
-import time
-from harness import (DUPEREMOVE, DuperemoveTest, files_share,
-                     requires_btrfs, requires_real_binary, requires_reflink,
-                     skip_without_hooks)
+from harness import (DuperemoveTest, files_share, requires_btrfs,
+                     requires_real_binary, requires_reflink)
 
 KiB = 1 << 10
 MiB = 1 << 20
 
-# Two files per generation, one generation per window.
+# Two files per generation, one generation per window; and two files per batch
+# of the whole-file pass.
 WINDOWS = {"DUPEREMOVE_FILES_PER_PASS": "2"}
 
 
@@ -31,15 +28,12 @@ class RetryTest(DuperemoveTest):
         return [self.write(f"tree/f{i}", data) for i in range(n)]
 
     def target(self):
-        """The copy every window elects."""
+        """The copy a group elects."""
         return self.hf_scalar(
             "select filename from files order by nr_extents, id limit 1")
 
     def dedupe_tree(self, *extra, env=None):
         self.dm("-rd", *extra, self.path("tree"), quiet=False, env=env)
-
-    def seqs(self):
-        return dict(self.hf_query("select filename, dedupe_seq from files"))
 
     def watermark(self):
         return int(self.hf_scalar("select keyval from config "
@@ -105,13 +99,14 @@ class RetryFailedTest(RetryTest):
         self.assertAllShared(files)
         self.assertNothingLeft()
 
-    def test_nor_do_the_windows_it_was_elected_in(self):
-        """Each window elects the same target, and without it one of its own."""
+    def test_nor_do_the_parts_of_a_split_group(self):
+        """Each part of the group has the same target, without it one of its
+        own."""
         files = self.copies(8)
         opts = ("-B", "1")
         self.scan_tree(*opts, env=WINDOWS)
         self.assertGreater(len(set(self.seqs().values())), 2,
-                           "one window only, so the test proves nothing")
+                           "one generation only, where a run spreads them")
         bad = self.target()
         self.fail_on(bad, *opts, env=WINDOWS)
 
@@ -163,69 +158,68 @@ class RetryFailedTest(RetryTest):
         self.assertNothingLeft()
 
     def test_a_run_cut_short_forgets_no_failure(self):
-        """Ctrl+C after the window with the failure: that file goes above the
-        watermark, and the windows not reached stay above it anyway."""
-        for i in range(12):
-            self.mkdup(f"tree/a{i}", f"tree/b{i}", 128 * KiB)
+        """Ctrl+C after the whole-file pass, in which one failed: that file goes
+        above the watermark, which is past all others by then."""
+        self.mkdup("tree/a", "tree/b", 128 * KiB)
+        tail = os.urandom(MiB)
+        tails = [self.head_and_tail(f"tree/t{i}", os.urandom(256 * KiB), tail)
+                 for i in range(8)]
         opts = ("-B", "1")
         self.scan_tree(*opts, env=WINDOWS)
-        bad = self.hf_scalar("select max(filename) from files where "
-                             "dedupe_seq = (select min(dedupe_seq) from files)")
-        # At most two batches are in flight, so the first one is through by the
-        # sixth; the signal would skip its group if it were still queued.
+        bad = self.path("tree/b")
+        top = max(self.seqs().values())
+        # At most two batches are in flight, so the pair's is through by the
+        # fourth; the signal would skip its group if it were still queued. The
+        # second batch finds no other group, the rest are windows of extents.
         self.fail_on(bad, *opts, env=dict(
-            WINDOWS, DUPEREMOVE_INTERRUPT_AFTER_BATCHES="6"))
+            WINDOWS, DUPEREMOVE_INTERRUPT_AFTER_BATCHES="4"))
         self.assertEqual(130, self.rc, self.out)
-        self.assertGreater(self.seqs()[bad], self.watermark())
+        self.assertEqual(top, self.watermark())
+        self.assertEqual(top + 1, self.seqs()[bad])
 
         self.dedupe_tree()
         self.assertDmOk()
-        for i in range(12):
-            self.assertShared(self.path(f"tree/a{i}"), self.path(f"tree/b{i}"))
+        self.assertShared(self.path("tree/a"), bad)
+        self.assertAllShared(tails)
         self.assertNothingLeft()
 
     @requires_real_binary       # the kill must reach oans, not a wrapper
     def test_a_killed_run_forgets_no_failure(self):
-        """No end of the phase, so no generation for the failed file
+        """No end of the phase, so no generation for the failed file, and the
+        whole-file pass, done long ago, must not have stored its watermark
         (dedupe_advance_seq())."""
-        pairs = 6
-        for i in range(pairs):
-            self.mkdup(f"tree/a{i}", f"tree/b{i}", 128 * KiB)
+        self.mkdup("tree/a", "tree/b", 128 * KiB)
+        bad = self.path("tree/b")
+        pairs = []
+        for i in range(6):
+            tail = os.urandom(512 * KiB)
+            pairs.append([self.head_and_tail(f"tree/t{i}{c}",
+                                             os.urandom(256 * KiB), tail)
+                          for c in "xy"])
         opts = ("-B", "1")
         self.scan_tree(*opts, env=WINDOWS)
-        first = self.hf_query("select filename from files "
-                              "order by dedupe_seq, filename")
-        last = self.hf_query("select digest, min(filename), max(filename) "
-                             "from files group by digest "
-                             "order by min(dedupe_seq) desc")
-        bad = first[1][0]
+        seqs = self.seqs()
+        # The order the windows of extents take them in.
+        pairs.sort(key=lambda p: max(seqs[f] for f in p))
 
-        env = dict(os.environ, DUPEREMOVE_DEDUPE_DELAY_MS="200", **WINDOWS)
-        skip_without_hooks(env)
+        # Killed at the fourth pair of six: the whole-file pass was reaped, as
+        # at most two batches are in flight, and the last ones keep the run
+        # alive for 200 ms each.
         os.chmod(bad, 0)
-        p = subprocess.Popen(
-            [DUPEREMOVE, "-q", "--io-threads=1", "--hashfile", self.hf,
-             "-rd", *opts, self.path("tree")],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         try:
-            # The last pair but one: every window before it was reaped, and
-            # the last one keeps the run alive for 200 ms more.
-            deadline = time.monotonic() + 60
-            while not files_share(last[1][1], last[1][2]):
-                self.assertIsNone(p.poll(), "the run ended before the kill")
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.005)
+            self.dm_killed_when(lambda: files_share(*pairs[3]),
+                                "--io-threads=1", "-rd", *opts,
+                                self.path("tree"), env=dict(
+                                    WINDOWS, DUPEREMOVE_DEDUPE_DELAY_MS="200"))
         finally:
-            p.send_signal(signal.SIGKILL)
-            p.wait()
             os.chmod(bad, 0o644)
-        self.assertEqual(-signal.SIGKILL, p.returncode)
         self.assertLess(self.watermark(), self.seqs()[bad])
 
         self.dedupe_tree()
         self.assertDmOk()
-        for i in range(pairs):
-            self.assertShared(self.path(f"tree/a{i}"), self.path(f"tree/b{i}"))
+        self.assertShared(self.path("tree/a"), bad)
+        for pair in pairs:
+            self.assertShared(*pair)
         self.assertNothingLeft()
 
     def test_a_failed_file_the_scan_meets_again(self):
@@ -245,11 +239,11 @@ class RetryFailedTest(RetryTest):
 
 @requires_reflink
 class ChangedTargetTest(RetryTest):
-    """The target every window elects is not the file it was any more.
+    """The target of a group is not the file it was any more.
 
-    Each window then settles on a target of its own, like for one that will not
-    open. The runs here scan none of the tree, so no scan rehashes the changed
-    file and takes it out of the group: the dedupe has to.
+    Each part of the group then settles on a target of its own, like for one that
+    will not open. The runs here scan none of the tree, so no scan rehashes the
+    changed file and takes it out of the group: the dedupe has to.
     """
 
     def dedupe_stale(self, env=None):
@@ -265,7 +259,7 @@ class ChangedTargetTest(RetryTest):
         change(target)
         rest = [f for f in files if f != target]
 
-        # Loads run ahead of the group's work, so both windows meet it.
+        # Loads run ahead of the group's work, so several parts meet it.
         self.dedupe_stale(
             env=dict(WINDOWS, DUPEREMOVE_DEDUPE_DELAY_MS="100"))
         self.assertIn("changed since scan", self.out)

@@ -18,7 +18,11 @@ against the working tree - and checks that both give the same result:
 
   - an estimate must return the same (groups, bytes),
   - a loader must return the same members in the same order within each group,
-    because the first member of a group is its dedupe target.
+    because the first member of a group is its dedupe target. The whole files are
+    loaded a group at a time since dbfile_groups.c, and by window of generations
+    before: their members count as one set for all windows, with one target.
+    That pass is C around its SQL, repeated here in Python (measure_file_pass()),
+    which makes it slower than oans: 8.7 instead of 2.7 s on `scattered`.
 
     scripts/bench-queries.py                       # all profiles, all cases
     scripts/bench-queries.py -p fragmented -q count-extents
@@ -53,7 +57,8 @@ REPO = Path(__file__).resolve().parent.parent
 # Where the SQL macros live. A version has some of these: src/dbfile.c held
 # them all until it was split by subject; a missing one is skipped.
 SOURCES = ("src/dbfile.c", "src/dbfile_int.h", "src/dbfile_schema.c",
-           "src/dbfile_load.c", "src/dbfile_maint.c", "src/progress.h")
+           "src/dbfile_load.c", "src/dbfile_groups.c", "src/dbfile_maint.c",
+           "src/progress.h")
 # What the SQL uses from headers this tool does not read: GLib's G_STRINGIFY.
 PRELUDE = """#define STRINGIFY_ARG(x) #x
 #define G_STRINGIFY(x) STRINGIFY_ARG(x)
@@ -67,10 +72,16 @@ PASS_GENERATIONS = 64 * 1024 // GENERATION
 # "count" compares the result row; a loader compares the member sequence of
 # each group, keyed by the columns that make the group.
 LOADERS = {
-    "load-files": ("GET_DUPLICATE_FILES", lambda r: (r[2], r[1])),
     "load-extents": ("GET_DUPLICATE_EXTENTS", lambda r: (r[0], r[3])),
     "load-blocks": ("GET_DUPLICATE_BLOCKS", lambda r: r[0]),
 }
+# The whole files: the statements of dbfile_groups.c, or the one query by window
+# of a version before it.
+FILE_PASS = ("FILE_GROUPS_WALK", "INLINED_FILES", "NEW_FILE_GROUPS",
+             "COUNT_NEW_FILES", "FILE_GROUP_TARGET", "FILE_GROUP_OTHERS")
+FILE_WINDOWS = "GET_DUPLICATE_FILES"
+# start_from_new()
+FEW_NEW_FILES, ALWAYS_FEW, MAX_NEW_KEYS = 16, 16 * 1024, 1024 * 1024
 COUNTS = {
     # (expression for seq_lo > 0, expression for seq_lo == 0), as in
     # dbfile_count_dupe_work(). Newest spelling first: the first pair that
@@ -78,6 +89,8 @@ COUNTS = {
     "count-files": [("COUNT_FILES_WORK_SINCE", "COUNT_FILES_WORK_ALL"),
                     ("COUNT_FILES_WORK(FILES_GROUP_IS_NEW)",
                      'COUNT_FILES_WORK("1")')],
+    # A stopped whole-file pass: the groups behind the first half's.
+    "count-rest": [("COUNT_FILES_REST", "COUNT_FILES_REST")],
     "count-extents": [("COUNT_EXTENTS_WORK_SINCE", "COUNT_EXTENTS_WORK_ALL"),
                       ("COUNT_EXTENTS_WORK(EXTENTS_GROUP_IS_NEW)",
                        'COUNT_EXTENTS_WORK("1")')],
@@ -88,7 +101,7 @@ COUNTS = {
 UPDATES = {"update-poff": ["UPDATE_EXTENT_POFF"],
            "forget-poff": ["FORGET_EXTENT_POFF"]}
 UPDATE_ROWS = 20_000
-QUERIES = list(COUNTS) + list(LOADERS) + list(UPDATES)
+QUERIES = list(COUNTS) + ["load-files"] + list(LOADERS) + list(UPDATES)
 CASES = ["first", "half", "one"]
 SCHEMA = ["CREATE_TABLE_FILES", "CREATE_TABLE_EXTENTS", "CREATE_TABLE_BLOCKS",
           "CREATE_FILES_DEDUPESEQ_INDEX", "CREATE_SEARCH_INDEXES"]
@@ -137,6 +150,7 @@ def expand(source, exprs):
 
 def sql_for(source):
     exprs = [LOADERS[q][0] for q in LOADERS] + SCHEMA + \
+            list(FILE_PASS) + [FILE_WINDOWS] + \
             [e for es in UPDATES.values() for e in es] + \
             [e for pairs in COUNTS.values() for pair in pairs for e in pair]
     return expand(source, exprs)
@@ -239,12 +253,31 @@ def gen_manyfiles(add, n, rnd):
             add.extent(rnd.randbytes(16), i, 0, 4096)
 
 
+def gen_scattered(add, n, rnd):
+    """Half of the files in groups of four, spread over the whole tree.
+
+    The shape on which a window of generations loaded nearly each group again.
+    """
+    order = list(range(n))
+    rnd.shuffle(order)
+    group = [None] * n
+    for k in range(n // 2):
+        group[order[k]] = k // 4
+    pool = [rnd.randbytes(16) for _ in range(n // 8 + 1)]
+    for i in range(1, n + 1):
+        g = group[i - 1]
+        add.file(i, rnd.randbytes(16) if g is None else pool[g], 1,
+                 rnd.randint(1, 3))
+        add.extent(rnd.randbytes(16), i, 0, 4096)
+
+
 # name -> (generator, files at --scale 1)
 PROFILES = {
     "blocks": (gen_blocks, 100_000),
     "fragmented": (gen_fragmented, 64_000),
     "snapshots": (gen_snapshots, 128_000),
     "manyfiles": (gen_manyfiles, 2_000_000),
+    "scattered": (gen_scattered, 2_000_000),
 }
 GEN_VERSION = 1   # bump when a generator changes, so cached hashfiles are rebuilt
 
@@ -353,11 +386,75 @@ def windows(first, last):
         lo += PASS_GENERATIONS
 
 
+def file_groups(db, sql, first, last):
+    """The keys of the groups dbfile_groups.c looks at."""
+    new = db.execute(sql["COUNT_NEW_FILES"], (first, last)).fetchone()[0]
+    few = first and (new <= ALWAYS_FEW or new <= MAX_NEW_KEYS and new <=
+                     db.execute("select count(*) from files").fetchone()[0] //
+                     FEW_NEW_FILES)
+    if few:
+        rows = db.execute(sql["NEW_FILE_GROUPS"],
+                          (b"", 0, first, last)).fetchall()
+        return [(dg, size) for dg, size, n in rows if n > 1]
+    inlined = {i for i, in db.execute(sql["INLINED_FILES"])}
+    keys, at, n, new = [], None, 0, False
+    for dg, size, seq, i in db.execute(sql["FILE_GROUPS_WALK"], (b"", 0)):
+        if (dg, size) != at:
+            if new and n > 1:
+                keys.append(at)
+            at, n, new = (dg, size), 0, False
+        if i not in inlined:
+            n += 1
+            new |= first < seq <= last
+    if new and n > 1:
+        keys.append(at)
+    return keys
+
+
+def measure_file_pass(db, sql, first, last):
+    """The whole-file pass, as read_group() loads each group."""
+    w0, t0 = written(), time.perf_counter()
+    groups = {}
+    for key in file_groups(db, sql, first, last):
+        target = db.execute(sql["FILE_GROUP_TARGET"], key).fetchone()
+        if not target:
+            continue
+        lo = -1 if target[1] > first else first
+        others = db.execute(sql["FILE_GROUP_OTHERS"],
+                            key + (lo, last, target[0])).fetchall()
+        if others:
+            groups[key] = ({target[0]}, {r[0] for r in others})
+    return time.perf_counter() - t0, written() - w0, groups
+
+
+def measure_file_windows(db, sql, first, last):
+    """The same from a version that loads them by window. The targets of a group
+    are a set to show one that has two."""
+    total_t = total_w = 0
+    groups = {}
+    extra = (first,) if "?3" in sql else ()
+    for lo, hi in windows(first, last):
+        t, w, rows = run(db, sql, (lo, hi) + extra)
+        total_t, total_w = total_t + t, total_w + w
+        seen = set()
+        for i, size, dg, *_ in rows:
+            targets, others = groups.setdefault((dg, size), (set(), set()))
+            (others if (dg, size) in seen else targets).add(i)
+            seen.add((dg, size))
+    return total_t, total_w, {k: g for k, g in groups.items() if g[1]}
+
+
 def measure(db, query, sql, first, last):
     """One query over one case. Returns (seconds, temp bytes, result)."""
     if query in COUNTS:
-        t, w, rows = run(db, sql[1 if first == 0 else 0], (first,))
+        args = (first,)
+        if query == "count-rest":
+            args += (last, b"\x80" + bytes(15), 0)
+        t, w, rows = run(db, sql[1 if first == 0 else 0], args)
         return t, w, tuple(rows[0])
+    if query == "load-files":
+        return (measure_file_pass if isinstance(sql, dict) else
+                measure_file_windows)(db, sql, first, last)
     key = LOADERS[query][1]
     total_t = total_w = 0
     groups = []
@@ -403,6 +500,8 @@ def describe(result, query):
         return f"{result[0]} rows"
     if query in COUNTS:
         return f"{result[0]} groups"
+    if query == "load-files":
+        return f"{sum(1 + len(others) for _, others in result.values())} files"
     return f"{sum(len(m) for g in result for m in g.values())} rows"
 
 
@@ -443,6 +542,10 @@ def main():
             return None
         if q in UPDATES:
             return next((table[e] for e in UPDATES[q] if table[e]), None)
+        if q == "load-files":
+            if all(table[e] for e in FILE_PASS):
+                return {e: table[e] for e in FILE_PASS}
+            return table[FILE_WINDOWS]
         return table[LOADERS[q][0]]
 
     cases = args.case or CASES

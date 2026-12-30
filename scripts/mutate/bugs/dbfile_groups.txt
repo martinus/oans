@@ -1,0 +1,316 @@
+# file: src/dbfile_groups.c
+#
+# The whole-file pass: which groups it finds, what it loads of each, and what
+# goes into which chunk.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dbfile_groups.txt
+#
+# A group it misses, or half of one, is a copy that stays: the run exits 0 and no
+# later run looks there again. The tests are in tests/unit/test_dbfile_groups.c;
+# test_file_groups_every_way_loads_each_group_once compares the pass with a
+# model in C, so it catches most of these. The election itself is dbfile_int.txt's.
+
+# ------------------------------------------------- bugs the window loader had
+
+# an inlined file is loaded as a duplicate member
+# oans stores no extents for an inlined file and the kernel declines to
+# deduplicate it, so every group formed around one is work that can only fail.
+<<<
+"and dedupe_seq > ?3 and dedupe_seq <= ?4 and id <> ?5 "		\
+"and not (flags & 1);"
+===
+"and dedupe_seq > ?3 and dedupe_seq <= ?4 and id <> ?5;"
+>>>
+
+# a group's first member is not its target
+# The order the rows are handed over in *is* the election (#197):
+# insert_extent_list_free() appends, and the dedupe takes the first one. Every
+# run may then pick a different one, and the copies never converge on one
+# physical extent. Caught by test_dbfile_file_rows_come_target_first_then_by_id
+# and others.
+<<<
+		qsort(to->data + size, to->len - 1, size, cmp_u64);
+===
+		qsort(to->data, to->len, size, cmp_u64);
+>>>
+
+# a whole-file target new this run leaves the older copies where they are
+# #272. The older copies were deduped onto the previous target in an earlier
+# run. Loaded as the new target alone nothing moves them, and no later run loads
+# the group again. Caught by
+# test_a_new_whole_file_target_takes_the_older_copies_with_it too.
+<<<
+	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
+===
+	sqlite3_bind_int64(others, 3, (int64_t)p->seq_lo);
+>>>
+
+# a group is loaded whose target has nothing to move onto it
+# A group of one, which push_results() skips: up to 1.16.0 a line each on a
+# first scan, for every group whose target was alone in its window. Caught by
+# test_file_groups_a_split_group_starts_over_without_its_target.
+<<<
+	if (p->group->len < 2)
+		return 0;
+===
+	if (p->group->len < 1)
+		return 0;
+>>>
+
+# ------------------------------------------------- not shipped
+#
+# Each a way the pass could go wrong, written with it.
+
+# the rows of a group come in the order of the index
+# The report lists them so, and it changed with the number of extents. Caught by
+# test_dbfile_file_rows_come_target_first_then_by_id.
+<<<
+		qsort(to->data + size, to->len - 1, size, cmp_u64);
+===
+>>>
+
+# the older copies are always loaded
+# Each run then goes over all that is deduped already.
+<<<
+	sqlite3_bind_int64(others, 3, p->target_new ? -1 : (int64_t)p->seq_lo);
+===
+	sqlite3_bind_int64(others, 3, -1);
+>>>
+
+# a new file has the rows of its group's older members read
+# A million rows all over the table for one new file. Caught by
+# test_file_groups_a_new_file_reads_no_rows_of_its_old_group.
+<<<
+"and dedupe_seq > ?3 and dedupe_seq <= ?4 and id <> ?5 "		\
+"and not (flags & 1);"
+===
+"and (dedupe_seq + (flags & 0)) > ?3 and dedupe_seq <= ?4 and id <> ?5 "	\
+"and not (flags & 1);"
+>>>
+
+# the walk takes a group for new because a file before it was
+# As the next one, two lookups for a group that has no work. Caught by
+# test_file_groups_only_groups_with_work_cost_a_lookup.
+<<<
+	while (!ret && p->walk_at == SQLITE_ROW) {
+		bool any_new = false;
+===
+	bool any_new = false;
+	while (!ret && p->walk_at == SQLITE_ROW) {
+>>>
+
+# the walk counts the inlined files
+# Each group of them then costs two lookups, 2.4 s on 2M files. Caught by
+# test_file_groups_only_groups_with_work_cost_a_lookup.
+<<<
+			if (!is_inlined(p, sqlite3_column_int64(p->walk, 3))) {
+===
+			if (true) {
+>>>
+
+# a bitmap for any id
+# A row id is up to 2^63 (a damaged file). Caught by
+# test_file_groups_only_groups_with_work_cost_a_lookup.
+<<<
+		if (id < 0 || id > MAX_INLINED_ID)
+===
+		if (id < 0 || id > 2 * MAX_INLINED_ID)
+>>>
+
+# the walk's place moves under its statement
+# As first written: the key was bound where the walk keeps its own, so the
+# statement compared with a key that ran ahead of it, and lost the rows of every
+# group after the first chunk's. Caught by
+# test_file_groups_every_way_loads_each_group_once.
+<<<
+				    SQLITE_TRANSIENT);
+===
+				    SQLITE_STATIC);
+>>>
+
+# the walk starts over in every chunk
+# The pass then has no end. Caught by
+# test_file_groups_every_way_loads_each_group_once.
+<<<
+		ret = bind_key(p->walk, &p->at);
+===
+		ret = bind_key(p->walk, &(struct file_group_key){0});
+>>>
+
+# the walk's snapshot lives as long as the pass
+# #261's bug, in a new reader: the WAL then grows by all the phase writes. Caught
+# by test_file_groups_nothing_is_open_between_two_chunks.
+<<<
+	sqlite3_reset(p->walk);
+	p->walk_at = SQLITE_OK;
+	if (snapshot
+===
+	if (snapshot
+>>>
+
+# a new file's group is taken for a small one by its new files only
+# The names of a large group are then all in memory at once. Harmless otherwise.
+# Caught by test_file_groups_every_way_loads_each_group_once by the chunk size.
+<<<
+"	where m.digest = f.digest and m.size = f.size) "		\
+===
+"	where m.digest = f.digest and m.size = f.size and m.id = f.id) + 1 "	\
+>>>
+
+# a split group forgets its target in the second part
+<<<
+	ret = dbfile_get_file_row(p->db, id[0], add_member, p);
+	if (!ret && !p->group->len)
+===
+	if (p->split == 1)
+		ret = dbfile_get_file_row(p->db, id[0], add_member, p);
+	else
+		ret = 0;
+	if (!ret && !p->group->len && p->split == 1)
+>>>
+
+# a split group goes on without a target that was deleted
+# Its last parts then settle on members of their own. Caught by
+# test_file_groups_a_split_group_starts_over_without_its_target.
+<<<
+	if (!ret && !p->group->len)
+===
+	if (false)
+>>>
+
+# a split group starts over without the older members that were on their way
+# The first target was new, so some of them are on its storage and the others not
+# yet. The next one is old: by its generation alone only new members load, and
+# the older ones stay on two storages for good. Caught by
+# test_file_groups_the_older_members_follow_a_target_that_went.
+<<<
+	p->target_new |= seq > p->seq_lo;
+===
+	p->target_new = seq > p->seq_lo;
+>>>
+
+# a group after one with a new target loads its older members too
+# They are FIEMAPed again on every run that meets the group. Caught by the same
+# test.
+<<<
+			p->target_new = false;
+===
+			;
+>>>
+
+# a split group is done with its first part
+# The mark names the last group that is done. Caught by
+# test_file_groups_a_split_group_keeps_its_target.
+<<<
+		if (!p->split) {
+			p->done = p->at;
+			p->any_done = true;
+		}
+===
+		p->done = p->at;
+		p->any_done = true;
+>>>
+
+# a group that just fits is split
+# Caught by test_file_groups_a_split_group_keeps_its_target.
+<<<
+			ret = read_group(p, rows - 1 > p->max_members);
+===
+			ret = read_group(p, rows > p->max_members);
+>>>
+
+# a full chunk is the last one
+<<<
+	*more = !ret && loaded >= p->max_members;
+===
+	*more = !ret && loaded > p->max_members;
+>>>
+
+# a rerun walks all groups for a few new files
+# Caught by test_file_groups_start_from_the_new_files_when_they_are_few.
+<<<
+	return new_files <= ALWAYS_FEW ||
+	       (new_files <= MAX_NEW_KEYS &&
+		new_files <= files / FEW_NEW_FILES);
+===
+	return new_files <= files / FEW_NEW_FILES;
+>>>
+
+# the lookups are used whatever the number of new files
+# Memory with the tree, and slower than the walk. Caught by the same test.
+<<<
+	return new_files <= ALWAYS_FEW ||
+	       (new_files <= MAX_NEW_KEYS &&
+		new_files <= files / FEW_NEW_FILES);
+===
+	return true;
+>>>
+
+# a failed read of a group's members reads as its end
+# The group then goes without them, the run exits 0 and the watermark moves past
+# them. Caught by test_file_groups_a_failed_query_fails_the_pass.
+<<<
+	perror_sqlite(ret, "reading a whole-file group");
+	return ret;
+===
+	perror_sqlite(ret, "reading a whole-file group");
+	return 0;
+>>>
+
+# a large old group with one new member is not loaded
+# It goes by its number of rows, though only two load, so it has ids and no part
+# yet; nor is a split group that starts over with two members. Caught by
+# test_file_groups_a_split_group_keeps_its_target and
+# test_file_groups_a_split_group_starts_over_without_its_target.
+<<<
+	p->split = p->ids->len > 1;
+===
+	p->split = p->ids->len > 2;
+>>>
+
+# ------------------------------------------- the rest of a stopped pass, not shipped
+
+# the rest of a pass begins at its first group
+# Costs time on every run after an interrupt. Caught by
+# test_file_groups_the_rest_of_a_pass.
+<<<
+		.max_members = max_members, .at = fp->after,
+===
+		.max_members = max_members,
+>>>
+
+# the look for the new files' groups starts over
+# As the last one, but only in a run with few new files. Caught by the same test.
+<<<
+"and (+f.digest, f.size) > (?1, ?2) "					\
+===
+"and (?1 is not null or ?2) "						\
+>>>
+
+# the rest of a pass has the group it begins behind once more
+# Caught by the same test.
+<<<
+"and (+f.digest, f.size) > (?1, ?2) "					\
+===
+"and (+f.digest, f.size) >= (?1, ?2) "					\
+>>>
+
+# a split group whose second target is new too forgets the first one's older members
+# Not shipped. Caught by
+# test_file_groups_the_older_members_follow_a_target_that_went.
+<<<
+	p->target_new |= seq > p->seq_lo;
+===
+	p->target_new ^= seq > p->seq_lo;
+>>>
+
+# the older members do not follow a target scanned after the stopped pass
+# Not shipped. Stopped again before the pass after it, the new ones are on that
+# target, one of them is elected next, and the older ones stay where they are for
+# good. Caught by test_file_groups_the_rest_of_a_pass and
+# test_unfinished_pass.py::test_the_files_of_earlier_runs_follow_a_target_scanned_since.
+<<<
+	p->target_new |= seq > p->seq_lo;
+===
+	p->target_new |= is_new(p, seq);
+>>>

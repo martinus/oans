@@ -8,14 +8,16 @@ as the twins' extents, and the extent loader leaves the twins out of every
 extent group (FILEDUP_MEMBER), so that extent is in no group: it is a nondupe
 extent as soon as the twins' extent rows are ignored.
 
-The whole-file dedupe deletes the twins' extent rows when it commits, and it
-runs on the dedupe workers while the producer loads and searches the same
-window. The nondupe query used to ignore whole-file membership, so it answered
-by whether that commit had happened yet: about one fresh run in ten searched
-before it, saw the third file's extent as shared, and never deduped it.
+The whole-file dedupe deletes the extent rows of the twin it moves when it
+commits, and it used to run while the producer loaded and searched the same
+window. The nondupe query ignored whole-file membership, so it answered by
+whether that commit had happened yet: about one fresh run in ten searched before
+it, saw the third file's extent as shared, and never deduped it.
 
-DUPEREMOVE_DEDUPE_DELAY_MS holds every dedupe worker back, so the whole-file
-group commits only after the search: the losing order, every time.
+Now all whole-file groups are done before the first search
+(DUPEREMOVE_DEDUPE_DELAY_MS holds them back), but the target keeps its extent
+rows (#469), so a query that ignores the membership still loses the file, in
+every run.
 """
 
 import os

@@ -3,7 +3,7 @@
  *
  * The dedupe phase's worker pool and its batches: a worker dedupes one group
  * (dedupe_plan.c) and reports it; the producer admits, seals and reaps the
- * batches in generation order.
+ * batches in the order they were sealed.
  *
  * Copyright (C) 2014 SUSE.  All rights reserved.
  *
@@ -173,13 +173,10 @@ static void dedupe_worker_body(void *priv)
 	struct dupe_extents *dext = item->dext;
 	struct dedupe_batch *batch = item->batch;
 	struct dedupe_queue *q = batch->queue;
-	bool whole_file = item->whole_file;
 
 	/* Before anything below reads the group. */
 	ownership_check(dext->de_owner == DEXT_WORKER,
 			"L1: a worker runs only a group pushed to it");
-	struct results_tree *res = whole_file ? &batch->res_files
-					      : &batch->res_extents;
 	/*
 	 * The row shows the group from the claim on: its first member as the
 	 * (provisional) target and, as the work total, the data the kernel has
@@ -206,8 +203,8 @@ static void dedupe_worker_body(void *priv)
 	 * run rather than work through the rest of the batch, which can hold
 	 * thousands of groups - a stop that takes minutes is killed by
 	 * systemd's TimeoutStopSec. The group stays in the results tree, which
-	 * the reap frees, and the batch is marked so its generation is not
-	 * counted as done: the watermark is what makes the next run load it.
+	 * the reap frees, and the batch is marked so that no watermark passes
+	 * it: that is what makes the next run load it.
 	 * Its work is credited so the bar does not stall below the total.
 	 */
 	if (interrupted()) {
@@ -220,7 +217,8 @@ static void dedupe_worker_body(void *priv)
 		return;
 	}
 
-	extent_dedupe_worker(q->env, dext, &gp, whole_file, res, &fiemap_bytes);
+	extent_dedupe_worker(q->env, dext, &gp, batch->whole_file, &batch->res,
+			     &fiemap_bytes);
 
 	/*
 	 * Settle up the byte bar: credit whatever work never reached the kernel
@@ -260,15 +258,14 @@ static void dedupe_worker(void *priv, void *queue)
 }
 
 struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
-					      unsigned int seq_hi)
+					      bool whole_file)
 {
 	struct dedupe_batch *b = calloc(1, sizeof(*b));
 
 	abort_on(!b);	/* OOM; calloc zeroed outstanding, state LOADING */
-	init_results_tree(&b->res_files);
-	init_results_tree(&b->res_extents);
+	init_results_tree(&b->res);
+	b->whole_file = whole_file;
 	b->held = g_ptr_array_new();
-	b->seq_hi = seq_hi;
 	INIT_LIST_HEAD(&b->list);
 	b->queue = q;
 	ownership_check(q->open_batch == NULL,
@@ -278,7 +275,7 @@ struct dedupe_batch *dedupe_queue_begin_batch(struct dedupe_queue *q,
 }
 
 /* Reap a completed batch (producer thread): commit its rows (the sink's flush),
- * advance the durable watermark, then free its results trees and drop its
+ * advance the durable watermarks, then free its results tree and drop its
  * filerec refs. */
 static void free_batch(struct dedupe_batch *b)
 {
@@ -316,7 +313,7 @@ static void free_batch(struct dedupe_batch *b)
 	 * Every group of the batch has returned from commit_group() (its
 	 * worker's decrement, which the reap observed, came after), but the
 	 * sink may still hold their rows in an open transaction: commit them
-	 * before the watermark can name the batch's generations. Also when the
+	 * before a watermark can pass the batch. Also when the
 	 * watermark is frozen: an interrupted run keeps the rows of the groups
 	 * it finished.
 	 */
@@ -327,10 +324,9 @@ static void free_batch(struct dedupe_batch *b)
 	if (b->cut_short)
 		q->watermark_frozen = true;
 	if (q->batch_complete_cb && !q->watermark_frozen)
-		q->batch_complete_cb(q->batch_complete_ctx, b->seq_hi);
+		q->batch_complete_cb(q->batch_complete_ctx, &b->mark);
 
-	free_results_tree(&b->res_files);
-	free_results_tree(&b->res_extents);
+	free_results_tree(&b->res);
 	for (i = 0; i < b->held->len; i++)
 		filerec_put(g_ptr_array_index(b->held, i));
 	g_ptr_array_free(b->held, TRUE);
@@ -339,8 +335,8 @@ static void free_batch(struct dedupe_batch *b)
 }
 
 /*
- * Reap completed batches from the front of the in-flight FIFO, in generation
- * order, advancing dedupe_seq only as far as a fully-completed prefix. Called
+ * Reap completed batches from the front of the in-flight FIFO, in seal order,
+ * advancing the watermarks only as far as a fully-completed prefix. Called
  * with producer_mutex held; drops it around the per-batch teardown (which does
  * DB I/O) and re-takes it. Producer thread only.
  */
@@ -375,13 +371,16 @@ void dedupe_queue_await_slot(struct dedupe_queue *q)
 	g_mutex_unlock(&q->producer_mutex);
 }
 
-/* Finish a batch: mark it sealed, enqueue it in generation order, and reap it
- * (and any earlier ready batch) if it is already complete. */
-void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b)
+/* Finish a batch: enqueue it, and reap it (and any earlier ready batch) if it
+ * is already complete. `mark` comes only now: how far the phase is with a batch
+ * is known after its load. */
+void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b,
+			     struct dedupe_mark mark)
 {
 	ownership_check(q->open_batch == b && b->state == BATCH_LOADING,
 			"a batch is sealed once, after its begin");
 	q->open_batch = NULL;
+	b->mark = mark;
 	g_mutex_lock(&q->producer_mutex);
 	b->state = BATCH_SEALED;
 	list_add_tail(&b->list, &q->inflight_batches);
@@ -392,11 +391,10 @@ void dedupe_queue_seal_batch(struct dedupe_queue *q, struct dedupe_batch *b)
 
 /*
  * One pool for the whole phase. on_complete is invoked (producer thread) as
- * each batch is reaped, in generation order, to advance the durable dedupe_seq
- * watermark.
+ * each batch is reaped, in seal order, to advance the durable watermarks.
  */
 void dedupe_queue_open(struct dedupe_queue *q,
-		       void (*on_complete)(void *ctx, unsigned int seq_hi),
+		       dedupe_complete_fn on_complete,
 		       void *on_complete_ctx,
 		       struct dedupe_env *env, unsigned int nthreads)
 {
@@ -455,8 +453,8 @@ void dedupe_queue_drain(struct dedupe_queue *q)
 }
 
 /*
- * Drain every in-flight batch (reaping in generation order so the watermark
- * lands on the last completed generation), then tear down the pool.
+ * Drain every in-flight batch (reaping in order, so the watermarks land on the
+ * last completed batch), then tear down the pool.
  */
 void dedupe_queue_close(struct dedupe_queue *q)
 {

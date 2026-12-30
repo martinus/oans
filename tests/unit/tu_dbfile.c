@@ -11,12 +11,16 @@
  * #included into exactly one TU. Splitting them would mean exiling that test
  * to a file it does not belong in.
  */
+/* So few that a test can have more new files. */
+#define	ALWAYS_FEW	4
+
 #include "suite.h"
 
 #include "dbfile_core.c"
 #include "dbfile_schema.c"
 #include "dbfile_store.c"
 #include "dbfile_load.c"
+#include "dbfile_groups.c"
 #include "dbfile_history.c"
 #include "dbfile_maint.c"
 #include "dbfile_report.c"
@@ -48,6 +52,7 @@ static void rt_unlock(GMutex *m);
 #include "test_results_tree_lock.c"
 #include "test_memstats.c"
 #include "test_dbfile.c"
+#include "test_dbfile_groups.c"
 #include "test_dedupe_load.c"
 #include "test_dbfile_report.c"
 #include "test_dbfile_scan.c"

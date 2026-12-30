@@ -32,7 +32,6 @@ struct stmts {
 	sqlite3_stmt *load_filerec;
 	sqlite3_stmt *get_duplicate_blocks;
 	sqlite3_stmt *get_duplicate_extents;
-	sqlite3_stmt *get_duplicate_files;
 	sqlite3_stmt *get_nondupe_extents;
 	sqlite3_stmt *delete_file;
 	sqlite3_stmt *delete_file_by_id;
@@ -67,8 +66,9 @@ struct dbhandle {
 	 */
 	bool inmem;
 	/*
-	 * files.path_hash is csum_path_clustered(), not csum_path(): the file's
-	 * format is 5.1. Set at open; whatever binds a path hash asks it.
+	 * files.path_hash is csum_path_clustered(), not csum_path()
+	 * (dbfile_config.path_hash). Set at open; whatever binds a path hash
+	 * asks it.
 	 */
 	bool clustered_paths;
 };
@@ -85,7 +85,7 @@ struct dbhandle {
 
 /*
  * True when file F is a member of a whole-file dup group (scanned, same
- * digest+size, >1 member) - the same membership GET_DUPLICATE_FILES tests.
+ * digest+size, >1 member), which the whole-file pass loads (dbfile_groups.c).
  * Whole-file dedupe remaps their extents, and leaves the rows of some of them
  * in place for the day they have no copy (FILE_EXTENTS_KEPT), so both the extent
  * loader (GET_DUPLICATE_EXTENTS) and the pending-work byte count
@@ -144,7 +144,7 @@ _Static_assert(FILE_RO_SUBVOL == 2 && FILE_HAS_HOLE == 1024,
 
 /*
  * Column COL (not null) of the target of the group that row G is in; an inlined
- * file is no member. For the loader (GET_DUPLICATE_FILES) and the estimate.
+ * file is no member. For the loader (dbfile_groups.c) and the estimate.
  *
  * Two lookups in the order of FILES_TARGET_ORDER, each the first row of an index
  * (dbfile_maint.c): the read-only files and those with a hole, few or none, in
@@ -231,6 +231,9 @@ uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
  * "empty".
  */
 int dbfile_query_i64(sqlite3 *db, const char *sql, int64_t *out);
+/* The first column of a prepared `select count(*)`, which is reset; an error is
+ * printed. */
+int dbfile_count_rows(sqlite3_stmt *stmt, uint64_t *num);
 
 int dbfile_begin_trans(sqlite3 *db);
 int dbfile_exec(sqlite3 *db, const char *sql);

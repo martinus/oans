@@ -775,7 +775,8 @@ static void put_details(const struct progress_state *ps, struct fields *f)
 
 		put_field(ps, f, "%s%s%s / ~%s groups", col_bold, group_u64(done),
 			  col_reset, group_u64(total));
-		if (ps->dd.batches > 1)
+		/* Not in the whole-file pass, which goes before the windows. */
+		if (ps->dd.batch && ps->dd.batches > 1)
 			put_field(ps, f, "batch %u/%u", ps->dd.batch,
 				  ps->dd.batches);
 		if (st)

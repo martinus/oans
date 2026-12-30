@@ -856,7 +856,7 @@ static void deduped_files_left_alone(unsigned int known)
 	scratch_make(dir, "lone");
 	rb_init(&fs);
 	fs.params.hash.extent_hashes = true;
-	fs.watermark = 7;
+	fs.top_seq = 7;
 	mu_check(!dbfile_create_search_indexes(db));
 	/* All rows first: an older binary's gets its bits written during the
 	 * scan, and the open batch would lock this handle out. */
@@ -951,7 +951,7 @@ MU_TEST(test_a_lone_file_that_kept_its_extents_is_not_hashed) {
 	scanw_close(fs.writer);
 	fs.writer = scanw_open(path);
 	fs.params.hash.extent_hashes = true;
-	fs.watermark = 7;
+	fs.top_seq = 7;
 	for (int i = 0; i < N; i++) {
 		__scan_file(&fs, row[i].filename, db, &st[i]);
 		file_cleanup(&row[i]);

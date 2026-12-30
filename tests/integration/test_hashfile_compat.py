@@ -10,7 +10,8 @@ current binary to are in .claude/rules/hashfile-schema.md:
   oans) one, and refuses another program's - always leaving it byte for byte;
 - a scan upgrades a branded file additively: every row stays, the schema
   becomes the golden one (tests/unit/golden/hashfile-schema.txt), and a second
-  run changes nothing. It stays the 5.0 file it is, with 5.0's path hashes;
+  run changes nothing. The file is a 5.1 one from then on, with a note that it
+  keeps 5.0's path hashes. -R and --prune-block-hashes leave it a 5.0 one;
 - a scan rebuilds an unbranded file from scratch and refuses a foreign one.
 
 The unit test test_dbfile_the_format_matches_the_golden_file pins the format a
@@ -243,10 +244,14 @@ class CompatChecks:
             rows, cols = old
             new, _ = self.rows(table, cols)
             if table == "config":
-                # The run's own counter; every other key keeps its value.
-                rows = [r for r in rows if r[0] != "dedupe_sequence"]
+                # The run's own counter, and the version; every other key
+                # keeps its value.
+                rows = [r for r in rows if r[0] not in
+                        ("dedupe_sequence", "version_minor")]
                 new = [r for r in new if r[0] != "dedupe_sequence"]
                 self.assertLessEqual(set(rows), set(new), "a config key changed")
+                self.assertLessEqual({("version_major", 5), ("version_minor", 1),
+                                      ("path_hash_type", "plain")}, set(new))
             elif table == "run_history":
                 self.assertEqual(rows, new[:len(rows)], "old runs changed")
                 self.assertEqual(len(rows) + 1, len(new), "this run recorded")
@@ -266,6 +271,8 @@ class CompatChecks:
             "same structure, different spelling: does an ALTER TABLE in "
             "create_tables() word a column unlike its CREATE TABLE?")
         self.check_second_run_is_a_no_op()
+        self.assertEqual("5.1", json.loads(self.dm("--json"))["format"])
+        self.assertRegex(self.dm("--stats"), r"format\s+5\.1  \(oans\)")
 
     def marked(self, fileid):
         """The bits a run adds to an older binary's row: what it checked, and
@@ -347,10 +354,26 @@ class UpgradeChecks(CompatChecks):
             "select ino from files where filename like '%/unique'"))
 
     def test_a_row_is_removed_by_its_path(self):
+        """Before a scan has upgraded the file, which -R does not, and after."""
         self.dm("-R", os.path.join(self.root, "unique"))
         self.assertDmOk()
         self.assertEqual(["dup-a", "dup-b"], sorted(
             os.path.basename(n) for n in self.path_hashes()))
+        self.dm("--prune-block-hashes")
+        self.assertDmOk()
+        self.assertEqual(0, self.hf_config("version_minor"))
+        self.assertEqual(0, self.hf_count(
+            "config where keyname = 'path_hash_type'"))
+
+        self.read_write_run()
+        self.assertDmOk()
+        self.assertEqual(1, self.hf_config("version_minor"))
+        for name in ("unique", "dup-a"):
+            self.dm("-R", os.path.join(self.root, name))
+            self.assertDmOk()
+        self.assertEqual(["dup-b"], [
+            os.path.basename(n) for n in self.path_hashes()])
+        self.assertEqual("plain", self.hf_config("path_hash_type"))
 
 
 class DedupedPairChecks(UpgradeChecks):

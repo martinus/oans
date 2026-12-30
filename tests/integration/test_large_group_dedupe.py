@@ -44,7 +44,7 @@ class LargeGroupDedupeTest(DuperemoveTest):
     def _last_group_member(self):
         """The path of the member dedupe_extent_list() visits last.
 
-        GET_DUPLICATE_FILES orders a group `is_target desc, f.id`, and the
+        A group is loaded with the target first and the others by id, and the
         target is elected by fewest extents then lowest id - so with uniform
         files the last member is simply the highest id. Reading it back beats
         assuming a name, because ids follow the order files finish hashing.

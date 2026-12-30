@@ -51,3 +51,11 @@ opt_run_dedupe	1
 opt_skip_readonly_subvols	0
 opt_skip_zeroes	0
 scan_config	1
+
+[config: added by an unfinished whole-file pass]
+file_pass_digest	X'A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5'
+file_pass_sequence	9
+file_pass_size	12288
+
+[config: added by a scan of a 5.0 file]
+path_hash_type	'plain'

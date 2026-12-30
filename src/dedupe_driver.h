@@ -35,6 +35,8 @@
 #define PASS_LEFT_OUT	UINT_MAX	/* above every generation: never due */
 struct pass_starts {
 	unsigned int	files, extents, blocks;
+	/* The whole-file pass of an earlier run, which this one finishes. */
+	struct dbfile_unfinished unfinished;
 };
 
 /*
@@ -47,7 +49,8 @@ struct dedupe_driver {
 	 * The hashfile's config, which the run writes back: the locked
 	 * filesystem after the scan, and the dedupe watermarks (dedupe_seq:
 	 * generations at or below it are deduped; extent_seq and block_seq for
-	 * those two passes) as batches finish.
+	 * those two passes; and the place of a whole-file pass that is not
+	 * finished) as batches finish.
 	 */
 	struct dbfile_config	config;
 	/* Taken from the config before the dedupe phase, which moves that. */
@@ -63,11 +66,12 @@ struct dedupe_driver {
 	 */
 	struct dbhandle		*write_db;
 	/*
-	 * The lower bound of the first generation window whose load failed,
-	 * when one did. A batch whose loader stopped partway still reaps, and
-	 * moving the watermark past it would leave its groups unloaded until
-	 * their files change (#288): the watermark stops at the failed window,
-	 * and the next run loads it again. Producer thread only, like the
+	 * The lowest generation bound a failed load left undone, when one did:
+	 * where its window began, or the whole-file pass. A batch whose loader
+	 * stopped partway still reaps, and moving a watermark past it would
+	 * leave its groups unloaded until their files change (#288): extents
+	 * and blocks stop here, a failed whole-file pass moves nothing, and the
+	 * next run loads that again. Producer thread only, like the
 	 * watermark callback. A flag beside the value, because on a first scan
 	 * the bound is generation 0.
 	 */
@@ -112,7 +116,8 @@ int scan_files(struct dedupe_driver *dd, struct filescan *fs,
 
 /*
  * After the scan: prune deleted files, build the search indexes, then dedupe
- * (-d) or print the duplicates, a window of generations at a time. A run
+ * (-d) or print the duplicates: first the identical files, then what the others
+ * have in common, a window of generations at a time. A run
  * that would print none of it (-q without -d or -v) stops after the prune. *report
  * is filled only when the dedupe phase ran. Answers 0, or -1 when a load or a
  * write of the dedupe phase failed.

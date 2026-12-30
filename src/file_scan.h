@@ -153,10 +153,10 @@ struct filescan {
 	unsigned int		read_ticks;	/* files since the last look */
 
 	/*
-	 * Generations: the stored dedupe watermark, the generation the next file
+	 * Generations: the highest one a dedupe was at, the one the next file
 	 * gets, and how many files it already holds (scan_next_seq()).
 	 */
-	unsigned int		watermark;
+	unsigned int		top_seq;
 	unsigned int		seq;
 	unsigned int		counter;
 
@@ -185,13 +185,13 @@ struct filescan {
 
 /*
  * Set up a scan with `p` (copied): the writer, the exclude set, the hashing
- * workers. `dedupe_seq` is the hashfile's dedupe watermark: generations at or
- * below it are deduped, and the scan stamps new files with the generation
+ * workers. `top_seq` is the hashfile's dbfile_config_top_seq(): a dedupe has
+ * been at the generations up to it, and the scan stamps new files with those
  * after it. Answers nonzero, with nothing set up, when the hashfile cannot be
  * opened for writing.
  */
 int filescan_init(struct filescan *fs, const struct filescan_params *p,
-		  unsigned int dedupe_seq);
+		  unsigned int top_seq);
 void filescan_free(struct filescan *fs);
 
 /* Free what filescan_free() left for the prune. Safe to call twice. */

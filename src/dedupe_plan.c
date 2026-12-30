@@ -97,8 +97,8 @@ static void add_shared_extents_post(const struct dedupe_io_ops *io,
  * why (#186).
  *
  * 0 means it is not known where the range is, or that it is in several places:
- * whole-file groups load that way (GET_DUPLICATE_FILES has no fiemap to draw
- * on) and lean entirely on the exact check.
+ * whole-file groups load that way (the scan stores no address for a whole file)
+ * and lean entirely on the exact check.
  */
 static bool plan_cull_by_poff(const struct extent *target,
 			      const struct extent *member)
@@ -149,11 +149,11 @@ static void cull_by_poff(struct dupe_extents **ret_dext,
  * is pointed at - is the group's *first* member: the cull culls against it, and
  * elect_target() takes it unless it cannot be used at all.
  *
- * Nothing in this file ranks the members. GET_DUPLICATE_FILES does, ranking
- * each group by FILES_TARGET_ORDER (dbfile_int.h) and sorting that member
- * first. Its columns are fixed at scan time, so every window elects the same
- * target and the copies converge on one physical extent instead of one cluster
- * per pass (#197).
+ * Nothing in this file ranks the members. The whole-file loader does
+ * (dbfile_groups.c), by FILES_TARGET_ORDER (dbfile_int.h), and hands that member
+ * over first. Its columns are fixed at scan time, so every run, and every part
+ * of a group that is loaded in several, elects the same target and the copies
+ * converge on one physical extent instead of one cluster per part (#197).
  *
  * Why fragmentation is part of that order: deduping every copy against a
  * fragmented target makes each copy inherit that fragmentation - one extent-tree
@@ -280,7 +280,7 @@ struct group_plan {
 	 * repeats allowed): every member an error kept from being deduped,
 	 * refused ones included. retry_all adds the whole group: its target
 	 * failed, or is not the file it was, so its members may now sit on
-	 * another one than the group's members of other windows, and only a run
+	 * another one than the group's members of other batches, and only a run
 	 * that loads them all together merges them. That ends once the target
 	 * opens again or is out of the group, which a changed one is at once:
 	 * its row is dropped.
@@ -309,7 +309,7 @@ struct group_plan {
 #endif
 
 /*
- * Whether the target is the one every window elects for the group. Another one
+ * Whether the target is the one the loader elected for the group. Another one
  * (that one failed, or was refused for some members) is on trial for this run
  * only: the next target moves it.
  */
@@ -577,7 +577,7 @@ static void account_skip(struct group_plan *plan, const struct member_plan *p,
 		return;
 	}
 
-	/* The group's target, which every window elects. */
+	/* The group's target, the same in every batch with a part of it. */
 	if (member == list_first_entry(&member->e_parent->de_extents,
 				       struct extent, e_list))
 		plan->retry_all = true;
@@ -1237,9 +1237,9 @@ int dedupe_extent_list(struct dedupe_env *env, struct dupe_extents *dext,
 	 * to it, so nothing may reorder the list from here on.
 	 *
 	 * Whole-file groups get their target elected by the loader, from data
-	 * fixed at scan time, so that every generation window picks the same
-	 * one; electing it here from a live fiemap made windows disagree and
-	 * strand a cluster (#197). See GET_DUPLICATE_FILES.
+	 * fixed at scan time, so that every part of a group and every run picks
+	 * the same one; electing it here from a live fiemap made them disagree
+	 * and strand a cluster (#197). See dbfile_groups.c.
 	 *
 	 * The cull frees dext once fewer than two members are left; the caller
 	 * is then told not to reference it any more.
