@@ -523,7 +523,7 @@ def run_once(cmd: list[str], env: dict[str, str], cold: bool) -> Sample:
 
 # --------------------------------------------------------------------------- #
 # --stats: the `scan-stats:` lines DUPEREMOVE_SCAN_STATS=1 prints (src/report.c,
-# src/dbfile_scan.c, src/dedupe_driver.c), read generically so a new counter
+# src/dbfile_scan.c, src/dedupe_stream.c), read generically so a new counter
 # needs no change here. Each number gets a dotted key: the line's first word,
 # the segment's leading words after a `;` or `,` (or its first field), the field
 # before a `(`, then the field's name or, for a bare number, the word next to it:

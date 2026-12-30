@@ -2,7 +2,7 @@
 paths:
   - "src/progress*.{c,h}"
   - "src/{run_dedupe,dedupe_plan,dedupe_queue}.c"
-  - "src/dedupe_driver.c"
+  - "src/{dedupe_driver,dedupe_stream,dedupe_marks,scan_phase}.c"
   - "tests/integration/test_progress_bytes.py"
   - "tests/integration/test_progress_json.py"
   - "src/layout_copy.c"

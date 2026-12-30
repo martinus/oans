@@ -8,7 +8,7 @@ paths:
   - "src/scan_seen.c"
   - "src/scan_hash.c"
   - "src/oans.c"
-  - "src/dedupe_driver.c"
+  - "src/{dedupe_driver,dedupe_marks,dedupe_stream,scan_phase}.c"
   - "tests/integration/test_convergence.py"
   - "tests/integration/test_reclaimed.py"
 ---

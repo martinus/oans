@@ -1,0 +1,248 @@
+# file: src/dedupe_stream.c
+#
+# The producer of the dedupe phase.
+#
+#     scripts/mutate/mutate.py --bugs scripts/mutate/bugs/dedupe_stream.txt
+#
+# The tests are in tests/unit/test_dedupe_stream.c and test_dedupe_driver.c.
+
+# ---------------------------------------------------------------- not shipped
+
+# a batch before the last moves the whole-file watermark
+# Not shipped. A run cut short then never loads the groups after it. Caught by
+# test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark.
+<<<
+		if (!ret && !more)
+			mark.done = DEDUPE_DONE_FILES;
+===
+		if (!ret)
+			mark.done = DEDUPE_DONE_FILES;
+>>>
+
+# a failed load of the whole files moves their watermark
+# Not shipped in this form, #288 for the whole-file pass. Caught by the same
+# test.
+<<<
+		if (!ret && !more)
+			mark.done = DEDUPE_DONE_FILES;
+===
+		if (ret || !more)
+			mark.done = DEDUPE_DONE_FILES;
+>>>
+
+# the windows go past a failed load of the whole files
+# Not shipped. Their watermarks would be above dedupe_seq. Caught by the same
+# test.
+<<<
+			"loaded\n");
+		load_failed(s->dd, fp->lo);
+===
+			"loaded\n");
+		load_failed(s->dd, fp->hi);
+>>>
+
+# a window is done before its blocks are searched
+# Not shipped in this form. Interrupted during the search, the run would never
+# search them again. Caught by
+# test_dedupe_driver_each_window_is_done_with_its_last_batch.
+<<<
+		mark.seq_hi = search ? lo : hi;
+===
+		mark.seq_hi = hi;
+>>>
+
+# an interrupted run loads all the rest of the whole files
+# Not a shipped bug. The workers skip the groups, but each batch is still read
+# and its files looked up. Caught by
+# test_dedupe_driver_an_interrupt_ends_the_loads, as are the next two.
+<<<
+	while (!ret && more && !stop_loading()) {
+===
+	while (!ret && more) {
+>>>
+
+# it begins the next pass over them
+<<<
+		if (s->dd->load_failed_any || stop_loading())
+===
+		if (s->dd->load_failed_any)
+>>>
+
+# it loads the windows left
+<<<
+		if (more <= 0 || stop_loading())
+===
+		if (more <= 0)
+>>>
+
+# a failed load of a window's extents counts as done
+# The class of #288. Caught by
+# test_dedupe_driver_each_window_is_done_with_its_last_batch, as is the next one.
+<<<
+			"(%u, %u]; deduping what was loaded\n", extents_lo,
+			seq_hi);
+		load_failed(s->dd, extents_lo);
+===
+			"(%u, %u]; deduping what was loaded\n", extents_lo,
+			seq_hi);
+>>>
+
+# the windows end with the first one that is searched
+# Not a shipped bug.
+<<<
+		if (search && !stream_search_blocks(s, blocks_lo, hi))
+===
+		if (search && stream_search_blocks(s, blocks_lo, hi))
+>>>
+
+# the loads do not wait for the workers
+# Not a shipped bug. All groups are then in memory at once. Caught by
+# test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark, as is the next
+# one.
+<<<
+		dedupe_await_slot(s->ph);	/* bound to 2 batches in flight */
+		batch = dedupe_begin_batch(s->ph, true);
+===
+		batch = dedupe_begin_batch(s->ph, true);
+>>>
+
+# a batch of the whole files is one of extents
+# Not a shipped bug. Its members keep their extent rows, so later runs dedupe
+# the extents of the files that are copies as a whole.
+<<<
+		batch = dedupe_begin_batch(s->ph, true);
+===
+		batch = dedupe_begin_batch(s->ph, false);
+>>>
+
+# the groups of the block search are ones of whole files
+# Not a shipped bug. Their files lose extent rows. Caught by
+# test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction.
+<<<
+	batch = dedupe_begin_batch(s->ph, false);
+	init_hash_tree(&dups_tree);
+===
+	batch = dedupe_begin_batch(s->ph, true);
+	init_hash_tree(&dups_tree);
+>>>
+
+# the dedupe phase loads the extents that are done
+# Not shipped, as "a pass that catches up takes the others along" in
+# dupes_list.txt. Caught by
+# test_dedupe_driver_a_window_is_cut_to_what_a_pass_has_left.
+<<<
+	unsigned int extents_lo = MAX(seq_lo, s->dd->start.extents);
+===
+	unsigned int extents_lo = seq_lo;
+>>>
+
+# the dedupe phase does not fail for a window that cannot be looked up
+# Never shipped. Caught by test_dedupe_driver_a_lost_window_fails_the_run.
+<<<
+	if (more < 0)
+		load_failed(s->dd, lo);
+===
+>>>
+
+# ---------------------------------------------------------------- DUPEREMOVE_SCAN_STATS, not shipped
+
+# DUPEREMOVE_SCAN_STATS' dedupe line counts the scan's lock takes too
+# Written with the line, not a shipped bug: the lock counters are
+# process-wide, and without the phase-start figures subtracted the dedupe
+# line repeats the scan's. Caught by
+# test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
+<<<
+	st->acquisitions = total - st->acquisitions;
+===
+	st->acquisitions = total;
+>>>
+
+# the phase's hold timing stays on after it
+# Written with the line, not a shipped bug: every later take of the lock
+# (the run's history, the vacuum) reads the clock twice. Caught by
+# test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
+<<<
+	dbfile_lock_timing(false);
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+===
+	dbfile_get_lock_stats(&total, &contended, &wait_ns);
+>>>
+
+# the dedupe line prints commits where the groups go
+# Written with the line, not a shipped bug. Caught by
+# test_dedupe_driver_scan_stats_count_the_phases_own_lock_takes.
+<<<
+		st->wall_ns / 1e9, st->groups, st->commits,
+===
+		st->wall_ns / 1e9, st->commits, st->groups,
+>>>
+
+# ---------------------------------------------------------------- the block search
+
+# the block search starts with groups in flight and their rows uncommitted
+# Not a shipped bug: as the batched commits were first written, there was no
+# drain here, the search threads' handle opens (which write the config table)
+# failed behind the sink's open transaction, and they searched nothing. Caught
+# by test_dedupe_driver_the_search_opens_its_handles_behind_no_transaction.
+<<<
+	dedupe_drain(s->ph);
+	if (stop_loading())
+===
+	if (stop_loading())
+>>>
+
+# the block search starts behind a COMMIT that failed
+# Not a shipped bug: written with the batched commits of partial mode. Caught by
+# test_dedupe_driver_no_search_behind_a_transaction_left_open.
+<<<
+	if (rows_uncommitted(dd)) {
+===
+	if (0 && rows_uncommitted(dd)) {
+>>>
+
+# a window not searched for a failed COMMIT counts as done
+# Caught by test_dedupe_driver_no_search_behind_a_transaction_left_open.
+<<<
+			"(%u, %u]\n", seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
+		return true;
+===
+			"(%u, %u]\n", seq_lo, seq_hi);
+		return true;
+>>>
+
+# a failed block search moves the watermark past its window
+# The run exits 0 and no later run searches those files again. Caught by
+# test_dedupe_driver_a_failed_search_is_a_failed_window.
+<<<
+			"(%u, %u]; deduping what was found\n",
+			seq_lo, seq_hi);
+		load_failed(dd, seq_lo);
+===
+			"(%u, %u]; deduping what was found\n",
+			seq_lo, seq_hi);
+>>>
+
+# ---------------------------------------------------------------- files to try again
+
+# files to try again that cannot be stored do not fail the run
+# Not shipped. The next run repeats this one's dedupe, but nobody is told.
+# Caught by test_dedupe_driver_retries_that_cannot_be_stored_fail_the_run.
+<<<
+					 &dd->config))
+		hs.failed = true;
+===
+					 &dd->config))
+		;
+>>>
+
+# ---------------------------------------------------------------- the place of a stopped pass, not shipped
+
+# a failed first pass is followed by the second
+# Its end moves the watermark past the groups the first never loaded. Caught by
+# test_dedupe_driver_the_rest_of_a_stopped_pass_then_a_new_one.
+<<<
+		if (s->dd->load_failed_any || stop_loading())
+===
+		if (stop_loading())
+>>>

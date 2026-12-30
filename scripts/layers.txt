@@ -55,4 +55,5 @@ layer engines
 layer front
   modules: oans cli opt dedupe_report
   modules: report scan_config hashfile_admin dedupe_driver
+  modules: scan_phase dedupe_marks dupes_list dedupe_stream dedupe_state
   uses: engines model hashfile platform base

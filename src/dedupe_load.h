@@ -150,7 +150,7 @@ struct dedupe_sink_hashfile {
  * phase is over dedupe_sink_hashfile_requeue() writes them: generations just
  * above dbfile_config_top_seq(cfg), of about `per_generation` files
  * (dbfile_requeue_files()), stored together with `cfg` itself (why:
- * dedupe_advance_seq(), dedupe_driver.c). 0, or the SQLite error, and then
+ * dedupe_advance_seq(), dedupe_marks.c). 0, or the SQLite error, and then
  * neither was written.
  *
  * Which files have a hole now is also only collected: the order of a group's

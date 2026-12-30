@@ -30,7 +30,7 @@ that `layers.txt` names, and nothing above it.
 | **model** | The in-memory model of the dedupe phase: files (`filerec.c`), block hashes (`hash-tree.c`), groups of duplicate extents (`results-tree.c`). |
 | **hashfile** | The SQLite hashfile, `dbfile_*.c`. The only layer that speaks SQL. |
 | **engines** | The phases: walking and scanning (`file_scan.c`, `scan_*.c`), finding duplicates (`find_dupes.c`), loading and deduping them (`dedupe_load.c`, `run_dedupe.c`, `dedupe_queue.c`, `dedupe_plan.c`, `dedupe.c`), pruning deleted and left-out files (`prune.c`). |
-| **front** | `main()` (`oans.c`), the command line (`cli.c`, `opt.h`), the report modes (`report.c`), the stored scan configuration (`scan_config.c`), `-R` and file lists on stdin (`hashfile_admin.c`), and the driver of the scan and dedupe phases (`dedupe_driver.c`). |
+| **front** | `main()` (`oans.c`), the command line (`cli.c`, `opt.h`), the report modes (`report.c`), the stored scan configuration (`scan_config.c`), `-R` and file lists on stdin (`hashfile_admin.c`), the scan phase (`scan_phase.c`), and what follows it (`dedupe_driver.c`): the dedupe's watermarks (`dedupe_marks.c`) and producer (`dedupe_stream.c`), or the list of duplicates without `-d` (`dupes_list.c`). |
 
 **model** and **hashfile** are peers: neither uses the other. They meet in the
 engines layer, where `dedupe_load.c` turns the rows the hashfile hands out into
@@ -51,7 +51,7 @@ are known problems waiting to be fixed (there are none today).
 %% the #includes in src/ and the two violation lists.
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TD
-    L_front["<b>front</b><br/>cli, dedupe_driver, dedupe_report,<br/>hashfile_admin, oans, opt, report,<br/>scan_config"]
+    L_front["<b>front</b><br/>cli, dedupe_driver, dedupe_marks,<br/>dedupe_report, dedupe_state,<br/>dedupe_stream, dupes_list,<br/>hashfile_admin, oans, opt, report,<br/>scan_config, scan_phase"]
     L_engines["<b>engines</b><br/>dedupe, dedupe_load, dedupe_plan,<br/>dedupe_queue, dedupe_sink, exclude,<br/>file_scan, find_dupes, fs_lock,<br/>layout_copy, prune, run_dedupe,<br/>scan_hash, scan_roots, scan_seen,<br/>scan_stats, scan_walk, subvol_cache"]
     L_hashfile["<b>hashfile</b><br/>dbfile, dbfile_core, dbfile_groups,<br/>dbfile_history, dbfile_int, dbfile_load,<br/>dbfile_maint, dbfile_report, dbfile_scan,<br/>dbfile_schema, dbfile_store"]
     L_model["<b>model</b><br/>filerec, hash-tree, results-tree"]
@@ -119,7 +119,7 @@ flowchart TD
     mode -- "-L, -R, --stats, --history, --json, ..." --> admin["report.c, hashfile_admin.c<br/>read or edit the hashfile, no scan"]
     mode -- "scan" --> walk
 
-    subgraph scan["scan phase: scan_files() in dedupe_driver.c"]
+    subgraph scan["scan phase: scan_files() in scan_phase.c"]
         walk["walker threads<br/>scan_walk.c"] -- "file queue" --> consumer["consumer, the main thread<br/>file_scan.c, scan_roots.c, scan_seen.c"]
         consumer -- "size-bucketed work queue" --> csum["csum workers<br/>scan_hash.c, hash_core.c"]
         consumer -- "file rows" --> writer["scan writer<br/>dbfile_scan.c"]
@@ -128,10 +128,10 @@ flowchart TD
 
     writer --> db[("hashfile<br/>SQLite in WAL mode")]
     db --> prep["prune deleted and left-out files, build the search indexes, estimate the work<br/>process_duplicates() in dedupe_driver.c"]
-    prep -- "without -d" --> print["print the duplicate groups<br/>report_file_groups(), report_window()<br/>(-q without -v: nothing, the run ends)"]
+    prep -- "without -d" --> print["print the duplicate groups<br/>report_duplicates() in dupes_list.c<br/>(-q without -v: nothing, the run ends)"]
     prep -- "with -d" --> producer
 
-    subgraph dedupe["dedupe phase: stream_duplicates() in dedupe_driver.c"]
+    subgraph dedupe["dedupe phase: stream_duplicates() in dedupe_stream.c"]
         producer["producer, the main thread<br/>dbfile_groups.c and dbfile_load.c rows to dedupe_load.c groups<br/>find_dupes.c in partial mode"] -- "batches of groups, at most 2 in flight" --> workers["dedupe workers<br/>dedupe_queue.c, dedupe_plan.c, dedupe.c"]
         workers -- "FIDEDUPERANGE, FIEMAP<br/>through struct dedupe_io_ops" --> kernel[["kernel"]]
         workers -- "struct dedupe_sink_ops" --> sink["dedupe_sink_hashfile(&hs, db)<br/>dedupe_load.c"]
@@ -157,7 +157,7 @@ flowchart TD
    `--prune-block-hashes` are in [`report.c`](../src/report.c), `-R` in
    [`hashfile_admin.c`](../src/hashfile_admin.c). They read or edit the
    hashfile and exit.
-3. **Scan.** `scan_files()` ([`dedupe_driver.c`](../src/dedupe_driver.c))
+3. **Scan.** `scan_files()` ([`scan_phase.c`](../src/scan_phase.c))
    sets up a `struct filescan` ([`file_scan.h`](../src/file_scan.h)) and seeds
    the walk with the roots. Walker threads list directories and `statx()` each
    entry; the main thread consumes the files they find, checks each against
@@ -210,7 +210,7 @@ the printer, so lines appear above the progress block instead of tearing it.
 None of a run's state is a global variable. The scan's lives in a
 `struct filescan` that `run()` ([`oans.c`](../src/oans.c)) owns; the hashfile
 configuration, the run's handle and the dedupe watermark in a
-`struct dedupe_driver` ([`dedupe_driver.h`](../src/dedupe_driver.h)) that
+`struct dedupe_driver` ([`dedupe_state.h`](../src/dedupe_state.h)) that
 `main()` owns; the dedupe phase's in a `struct dedupe_phase`
 ([`run_dedupe.h`](../src/run_dedupe.h)) local to `stream_duplicates()`. Each
 is passed down as an argument. What stays global is process-wide by nature,
@@ -306,7 +306,7 @@ flowchart TD
 
 | Thread | Count | Does | Owns |
 | --- | --- | --- | --- |
-| producer, the main thread ([`dedupe_driver.c`](../src/dedupe_driver.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a chunk of whole-file groups or a window of generations on its own read connection, fills the batch's results tree, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
+| producer, the main thread ([`dedupe_stream.c`](../src/dedupe_stream.c), [`run_dedupe.c`](../src/run_dedupe.c)) | 1 | holds the phase's state in a `struct dedupe_phase`, a local of `stream_duplicates()`; loads a chunk of whole-file groups or a window of generations on its own read connection, fills the batch's results tree, pushes each group, seals the batch, reaps finished batches (`reap_ready_locked()` in [`dedupe_queue.c`](../src/dedupe_queue.c), run when it waits for a free slot, seals or drains) | the filerec registry, every group until it is pushed, the batch being loaded |
 | dedupe worker ([`dedupe_queue.c`](../src/dedupe_queue.c)) | `--dedupe-threads` | runs one group: plan, `FIDEDUPERANGE` rounds, report to the sink | the group it was handed; reads filerec fields, and opens and closes a member's descriptor under `filerec_fd_mutex` ([`filerec.c`](../src/filerec.c)) |
 | search worker ([`find_dupes.c`](../src/find_dupes.c)) | `--search-threads`, partial mode only | marks the blocks that may move, each on its own read connection; the producer then matches them into groups | its slice of the search |
 | progress printer | 1 | draws the display | its own state |
@@ -558,7 +558,7 @@ unchanged, and that a scan upgrades them to exactly the golden schema.
 | Change what the scan stores | [`dbfile_store.c`](../src/dbfile_store.c), [`dbfile_scan.c`](../src/dbfile_scan.c), the schema in [`dbfile_schema.c`](../src/dbfile_schema.c); read [Why the format is stable](#why-the-format-is-stable) first. |
 | Change how duplicates are grouped | the loader SQL in [`dbfile_groups.c`](../src/dbfile_groups.c) (whole files) and [`dbfile_load.c`](../src/dbfile_load.c), the model building in [`dedupe_load.c`](../src/dedupe_load.c), partial mode in [`find_dupes.c`](../src/find_dupes.c). |
 | Change how one group is deduped | [`dedupe_plan.c`](../src/dedupe_plan.c) (target, members, batches), [`dedupe.c`](../src/dedupe.c) (the `FIDEDUPERANGE` rounds); test against the fake filesystem in [`test_run_dedupe.c`](../tests/unit/test_run_dedupe.c). |
-| Change the dedupe pipeline | [`run_dedupe.c`](../src/run_dedupe.c) (the phase), [`dedupe_queue.c`](../src/dedupe_queue.c) (pool and batches), `stream_duplicates()` in [`dedupe_driver.c`](../src/dedupe_driver.c); keep the [ownership rules](#ownership-rules). |
+| Change the dedupe pipeline | [`run_dedupe.c`](../src/run_dedupe.c) (the phase), [`dedupe_queue.c`](../src/dedupe_queue.c) (pool and batches), [`dedupe_stream.c`](../src/dedupe_stream.c) (the producer), [`dedupe_marks.c`](../src/dedupe_marks.c) (the watermarks); keep the [ownership rules](#ownership-rules). |
 | Change the progress display | [`progress.c`](../src/progress.c) (state), [`progress_tty.c`](../src/progress_tty.c) and [`progress_json.c`](../src/progress_json.c) (the two renderers), [`progress_printer.c`](../src/progress_printer.c) (the thread and the log sink). |
 | Add a test | C unit tests in [`tests/unit/`](../tests/unit), one file per subject; integration tests in [`tests/integration/`](../tests/integration). [`CONTRIBUTING.md`](../CONTRIBUTING.md) explains how to run them. |
 | Add a source file | put it in a layer in [`scripts/layers.txt`](../scripts/layers.txt), then run `make arch-doc`. |
