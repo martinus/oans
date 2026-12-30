@@ -85,7 +85,8 @@ class GatesBudgetTest(unittest.TestCase):
     def run_gates(self, *args, **more):
         env = dict(os.environ, OANS_GATES_DIR=str(self.tmp / "gates"),
                    GATES_TEST_PIDS=str(self.pids), **more)
-        env.pop("MAKEFLAGS", None)
+        for name in ("MAKEFLAGS", "CC"):    # CC: the fixture tells the legs apart by it
+            env.pop(name, None)
         started = time.monotonic()
         proc = subprocess.run(["bash", "scripts/gates.sh", *args], cwd=self.repo, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
