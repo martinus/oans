@@ -404,14 +404,20 @@ MU_TEST(test_progress_tty_dedupe_block_from_a_fixed_state) {
 	g_free(err);
 
 	/* The whole-file pass has no window, and one alone is no count. */
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < 3; i++) {
+		static const struct { unsigned int batch, of; } b[] = {
+			{ 0, 3 }, { 1, 1 }, { 1, 2 },
+		};
+
 		dedupe_state(&ps, slots, &slot);
-		ps.dd.batch = i;
-		ps.dd.batches = i ? 1 : 3;
+		ps.dd.batch = b[i].batch;
+		ps.dd.batches = b[i].of;
 		capture_start(&cap);
 		progress_tty_render(&ps);
 		capture_stop(&cap, &out, &err);
-		mu_check(strstr(out, "5 / ~9 groups · reclaimed 4.0 KiB\n"));
+		mu_check(strstr(out, i < 2 ?
+				"5 / ~9 groups · reclaimed 4.0 KiB\n" :
+				"5 / ~9 groups · batch 1/2 · reclaimed"));
 		g_free(out);
 		g_free(err);
 	}

@@ -1585,6 +1585,7 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		{ 9, 9, false, 0, 0 },
 	};
 	unsigned int windows[ARRAY_SIZE(run)], groups[ARRAY_SIZE(run)];
+	unsigned int last[ARRAY_SIZE(run)];
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(run); i++) {
 		char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
@@ -1612,6 +1613,7 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 		process_duplicates(&dd, &fs, &cfg, db, &report);
 		capture_stop(&c, &out, &err);
 		windows[i] = pstate.dd.batches;
+		last[i] = pstate.dd.batch;
 		groups[i] = (unsigned int)pstate.dd.estimate;
 		free_all_filerecs();
 		dbfile_close_handle(db);
@@ -1622,6 +1624,8 @@ MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(run); i++) {
 		mu_assert_int_eq((int)run[i].windows, (int)windows[i]);
+		/* Each time from 0: the whole-file pass counts none. */
+		mu_assert_int_eq((int)run[i].windows, (int)last[i]);
 		mu_assert_int_eq((int)run[i].groups, (int)groups[i]);
 	}
 }
