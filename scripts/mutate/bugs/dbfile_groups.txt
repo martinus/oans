@@ -233,3 +233,29 @@
 ===
 	return true;
 >>>
+
+# a failed read of a group's members reads as its end
+# The group then goes without them, the run exits 0 and the watermark moves past
+# them. Caught by test_file_groups_a_failed_query_fails_the_pass.
+<<<
+	perror_sqlite(ret, "reading a whole-file group");
+	return ret;
+===
+	perror_sqlite(ret, "reading a whole-file group");
+	return 0;
+>>>
+
+# a large old group with one new member loses the names
+# Split by its number of rows, though only two load. Caught by
+# test_file_groups_a_split_group_keeps_its_target.
+<<<
+			ret = read_group(p, rows - 1 <= p->max_members);
+			if (ret)
+				return ret;
+			if (rows - 1 > p->max_members && p->group->len > 1)
+===
+			ret = read_group(p, rows - 1 <= p->max_members);
+			if (ret)
+				return ret;
+			if (rows - 1 > p->max_members && p->group->len > 2)
+>>>

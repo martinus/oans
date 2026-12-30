@@ -89,7 +89,9 @@
  * MAX_NEW_KEYS bounds the memory, 40 bytes a key.
  */
 #define FEW_NEW_FILES	16
+#ifndef ALWAYS_FEW		/* the unit suite's is smaller */
 #define ALWAYS_FEW	(16 * 1024)
+#endif
 #define MAX_NEW_KEYS	(1024 * 1024)
 
 struct new_group {

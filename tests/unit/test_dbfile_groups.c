@@ -286,16 +286,32 @@ MU_TEST(test_file_groups_a_split_group_keeps_its_target) {
 
 	/* A group that just fits is not split, and one member alone is no
 	 * group. */
-	{
+	exec(db, "delete from files where filename = '6'");
+	snprintf(want[0], sizeof(want[0]), "%lld:4096=3+ %lld:4096=0+ "
+		 "%lld:4096=1+ %lld:4096=2+ %lld:4096=4+|4096",
+		 (long long)id[3], (long long)id[0], (long long)id[1],
+		 (long long)id[2], (long long)id[4]);
+	for (int few = 0; few < 2; few++) {
 		_cleanup_(groups_end) struct dbfile_file_pass *p =
-			groups_open(db, 1, 2, 4, false);
+			groups_open(db, 1, 2, 4, few);
 		bool more;
 
-		exec(db, "delete from files where filename = '6'");
-		gp_chunk(p, &more);
+		mu_assert_string_eq(want[0], gp_chunk(p, &more));
 		mu_check(!p->split && p->part->len == 0 && more);
 		mu_assert_string_eq("|4096", gp_chunk(p, &more));
 		mu_check(!more);
+	}
+
+	/* Nor does a large old group with one new member need parts. */
+	exec(db, "update files set dedupe_seq = 1 where filename <> '4'");
+	snprintf(want[0], sizeof(want[0]), "%lld:4096=3+ %lld:4096=4+|4096",
+		 (long long)id[3], (long long)id[4]);
+	for (int few = 0; few < 2; few++) {
+		_cleanup_(groups_end) struct dbfile_file_pass *p =
+			groups_open(db, 1, 2, 1, few);
+		bool more;
+
+		mu_assert_string_eq(want[0], gp_chunk(p, &more));
 	}
 }
 
@@ -410,6 +426,12 @@ MU_TEST(test_file_groups_only_groups_with_work_cost_a_lookup) {
 
 		put_dupe(db, name, 400 + i, i / 4, 300, 1, 0, 1);
 	}
+	/* The bitmap grows over a gap in the ids. */
+	exec(db, "update files set id = id + 10000 where id > "
+		 "(select min(id) + 100 from files)");
+	p = groups_open(db, 1, 2, 1000, true);
+	mu_assert_int_eq(0, (int)p->new_groups->len);
+	dbfile_file_pass_end(p);
 	p = groups_open(db, 1, 2, 1000, false);
 	mu_assert_string_eq("|-", gp_chunk(p, &more));
 	mu_assert_int_eq(0, sqlite3_stmt_status(p->target,
@@ -501,6 +523,7 @@ MU_TEST(test_file_groups_start_from_the_new_files_when_they_are_few) {
 		{ 0, 0, true },
 		{ ALWAYS_FEW, 0, true },	/* nobody counted the others */
 		{ ALWAYS_FEW + 1, 16 * (ALWAYS_FEW + 1), true },
+		{ ALWAYS_FEW + 1, 1000 * (ALWAYS_FEW + 1), true },
 		{ ALWAYS_FEW + 1, 16 * (ALWAYS_FEW + 1) - 1, false },
 		{ MAX_NEW_KEYS, 16 * MAX_NEW_KEYS, true },
 		{ MAX_NEW_KEYS + 1, 100 * MAX_NEW_KEYS, false },
@@ -521,4 +544,88 @@ MU_TEST(test_file_groups_start_from_the_new_files_when_they_are_few) {
 		dbfile_file_pass_end(p);
 		mu_check(few == (lo > 0));
 	}
+
+	/* And with the counts of the hashfile. */
+	for (unsigned int i = 2; i <= 16 * (ALWAYS_FEW + 1); i++) {
+		g_autofree char *name = g_strdup_printf("%u", i);
+		struct dbfile_file_pass *p;
+		bool few;
+
+		put_row(db, name, i, 1, 4096, i <= ALWAYS_FEW + 2 ? 2 : 1);
+		if (i < 16 * (ALWAYS_FEW + 1) - 1)
+			continue;
+		p = dbfile_file_pass_begin(db, 1, 2, 1000);
+		few = p && p->new_groups;
+		mu_check(p != NULL);
+		dbfile_file_pass_end(p);
+		mu_check(few == (i == 16 * (ALWAYS_FEW + 1)));
+	}
+}
+
+/* Aborts the statement running at the gp_fail_at-th step from here, once. */
+static int gp_fail_at;
+
+static int gp_fail_cb(void *unused [[maybe_unused]])
+{
+	return gp_fail_at > 0 && --gp_fail_at == 0;
+}
+
+/* All that a pass hands over, in chunks of 2, or false if it failed. */
+static bool gp_all(struct dbhandle *db, struct row_log *log)
+{
+	struct dbfile_file_pass *p = dbfile_file_pass_begin(db, 1, 2, 2);
+	bool more = p != NULL, ok = more;
+
+	memset(log, 0, sizeof(*log));
+	while (ok && more)
+		ok = dbfile_file_pass_next(p, log_file_row, log, &more) == 0;
+	if (!ok && more)		/* it says so only after a success */
+		abort();
+	dbfile_file_pass_end(p);
+	return ok;
+}
+
+/*
+ * A query that fails, whichever and wherever, is a failed pass, never one that
+ * found less: the watermark would go past what is missing.
+ */
+MU_TEST(test_file_groups_a_failed_query_fails_the_pass) {
+	bool swallowed = false, same = true;
+	int steps[2] = {0};
+	char *out, *err;
+	struct capture c;
+
+	capture_start(&c);
+	for (int few = 0; few < 2; few++) {
+		struct dbhandle *db = memdb();
+		struct row_log want, got;
+
+		/* Groups of 5, one member older in each; ALWAYS_FEW new files,
+		 * or more. */
+		for (unsigned int i = 0; i < (few ? 5 : 15); i++) {
+			g_autofree char *name = g_strdup_printf("%u", i);
+
+			put_dupe(db, name, 1 + i, i / 5, 4096, i % 5 ? 2 : 1,
+				 i == 7 ? FILE_INLINED : 0, 2 - i % 2);
+		}
+		same &= gp_all(db, &want) && want.n > 4;
+		sqlite3_progress_handler(db->db, 1, gp_fail_cb, NULL);
+		do {
+			bool ok;
+
+			gp_fail_at = ++steps[few];
+			ok = gp_all(db, &got);
+			swallowed |= ok && !gp_fail_at;
+		} while (!gp_fail_at);
+		db_allow_queries(db);
+		same &= !strcmp(want.buf, got.buf);
+		dbfile_close_handle(db);
+	}
+	capture_stop(&c, &out, &err);
+	g_free(out);
+	g_free(err);
+
+	mu_check(same);
+	mu_check(!swallowed);
+	mu_check(steps[0] > 100 && steps[1] > 100);
 }

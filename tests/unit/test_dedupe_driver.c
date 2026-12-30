@@ -9,6 +9,8 @@
  * watermark's callback and load_failed() are static.
  */
 
+#include "progress_int.h"
+
 static const struct dbfile_config new_config = {0};
 
 /* A hashfile in a fresh scratch directory, its config read as main() does. */
@@ -1390,15 +1392,16 @@ static void dd_log_mark(void *ctx, const struct dedupe_mark *mark)
  * A group has its members in any generation, so the whole-file pass is done
  * with all of them at its end and with none before: its batches name where it
  * started until the last one. A load that fails is no last one, and holds the
- * windows at that place too, as no pass may be ahead of the whole files.
+ * windows at that place too, as no pass may be ahead of the whole files; so does
+ * a pass that cannot begin.
  */
 MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
-	struct dd_marks log[2] = {0};
-	bool done[2];
-	struct dedupe_driver dd[2];
-	char *err[2];
+	struct dd_marks log[3] = {0};
+	bool done[3];
+	struct dedupe_driver dd[3];
+	char *err[3];
 
-	for (int fails = 0; fails < 2; fails++) {
+	for (int fails = 0; fails < 3; fails++) {
 		char dir[PATH_MAX], f[PATH_MAX], *out;
 		struct dbhandle *db = memdb();
 		struct dedupe_sink_hashfile hs;
@@ -1425,15 +1428,20 @@ MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
 		dedupe_phase_begin(&phase, dd_log_mark, &log[fails], &io,
 				   &sink, 1);
 		/* No chunk can begin its transaction in another. */
-		if (fails) {
+		if (fails == 1) {
 			db->inmem = false;
 			exec(db, "begin");
 		}
+		/* No target can be elected. */
+		if (fails == 2)
+			sqlite3_set_authorizer(db->db, deny_function,
+					       "coalesce");
 		done[fails] = stream_file_groups(&dd[fails], db, true, &phase,
 						 8, 1);
 		dedupe_phase_end(&phase);
 		dedupe_sink_hashfile_end(&hs);
-		if (fails && dbfile_group_open(db))
+		sqlite3_set_authorizer(db->db, NULL, NULL);
+		if (fails == 1 && dbfile_group_open(db))
 			exec(db, "rollback");
 		db->inmem = true;
 		capture_stop(&c, &out, &err[fails]);
@@ -1454,13 +1462,168 @@ MU_TEST(test_dedupe_driver_the_last_batch_of_the_files_moves_the_mark) {
 	mu_check(memcmp(&log[0].m[0].group, &log[0].m[1].group,
 			sizeof(struct file_group_key)) != 0);
 
-	mu_check(done[1] && dd[1].load_failed_any);
-	mu_assert_int_eq(4, (int)dd[1].load_failed_at);
+	for (int i = 1; i < 3; i++) {
+		mu_check(done[i] && dd[i].load_failed_any);
+		mu_assert_int_eq(4, (int)dd[i].load_failed_at);
+		mu_check(strstr(err[i], "Error loading whole-file duplicates"));
+	}
 	mu_assert_int_eq(1, (int)log[1].n);
 	mu_assert_int_eq(4, (int)log[1].m[0].seq_hi);
-	mu_check(strstr(err[1], "Error loading whole-file duplicates"));
-	g_free(err[0]);
-	g_free(err[1]);
+	mu_assert_int_eq(0, (int)log[2].n);
+	for (int i = 0; i < 3; i++)
+		g_free(err[i]);
+}
+
+/* A file with one extent, whose digest is `ext`, and in partial mode one block,
+ * alone with its digest. */
+static void dd_extent_file(struct dbhandle *db, char *dir, unsigned int n,
+			   unsigned int ext, unsigned int seq)
+{
+	g_autofree char *name = g_strdup_printf("f%u", n);
+	struct extent_csum e = { .loff = 0, .len = 8192, .poff = 1048576 * n };
+	struct block_csum b = { .loff = 0 };
+	unsigned char d[DIGEST_LEN];
+	char f[PATH_MAX];
+	struct stat st;
+	int64_t id;
+
+	scratch_file(dir, name, 8192, 1, f);
+	if (stat(f, &st))
+		abort();
+	id = put_row(db, f, st.st_ino, 0, 8192, seq);
+	digest_of(d, 100 + n);
+	digest_of(e.digest, ext);
+	digest_of(b.digest, 200 + n);
+	if (dbfile_update_scanned_file(db, id, d, 0, 1) ||
+	    dbfile_store_extent_hashes(db, id, 1, &e) ||
+	    dbfile_store_block_hashes(db, id, 1, &b))
+		abort();
+}
+
+/*
+ * The windows of a run whose extents are due from generation 2 on, its blocks
+ * from 4: (2, 4], (4, 6] without a file, and (6, 7]. Each is done with its last
+ * batch, which is the search's where that has work.
+ */
+MU_TEST(test_dedupe_driver_each_window_is_done_with_its_last_batch) {
+	static const unsigned int want[2][4] = { { 4, 7 }, { 4, 6, 7 } };
+	struct dd_marks log[2] = {0};
+	unsigned int batch[2];
+	uint64_t groups[2];
+	bool failed[2];
+	int saved_q = quiet;
+
+	for (int partial = 0; partial < 2; partial++) {
+		const struct search_params sp = { .nthreads = 1 };
+		char dir[PATH_MAX], *out, *err;
+		struct dbhandle *db = memdb();
+		struct dedupe_sink_hashfile hs;
+		struct dedupe_sink_ops sink = dedupe_sink_hashfile(&hs, db);
+		struct dedupe_io_ops io = dedupe_io_sys;
+		struct dedupe_phase phase = {0};
+		struct dedupe_driver dd = {
+			.start = { 7, 2, partial ? 4 : PASS_LEFT_OUT },
+			.write_db = db, .sink = &hs,
+		};
+		struct capture c;
+
+		io.ioctl = dd_ioctl;
+		scratch_make(dir, "windows");
+		dd_extent_file(db, dir, 0, 1, 3);
+		dd_extent_file(db, dir, 1, 1, 4);
+		dd_extent_file(db, dir, 2, 2, 7);
+		dd_extent_file(db, dir, 3, 2, 7);
+		extents_search_init(&sp);
+		capture_start(&c);
+		quiet = 1;	/* no printer thread */
+		pdedupe_begin(3, 1);
+		dedupe_phase_begin(&phase, dd_log_mark, &log[partial], &io,
+				   &sink, 1);
+		stream_windows(&dd, db, true, &phase, partial, 7, 2);
+		groups[partial] = dedupe_phase_end(&phase).groups;
+		quiet = saved_q;
+		batch[partial] = pstate.dd.batch;
+		dedupe_sink_hashfile_end(&hs);
+		capture_stop(&c, &out, &err);
+		failed[partial] = dd.load_failed_any;
+		extents_search_free();
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(out);
+		g_free(err);
+	}
+	for (int i = 0; i < 2; i++) {
+		mu_check(!failed[i]);
+		mu_assert_int_eq(2, (int)groups[i]);
+		mu_assert_int_eq(3, (int)batch[i]);
+		mu_assert_int_eq(2 + i, (int)log[i].n);
+		for (unsigned int k = 0; k < log[i].n; k++) {
+			mu_check(log[i].m[k].pass == DEDUPE_PASS_WINDOWS);
+			mu_assert_int_eq((int)want[i][k],
+					 (int)log[i].m[k].seq_hi);
+		}
+	}
+}
+
+/*
+ * What the progress block shows of the work: the number of windows, and the
+ * groups of whichever pass has some. With nothing left for any it does not even
+ * ask.
+ */
+MU_TEST(test_dedupe_driver_the_work_is_counted_for_each_pass) {
+	static const struct {
+		unsigned int	files, extents;		/* the watermarks */
+		bool		whole;			/* only_whole_files */
+		unsigned int	windows, groups;
+	} run[] = {
+		{ 4, 4, false, 3, 1 },
+		{ 4, 4, true, 0, 1 },
+		{ 9, 4, false, 3, 0 },
+		{ 9, 8, false, 1, 0 },
+		{ 9, 5, false, 2, 0 },
+		{ 9, 9, false, 0, 0 },
+	};
+	unsigned int windows[ARRAY_SIZE(run)], groups[ARRAY_SIZE(run)];
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(run); i++) {
+		char dir[PATH_MAX], f[PATH_MAX], *path, *out, *err;
+		struct dedupe_driver dd;
+		struct dbhandle *db = dd_hashfile(&dd, dir, &path);
+		struct options cfg = { .batch_size = 32 * 1024,
+				       .hashfile = path, .run_dedupe = true,
+				       .only_whole_files = run[i].whole,
+				       .dedupe_threads = 1 };
+		struct dedupe_report report = {0};
+		struct filescan fs = {0};
+		struct capture c;
+
+		for (unsigned int k = 0; k < 2; k++) {
+			struct stat st;
+
+			scratch_file(dir, k ? "b" : "a", 8192, 1, f);
+			if (stat(f, &st))
+				abort();
+			put_dupe(db, f, st.st_ino, 1, 8192, 9 - 3 * k, 0, 1);
+		}
+		dd.config.dedupe_seq = run[i].files;
+		dd.config.extent_seq = run[i].extents;
+		capture_start(&c);
+		process_duplicates(&dd, &fs, &cfg, db, &report);
+		capture_stop(&c, &out, &err);
+		windows[i] = pstate.dd.batches;
+		groups[i] = (unsigned int)pstate.dd.estimate;
+		free_all_filerecs();
+		dbfile_close_handle(db);
+		scratch_remove(dir);
+		g_free(path);
+		g_free(out);
+		g_free(err);
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(run); i++) {
+		mu_assert_int_eq((int)run[i].windows, (int)windows[i]);
+		mu_assert_int_eq((int)run[i].groups, (int)groups[i]);
+	}
 }
 
 /*

@@ -136,6 +136,25 @@
 		load_failed(dd, max);
 >>>
 
+# a window is done before its blocks are searched
+# Not shipped in this form. Interrupted during the search, the run would never
+# search them again. Caught by
+# test_dedupe_driver_each_window_is_done_with_its_last_batch.
+<<<
+		mark.seq_hi = search ? lo : hi;
+===
+		mark.seq_hi = hi;
+>>>
+
+# a run with whole files only has no work to show
+# Not shipped: the windows are none then. Caught by
+# test_dedupe_driver_the_work_is_counted_for_each_pass.
+<<<
+	if (cfg->run_dedupe && (windows || max > dd->start.files)) {
+===
+	if (cfg->run_dedupe && windows) {
+>>>
+
 # a run without the block search counts it as done
 # As above, for the blocks. Caught by
 # test_dedupe_driver_a_pass_left_out_keeps_its_watermark.

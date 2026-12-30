@@ -11,6 +11,9 @@
  * #included into exactly one TU. Splitting them would mean exiling that test
  * to a file it does not belong in.
  */
+/* So few that a test can have more new files. */
+#define	ALWAYS_FEW	4
+
 #include "suite.h"
 
 #include "dbfile_core.c"
