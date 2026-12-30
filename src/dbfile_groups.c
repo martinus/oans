@@ -20,6 +20,7 @@
 #include "debug.h"
 #include "dbfile.h"
 #include "dbfile_int.h"
+#include "util.h"
 
 /*
  * Which groups there are, by one of two queries. The first is a walk over all of
@@ -119,9 +120,11 @@ struct dbfile_file_pass {
 	bool			any_done;
 	sqlite3_stmt		*target, *others;
 	/* FILE_GROUPS_WALK, and the answer of its last step: SQLITE_ROW while it
-	 * stands on a row not looked at yet. SQLITE_OK: to be started. */
+	 * stands on a row not looked at yet, whose key is `ahead`. SQLITE_OK: to
+	 * be started. */
 	sqlite3_stmt		*walk;
 	int			walk_at;
+	struct file_group_key	ahead;
 	GArray			*inlined;	/* bitmap of uint64_t, by file id */
 	/* NEW_FILE_GROUPS' answer (struct new_group) and where the pass is in
 	 * it; NULL for the walk. */
@@ -179,13 +182,6 @@ static void read_key(sqlite3_stmt *stmt, struct file_group_key *key)
 	key->size = sqlite3_column_int64(stmt, 1);
 }
 
-static bool same_key(const struct file_group_key *a,
-		     const struct file_group_key *b)
-{
-	return a->size == b->size &&
-	       !memcmp(a->digest, b->digest, sizeof(a->digest));
-}
-
 static bool is_new(const struct dbfile_file_pass *p, int64_t seq)
 {
 	return seq > p->seq_lo && seq <= p->seq_hi;
@@ -200,6 +196,8 @@ static bool is_inlined(const struct dbfile_file_pass *p, int64_t id)
 static int walk_step(struct dbfile_file_pass *p)
 {
 	p->walk_at = sqlite3_step(p->walk);
+	if (p->walk_at == SQLITE_ROW)
+		read_key(p->walk, &p->ahead);
 	if (p->walk_at == SQLITE_ROW || p->walk_at == SQLITE_DONE)
 		return 0;
 	perror_sqlite(p->walk_at, "walking the whole-file groups");
@@ -221,10 +219,9 @@ static int walk_next(struct dbfile_file_pass *p, uint64_t *rows)
 			ret = walk_step(p);
 	}
 	while (!ret && p->walk_at == SQLITE_ROW) {
-		struct file_group_key key;
 		bool any_new = false;
 
-		read_key(p->walk, &p->at);
+		p->at = p->ahead;
 		*rows = 0;
 		do {
 			if (!is_inlined(p, sqlite3_column_int64(p->walk, 3))) {
@@ -233,9 +230,8 @@ static int walk_next(struct dbfile_file_pass *p, uint64_t *rows)
 							     p->walk, 2));
 			}
 			ret = walk_step(p);
-			if (p->walk_at == SQLITE_ROW)
-				read_key(p->walk, &key);
-		} while (p->walk_at == SQLITE_ROW && same_key(&key, &p->at));
+		} while (p->walk_at == SQLITE_ROW &&
+			 file_group_key_eq(&p->ahead, &p->at));
 		if (!ret && any_new && *rows > 1)
 			return 0;
 		*rows = 0;
@@ -272,14 +268,6 @@ static int add_member(const struct dbfile_file_row *row, void *priv)
 				    (gssize)strlen(row->filename) + 1);
 	g_array_append_val(p->group, m);
 	return 0;
-}
-
-/* Of p->ids or, as its fileid comes first, p->group. */
-static int cmp_id(const void *a, const void *b)
-{
-	const int64_t *x = a, *y = b;
-
-	return (*x > *y) - (*x < *y);
 }
 
 /* The rows of FILE_GROUP_TARGET or _OTHERS, added to p->group, or to p->ids. The
@@ -322,6 +310,8 @@ static int read_members(struct dbfile_file_pass *p, sqlite3_stmt *stmt,
  * seq_hi. They follow it at once, too, though the pass after this one would see
  * to it: a run stopped before that leaves the new ones on its storage, and the
  * next run can elect one of those, which is new in no pass any more.
+ *
+ * Read into p->ids, the group is split if it is one.
  */
 static int read_group(struct dbfile_file_pass *p, bool ids_only)
 {
@@ -331,6 +321,7 @@ static int read_group(struct dbfile_file_pass *p, bool ids_only)
 	int64_t seq = 0;
 	int ret = bind_key(target, &p->at);
 
+	p->split = 0;
 	g_array_set_size(p->group, 0);
 	g_array_set_size(p->ids, 0);
 	g_string_truncate(p->names, 0);
@@ -349,8 +340,10 @@ static int read_group(struct dbfile_file_pass *p, bool ids_only)
 	if (!ret && to->len > 2) {
 		guint size = g_array_get_element_size(to);
 
-		qsort(to->data + size, to->len - 1, size, cmp_id);
+		/* A file_member begins with its id. */
+		qsort(to->data + size, to->len - 1, size, cmp_u64);
 	}
+	p->split = p->ids->len > 1;
 	return ret;
 }
 
@@ -395,11 +388,8 @@ static int read_part(struct dbfile_file_pass *p)
 	g_array_set_size(p->group, 0);
 	g_string_truncate(p->names, 0);
 	ret = dbfile_get_file_row(p->db, id[0], add_member, p);
-	if (!ret && !p->group->len) {
-		ret = read_group(p, true);
-		p->split = p->ids->len > 1;
-		return ret;
-	}
+	if (!ret && !p->group->len)
+		return read_group(p, true);
 	end = p->split + MIN(p->max_members, p->ids->len - p->split);
 	while (!ret && p->split < end)
 		ret = dbfile_get_file_row(p->db, id[p->split++], add_member, p);
@@ -423,7 +413,6 @@ static int load_chunk(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
 			ret = read_group(p, rows - 1 > p->max_members);
 			if (ret)
 				return ret;
-			p->split = p->ids->len > 1;
 		}
 		if (p->split) {
 			ret = read_part(p);
@@ -480,13 +469,7 @@ static int count_new_files(struct dbfile_file_pass *p, uint64_t *count)
 		return ret;
 	sqlite3_bind_int64(stmt, 1, p->seq_lo);
 	sqlite3_bind_int64(stmt, 2, p->seq_hi);
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_ROW) {
-		perror_sqlite(ret, "counting the new files");
-		return ret;
-	}
-	*count = sqlite3_column_int64(stmt, 0);
-	return 0;
+	return dbfile_count_rows(stmt, count);
 }
 
 /* Whether so few files are new that the pass starts from them. */
@@ -500,7 +483,6 @@ static bool few_new_files(uint64_t new_files, uint64_t files)
 /* The same for the generations of the pass, asking the hashfile. */
 static int start_from_new(struct dbfile_file_pass *p, bool *few)
 {
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *all = p->db->stmts.count_files;
 	uint64_t new_files = 0, files = 0;
 	int ret;
 
@@ -508,18 +490,10 @@ static int start_from_new(struct dbfile_file_pass *p, bool *few)
 	if (!p->seq_lo)			/* every file is new */
 		return 0;
 	ret = count_new_files(p, &new_files);
-	if (ret)
-		return ret;
-	if (new_files > ALWAYS_FEW) {
-		ret = sqlite3_step(all);
-		if (ret != SQLITE_ROW) {
-			perror_sqlite(ret, "counting the files");
-			return ret;
-		}
-		files = sqlite3_column_int64(all, 0);
-	}
+	if (!ret && new_files > ALWAYS_FEW)
+		ret = dbfile_count_rows(p->db->stmts.count_files, &files);
 	*few = few_new_files(new_files, files);
-	return 0;
+	return ret;
 }
 
 static int read_new_groups(struct dbfile_file_pass *p)
@@ -586,34 +560,27 @@ static int open_pass(struct dbfile_file_pass *p, bool few)
 }
 
 static struct dbfile_file_pass *new_pass(struct dbhandle *db,
-					 unsigned int seq_lo,
-					 unsigned int seq_hi,
-					 const struct file_group_key *after,
+					 const struct file_pass *fp,
 					 unsigned int max_members)
 {
 	struct dbfile_file_pass *p = g_new0(struct dbfile_file_pass, 1);
 
 	*p = (struct dbfile_file_pass){
-		.db = db, .seq_lo = seq_lo, .seq_hi = seq_hi,
-		.max_members = max_members,
+		.db = db, .seq_lo = fp->lo, .seq_hi = fp->hi,
+		.max_members = max_members, .at = fp->after,
 		.group = g_array_new(FALSE, FALSE, sizeof(struct file_member)),
 		.ids = g_array_new(FALSE, FALSE, sizeof(int64_t)),
 		.names = g_string_new(NULL),
 		.inlined = g_array_new(FALSE, TRUE, sizeof(uint64_t)),
 	};
-	if (after)
-		p->at = *after;
 	return p;
 }
 
 struct dbfile_file_pass *dbfile_file_pass_begin(struct dbhandle *db,
-						unsigned int seq_lo,
-						unsigned int seq_hi,
-						const struct file_group_key *after,
+						const struct file_pass *fp,
 						unsigned int max_members)
 {
-	struct dbfile_file_pass *p = new_pass(db, seq_lo, seq_hi, after,
-					      max_members);
+	struct dbfile_file_pass *p = new_pass(db, fp, max_members);
 	bool few;
 
 	if (start_from_new(p, &few) || open_pass(p, few)) {

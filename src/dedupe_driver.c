@@ -282,12 +282,6 @@ static struct pass_starts pass_starts(const struct dbfile_config *c,
 	};
 }
 
-/* A pass over the whole-file groups behind `after`, for generations (lo, hi]. */
-struct file_pass {
-	unsigned int		lo, hi;
-	struct file_group_key	after;
-};
-
 /*
  * The whole-file passes of a run up to generation `max`, how many: the rest of
  * the one an earlier run was stopped in, and one over all groups for the files
@@ -333,7 +327,7 @@ static int report_file_groups(struct dbhandle *db, const struct file_pass *fp,
 	int ret;
 
 	vprintf("Loading identical files...\n");
-	pass = dbfile_file_pass_begin(db, fp->lo, fp->hi, &fp->after, max_files);
+	pass = dbfile_file_pass_begin(db, fp, max_files);
 	ret = pass ? 0 : -1;
 	while (!ret && more && !interrupted()) {
 		struct results_tree res;
@@ -555,8 +549,7 @@ static void stream_file_groups(const struct stream *s,
 
 	pdedupe_set_activity("loading identical files");
 	load_lock(s);
-	pass = dbfile_file_pass_begin(s->db, fp->lo, fp->hi, &fp->after,
-				      s->files_per_pass);
+	pass = dbfile_file_pass_begin(s->db, fp, s->files_per_pass);
 	load_unlock(s);
 	ret = pass ? 0 : -1;
 	while (!ret && more && !stop_loading()) {
@@ -1092,11 +1085,13 @@ int process_duplicates(struct dedupe_driver *dd, struct filescan *fs,
 	 * and there would be nothing to describe.
 	 */
 	if (cfg->run_dedupe && (windows || max > dd->start.files)) {
+		struct file_pass pass[2];
 		uint64_t groups, bytes;
 
 		pdedupe_set_activity("analyzing duplicates");
-		dbfile_count_dupe_work(db, dd->start.files,
-				       &dd->start.unfinished, dd->start.extents,
+		dbfile_count_dupe_work(db, pass,
+				       file_passes(&dd->start, max, pass),
+				       dd->start.extents,
 				       cfg->only_whole_files, &groups, &bytes);
 		pdedupe_set_estimate(groups);
 		pdedupe_set_work_total(bytes);

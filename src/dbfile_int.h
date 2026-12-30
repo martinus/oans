@@ -231,6 +231,9 @@ uint64_t dbfile_query_u64(sqlite3 *db, const char *sql);
  * "empty".
  */
 int dbfile_query_i64(sqlite3 *db, const char *sql, int64_t *out);
+/* The first column of a prepared `select count(*)`, which is reset; an error is
+ * printed. */
+int dbfile_count_rows(sqlite3_stmt *stmt, uint64_t *num);
 
 int dbfile_begin_trans(sqlite3 *db);
 int dbfile_exec(sqlite3 *db, const char *sql);

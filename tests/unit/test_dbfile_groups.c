@@ -10,6 +10,9 @@
 #define	GP_FILES	300
 #define	GP_MAX_SEQ	6
 
+/* A pass for generation 2, after a run that did 1. */
+static const struct file_pass gp_two = { .lo = 1, .hi = 2 };
+
 struct gp_file {
 	int64_t			id;
 	struct file_group_key	key;
@@ -76,18 +79,19 @@ static void gp_fill(struct dbhandle *db, struct gp_file *f)
 
 static bool gp_in(const struct gp_file *f, const struct file_group_key *key)
 {
-	return f->digest && !(f->flags & FILE_INLINED) && same_key(&f->key, key);
+	return f->digest && !(f->flags & FILE_INLINED) &&
+	       file_group_key_eq(&f->key, key);
 }
 
 /*
- * The groups behind `after` (NULL: all) with a file in (lo, hi] as "size
- * target:member,member ..." in the order of their keys, each once, from the
- * array. How many they are, and what they cost, is added to *groups and *bytes.
+ * The groups of a pass as "size target:member,member ..." in the order of their
+ * keys, each once, from the array. How many they are, and what they cost, is
+ * added to *groups and *bytes.
  */
-static GString *gp_want(const struct gp_file *f, unsigned int lo,
-			unsigned int hi, const struct file_group_key *after,
+static GString *gp_want(const struct gp_file *f, const struct file_pass *fp,
 			uint64_t *groups, uint64_t *bytes)
 {
+	const unsigned int lo = fp->lo, hi = fp->hi;
 	GString *out = g_string_new(NULL);
 	struct file_group_key keys[GP_FILES];
 	unsigned int nkeys = 0;
@@ -101,8 +105,8 @@ static GString *gp_want(const struct gp_file *f, unsigned int lo,
 		unsigned int n = 0;
 		bool move, any = false;
 
-		if ((k && same_key(&keys[k], &keys[k - 1])) ||
-		    (after && gp_cmp_key(&keys[k], after) <= 0))
+		if ((k && file_group_key_eq(&keys[k], &keys[k - 1])) ||
+		    gp_cmp_key(&keys[k], &fp->after) <= 0)
 			continue;
 		for (unsigned int i = 0; i < GP_FILES; i++)
 			if (gp_in(&f[i], &keys[k]) &&
@@ -150,9 +154,10 @@ static int gp_row(const struct dbfile_file_row *row, void *priv)
 	struct file_group_key key = { .size = row->size };
 
 	memcpy(key.digest, row->digest, sizeof(key.digest));
-	if (!g->rows++ || !same_key(&key, &g->key)) {
+	if (!g->rows++ || !file_group_key_eq(&key, &g->key)) {
 		/* A group, or one more part of the last: the target first. */
-		if (g->target != row->fileid || !same_key(&key, &g->key))
+		if (g->target != row->fileid ||
+		    !file_group_key_eq(&key, &g->key))
 			g_string_append_printf(g->out, " %lld %lld:",
 					       (long long)row->size,
 					       (long long)row->fileid);
@@ -169,15 +174,12 @@ static int gp_row(const struct dbfile_file_row *row, void *priv)
 	return 0;
 }
 
-static void gp_run(struct dbhandle *db, unsigned int lo, unsigned int hi,
-		   const struct file_group_key *after, unsigned int max,
-		   bool few, struct gp_got *g)
+static void gp_run(struct dbhandle *db, const struct file_pass *fp,
+		   unsigned int max, bool few, struct gp_got *g)
 {
-	struct dbfile_file_pass *p = new_pass(db, lo, hi, after, max);
+	struct dbfile_file_pass *p = groups_open(db, fp, max, few);
 	bool more = true;
 
-	if (open_pass(p, few))
-		abort();
 	*g = (struct gp_got){ .out = g_string_new(NULL) };
 	while (more) {
 		g->rows = 0;
@@ -200,10 +202,11 @@ static void gp_run(struct dbhandle *db, unsigned int lo, unsigned int hi,
  * read all rows before the first one is asked for.
  */
 MU_TEST(test_file_groups_every_way_loads_each_group_once) {
-	static const struct { unsigned int lo, hi; } gens[] = {
-		{ 0, GP_MAX_SEQ }, { 2, GP_MAX_SEQ },
-		{ GP_MAX_SEQ - 1, GP_MAX_SEQ }, { 1, 3 },
-		{ GP_MAX_SEQ, GP_MAX_SEQ + 1 },
+	static const struct file_pass pass[] = {
+		{ .lo = 0, .hi = GP_MAX_SEQ }, { .lo = 2, .hi = GP_MAX_SEQ },
+		{ .lo = GP_MAX_SEQ - 1, .hi = GP_MAX_SEQ },
+		{ .lo = 1, .hi = 3 },
+		{ .lo = GP_MAX_SEQ, .hi = GP_MAX_SEQ + 1 },
 	};
 	static const unsigned int max[] = { 1, 2, 7, 1000 };
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
@@ -211,16 +214,14 @@ MU_TEST(test_file_groups_every_way_loads_each_group_once) {
 
 	mu_check(dbfile_create_search_indexes(db) == 0);
 	gp_fill(db, f);
-	for (unsigned int i = 0; i < ARRAY_SIZE(gens); i++) {
-		unsigned int lo = gens[i].lo, hi = gens[i].hi;
+	for (unsigned int i = 0; i < ARRAY_SIZE(pass); i++) {
 		uint64_t groups, bytes = 0, n_groups = 0, counted;
-		g_autoptr(GString) want = gp_want(f, lo, hi, NULL, &n_groups,
-						  &bytes);
+		g_autoptr(GString) want = gp_want(f, &pass[i], &n_groups, &bytes);
 
-		mu_check((want->len > 200) == (lo < GP_MAX_SEQ));
-		if (hi >= GP_MAX_SEQ) {
-			dbfile_count_dupe_work(db, lo, NULL, lo, true, &groups,
-					       &counted);
+		mu_check((want->len > 200) == (pass[i].lo < GP_MAX_SEQ));
+		if (pass[i].hi >= GP_MAX_SEQ) {
+			dbfile_count_dupe_work(db, &pass[i], 1, 0, true,
+					       &groups, &counted);
 			mu_check(counted == bytes);
 			mu_check(groups == n_groups);
 		}
@@ -229,7 +230,7 @@ MU_TEST(test_file_groups_every_way_loads_each_group_once) {
 			g_autoptr(GString) out = NULL;
 			struct gp_got got;
 
-			gp_run(db, lo, hi, NULL, n, m % 2, &got);
+			gp_run(db, &pass[i], n, m % 2, &got);
 			out = got.out;
 			mu_assert_string_eq(want->str, out->str);
 			/* The last one can start just below the limit. */
@@ -258,18 +259,20 @@ MU_TEST(test_file_groups_the_rest_of_a_pass) {
 	mu_check(dbfile_create_search_indexes(db) == 0);
 	gp_fill(db, f);
 	for (unsigned int i = 0; i < ARRAY_SIZE(gens) * GP_FILES; i += 3) {
-		unsigned int lo = gens[i % ARRAY_SIZE(gens)].lo;
-		struct dbfile_unfinished u = {
-			.hi = gens[i % ARRAY_SIZE(gens)].hi,
-			.last = f[i / ARRAY_SIZE(gens)].key,
+		/* As file_passes() gives them, which is static in another
+		 * translation unit. */
+		const struct file_pass pass[2] = {
+			{ .lo = gens[i % ARRAY_SIZE(gens)].lo,
+			  .hi = gens[i % ARRAY_SIZE(gens)].hi,
+			  .after = f[i / ARRAY_SIZE(gens)].key },
+			{ .lo = gens[i % ARRAY_SIZE(gens)].hi,
+			  .hi = GP_MAX_SEQ },
 		};
 		uint64_t groups = 0, bytes = 0, counted[2];
-		g_autoptr(GString) want = gp_want(f, lo, u.hi, &u.last,
-						  &groups, &bytes);
-		g_autoptr(GString) after = gp_want(f, u.hi, GP_MAX_SEQ, NULL,
-						   &groups, &bytes);
+		g_autoptr(GString) want = gp_want(f, &pass[0], &groups, &bytes);
+		g_autoptr(GString) after = gp_want(f, &pass[1], &groups, &bytes);
 
-		dbfile_count_dupe_work(db, lo, &u, lo, true, &counted[0],
+		dbfile_count_dupe_work(db, pass, 2, 0, true, &counted[0],
 				       &counted[1]);
 		mu_check(counted[0] == groups);
 		mu_check(counted[1] == bytes);
@@ -278,8 +281,7 @@ MU_TEST(test_file_groups_the_rest_of_a_pass) {
 			g_autoptr(GString) out = NULL;
 			struct gp_got got;
 
-			gp_run(db, lo, u.hi, &u.last, m / 2 ? 1000 : 3, m % 2,
-			       &got);
+			gp_run(db, &pass[0], m / 2 ? 1000 : 3, m % 2, &got);
 			out = got.out;
 			mu_assert_string_eq(want->str, out->str);
 		}
@@ -336,7 +338,7 @@ MU_TEST(test_file_groups_a_split_group_keeps_its_target) {
 	snprintf(want[3], sizeof(want[3]), "|8192");
 	for (int few = 0; few < 2; few++) {
 		_cleanup_(groups_end) struct dbfile_file_pass *p =
-			groups_open(db, 1, 2, 2, few);
+			groups_open(db, &gp_two, 2, few);
 
 		for (unsigned int i = 0; i < ARRAY_SIZE(want); i++) {
 			bool more;
@@ -355,7 +357,7 @@ MU_TEST(test_file_groups_a_split_group_keeps_its_target) {
 		 (long long)id[2], (long long)id[4]);
 	for (int few = 0; few < 2; few++) {
 		_cleanup_(groups_end) struct dbfile_file_pass *p =
-			groups_open(db, 1, 2, 4, few);
+			groups_open(db, &gp_two, 4, few);
 		bool more;
 
 		mu_assert_string_eq(want[0], gp_chunk(p, &more));
@@ -370,7 +372,7 @@ MU_TEST(test_file_groups_a_split_group_keeps_its_target) {
 		 (long long)id[3], (long long)id[4]);
 	for (int few = 0; few < 2; few++) {
 		_cleanup_(groups_end) struct dbfile_file_pass *p =
-			groups_open(db, 1, 2, 1, few);
+			groups_open(db, &gp_two, 1, few);
 		bool more;
 
 		mu_assert_string_eq(want[0], gp_chunk(p, &more));
@@ -394,7 +396,7 @@ MU_TEST(test_file_groups_a_split_group_starts_over_without_its_target) {
 
 		id[i] = put_dupe(db, name, 1 + i, 7, 4096, 2, 0, 5 - i);
 	}
-	p = groups_open(db, 1, 2, 2, false);
+	p = groups_open(db, &gp_two, 2, false);
 	snprintf(want, sizeof(want), "%lld:4096=4+ %lld:4096=0+ %lld:4096=1+|-",
 		 (long long)id[4], (long long)id[0], (long long)id[1]);
 	mu_assert_string_eq(want, gp_chunk(p, &more));
@@ -412,7 +414,7 @@ MU_TEST(test_file_groups_a_split_group_starts_over_without_its_target) {
 
 	/* It starts over for two, and not with nobody left. */
 	dbfile_file_pass_end(p);
-	p = groups_open(db, 1, 2, 1, false);
+	p = groups_open(db, &gp_two, 1, false);
 	mu_check(strstr(gp_chunk(p, &more), "=3+ ") != NULL && more);
 	exec(db, "delete from files where filename = '3'");
 	snprintf(want, sizeof(want), "%lld:4096=1+ %lld:4096=0+|4096",
@@ -420,9 +422,18 @@ MU_TEST(test_file_groups_a_split_group_starts_over_without_its_target) {
 	mu_assert_string_eq(want, gp_chunk(p, &more));
 	dbfile_file_pass_end(p);
 	put_dupe(db, "3", 4, 7, 4096, 2, 0, 2);
-	p = groups_open(db, 1, 2, 1, false);
+	p = groups_open(db, &gp_two, 1, false);
 	mu_check(strstr(gp_chunk(p, &more), "=3+ ") != NULL && more);
 	exec(db, "delete from files where filename <> '1'");
+	mu_assert_string_eq("|4096", gp_chunk(p, &more));
+	mu_check(!more);
+	dbfile_file_pass_end(p);
+	for (unsigned int i = 2; i < 4; i++)
+		put_dupe(db, i == 2 ? "2" : "3", 1 + i, 7, 4096, 2, 0, 2);
+	p = groups_open(db, &gp_two, 1, false);
+	gp_chunk(p, &more);
+	mu_check(p->split != 0);
+	exec(db, "delete from files");
 	mu_assert_string_eq("|4096", gp_chunk(p, &more));
 	mu_check(!more);
 }
@@ -452,7 +463,7 @@ MU_TEST(test_file_groups_the_older_members_follow_a_target_that_went) {
 					 (i == 3 && n > 1) ? 2 : 1, 0,
 					 i == 7 ? 9 : 9 - i);
 		}
-		p = groups_open(db, 1, 2, 2, few);
+		p = groups_open(db, &gp_two, 2, few);
 		snprintf(want[0], sizeof(want[0]), "%lld:4096=%d/4+ "
 			 "%lld:4096=%d/0+ %lld:4096=%d/1+|-",
 			 (long long)id[4], n, (long long)id[0], n,
@@ -502,7 +513,7 @@ MU_TEST(test_file_groups_nothing_is_open_between_two_chunks) {
 			put_dupe(w, name, 10 * few + i, i / 2 + 10 * few, 4096,
 				 2, 0, 1);
 		}
-		p = groups_open(r, 1, 2, 2, few);
+		p = groups_open(r, &gp_two, 2, few);
 		gp_chunk(p, &more[few]);
 		idle[few] = sqlite3_get_autocommit(r->db);
 		for (sqlite3_stmt *s = sqlite3_next_stmt(r->db, NULL); s;
@@ -549,10 +560,10 @@ MU_TEST(test_file_groups_only_groups_with_work_cost_a_lookup) {
 	/* The bitmap grows over a gap in the ids. */
 	exec(db, "update files set id = id + 10000 where id > "
 		 "(select min(id) + 100 from files)");
-	p = groups_open(db, 1, 2, 1000, true);
+	p = groups_open(db, &gp_two, 1000, true);
 	mu_assert_int_eq(0, (int)p->new_groups->len);
 	dbfile_file_pass_end(p);
-	p = groups_open(db, 1, 2, 1000, false);
+	p = groups_open(db, &gp_two, 1000, false);
 	mu_assert_string_eq("|-", gp_chunk(p, &more));
 	mu_assert_int_eq(0, sqlite3_stmt_status(p->target,
 						SQLITE_STMTSTATUS_VM_STEP, 0));
@@ -560,7 +571,7 @@ MU_TEST(test_file_groups_only_groups_with_work_cost_a_lookup) {
 
 	exec(db, "update files set id = id + 268435456");
 	mu_check(MAX_INLINED_ID == 268435456);
-	p = groups_open(db, 1, 2, 1000, false);
+	p = groups_open(db, &gp_two, 1000, false);
 	mu_assert_int_eq(0, (int)p->inlined->len);
 	mu_assert_string_eq("|100", gp_chunk(p, &more));
 	mu_check(sqlite3_stmt_status(p->target, SQLITE_STMTSTATUS_VM_STEP, 0));
@@ -570,7 +581,16 @@ MU_TEST(test_file_groups_only_groups_with_work_cost_a_lookup) {
 struct gp_cost {
 	int	pages;		/* asked of SQLite in all */
 	int	election;	/* steps to the target */
+	int	estimate[2];	/* pages: of the pass, and of its rest */
 };
+
+static int gp_pages(struct dbhandle *db)
+{
+	int hits, high;
+
+	sqlite3_db_status(db->db, SQLITE_DBSTATUS_CACHE_HIT, &hits, &high, 1);
+	return hits;
+}
 
 /* For a group of @members older ones, all with @flags. Zeros if it did not load
  * that file and the target. */
@@ -578,8 +598,10 @@ static struct gp_cost gp_cost(struct dbhandle *db, unsigned int group,
 			      unsigned int members, unsigned int flags)
 {
 	_cleanup_(groups_end) struct dbfile_file_pass *p = NULL;
+	struct file_pass fp = { .lo = group - 1, .hi = group };
 	struct row_log log = {0};
-	int hits, high;
+	struct gp_cost cost;
+	uint64_t groups, bytes;
 	bool more;
 
 	for (unsigned int i = 0; i < members; i++) {
@@ -592,24 +614,30 @@ static struct gp_cost gp_cost(struct dbhandle *db, unsigned int group,
 			 i ? 3400 : group, flags,
 			 i + 1 == members ? 1 : 2 + i * 7919 % 1009);
 	}
-	p = dbfile_file_pass_begin(db, group - 1, group, NULL, 1024);
+	p = dbfile_file_pass_begin(db, &fp, 1024);
 	if (!p || !p->new_groups)
 		return (struct gp_cost){0};
-	sqlite3_db_status(db->db, SQLITE_DBSTATUS_CACHE_HIT, &hits, &high, 1);
+	gp_pages(db);
 	if (dbfile_file_pass_next(p, log_file_row, &log, &more) || log.n != 2)
 		return (struct gp_cost){0};
-	sqlite3_db_status(db->db, SQLITE_DBSTATUS_CACHE_HIT, &hits, &high, 0);
-	return (struct gp_cost){
-		.pages = hits,
-		.election = sqlite3_stmt_status(p->target,
-						SQLITE_STMTSTATUS_VM_STEP, 0),
-	};
+	cost.pages = gp_pages(db);
+	cost.election = sqlite3_stmt_status(p->target,
+					    SQLITE_STMTSTATUS_VM_STEP, 0);
+	for (unsigned int i = 0; i < 2; i++) {
+		fp.after.size = i;		/* before any group */
+		dbfile_count_dupe_work(db, &fp, 1, 0, true, &groups, &bytes);
+		cost.estimate[i] = gp_pages(db);
+		if (groups != 1 || bytes != 12288)
+			return (struct gp_cost){0};
+	}
+	return cost;
 }
 
 /*
  * A new file of a large old group costs its own row and the target's. The others
  * are read from the index only, 1000 of them on some 30 pages: a million rows
- * all over the table took longer than the rest of a small rerun. Read-only
+ * all over the table took longer than the rest of a small rerun. Nor does the
+ * estimate read them, which counts them only for a target that is new. Read-only
  * members are elected through an index of their own.
  */
 MU_TEST(test_file_groups_a_new_file_reads_no_rows_of_its_old_group) {
@@ -629,6 +657,13 @@ MU_TEST(test_file_groups_a_new_file_reads_no_rows_of_its_old_group) {
 			       "the target; of 1000: %d, %d; flags %u\n",
 			       small.pages, small.election, large.pages,
 			       large.election, flags[i]);
+		for (unsigned int k = 0; k < 2; k++) {
+			mu_check(small.estimate[k] > 0);
+			if (large.estimate[k] > small.estimate[k] + 100)
+				printf("its estimate: %d pages, not %d\n",
+				       large.estimate[k], small.estimate[k]);
+			mu_check(large.estimate[k] <= small.estimate[k] + 100);
+		}
 		mu_check(large.pages <= small.pages + 200);
 		mu_check(large.election <= small.election + 100);
 	}
@@ -657,7 +692,8 @@ MU_TEST(test_file_groups_start_from_the_new_files_when_they_are_few) {
 	/* In a first run every file is new. */
 	for (unsigned int lo = 0; lo < 2; lo++) {
 		struct dbfile_file_pass *p =
-			dbfile_file_pass_begin(db, lo, 2, NULL, 1000);
+			dbfile_file_pass_begin(db, &(struct file_pass){
+				.lo = lo, .hi = 2 }, 1000);
 		bool few = p && p->new_groups;
 
 		mu_check(p != NULL);
@@ -674,7 +710,7 @@ MU_TEST(test_file_groups_start_from_the_new_files_when_they_are_few) {
 		put_row(db, name, i, 1, 4096, i <= ALWAYS_FEW + 2 ? 2 : 1);
 		if (i < 16 * (ALWAYS_FEW + 1) - 1)
 			continue;
-		p = dbfile_file_pass_begin(db, 1, 2, NULL, 1000);
+		p = dbfile_file_pass_begin(db, &gp_two, 1000);
 		few = p && p->new_groups;
 		mu_check(p != NULL);
 		dbfile_file_pass_end(p);
@@ -693,7 +729,7 @@ static int gp_fail_cb(void *unused [[maybe_unused]])
 /* All that a pass hands over, in chunks of 2, or false if it failed. */
 static bool gp_all(struct dbhandle *db, struct row_log *log)
 {
-	struct dbfile_file_pass *p = dbfile_file_pass_begin(db, 1, 2, NULL, 2);
+	struct dbfile_file_pass *p = dbfile_file_pass_begin(db, &gp_two, 2);
 	bool more = p != NULL, ok = more;
 
 	memset(log, 0, sizeof(*log));

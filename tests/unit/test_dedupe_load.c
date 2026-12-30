@@ -19,7 +19,8 @@ static const char *target_of(struct dupe_extents *d)
 static int load_same_files(struct dbhandle *db, struct results_tree *res,
 			   unsigned int lo, unsigned int hi)
 {
-	struct dbfile_file_pass *p = dbfile_file_pass_begin(db, lo, hi, NULL, 1024);
+	struct dbfile_file_pass *p = dbfile_file_pass_begin(
+		db, &(struct file_pass){ .lo = lo, .hi = hi }, 1024);
 	bool more = true;
 	int ret = p ? 0 : -1;
 
@@ -197,7 +198,8 @@ MU_TEST(test_every_part_of_a_group_has_the_same_whole_file_target) {
 	put_dupe(db, "/tree/mid", 3, 7, 8192, 2, 0, 5);
 	put_dupe(db, "/tree/new", 4, 7, 8192, 3, 0, 4);
 
-	p = dbfile_file_pass_begin(db, 1, 3, NULL, 1);
+	p = dbfile_file_pass_begin(db, &(struct file_pass){ .lo = 1, .hi = 3 },
+				   1);
 	mu_check(p != NULL);
 	for (int i = 0; i < 2; i++) {
 		_cleanup_(free_results_tree) struct results_tree res = {0};
@@ -597,7 +599,7 @@ static uint64_t t272_work(struct dbhandle *db, unsigned int lo)
 {
 	uint64_t groups, bytes;
 
-	dbfile_count_dupe_work(db, lo, NULL, lo, true, &groups, &bytes);
+	count_work(db, lo, lo, true, &groups, &bytes);
 	return bytes / 8192;			/* in copies */
 }
 
@@ -805,7 +807,7 @@ MU_TEST(test_a_file_with_kept_extents_is_in_no_extent_group) {
 	mu_assert_string_eq("", extent_target(db, 669, 671, dg));
 	mu_assert_string_eq("", extent_target(db, 670, 671, dg));
 	for (unsigned int lo = 669; lo <= 670; lo++) {
-		dbfile_count_dupe_work(db, lo, NULL, lo, false, &groups, &bytes);
+		count_work(db, lo, lo, false, &groups, &bytes);
 		mu_assert_int_eq(0, groups);
 	}
 	mu_check(!dbfile_load_nondupe_file_extents(db, o, 0, &got, &n));
@@ -818,7 +820,7 @@ MU_TEST(test_a_file_with_kept_extents_is_in_no_extent_group) {
 	mu_assert_string_eq("o", extent_target(db, 669, 672, dg));
 	exec(db, settle);
 	mu_assert_string_eq("o", extent_target(db, 671, 672, dg));
-	dbfile_count_dupe_work(db, 671, NULL, 671, false, &groups, &bytes);
+	count_work(db, 671, 671, false, &groups, &bytes);
 	mu_assert_int_eq(1, groups);
 	mu_assert_int_eq(2 * 4096, bytes);
 	exec(db, "delete from files where filename like '/t279/%'");

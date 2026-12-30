@@ -33,9 +33,9 @@
 
 # the estimate does not count the older copies a new target brings
 <<<
-"                  case when " FILES_TARGET_IS_NEW " then o - 1 else 0 end) " \
+"     case when " FILES_TARGET_IS_NEW " then " FILES_OLD_COUNT " - 1 "	\
 ===
-"                  0) "							\
+"     case when false then " FILES_OLD_COUNT " - 1 "			\
 >>>
 
 # the estimate elects another target than the loader
@@ -79,11 +79,27 @@
 # Every group then looks new, and a group of one old and n new members counts
 # n - 1 copies instead of n. The bar then reaches 100% before the dedupe ends.
 <<<
-#define COUNT_FILES_WORK_SINCE						\
-	COUNT_FILES_WORK(FILES_OLD_MEMBERS, "and f.dedupe_seq > ?1 ", "+f.digest")
+"exists (select 1 " FILES_OLD_MEMBERS("f") ") as o ", WINDOW, KEY)
 ===
-#define COUNT_FILES_WORK_SINCE						\
-	COUNT_FILES_WORK("(?1 < 0)", "and f.dedupe_seq > ?1 ", "+f.digest")
+"0 as o ", WINDOW, KEY)
+>>>
+
+# the estimate reads the row of every older member
+# Shipped up to 1.16.1: 0.1 s in each run that finds one new file in a
+# group of a million. Caught by
+# test_file_groups_a_new_file_reads_no_rows_of_its_old_group.
+<<<
+"exists (select 1 " FILES_OLD_MEMBERS("f") ") as o ", WINDOW, KEY)
+===
+"(select count(*) " FILES_OLD_MEMBERS("f") ") as o ", WINDOW, KEY)
+>>>
+
+# so does that of a stopped pass's rest
+# Not shipped. Caught by the same test.
+<<<
+"min(f.id) as i ",							\
+===
+"min(f.id) as i, (select count(*) " FILES_OLD_MEMBERS("f") ") as x ",	\
 >>>
 
 # the estimate stops asking for an older member of an extent group
@@ -100,9 +116,9 @@
 # The loader never loads an inlined file, so the dedupe does one copy less than
 # the estimate says.
 <<<
-"	and o.dedupe_seq <= ?1 and not (o.flags & 1))"
+"and not (o.flags & 1) "
 ===
-"	and o.dedupe_seq <= ?1)"
+""
 >>>
 
 # the estimate counts the members of a whole-file group in its extents too
@@ -176,7 +192,7 @@
 <<<
 			 extents_lo, NULL, &egroups, &ebytes);
 ===
-			 files_lo, NULL, &egroups, &ebytes);
+			 n ? pass[0].lo : 0, NULL, &egroups, &ebytes);
 >>>
 
 # the form of the extent count follows the whole-file pass's mark
@@ -184,39 +200,50 @@
 <<<
 		add_2u64(db->db, extents_lo ?
 ===
-		add_2u64(db->db, files_lo ?
+		add_2u64(db->db, n && pass[0].lo ?
 >>>
 
-# the work of a stopped pass's rest is not counted
-# Not shipped. The progress then stands at 100% while the rest is done. Caught by
+# the work of a second whole-file pass is not counted
+# Not shipped. The progress then stands at 100% while that is done. Caught by
 # test_file_groups_the_rest_of_a_pass.
 <<<
-	if (unfinished && unfinished->hi) {
+	for (const struct file_pass *fp = pass; fp < pass + n; fp++) {
 ===
-	if (false) {
+	for (const struct file_pass *fp = pass; fp < pass + (n > 0); fp++) {
 >>>
 
-# the work after a stopped pass is counted from where that began
-# Not shipped. Groups of the rest are in it twice. Caught by
-# test_file_groups_the_rest_of_a_pass.
+# the rest of a stopped pass is counted as a whole one
+# Not shipped. The groups before its place are in it. Caught by the same test.
 <<<
-		files_lo = unfinished->hi;
+		bool rest = !file_group_key_eq(&fp->after, &none);
 ===
+		bool rest = false;
+
+		(void)none;
 >>>
 
 # the rest of a stopped pass counts the groups before its place
 # Not shipped. Caught by test_file_groups_the_rest_of_a_pass.
 <<<
-"    and (+f.digest, f.size) > (?3, ?4) "				\
+"and (+f.digest, f.size) > (?3, ?4) ", "+f.digest")
 ===
-"    and (?3 is not null or ?4) "					\
+"and (?3 is not null or ?4) ", "+f.digest")
 >>>
 
 # a target scanned after a stopped pass counts as one of its files
 # Not shipped. It is not among the new members counted, so it takes nothing off.
 # Caught by test_file_groups_the_rest_of_a_pass.
 <<<
-"      then o - " FILES_ELECTED("dedupe_seq <= ?2", "g")		\
+	      FILES_ELECTED("dedupe_seq <= ?2", "g")			\
 ===
-"      then o - 1 "							\
+	      "1 "							\
+>>>
+
+# a file whose only copy came after the stopped pass is alone
+# Not shipped: written with the question that saves the lone files' elections.
+# Caught by the same test.
+<<<
+"	and x.id <> g.i and not (x.flags & 1)) "			\
+===
+"	and x.dedupe_seq <= ?2 and x.id <> g.i and not (x.flags & 1)) "	\
 >>>

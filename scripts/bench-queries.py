@@ -89,6 +89,8 @@ COUNTS = {
     "count-files": [("COUNT_FILES_WORK_SINCE", "COUNT_FILES_WORK_ALL"),
                     ("COUNT_FILES_WORK(FILES_GROUP_IS_NEW)",
                      'COUNT_FILES_WORK("1")')],
+    # A stopped whole-file pass: the groups behind the first half's.
+    "count-rest": [("COUNT_FILES_REST", "COUNT_FILES_REST")],
     "count-extents": [("COUNT_EXTENTS_WORK_SINCE", "COUNT_EXTENTS_WORK_ALL"),
                       ("COUNT_EXTENTS_WORK(EXTENTS_GROUP_IS_NEW)",
                        'COUNT_EXTENTS_WORK("1")')],
@@ -392,8 +394,7 @@ def file_groups(db, sql, first, last):
                      FEW_NEW_FILES)
     if few:
         rows = db.execute(sql["NEW_FILE_GROUPS"],
-                          (b"", 0, first, last) if "?3" in
-                          sql["NEW_FILE_GROUPS"] else (first, last)).fetchall()
+                          (b"", 0, first, last)).fetchall()
         return [(dg, size) for dg, size, n in rows if n > 1]
     inlined = {i for i, in db.execute(sql["INLINED_FILES"])}
     keys, at, n, new = [], None, 0, False
@@ -446,7 +447,10 @@ def measure_file_windows(db, sql, first, last):
 def measure(db, query, sql, first, last):
     """One query over one case. Returns (seconds, temp bytes, result)."""
     if query in COUNTS:
-        t, w, rows = run(db, sql[1 if first == 0 else 0], (first,))
+        args = (first,)
+        if query == "count-rest":
+            args += (last, b"\x80" + bytes(15), 0)
+        t, w, rows = run(db, sql[1 if first == 0 else 0], args)
         return t, w, tuple(rows[0])
     if query == "load-files":
         return (measure_file_pass if isinstance(sql, dict) else

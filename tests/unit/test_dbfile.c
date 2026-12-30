@@ -2541,13 +2541,13 @@ static int log_extent_row(const struct dbfile_extent_row *row, void *priv)
 	return log_row_stop(priv);
 }
 
-/* The whole-file pass (dbfile_groups.c) over generations (lo, hi], its groups
- * from the new files or from the walk, whatever it would choose itself. */
-static struct dbfile_file_pass *groups_open(struct dbhandle *db, unsigned int lo,
-					    unsigned int hi, unsigned int max,
-					    bool few)
+/* The whole-file pass (dbfile_groups.c), its groups from the new files or from
+ * the walk, whatever it would choose itself. */
+static struct dbfile_file_pass *groups_open(struct dbhandle *db,
+					    const struct file_pass *fp,
+					    unsigned int max, bool few)
 {
-	struct dbfile_file_pass *p = new_pass(db, lo, hi, NULL, max);
+	struct dbfile_file_pass *p = new_pass(db, fp, max);
 
 	if (open_pass(p, few))
 		abort();
@@ -2692,6 +2692,7 @@ MU_TEST(test_dbfile_block_rows_come_anchor_first_then_by_file) {
  */
 MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
+	const struct file_pass fp = { .lo = 3300, .hi = 3301 };
 	struct row_log log = {0};
 	char want[256];
 	int64_t a, b, c;
@@ -2702,7 +2703,7 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 
 	for (int few = 0; few < 2; few++) {
 		_cleanup_(groups_end) struct dbfile_file_pass *p =
-			groups_open(db, 3300, 3301, 1024, few);
+			groups_open(db, &fp, 1024, few);
 		bool more = true;
 
 		memset(&log, 0, sizeof(log));
@@ -2716,7 +2717,7 @@ MU_TEST(test_dbfile_file_rows_come_target_first_then_by_id) {
 	}
 	{
 		_cleanup_(groups_end) struct dbfile_file_pass *p =
-			groups_open(db, 3300, 3301, 1024, false);
+			groups_open(db, &fp, 1024, false);
 		struct file_group_key done;
 		bool more = true;
 
@@ -2830,28 +2831,39 @@ static void work_cleanup(struct dbhandle *db)
 	exec(db, "delete from files where filename like '/work/%'"); /* hashes cascade */
 }
 
+/* The estimate with one whole-file pass, over all that is newer than files_lo. */
+static void count_work(struct dbhandle *db, unsigned int files_lo,
+		       unsigned int extents_lo, bool whole_file_only,
+		       uint64_t *groups, uint64_t *bytes)
+{
+	const struct file_pass pass = { .lo = files_lo, .hi = UINT_MAX };
+
+	dbfile_count_dupe_work(db, &pass, 1, extents_lo, whole_file_only,
+			       groups, bytes);
+}
+
 MU_TEST(test_the_work_estimate_counts_only_groups_with_a_new_member) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t groups, bytes, both;
 
 	work_put(db);
 
-	dbfile_count_dupe_work(db, 90, NULL, 90, true, &groups, &bytes);
+	count_work(db, 90, 90, true, &groups, &bytes);
 	mu_check(groups == 3);				/* W1, W2, W4 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000);
 
-	dbfile_count_dupe_work(db, 90, NULL, 90, false, &groups, &bytes);
+	count_work(db, 90, 90, false, &groups, &bytes);
 	mu_check(groups == 3);				/* the larger of 3 and 3 */
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000	/* whole files */
 			  + 4096 + 8192 + 2 * 131072);	/* E1, E2, E5 */
 
 	/* Each kind from its own mark: nothing is newer than 91. */
-	dbfile_count_dupe_work(db, 90, NULL, 91, false, &groups, &bytes);
+	count_work(db, 90, 91, false, &groups, &bytes);
 	mu_check(bytes == 1000 + 20000 + 2 * 4000000);
-	dbfile_count_dupe_work(db, 91, NULL, 90, false, &groups, &bytes);
+	count_work(db, 91, 90, false, &groups, &bytes);
 	mu_check(bytes == 4096 + 8192 + 2 * 131072);
-	dbfile_count_dupe_work(db, 0, NULL, 91, true, &groups, &bytes);
-	dbfile_count_dupe_work(db, 0, NULL, 91, false, &groups, &both);
+	count_work(db, 0, 91, true, &groups, &bytes);
+	count_work(db, 0, 91, false, &groups, &both);
 	mu_check(bytes > 0 && both == bytes);
 
 	work_cleanup(db);
@@ -2873,7 +2885,7 @@ MU_TEST(test_the_work_estimate_cuts_a_groups_work) {
 		put_dupe(db, name, 340 + i, i < 3 ? 341 : i < 7 ? 342 : 343,
 			 i < 3 ? 1ULL << 62 : i < 7 ? pib : 5000, 91, 0, 1);
 	}
-	dbfile_count_dupe_work(db, 90, NULL, 90, true, &groups, &bytes);
+	count_work(db, 90, 90, true, &groups, &bytes);
 	mu_check(groups == 3);
 	mu_check(bytes == 2 * pib + 5000);
 
@@ -2892,11 +2904,11 @@ MU_TEST(test_the_first_scan_work_estimate_counts_every_group) {
 	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = memdb();
 	uint64_t fg0, fb0, g0, b0, fg1, fb1, g1, b1;
 
-	dbfile_count_dupe_work(db, 0, NULL, 0, true, &fg0, &fb0);
-	dbfile_count_dupe_work(db, 0, NULL, 0, false, &g0, &b0);
+	count_work(db, 0, 0, true, &fg0, &fb0);
+	count_work(db, 0, 0, false, &g0, &b0);
 	work_put(db);
-	dbfile_count_dupe_work(db, 0, NULL, 0, true, &fg1, &fb1);
-	dbfile_count_dupe_work(db, 0, NULL, 0, false, &g1, &b1);
+	count_work(db, 0, 0, true, &fg1, &fb1);
+	count_work(db, 0, 0, false, &g1, &b1);
 	work_cleanup(db);
 
 	/* W1, W2, W3 and W4 (W5 is alone, W6 has one member that counts). */
@@ -3254,7 +3266,7 @@ static struct dbfile_unfinished place_of(unsigned int hi, int digest,
 static bool same_place(const struct dbfile_unfinished *a,
 		       const struct dbfile_unfinished *b)
 {
-	return a->hi == b->hi && same_key(&a->last, &b->last);
+	return a->hi == b->hi && file_group_key_eq(&a->last, &b->last);
 }
 
 /*

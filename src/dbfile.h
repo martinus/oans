@@ -444,15 +444,23 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
 			    unsigned int seq_hi, dbfile_extent_row_fn fn,
 			    void *priv);
 /*
- * The whole-file pass (dbfile_groups.c): every whole-file group with a member in
- * generations (seq_lo, seq_hi], once, in the order of (digest, size), in chunks
- * of about max_members (1 or more). With `after`, only the groups behind it.
+ * The whole-file groups a pass goes over: those with a member in generations
+ * (lo, hi] and, when it goes on where another was stopped, only those behind the
+ * key `after` (else all zero, a key no file has).
+ */
+struct file_pass {
+	unsigned int		lo, hi;
+	struct file_group_key	after;
+};
+/*
+ * The whole-file pass (dbfile_groups.c): every group of `fp`, once, in the order
+ * of (digest, size), in chunks of about max_members (1 or more).
  *
  * A group comes whole: its elected target (FILES_TARGET_ORDER) first, then by id
- * the members of those generations, and if the target is one of them, those up
- * to seq_lo too: an earlier run deduped them onto another target (#272). A
- * group with more than max_members beside the target comes in several chunks,
- * the target first in each. dbfile_count_dupe_work() counts the same rows.
+ * the members of generations (lo, hi], and if the target is newer than lo, those
+ * up to lo too (#272; read_group() on why hi does not matter there). A group
+ * with more than max_members beside the target comes in several chunks, the
+ * target first in each. dbfile_count_dupe_work() counts the same rows.
  *
  * begin and next return errors as the loaders do (begin: NULL; end takes it).
  * After a failed chunk the pass is over. No transaction and no statement is
@@ -462,9 +470,7 @@ int dbfile_each_dupe_extent(struct dbhandle *db, unsigned int seq_lo,
  */
 struct dbfile_file_pass;
 struct dbfile_file_pass *dbfile_file_pass_begin(struct dbhandle *db,
-						unsigned int seq_lo,
-						unsigned int seq_hi,
-						const struct file_group_key *after,
+						const struct file_pass *fp,
 						unsigned int max_members);
 /* The next chunk, which can be empty. *more: there may be another one. */
 int dbfile_file_pass_next(struct dbfile_file_pass *p, dbfile_file_row_fn fn,
@@ -707,12 +713,11 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
 			   unsigned int *next);
 
 /*
- * What the dedupe phase is about to do, for the progress bar and ETA, counting
- * only generations above where each pass starts (files_lo, extents_lo) - the
- * ones this run can touch. Both figures come from one query per pass, so they
- * cannot drift. With an unfinished pass (`unfinished`, or NULL) there are two
- * whole-file passes, its rest and then the generations above it, and the groups
- * both load count for each.
+ * What the dedupe phase is about to do, for the progress bar and ETA: its n
+ * whole-file passes (a group two of them load counts for each), and the extents
+ * of generations above extents_lo. Both figures come from one query per pass, so
+ * they cannot drift. A pass without `after` has to run to the highest
+ * generation: its `hi` is not looked at.
  *
  * *groups is approximate (identical-file groups, and unless whole_file_only the
  * larger of that and the duplicate-extent group count, since the two overlap).
@@ -721,8 +726,8 @@ int dbfile_next_dedupe_seq(struct dbhandle *db, unsigned int seq,
  * summed over every group, with the extent part excluding extents owned by
  * whole-file dup-group members (the whole-file pass sees to those files).
  */
-void dbfile_count_dupe_work(struct dbhandle *db, unsigned int files_lo,
-			    const struct dbfile_unfinished *unfinished,
+void dbfile_count_dupe_work(struct dbhandle *db,
+			    const struct file_pass *pass, unsigned int n,
 			    unsigned int extents_lo, bool whole_file_only,
 			    uint64_t *groups, uint64_t *bytes);
 int dbfile_prune_unscanned_files(struct dbhandle *db);

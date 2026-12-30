@@ -16,8 +16,10 @@
 #ifndef __CSUM_H__
 #define __CSUM_H__
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #define	DIGEST_LEN	16
 #define	HASH_TYPE	"XXHASH3 "
@@ -50,6 +52,13 @@ struct file_group_key {
 	unsigned char	digest[DIGEST_LEN];
 	uint64_t	size;
 };
+
+static inline bool file_group_key_eq(const struct file_group_key *a,
+				     const struct file_group_key *b)
+{
+	return a->size == b->size &&
+	       !memcmp(a->digest, b->digest, sizeof(a->digest));
+}
 
 /* The hash block size: -b, or the one an existing hashfile was built with. */
 extern unsigned int blocksize;

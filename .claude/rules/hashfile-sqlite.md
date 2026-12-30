@@ -94,10 +94,12 @@ The WAL restarts only after a checkpoint copies all of it, and nothing newer tha
 - Pass loaders read the window once (#265): `GET_DUPLICATE_BLOCKS`/`_EXTENTS` group it in `g0` and find each anchor (lowest earlier-pass rowid) with one probe; rows come from the window's files (`cross join`, files outer) plus anchors by rowid.
 - Row order is part of the contract (loader comments). Pinned by `test_extent_groups_spanning_passes_load_with_their_older_member` (new member has the lower id, like a resumed file, #159).
 - No `AS MATERIALIZED`: fails on SQLite < 3.35 (Debian 11, Ubuntu 20.04, RHEL 8); same plan without it.
-- Pre-analysis (#270): `COUNT_*_WORK_SINCE` (`dbfile_load.c`) groups new rows and probes once per group; `_ALL` (`seq_lo == 0`) has no window, no probe. Benchmark with `scripts/bench-queries.py` (`performance.md`).
+- Pre-analysis (#270): `COUNT_*_WORK_SINCE` (`dbfile_load.c`) groups new rows and probes once per group; `_ALL` (`seq_lo == 0`) has no window, no probe; `COUNT_FILES_REST` is for the rest of an unfinished pass. Benchmark with `scripts/bench-queries.py` (`performance.md`).
   - `group by +f.digest` in `_SINCE`, or SQLite walks the whole digest index (3 s instead of 0 on 2M files).
   - `count(w), sum(w)` over a NULL-giving `case`, not a `where` on the group (pushed into the subquery, probes twice).
-  - `?1` appears in every form (always bound); `_ALL` writes `?1 > 0`.
+  - `?1` appears in every form (always bound); where it can be 0 the older-member probe starts with `?1 > 0`.
+  - A probe that asks whether there is an older member is an `exists()`; `count(*)` only where the number is used (`FILES_TARGET_IS_NEW`). One new file in a group of 1M: 0.1 s in every run, now 0.
+  - `COUNT_FILES_REST` asks for a second member of the group before it elects, since most files are alone: 10.2 -> 4.0 s for 2M files that are all left. One text for it and `_SINCE` cost `_SINCE` 43%.
   - `EXTENTS_OLDER_COPY` is the one definition of an older extent copy, shared by anchor probe and estimate (like `FILEDUP_MEMBER`); copies drift and the bar stops short or waits at 99%.
 
 # Files and rows

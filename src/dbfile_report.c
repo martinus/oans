@@ -203,33 +203,18 @@ int dbfile_remove_file_checked(struct dbhandle *db, const char *filename)
 	return sqlite3_changes(db->db) != 0;
 }
 
-static int __dbfile_count_rows(sqlite3_stmt *s, uint64_t *num)
-{
-	int ret;
-	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = s;
-
-	ret = sqlite3_step(stmt);
-	if (ret != SQLITE_ROW) {
-		perror_sqlite(ret, "retrieving count from table (step)");
-		return ret;
-	}
-
-	*num = sqlite3_column_int64(stmt, 0);
-	return 0;
-}
-
 int dbfile_get_stats(struct dbhandle *db, struct dbfile_stats *stats)
 {
 	int ret = 0;
-	ret = __dbfile_count_rows(db->stmts.count_b_hashes, &(stats->num_b_hashes));
+	ret = dbfile_count_rows(db->stmts.count_b_hashes, &(stats->num_b_hashes));
 	if (ret)
 		return ret;
 
-	ret = __dbfile_count_rows(db->stmts.count_e_hashes, &(stats->num_e_hashes));
+	ret = dbfile_count_rows(db->stmts.count_e_hashes, &(stats->num_e_hashes));
 	if (ret)
 		return ret;
 
-	ret = __dbfile_count_rows(db->stmts.count_files, &(stats->num_files));
+	ret = dbfile_count_rows(db->stmts.count_files, &(stats->num_files));
 	if (ret)
 		return ret;
 

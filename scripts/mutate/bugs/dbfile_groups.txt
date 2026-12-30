@@ -29,9 +29,9 @@
 # physical extent. Caught by test_dbfile_file_rows_come_target_first_then_by_id
 # and others.
 <<<
-		qsort(to->data + size, to->len - 1, size, cmp_id);
+		qsort(to->data + size, to->len - 1, size, cmp_u64);
 ===
-		qsort(to->data, to->len, size, cmp_id);
+		qsort(to->data, to->len, size, cmp_u64);
 >>>
 
 # a whole-file target new this run leaves the older copies where they are
@@ -65,7 +65,7 @@
 # The report lists them so, and it changed with the number of extents. Caught by
 # test_dbfile_file_rows_come_target_first_then_by_id.
 <<<
-		qsort(to->data + size, to->len - 1, size, cmp_id);
+		qsort(to->data + size, to->len - 1, size, cmp_u64);
 ===
 >>>
 
@@ -93,12 +93,10 @@
 # test_file_groups_only_groups_with_work_cost_a_lookup.
 <<<
 	while (!ret && p->walk_at == SQLITE_ROW) {
-		struct file_group_key key;
 		bool any_new = false;
 ===
 	bool any_new = false;
 	while (!ret && p->walk_at == SQLITE_ROW) {
-		struct file_group_key key;
 >>>
 
 # the walk counts the inlined files
@@ -162,22 +160,22 @@
 # a split group forgets its target in the second part
 <<<
 	ret = dbfile_get_file_row(p->db, id[0], add_member, p);
-	if (!ret && !p->group->len) {
+	if (!ret && !p->group->len)
 ===
 	if (p->split == 1)
 		ret = dbfile_get_file_row(p->db, id[0], add_member, p);
 	else
 		ret = 0;
-	if (!ret && !p->group->len && p->split == 1) {
+	if (!ret && !p->group->len && p->split == 1)
 >>>
 
 # a split group goes on without a target that was deleted
 # Its last parts then settle on members of their own. Caught by
 # test_file_groups_a_split_group_starts_over_without_its_target.
 <<<
-	if (!ret && !p->group->len) {
+	if (!ret && !p->group->len)
 ===
-	if (false) {
+	if (false)
 >>>
 
 # a split group starts over without the older members that were on their way
@@ -261,13 +259,13 @@
 
 # a large old group with one new member is not loaded
 # It goes by its number of rows, though only two load, so it has ids and no part
-# yet. Caught by test_file_groups_a_split_group_keeps_its_target.
+# yet; nor is a split group that starts over with two members. Caught by
+# test_file_groups_a_split_group_keeps_its_target and
+# test_file_groups_a_split_group_starts_over_without_its_target.
 <<<
-			p->split = p->ids->len > 1;
-		}
+	p->split = p->ids->len > 1;
 ===
-			p->split = p->ids->len > 2;
-		}
+	p->split = p->ids->len > 2;
 >>>
 
 # ------------------------------------------- the rest of a stopped pass, not shipped
@@ -276,9 +274,9 @@
 # Costs time on every run after an interrupt. Caught by
 # test_file_groups_the_rest_of_a_pass.
 <<<
-	if (after)
-		p->at = *after;
+		.max_members = max_members, .at = fp->after,
 ===
+		.max_members = max_members,
 >>>
 
 # the look for the new files' groups starts over
@@ -315,15 +313,4 @@
 	p->target_new |= seq > p->seq_lo;
 ===
 	p->target_new |= is_new(p, seq);
->>>
-
-# a split group that starts over with two members loses them
-# Not shipped. Caught by
-# test_file_groups_a_split_group_starts_over_without_its_target.
-<<<
-		ret = read_group(p, true);
-		p->split = p->ids->len > 1;
-===
-		ret = read_group(p, true);
-		p->split = p->ids->len > 2;
 >>>

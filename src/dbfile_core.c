@@ -187,6 +187,21 @@ int dbfile_query_i64(sqlite3 *db, const char *sql, int64_t *out)
 	return ret == SQLITE_DONE ? 0 : ret;
 }
 
+int dbfile_count_rows(sqlite3_stmt *s, uint64_t *num)
+{
+	int ret;
+	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = s;
+
+	ret = sqlite3_step(stmt);
+	if (ret != SQLITE_ROW) {
+		perror_sqlite(ret, "retrieving count from table (step)");
+		return ret;
+	}
+
+	*num = sqlite3_column_int64(stmt, 0);
+	return 0;
+}
+
 /*
  * Shrink (or grow) a handle's SQLite page-cache budget from the default. Used to
  * cap peak RSS: the walker and search-pool connections don't run the heavy
