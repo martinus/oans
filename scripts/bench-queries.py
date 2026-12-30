@@ -419,7 +419,7 @@ def measure_file_pass(db, sql, first, last):
         target = db.execute(sql["FILE_GROUP_TARGET"], key).fetchone()
         if not target:
             continue
-        lo = -1 if first < target[1] <= last else first
+        lo = -1 if target[1] > first else first
         others = db.execute(sql["FILE_GROUP_OTHERS"],
                             key + (lo, last, target[0])).fetchall()
         if others:

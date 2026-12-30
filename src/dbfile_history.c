@@ -625,6 +625,11 @@ static int get_path_hash(sqlite3_stmt *stmt, struct dbfile_config *cfg)
  * Into cfg->unfinished, which is none before. Anything but a whole and possible
  * one stays none: then the pass is done over from cfg->dedupe_seq, which costs
  * time and nothing else.
+ *
+ * Nor is there one in a 5.0 file. Up to 1.16.1 a run can be at work while a scan
+ * upgrades the file, and writes its own version back when it is done. The runs
+ * after it number their files from cfg->dedupe_seq + 1, not from above the place,
+ * which would count them as deduped.
  */
 static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 {
@@ -632,6 +637,8 @@ static int get_unfinished(sqlite3_stmt *stmt, struct dbfile_config *cfg)
 	int64_t hi, size;
 	int ret;
 
+	if (cfg->minor < 1)
+		return 0;
 	ret = find_config_number(stmt, UNFINISHED_SEQ, &hi);
 	if (ret || hi <= (int64_t)cfg->dedupe_seq || hi > DEDUPE_SEQ_MAX)
 		goto out;

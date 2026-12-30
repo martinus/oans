@@ -351,6 +351,7 @@ MU_TEST_SUITE(test_suite) {
 	 * golden-format test opens a private file instead, so it runs first
 	 * here only to be read beside the format it pins. */
 	MU_RUN(test_dbfile_the_place_of_an_unfinished_pass);
+	MU_RUN(test_dbfile_an_upgrade_removes_the_place_of_a_pass);
 	MU_RUN(test_dbfile_a_config_that_cannot_be_read_is_an_error);
 	MU_RUN(test_dbfile_the_config_is_stored_all_or_nothing);
 	MU_RUN(test_dbfile_the_format_matches_the_golden_file);

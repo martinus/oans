@@ -3277,6 +3277,8 @@ MU_TEST(test_dbfile_the_place_of_an_unfinished_pass) {
 		"delete from config where keyname = 'file_pass_sequence'",
 		"delete from config where keyname = 'file_pass_size'",
 		"delete from config where keyname = 'file_pass_digest'",
+		SET("version_minor", "0"),
+		"delete from config where keyname = 'version_minor'",
 	};
 	static const char *const a_place[] = {
 		SET("file_pass_sequence", "4"),
@@ -3322,6 +3324,37 @@ MU_TEST(test_dbfile_the_place_of_an_unfinished_pass) {
 	cfg.unfinished = none;
 	mu_check(dbfile_sync_config(db, &cfg) == 0);
 	mu_check(rows(db, "config where keyname like 'file_pass%'") == 0);
+}
+
+/*
+ * A 1.16.1 run that was at work during the upgrade leaves a 5.0 file with a place
+ * in it. The scan that upgrades it again must remove it: later opens find a 5.1
+ * file, and the files 1.16.1 numbered since are below the place's generation.
+ */
+MU_TEST(test_dbfile_an_upgrade_removes_the_place_of_a_pass) {
+	const struct dbfile_unfinished none = {0};
+	_cleanup_(of_end) struct open_fixture f;
+	_cleanup_(dbfile_close_cleanup) struct dbhandle *db = NULL;
+	struct dbfile_config cfg;
+
+	of_begin(&f);
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	mu_check(dbfile_get_config(db, &cfg) == 0);
+	cfg.dedupe_seq = 3;
+	cfg.unfinished = place_of(7, 0xa5, 4096);
+	mu_check(dbfile_sync_config(db, &cfg) == 0);
+	mu_check(rows(db, "config where keyname like 'file_pass%'") == 3);
+	exec(db, "update config set keyval = 0 where keyname = 'version_minor'");
+	dbfile_close_handle(db);
+
+	db = of_open(&f, OPEN_SCAN, false);
+	mu_check(db != NULL);
+	mu_assert_int_eq(DB_FILE_MINOR, (int)config_u64(db, "version_minor"));
+	mu_check(rows(db, "config where keyname like 'file_pass%'") == 0);
+	mu_check(dbfile_get_config(db, &cfg) == 0);
+	mu_check(same_place(&none, &cfg.unfinished));
+	mu_assert_int_eq(3, (int)cfg.dedupe_seq);
 }
 
 /*

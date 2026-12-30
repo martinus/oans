@@ -148,7 +148,7 @@ struct dedupe_sink_hashfile {
  * the phase itself still loads, so it may not change before the last batch.
  * dedupe_sink_hashfile_retries() says whether there are any yet, and once the
  * phase is over dedupe_sink_hashfile_requeue() writes them: generations just
- * above cfg->dedupe_seq, of about `per_generation` files
+ * above dbfile_config_top_seq(cfg), of about `per_generation` files
  * (dbfile_requeue_files()), stored together with `cfg` itself (why:
  * dedupe_advance_seq(), dedupe_driver.c). 0, or the SQLite error, and then
  * neither was written.

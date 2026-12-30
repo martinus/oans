@@ -292,6 +292,18 @@ out:
 	if (false)
 >>>
 
+# a place in a 5.0 file is one
+# 1.16.1 writes 5.0 back when it is done, and later runs number files below the
+# place. Caught by the same test and
+# test_dbfile_an_upgrade_removes_the_place_of_a_pass.
+<<<
+	if (cfg->minor < 1)
+		return 0;
+	ret = find_config_number(
+===
+	ret = find_config_number(
+>>>
+
 # a place at or below the watermark is one
 # Caught by the same test.
 <<<
