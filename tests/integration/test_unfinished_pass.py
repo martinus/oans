@@ -114,9 +114,12 @@ class UnfinishedPassTest(PlaceTest):
         for _ in range(3):
             before = self.shared()
             self.run_tree(stop=8)
-            # At most two of the batches were still in flight.
-            self.assertGreaterEqual(self.shared(), before + 12)
-            self.assertLessEqual(self.already_shared(), 4,
+            # At most two of the batches were still in flight. The last run
+            # finished some groups of its own two after the place it stored:
+            # this one meets them again.
+            again = self.already_shared()
+            self.assertGreaterEqual(self.shared() + again, before + 12)
+            self.assertLessEqual(again, 4,
                                  "a run went over the last one's groups")
             self.assertEqual(0, self.hf_config("dedupe_sequence"))
             self.assertEqual(0, self.hf_config("extent_sequence"))
