@@ -166,6 +166,12 @@ create tool pushes the thread's own branch, and the main checkout is detached
 7. Let go: unwatch the PR.
 8. Land: `scripts/wt.sh land <branch>`. It checks that GitHub merged this
    exact head, then removes the worktree and the local and remote branch.
+9. `main`: look at its run for the merge before the next merge and before the
+   final report: `gh run list --repo martinus/oans --branch main -L 3`. Green on
+   the PR is one sample: after #497 and #500 `main` failed on a test and a random
+   tree that fail in a few percent of the runs, and the first was found hours
+   later by chance. A red one is work now, also when a rerun would pass:
+   `scripts/ci-log.sh run <id> [regex]`, then `scripts/repeat.py` for how often.
 
 ## While looping
 
