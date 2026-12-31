@@ -1,6 +1,6 @@
 pkgbase = oans
 	pkgdesc = Fast, safe filesystem deduplication for btrfs & xfs — a duperemove fork
-	pkgver = 1.16.1
+	pkgver = 1.17.0
 	pkgrel = 1
 	url = https://github.com/martinus/oans
 	arch = x86_64
@@ -13,7 +13,7 @@ pkgbase = oans
 	depends = glib2
 	depends = sqlite
 	depends = util-linux-libs
-	source = oans-1.16.1.tar.gz::https://github.com/martinus/oans/archive/refs/tags/v1.16.1.tar.gz
-	sha256sums = b3381f90afb597e5335a084368bfe84d242870394e9363d95a9010d5892d797d
+	source = oans-1.17.0.tar.gz::https://github.com/martinus/oans/archive/refs/tags/v1.17.0.tar.gz
+	sha256sums = c4805acb9a8779e13e011adc597cc64dbd65e94980995465044380c72cca2abc
 
 pkgname = oans
